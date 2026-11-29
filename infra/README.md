@@ -24,7 +24,7 @@ and adapter acceptance.
 Application storage is provider-neutral; adapters own provider APIs and connection
 settings. The S3-compatible adapter connects to AWS S3 or Ceph Object Gateway.
 Native Azure Blob and Google Cloud Storage APIs are not implemented adapters.
-Object storage holds immutable case batches and run plans; PostgreSQL holds
+Object storage holds immutable case segments and run plans; PostgreSQL holds
 coordination metadata and execution evidence.
 
 Ceph Object Gateway supplies the local S3-compatible endpoint. Its bootstrap and

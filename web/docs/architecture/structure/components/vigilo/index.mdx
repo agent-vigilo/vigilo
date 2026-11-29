@@ -202,7 +202,7 @@ no coordinator claims a local input file. The storage adapter owns provider I/O
 and exact key deletion, while PostgreSQL stores compact upload progress and
 ownership. See [Dataset Ingestion](/docs/architecture/case-storage/ingestion).
 
-Dataset-reference run preparation traverses verified batches through the storage
+Dataset-reference run preparation traverses verified segments through the storage
 adapter, freezes chunk and gate membership, and seals compact control references.
 Execution admission verifies compact local metadata before activation. The
 foreground caller resumes preparation; coordinators recover requested admission

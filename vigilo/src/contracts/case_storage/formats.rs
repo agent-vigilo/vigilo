@@ -27,8 +27,8 @@ use super::FormatLimits;
 /// Known stored-object formats; unknown identifiers fail during deserialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum StorageFormat {
-    #[serde(rename = "vigilo/case-batch/v1")]
-    CaseBatch,
+    #[serde(rename = "vigilo/case-segment/v1")]
+    CaseSegment,
     #[serde(rename = "vigilo/dataset-source-fields/v1")]
     DatasetSourceFields,
     #[serde(rename = "vigilo/dataset-manifest/v1")]
@@ -48,7 +48,7 @@ pub(crate) enum StorageFormat {
 impl StorageFormat {
     pub(crate) fn byte_limit(self, limits: &FormatLimits) -> usize {
         match self {
-            Self::CaseBatch => limits.batch.max_bytes,
+            Self::CaseSegment => limits.segment.max_bytes,
             Self::DatasetSourceFields | Self::RunConfiguration => limits.source_bytes,
             Self::DatasetManifest | Self::RunPlanManifest => limits.root_bytes,
             Self::OrdinalIndex | Self::RunChunks | Self::GateCounts => limits.page_bytes,
@@ -276,14 +276,14 @@ impl StorageDocument for DatasetSourceFields {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum IndexKind {
-    DatasetBatches,
+    DatasetSegments,
     RunChunks,
 }
 
 impl IndexKind {
     fn leaf_schema(&self) -> StorageFormat {
         match self {
-            Self::DatasetBatches => StorageFormat::CaseBatch,
+            Self::DatasetSegments => StorageFormat::CaseSegment,
             Self::RunChunks => StorageFormat::RunChunks,
         }
     }
@@ -394,29 +394,29 @@ impl StorageDocument for IndexPage {
 }
 
 impl IndexPage {
-    /// Binds a verified leaf batch to its advertised case interval and dataset.
-    pub(crate) fn validate_batch(
+    /// Binds a verified leaf segment to its advertised case interval and dataset.
+    pub(crate) fn validate_segment(
         &self,
         entry_index: usize,
-        header: &CaseBatchHeader,
+        header: &CaseSegmentHeader,
         dataset_id: Uuid,
         limits: &FormatLimits,
     ) -> Result<()> {
         self.validate(limits)?;
         ensure!(
-            self.level == 0 && self.kind == IndexKind::DatasetBatches,
+            self.level == 0 && self.kind == IndexKind::DatasetSegments,
             "expected dataset leaf index"
         );
         let entry = self
             .entries
             .get(entry_index)
-            .ok_or_else(|| anyhow::anyhow!("missing batch index entry"))?;
+            .ok_or_else(|| anyhow::anyhow!("missing segment index entry"))?;
         ensure!(
-            header.schema == StorageFormat::CaseBatch
+            header.schema == StorageFormat::CaseSegment
                 && header.dataset_id == dataset_id
                 && header.ordinal_start == entry.range_start
                 && header.ordinal_end == entry.range_end,
-            "batch/index membership mismatch"
+            "segment/index membership mismatch"
         );
         Ok(())
     }
@@ -482,43 +482,43 @@ pub(crate) struct DatasetManifest {
     pub(crate) dataset_hash: String,
     pub(crate) identity_scheme: IdentityScheme,
     pub(crate) case_count: i32,
-    pub(crate) batch_limits: super::BatchLimits,
+    pub(crate) segment_limits: super::SegmentLimits,
     pub(crate) source_fields: ObjectRef,
-    pub(crate) batches: IndexDescriptor,
+    pub(crate) segments: IndexDescriptor,
 }
 
 impl StorageDocument for DatasetManifest {
     const SCHEMA: StorageFormat = StorageFormat::DatasetManifest;
     fn validate(&self, limits: &FormatLimits) -> Result<()> {
         schema(self.schema, Self::SCHEMA)?;
-        self.batch_limits.validate()?;
+        self.segment_limits.validate()?;
         ensure!(
-            self.batch_limits.max_bytes <= limits.batch.max_bytes
-                && self.batch_limits.max_cases <= limits.batch.max_cases,
-            "manifest batching policy exceeds reader limits"
+            self.segment_limits.max_bytes <= limits.segment.max_bytes
+                && self.segment_limits.max_cases <= limits.segment.max_cases,
+            "manifest segmentation policy exceeds reader limits"
         );
         validate_digest(&self.dataset_hash)?;
         ensure!(
             self.case_count > 0
-                && self.batches.range_start == 0
-                && self.batches.range_end == self.case_count,
+                && self.segments.range_start == 0
+                && self.segments.range_end == self.case_count,
             "dataset index must cover every case"
         );
         self.source_fields
             .require(StorageFormat::DatasetSourceFields, limits)?;
-        self.batches.validate(limits)?;
+        self.segments.validate(limits)?;
         ensure!(
-            self.source_fields.storage_alias == self.batches.object.storage_alias,
+            self.source_fields.storage_alias == self.segments.object.storage_alias,
             "dataset references disagree on storage owner"
         );
         Ok(())
     }
 }
 
-/// First record of one case-batch file, identifying its dataset and case range.
+/// First record of one case-segment file, identifying its dataset and case range.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct CaseBatchHeader {
+pub(crate) struct CaseSegmentHeader {
     pub(crate) schema: StorageFormat,
     pub(crate) dataset_id: Uuid,
     pub(crate) ordinal_start: i32,
@@ -1019,7 +1019,7 @@ impl StorageDocument for RunConfiguration {
                     .is_some_and(|count| count.as_u64().is_some())),
             "invalid executability count fields"
         );
-        // Per-case lists belong only in case batches, never configuration snapshots.
+        // Per-case lists belong only in case segments, never configuration snapshots.
         ensure!(
             self.snapshot["profile"].get("cases").is_none()
                 && self.snapshot["dataset_ref"].get("cases").is_none(),

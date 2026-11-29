@@ -15,15 +15,15 @@ use serde::{
 
 pub(crate) const MIB: usize = 1_048_576;
 
-/// Admitted storage batching policy, recorded in each dataset manifest.
+/// Admitted storage segmentation policy, recorded in each dataset manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct BatchLimits {
+pub(crate) struct SegmentLimits {
     pub(crate) max_cases: usize,
     pub(crate) max_bytes: usize,
 }
 
-impl Default for BatchLimits {
+impl Default for SegmentLimits {
     fn default() -> Self {
         Self {
             max_cases: 100,
@@ -32,47 +32,47 @@ impl Default for BatchLimits {
     }
 }
 
-impl BatchLimits {
+impl SegmentLimits {
     /// Rejects zero and excessive limits before any allocation or I/O.
     pub(crate) fn validate(self) -> Result<()> {
         ensure!(
             (1..=65_536).contains(&self.max_cases),
-            "batch max_cases must be in 1..=65536"
+            "segment max_cases must be in 1..=65536"
         );
         ensure!(
             (256..=64 * MIB).contains(&self.max_bytes),
-            "batch max_bytes must be in 256..=67108864"
+            "segment max_bytes must be in 256..=67108864"
         );
         Ok(())
     }
 }
 
-/// Reader/writer bounds. Published batching policy remains independent of defaults.
+/// Reader/writer bounds. Published segmentation policy remains independent of defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FormatLimits {
-    pub(crate) batch: BatchLimits,
+    pub(crate) segment: SegmentLimits,
     pub(crate) page_bytes: usize,
     pub(crate) page_entries: usize,
     pub(crate) root_bytes: usize,
     pub(crate) source_bytes: usize,
     pub(crate) index_height: u8,
-    pub(crate) resident_batches: usize,
-    pub(crate) resident_batch_bytes: usize,
+    pub(crate) resident_segments: usize,
+    pub(crate) resident_segment_bytes: usize,
     pub(crate) staging_spool_bytes: usize,
 }
 
 impl Default for FormatLimits {
     fn default() -> Self {
         Self {
-            batch: BatchLimits::default(),
+            segment: SegmentLimits::default(),
             page_bytes: MIB,
             page_entries: 256,
             root_bytes: MIB / 4,
             source_bytes: 8 * MIB,
             index_height: 8,
-            resident_batches: 4,
-            resident_batch_bytes: 32 * MIB,
+            resident_segments: 4,
+            resident_segment_bytes: 32 * MIB,
             staging_spool_bytes: 256 * MIB,
         }
     }
@@ -82,7 +82,7 @@ impl FormatLimits {
     /// Checks finite maxima and aggregate encoded-byte reservations with checked arithmetic.
     /// Remote stream, retry, and disk-validation quotas belong to their consumers.
     pub(crate) fn validate(&self) -> Result<()> {
-        self.batch.validate()?;
+        self.segment.validate()?;
         ensure!(
             (256..=8 * MIB).contains(&self.page_bytes),
             "page_bytes must be in 256..=8388608"
@@ -104,29 +104,29 @@ impl FormatLimits {
             "index_height must be in 1..=8"
         );
         ensure!(
-            (1..=16).contains(&self.resident_batches),
-            "resident_batches must be in 1..=16"
+            (1..=16).contains(&self.resident_segments),
+            "resident_segments must be in 1..=16"
         );
         ensure!(
-            self.resident_batch_bytes <= 1024 * MIB,
-            "resident batch budget exceeds 1 GiB"
+            self.resident_segment_bytes <= 1024 * MIB,
+            "resident segment budget exceeds 1 GiB"
         );
         ensure!(
             self.staging_spool_bytes <= 4096_usize.saturating_mul(MIB),
             "staging spool exceeds 4 GiB"
         );
         let resident = self
-            .batch
+            .segment
             .max_bytes
-            .checked_mul(self.resident_batches)
-            .ok_or_else(|| anyhow::anyhow!("resident batch reservation overflow"))?;
+            .checked_mul(self.resident_segments)
+            .ok_or_else(|| anyhow::anyhow!("resident segment reservation overflow"))?;
         ensure!(
-            resident <= self.resident_batch_bytes,
-            "resident batches exceed encoded memory budget"
+            resident <= self.resident_segment_bytes,
+            "resident segments exceed encoded memory budget"
         );
         ensure!(
-            self.batch.max_bytes <= self.staging_spool_bytes,
-            "batch exceeds staging spool budget"
+            self.segment.max_bytes <= self.staging_spool_bytes,
+            "segment exceeds staging spool budget"
         );
         Ok(())
     }

@@ -24,7 +24,7 @@ async fn read(scope: &Scope, f: &Fixture, reference: &ObjectRef) -> Result<Vec<u
 async fn warm_hits_preserve_cancellation_deadlines_limits_and_budgets() {
     let f = Fixture::new().await;
     let scope = scope();
-    read(&scope, &f, &f.batch).await.unwrap();
+    read(&scope, &f, &f.segment).await.unwrap();
     f.memory.1.lock().unwrap().clear();
     let cancelled = CancellationToken::new();
     cancelled.cancel();
@@ -32,7 +32,7 @@ async fn warm_hits_preserve_cancellation_deadlines_limits_and_budgets() {
         scope
             .read(
                 f.reader.store.as_ref(),
-                &f.batch,
+                &f.segment,
                 &f.reader.limits,
                 Budget::standard(),
                 &cancelled
@@ -54,7 +54,7 @@ async fn warm_hits_preserve_cancellation_deadlines_limits_and_budgets() {
             scope
                 .read(
                     f.reader.store.as_ref(),
-                    &f.batch,
+                    &f.segment,
                     &f.reader.limits,
                     budget,
                     &CancellationToken::new()
@@ -64,12 +64,12 @@ async fn warm_hits_preserve_cancellation_deadlines_limits_and_budgets() {
         );
     }
     let mut limits = f.reader.limits.clone();
-    limits.batch.max_bytes = 1;
+    limits.segment.max_bytes = 1;
     assert!(
         scope
             .read(
                 f.reader.store.as_ref(),
-                &f.batch,
+                &f.segment,
                 &limits,
                 Budget::standard(),
                 &CancellationToken::new()
@@ -78,24 +78,24 @@ async fn warm_hits_preserve_cancellation_deadlines_limits_and_budgets() {
             .is_err()
     );
     assert!(f.memory.1.lock().unwrap().is_empty());
-    read(&scope, &f, &f.batch).await.unwrap();
+    read(&scope, &f, &f.segment).await.unwrap();
 }
 
 #[tokio::test]
 async fn every_reference_field_and_physical_binding_isolated() {
     let f = Fixture::new().await;
     let scope = scope();
-    let original = read(&scope, &f, &f.batch).await.unwrap();
+    let original = read(&scope, &f, &f.segment).await.unwrap();
     f.memory.1.lock().unwrap().clear();
     // Changing the physical binding must fetch, even for an identical reference.
     let other = Scope {
         cache: scope.cache.clone(),
         binding: "owner-b".into(),
     };
-    assert_eq!(read(&other, &f, &f.batch).await.unwrap(), original);
+    assert_eq!(read(&other, &f, &f.segment).await.unwrap(), original);
     assert_eq!(f.memory.1.lock().unwrap().len(), 1);
     // Another key with the same bytes is a distinct object.
-    let mut key = f.batch.clone();
+    let mut key = f.segment.clone();
     key.key.push_str("-other");
     f.memory
         .0
@@ -105,48 +105,48 @@ async fn every_reference_field_and_physical_binding_isolated() {
     read(&scope, &f, &key).await.unwrap();
     assert_eq!(f.memory.1.lock().unwrap().len(), 2);
     // Format changes cannot reuse the previous proof.
-    let mut schema = f.batch.clone();
+    let mut schema = f.segment.clone();
     schema.schema = StorageFormat::RunConfiguration;
     read(&scope, &f, &schema).await.unwrap();
     assert_eq!(f.memory.1.lock().unwrap().len(), 3);
-    let mut alias = f.batch.clone();
+    let mut alias = f.segment.clone();
     alias.storage_alias = "other".into();
     assert!(read(&scope, &f, &alias).await.is_err());
-    let mut revision = f.batch.clone();
+    let mut revision = f.segment.clone();
     revision.revision = Some("different-revision".into());
     assert!(read(&scope, &f, &revision).await.is_err());
-    let mut digest = f.batch.clone();
+    let mut digest = f.segment.clone();
     digest.digest = "0".repeat(64);
     assert!(read(&scope, &f, &digest).await.is_err());
-    let mut size = f.batch.clone();
+    let mut size = f.segment.clone();
     size.byte_count += 1;
     assert!(read(&scope, &f, &size).await.is_err());
     // HashScheme has only one accepted variant; unknown schemes fail at decode.
-    assert_eq!(read(&scope, &f, &f.batch).await.unwrap(), original);
+    assert_eq!(read(&scope, &f, &f.segment).await.unwrap(), original);
 }
 
 #[tokio::test]
 async fn missing_and_corrupt_reads_do_not_poison_the_cache() {
     let f = Fixture::new().await;
     let scope = scope();
-    let original = f.memory.0.lock().unwrap().remove(&f.batch.key).unwrap();
-    assert!(read(&scope, &f, &f.batch).await.is_err());
+    let original = f.memory.0.lock().unwrap().remove(&f.segment.key).unwrap();
+    assert!(read(&scope, &f, &f.segment).await.is_err());
     let mut corrupt = original.clone();
     corrupt[0] ^= 1;
     f.memory
         .0
         .lock()
         .unwrap()
-        .insert(f.batch.key.clone(), corrupt);
-    assert!(read(&scope, &f, &f.batch).await.is_err());
+        .insert(f.segment.key.clone(), corrupt);
+    assert!(read(&scope, &f, &f.segment).await.is_err());
     f.memory
         .0
         .lock()
         .unwrap()
-        .insert(f.batch.key.clone(), original.clone());
-    assert_eq!(read(&scope, &f, &f.batch).await.unwrap(), original);
-    f.memory.0.lock().unwrap().remove(&f.batch.key);
-    assert_eq!(read(&scope, &f, &f.batch).await.unwrap(), original);
+        .insert(f.segment.key.clone(), original.clone());
+    assert_eq!(read(&scope, &f, &f.segment).await.unwrap(), original);
+    f.memory.0.lock().unwrap().remove(&f.segment.key);
+    assert_eq!(read(&scope, &f, &f.segment).await.unwrap(), original);
 }
 
 #[tokio::test]
@@ -158,7 +158,7 @@ async fn entry_bound_evicts_least_recently_used_and_rechecks_remote_bytes() {
         let r = put(
             &f.memory,
             &f.reader.limits,
-            StorageFormat::CaseBatch,
+            StorageFormat::CaseSegment,
             format!("file-{n}").into_bytes(),
         );
         read(&scope, &f, &r).await.unwrap();
@@ -169,7 +169,7 @@ async fn entry_bound_evicts_least_recently_used_and_rechecks_remote_bytes() {
     let next = put(
         &f.memory,
         &f.reader.limits,
-        StorageFormat::CaseBatch,
+        StorageFormat::CaseSegment,
         b"extra".to_vec(),
     );
     read(&scope, &f, &next).await.unwrap();
@@ -194,7 +194,7 @@ async fn byte_bound_evicts_and_oversize_files_bypass_retention() {
         let r = put(
             &f.memory,
             &f.reader.limits,
-            StorageFormat::CaseBatch,
+            StorageFormat::CaseSegment,
             vec![n; 1024 * 1024],
         );
         read(&scope, &f, &r).await.unwrap();
@@ -209,7 +209,7 @@ async fn byte_bound_evicts_and_oversize_files_bypass_retention() {
     let big = put(
         &f.memory,
         &f.reader.limits,
-        StorageFormat::CaseBatch,
+        StorageFormat::CaseSegment,
         vec![42; 1024 * 1024 + 1],
     );
     f.memory.1.lock().unwrap().clear();
@@ -226,11 +226,11 @@ async fn concurrent_readers_and_cancelled_caller_remain_independent() {
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     let (a, b, c) = tokio::join!(
-        read(&scope, &f, &f.batch),
-        read(&scope, &f, &f.batch),
+        read(&scope, &f, &f.segment),
+        read(&scope, &f, &f.segment),
         scope.read(
             f.reader.store.as_ref(),
-            &f.batch,
+            &f.segment,
             &f.reader.limits,
             Budget::standard(),
             &cancelled
@@ -239,7 +239,7 @@ async fn concurrent_readers_and_cancelled_caller_remain_independent() {
     assert_eq!(a.unwrap(), b.unwrap());
     assert!(c.is_err());
     f.memory.1.lock().unwrap().clear();
-    read(&scope, &f, &f.batch).await.unwrap();
+    read(&scope, &f, &f.segment).await.unwrap();
     assert!(f.memory.1.lock().unwrap().is_empty());
 }
 
@@ -282,7 +282,7 @@ async fn cancelling_an_inflight_miss_releases_it_without_blocking_other_keys() {
     let f = Fixture::new().await;
     let gate = PausedRead {
         memory: f.memory.clone(),
-        key: f.batch.key.clone(),
+        key: f.segment.key.clone(),
         entered: Arc::new(tokio::sync::Notify::new()),
         release: Arc::new(tokio::sync::Notify::new()),
     };
@@ -304,7 +304,7 @@ async fn cancelling_an_inflight_miss_releases_it_without_blocking_other_keys() {
     let (s, storage, reference, limits, c) = (
         scope.clone(),
         store.clone(),
-        f.batch.clone(),
+        f.segment.clone(),
         f.reader.limits.clone(),
         cancel.clone(),
     );
@@ -347,7 +347,7 @@ async fn cancelling_an_inflight_miss_releases_it_without_blocking_other_keys() {
     scope
         .read(
             store.as_ref(),
-            &f.batch,
+            &f.segment,
             &f.reader.limits,
             Budget::standard(),
             &CancellationToken::new(),

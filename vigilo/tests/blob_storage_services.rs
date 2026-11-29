@@ -133,7 +133,7 @@ async fn signed_storage_contract() -> anyhow::Result<()> {
     let r = ObjectRef::for_bytes(
         "acceptance".into(),
         "cases/data".into(),
-        StorageFormat::CaseBatch,
+        StorageFormat::CaseSegment,
         &data,
         &limits,
     )?;
@@ -313,7 +313,7 @@ async fn ceph_fault_contract() -> anyhow::Result<()> {
     let r = ObjectRef::for_bytes(
         "acceptance".into(),
         "cases/faults".into(),
-        StorageFormat::CaseBatch,
+        StorageFormat::CaseSegment,
         &vec![b'x'; 1024 * 1024],
         &limits,
     )?;
@@ -462,7 +462,7 @@ async fn injected_signing_provider_has_no_ambient_fallback() -> anyhow::Result<(
     let reference = ObjectRef::for_bytes(
         "acceptance".into(),
         "cases/data".into(),
-        StorageFormat::CaseBatch,
+        StorageFormat::CaseSegment,
         data,
         &limits,
     )?;

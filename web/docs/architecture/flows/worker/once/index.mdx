@@ -19,7 +19,7 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 How `vigilo worker once` processes at most one chunk-ready broker message and exits.
 
-Workers read assigned case batches through a shared, bounded immutable-byte cache
+Workers read assigned case segments through a shared, bounded immutable-byte cache
 and fetch misses through the [storage adapter](/docs/architecture/case-storage/).
 Every use verifies complete files and exact membership before execution evidence
 is persisted in the routed database. [Run Preparation](/docs/architecture/case-storage/run-preparation)

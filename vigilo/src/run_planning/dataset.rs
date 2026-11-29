@@ -1,5 +1,5 @@
 //! Height-bounded verified dataset traversal. Every descent checks the exact
-//! advertised range, kind, level and owner; only one case batch is returned.
+//! advertised range, kind, level and owner; only one case segment is returned.
 use anyhow::{
     Result,
     ensure,
@@ -17,7 +17,7 @@ pub(super) struct DatasetCursor {
 impl DatasetCursor {
     pub(super) fn new(manifest: &DatasetManifest) -> Self {
         Self {
-            root: Some(manifest.batches.clone()),
+            root: Some(manifest.segments.clone()),
             stack: Vec::new(),
             resident_bytes: 0,
             next: 0,
@@ -35,7 +35,7 @@ impl DatasetCursor {
             );
             let bytes = session.read(&root.object).await?;
             let page: IndexPage = decode(&root.object.verify(&bytes, session.limits)?)?;
-            root.validate_page(&page, IndexKind::DatasetBatches, session.limits)?;
+            root.validate_page(&page, IndexKind::DatasetSegments, session.limits)?;
             self.resident_bytes = root.object.byte_count;
             self.stack.push((page, 0, root.object.byte_count));
         }

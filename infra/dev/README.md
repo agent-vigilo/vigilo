@@ -273,7 +273,7 @@ to host clients. Data survives container recreation and ordinary `down`;
 `down -v` deletes it. Changing credentials for an initialized volume fails
 startup rather than silently rotating the existing user's keys.
 
-Ceph supplies local object storage for immutable case batches and manifests.
+Ceph supplies local object storage for immutable case segments and manifests.
 `DEV_S3_*` settings configure the development endpoint and its credentials.
 Each provider is validated through the same
 [storage contract](https://agentvigilo.com/docs/architecture/case-storage/);

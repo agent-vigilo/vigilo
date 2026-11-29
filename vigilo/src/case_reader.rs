@@ -1,8 +1,8 @@
 //! Verified, bounded reads of immutable execution inputs.
 //!
 //! Readers follow only manifest-owned references, check every tree edge and
-//! consume complete case files before releasing a requested range. Scheduling
-//! chunks and stored batches have independent boundaries. No case membership or
+//! consume complete case segments before releasing a requested range. Scheduling
+//! chunks and stored segments have independent boundaries. No case membership or
 //! payload is written to SQL, and storage I/O never holds a database transaction.
 //! Workers share a bounded immutable-byte cache across run/shard readers; every
 //! use retains complete-file validation. Admission reads bypass this cache.
@@ -35,7 +35,7 @@ use crate::{
 };
 
 /// An admitted run's verified immutable roots and configuration. The worker's
-/// bounded run-context cache owns this handle; it never caches all case files.
+/// bounded run-context cache owns this handle; it never caches all case segments.
 pub(crate) struct RunReader {
     pub reference: ObjectRef,
     pub store: Arc<dyn BlobStorage>,
@@ -275,9 +275,9 @@ impl RunReader {
                 && planned.profile_group_id == chunk.profile_group_id,
             "claimed chunk differs from immutable plan"
         );
-        let mut batches = IndexCursor::new(
-            self.dataset.batches.clone(),
-            IndexKind::DatasetBatches,
+        let mut segments = IndexCursor::new(
+            self.dataset.segments.clone(),
+            IndexKind::DatasetSegments,
             chunk.ordinal_start,
             chunk.ordinal_end,
         )?;
@@ -287,11 +287,11 @@ impl RunReader {
         let mut cached = true;
         let cache_budget = self
             .limits
-            .resident_batch_bytes
-            .saturating_sub(self.limits.batch.max_bytes);
+            .resident_segment_bytes
+            .saturating_sub(self.limits.segment.max_bytes);
         let mut hash = blake3::Hasher::new();
         hash.update(b"vigilo/run-shard-cases/v1");
-        while let Some((entry, bytes)) = batches
+        while let Some((entry, bytes)) = segments
             .next_cached(
                 self.store.as_ref(),
                 &self.limits,
@@ -302,12 +302,12 @@ impl RunReader {
             .await?
         {
             let verified = entry.object.verify(&bytes, &self.limits)?;
-            let reader = decode_case_batch(&verified)?.validate(&self.limits)?;
+            let reader = decode_case_segment(&verified)?.validate(&self.limits)?;
             ensure!(
                 reader.header().dataset_id == self.dataset.dataset_id
                     && reader.header().ordinal_start == entry.range_start
                     && reader.header().ordinal_end == entry.range_end,
-                "case file/index mismatch"
+                "case segment/index mismatch"
             );
             for record in reader {
                 let record = record?;
@@ -356,8 +356,8 @@ impl RunReader {
                 None
             } else {
                 Some(IndexCursor::new(
-                    self.dataset.batches.clone(),
-                    IndexKind::DatasetBatches,
+                    self.dataset.segments.clone(),
+                    IndexKind::DatasetSegments,
                     chunk.ordinal_start,
                     chunk.ordinal_end,
                 )?)
@@ -373,15 +373,15 @@ impl RunReader {
     ) -> Result<Vec<WorkerCaseBatchItem>> {
         let mut prepared = self.prepare(chunk, cancel).await?;
         let mut cases = Vec::new();
-        while let Some(batch) = prepared.next(cancel).await? {
-            cases.extend(batch);
+        while let Some(segment) = prepared.next(cancel).await? {
+            cases.extend(segment);
         }
         Ok(cases)
     }
 }
 
 /// A fully verified assignment. Small inputs retain one bounded case vector;
-/// larger inputs reread immutable batches one at a time after the membership
+/// larger inputs reread immutable segments one at a time after the membership
 /// proof, preserving the memory budget without staging another payload copy.
 pub(crate) struct PreparedCases<'a> {
     reader: &'a RunReader,
@@ -415,12 +415,12 @@ impl PreparedCases<'_> {
             return Ok(None);
         };
         let verified = entry.object.verify(&bytes, &reader.limits)?;
-        let records = decode_case_batch(&verified)?.validate(&reader.limits)?;
+        let records = decode_case_segment(&verified)?.validate(&reader.limits)?;
         ensure!(
             records.header().dataset_id == reader.dataset.dataset_id
                 && records.header().ordinal_start == entry.range_start
                 && records.header().ordinal_end == entry.range_end,
-            "case file/index mismatch"
+            "case segment/index mismatch"
         );
         let mut cases = Vec::new();
         for record in records {

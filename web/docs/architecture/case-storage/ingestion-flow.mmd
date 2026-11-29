@@ -6,9 +6,9 @@ flowchart TD
     reuse -->|"Yes"| ready["Return compact dataset reference"]
     reuse -->|"No"| claim["Register upload and claim live generation"]
     claim --> credentials["Resolve pinned signing authority<br/>operator configuration or injected upload request"]
-    credentials --> group["Bound case-file group<br/>retain headers and source offsets"]
-    group --> plan["Register all exact group references<br/>live generation and shared deadline"]
-    plan --> acknowledged{"File acknowledged?"}
+    credentials --> group["Bound segment group<br/>retain headers and source offsets"]
+    group --> plan["Register exact claims and look up verified keys<br/>live generation and shared deadline"]
+    plan --> acknowledged{"Segment already verified?"}
     acknowledged -->|"No"| put["Conditional upload or verify exact replay"]
     put --> checkpoint{"Group complete or 30 seconds elapsed?"}
     acknowledged -->|"Yes"| checkpoint

@@ -53,11 +53,11 @@ enum Operation {
         #[arg(long)]
         upload_id: Option<Uuid>,
         #[arg(long,default_value_t=100,value_parser=clap::value_parser!(u32).range(1..=65536))]
-        batch_cases: u32,
+        segment_cases: u32,
         #[arg(long,default_value_t=8*1024*1024,value_parser=clap::value_parser!(u32).range(256..=67108864))]
-        batch_bytes: u32,
+        segment_bytes: u32,
     },
-    /// Resume the exact logical input under the upload's recorded batching policy
+    /// Resume the exact logical input under the upload's recorded segmentation policy
     Resume {
         upload_id: Uuid,
         #[command(flatten)]
@@ -125,13 +125,13 @@ async fn exec(operation: Operation, context: Context, cancel: &CancellationToken
         Operation::Upload {
             source,
             upload_id,
-            batch_cases,
-            batch_bytes,
+            segment_cases,
+            segment_bytes,
         } => {
             let mut limits = FormatLimits::default();
-            limits.batch.max_cases = batch_cases as usize;
-            limits.batch.max_bytes = batch_bytes as usize;
-            limits.resident_batch_bytes = limits.batch.max_bytes * limits.resident_batches;
+            limits.segment.max_cases = segment_cases as usize;
+            limits.segment.max_bytes = segment_bytes as usize;
+            limits.resident_segment_bytes = limits.segment.max_bytes * limits.resident_segments;
             upload(db, output, source, upload_id, limits, cancel).await?;
         }
         Operation::Resume { upload_id, source } => {
@@ -233,10 +233,10 @@ mod tests {
             "storage.toml"
         ]));
         for (flag, value) in [
-            ("--batch-cases", "0"),
-            ("--batch-cases", "65537"),
-            ("--batch-bytes", "255"),
-            ("--batch-bytes", "67108865"),
+            ("--segment-cases", "0"),
+            ("--segment-cases", "65537"),
+            ("--segment-bytes", "255"),
+            ("--segment-bytes", "67108865"),
         ] {
             assert!(!parse(&[
                 "upload",

@@ -108,7 +108,7 @@ run.status = creating
 run.gate_status = unknown
 ```
 
-Dataset ingestion publishes immutable case files. Preparation publishes run
+Dataset ingestion publishes immutable case segments. Preparation publishes run
 configuration, chunk membership, and expected gate counts. Admission seeds
 compact execution metadata and verifies exact local coverage before atomically
 publishing routes and dispatch cursors and changing the run to `pending`.
@@ -152,7 +152,7 @@ The resolved evaluation plan is stored on the execution before the attempt runs:
 - `evaluator_manifest`: the resolved evaluator bindings and, when `persistence.mode: full`, evaluator configs
 - `expected_evaluator_count`: the number of evaluator invocations expected for the execution
 
-The dataset `case_group` value is part of immutable case content. It is loaded from verified case batches, passed into evaluator input, and affects the case hash because changing it changes evaluator routing.
+The dataset `case_group` value is part of immutable case content. It is loaded from verified case segments, passed into evaluator input, and affects the case hash because changing it changes evaluator routing.
 
 ### 3. Agent Invocation
 
@@ -221,7 +221,7 @@ Each evaluator invocation result records:
 Each diagnostic records severity, category, reason, tags, and evidence. It has
 no dimension, score, judgment, weight, or blocking authority.
 
-When `persistence.mode: summary`, execution-level case payload snapshots and evaluator binding config are replaced with redaction markers. Immutable dataset case files remain durable in object storage for retries and reproducibility.
+When `persistence.mode: summary`, execution-level case payload snapshots and evaluator binding config are replaced with redaction markers. Immutable dataset case segments remain durable in object storage for retries and reproducibility.
 When `persistence.persist_evaluator_evidence: false`, raw evaluator output is also redacted because raw output may contain embedded evidence.
 
 If evaluation fails:

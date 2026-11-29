@@ -101,7 +101,7 @@ fn reference(bytes: &[u8]) -> ObjectRef {
     ObjectRef::for_bytes(
         "tests".into(),
         "cases/test".into(),
-        StorageFormat::CaseBatch,
+        StorageFormat::CaseSegment,
         bytes,
         &FormatLimits::default(),
     )

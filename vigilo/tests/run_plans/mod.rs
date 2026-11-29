@@ -169,7 +169,7 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
         if keys.is_empty() {
             break;
         }
-        for key in keys {
+        for key in &keys {
             client
                 .delete_object()
                 .bucket(env("VIGILO_BLOB_TEST_BUCKET")?)
@@ -177,8 +177,10 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
                 .send()
                 .await
                 .map_err(|_| anyhow::anyhow!("exact dataset fixture deletion failed"))?;
-            after = key;
+            after.clone_from(key);
         }
+        sqlx::query("DELETE FROM dataset_segments s USING dataset_uploads u WHERE u.id=$1 AND s.tenant_id=u.tenant_id AND s.object_key=ANY($2)")
+            .bind(upload).bind(&keys).execute(&db).await?;
     }
     sqlx::query("DELETE FROM dataset_catalog WHERE id=$1")
         .bind(upload)

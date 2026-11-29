@@ -195,7 +195,7 @@ impl Fixture {
                     "jsonl",
                     "--storage-config",
                     owner.to_str().context("owner path")?,
-                    "--batch-cases",
+                    "--segment-cases",
                     "100",
                 ])
                 .output(),

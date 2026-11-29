@@ -49,12 +49,12 @@ recorded owner; workers do not write capability probes.
 
 Preparation traverses the verified dataset index in submitted case order. The
 stack is bounded by eight index levels and a 4 MiB encoded index working set.
-One batch is consumed at a time; no dataset-wide case list or payload copy is
+One segment is consumed at a time; no dataset-wide case list or payload copy is
 written to PostgreSQL. A running identity check binds the complete pass to the
 catalog's original source hash, membership UUID, and case count.
 
 Execution chunks contain at most 100 consecutive cases, independently of storage
-batch boundaries. Chunk indexes select logical shards round-robin over 128
+segment boundaries. Chunk indexes select logical shards round-robin over 128
 shards. Chunk IDs are deterministic for the run ID and chunk index, so resuming
 preparation reproduces the same scheduling identities. The ordered case ID/hash
 fold matches the execution projection contract; the per-shard chunk fold matches
@@ -218,7 +218,7 @@ replayable if the control acknowledgement was lost.
 
 Workers hold a chunk lease and heartbeat while reading configuration and cases.
 They verify the claimed chunk against its immutable chunk file, traverse only
-the required dataset ranges, and check complete case files, including records
+the required dataset ranges, and check complete case segments, including records
 outside the selected slice. Ordered case IDs, ordinals and hashes must reproduce
 the chunk's membership digest before execution starts. Small assignments retain
 a bounded vector. Larger assignments verify first and then reread immutable

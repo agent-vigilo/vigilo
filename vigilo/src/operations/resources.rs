@@ -241,12 +241,13 @@ pub enum DatasetStoragePurpose {
     Cleanup,
 }
 
-/// Core-verified upload identity. No run ID or accepted-plan identity is invented
-/// for dataset operations. The host authorizes credentials for this exact request.
+/// Core-verified identity for authorizing dataset storage and publication keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DatasetRequest {
     caller: UserContext,
     upload_id: Uuid,
+    dataset_id: Uuid,
+    dataset_version_id: Uuid,
     binding_hash: String,
     purpose: DatasetStoragePurpose,
 }
@@ -254,12 +255,16 @@ impl DatasetRequest {
     pub(crate) fn new(
         caller: UserContext,
         upload_id: Uuid,
+        dataset_id: Uuid,
+        dataset_version_id: Uuid,
         binding_hash: String,
         purpose: DatasetStoragePurpose,
     ) -> Self {
         Self {
             caller,
             upload_id,
+            dataset_id,
+            dataset_version_id,
             binding_hash,
             purpose,
         }
@@ -269,6 +274,14 @@ impl DatasetRequest {
     }
     pub fn upload_id(&self) -> Uuid {
         self.upload_id
+    }
+    /// Dataset that owns the shared segment keys.
+    pub fn dataset_id(&self) -> Uuid {
+        self.dataset_id
+    }
+    /// Version that owns the publication metadata.
+    pub fn dataset_version_id(&self) -> Uuid {
+        self.dataset_version_id
     }
     pub fn binding_hash(&self) -> &str {
         &self.binding_hash

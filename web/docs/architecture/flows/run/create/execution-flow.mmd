@@ -10,7 +10,7 @@ sequenceDiagram
         CLI->>Storage: Validate and publish immutable dataset
     end
     CLI->>Control: Freeze creating run and exact evaluator and placement identities
-    loop Bounded verified case files
+    loop Bounded verified case segments
         CLI->>Storage: Verify cases and publish immutable chunk, gate and configuration files
         CLI->>Control: Fence ownership and acknowledge progress
     end

@@ -1,6 +1,6 @@
 flowchart TD
     Start([run create]) --> Source{Dataset already finalized?}
-    Source -- No --> Ingest[Bounded ingestion into immutable case files]
+    Source -- No --> Ingest[Bounded ingestion into immutable case segments]
     Source -- Yes --> Catalog[Verify catalog and physical storage binding]
     Ingest --> Catalog --> Freeze[Freeze profile, evaluator artifacts and initial placements]
     Freeze --> Prepare[Verify cases and publish immutable configuration and plan]

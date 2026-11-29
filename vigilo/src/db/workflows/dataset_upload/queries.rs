@@ -125,13 +125,6 @@ pub(super) const LOCK_OBJECT: &str = r#"
     FOR UPDATE
 "#;
 
-pub(super) const ADVANCE_PROGRESS: &str = r#"
-    UPDATE dataset_uploads
-    SET case_cursor=$2,
-    batch_count=batch_count+1
-    WHERE id=$1
-"#;
-
 pub(super) const ACKNOWLEDGE_OBJECT: &str = r#"
     UPDATE dataset_upload_objects
     SET acknowledged=true,
@@ -172,6 +165,7 @@ pub(super) const MARK_OBJECT_CLEANED: &str = r#"
     END
     WHERE upload_id=$1
     AND object_key=$2
+    AND kind<>'segment'
 "#;
 
 pub(super) const BEGIN_FINALIZATION: &str = r#"

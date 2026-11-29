@@ -26,7 +26,7 @@ A process-local
 <GlossaryTerm term="database-circuit-breaker">circuit breaker</GlossaryTerm>
 isolates unavailable aliases without becoming routing authority.
 
-[Case Storage](/docs/architecture/case-storage/) keeps immutable case batches and
+[Case Storage](/docs/architecture/case-storage/) keeps immutable case segments and
 run plans in object storage. PostgreSQL routing governs coordination and execution
 evidence; workers resolve case data through recorded blob references.
 
@@ -91,7 +91,7 @@ All used run shards route to `primary` until another shard-capable placement is
 added and selected for new or moved run shards.
 
 The development Compose topologies provide single-node Ceph Object Gateway
-storage for case batches, indexes, and manifests. Object references record their
+storage for case segments, indexes, and manifests. Object references record their
 storage owner independently of database shard routing. See the
 [local stack guide](/docs/guides/getting-started/#start-the-local-stack) for
 endpoints and development credentials.
@@ -222,7 +222,7 @@ Workers stay chunk-local:
   hint requires no control-database route read. Rejected hints invalidate the
   route cache and perform one authoritative refresh.
 - After claiming, the worker loads the
-  local run snapshot, retrieves and verifies assigned case batches from object
+  local run snapshot, retrieves and verifies assigned case segments from object
   storage, persists attempts/results/aggregates, and
   commits a terminal chunk receipt in that execution placement.
 - Evaluator registry metadata remains a control-database read.
@@ -465,7 +465,7 @@ count, and copied row and byte counts. It never prints the database URL.
 ## Case Storage And Shard Assignment
 
 Control storage owns finalized dataset and run-plan references, creation progress,
-routing, and settlement metadata. Immutable case batches and ordered membership
+routing, and settlement metadata. Immutable case segments and ordered membership
 live in object storage. Execution databases retain owned chunks, run metadata,
 attempts, results, and settlement evidence.
 

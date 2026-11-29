@@ -10,8 +10,8 @@ sequenceDiagram
     end
     Note over Creator,Control: Reuse finalized dataset and frozen plan inputs<br/>Recheck plan existence when no frozen inputs are available
     Creator->>Control: Atomically record run identity, frozen inputs and execution intent
-    loop Verified dataset batches
-        Creator->>Objects: Read and verify index and complete case file
+    loop Verified dataset segments
+        Creator->>Objects: Read and verify index and complete case segment
         Creator->>Creator: Validate cases, fold chunk identity and gate counts
         opt Bounded chunk-file group ready
             Creator->>Control: Register every exact key under creation lease
@@ -39,7 +39,7 @@ sequenceDiagram
             Creator->>Objects: Read verified ordered chunk page
             loop Bounded placement operations
                 Creator->>Control: Resolve current placement serviceability
-                Creator->>Local: Bind identity, lock shard fences in order, batch snapshots and chunks
+                Creator->>Local: Bind identity, lock shard fences in order, segment snapshots and chunks
                 Local-->>Creator: Commit exact replayable metadata
             end
             Creator->>Control: Acknowledge contiguous admission progress

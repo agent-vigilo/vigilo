@@ -54,13 +54,13 @@ impl InputFormat {
         }
     }
 }
-/// Physical file batching, independent of logical identity and execution chunks.
+/// Physical file segmentation, independent of logical identity and execution chunks.
 #[derive(Clone, Copy, Debug)]
-pub struct Batching {
+pub struct Segmentation {
     cases: u32,
     bytes: u32,
 }
-impl Default for Batching {
+impl Default for Segmentation {
     fn default() -> Self {
         Self {
             cases: 100,
@@ -68,8 +68,8 @@ impl Default for Batching {
         }
     }
 }
-impl Batching {
-    /// Accepts 1–65,536 cases and 256 bytes–64 MiB per stored batch.
+impl Segmentation {
+    /// Accepts 1–65,536 cases and 256 bytes–64 MiB per stored segment.
     pub fn new(cases: u32, bytes: u32) -> Result<Self, Error> {
         let value = Self { cases, bytes };
         value.limits()?;
@@ -77,19 +77,19 @@ impl Batching {
     }
     fn limits(self) -> Result<FormatLimits, Error> {
         let mut limits = FormatLimits::default();
-        limits.batch.max_cases = self.cases as usize;
-        limits.batch.max_bytes = self.bytes as usize;
-        limits.resident_batch_bytes = limits
-            .batch
+        limits.segment.max_cases = self.cases as usize;
+        limits.segment.max_bytes = self.bytes as usize;
+        limits.resident_segment_bytes = limits
+            .segment
             .max_bytes
-            .saturating_mul(limits.resident_batches);
+            .saturating_mul(limits.resident_segments);
         limits
             .validate()
-            .map_err(|_| Error::InvalidInput("invalid dataset batching limits"))?;
+            .map_err(|_| Error::InvalidInput("invalid dataset segmentation limits"))?;
         Ok(limits)
     }
 }
-/// Verified ordered source identity; batching and storage locations are excluded.
+/// Verified ordered source identity; segmentation and storage locations are excluded.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct DatasetIdentity {
     pub dataset_id: Uuid,
@@ -122,11 +122,11 @@ impl PreparedDataset {
     pub async fn prepare<R: tokio::io::AsyncRead + Unpin + Send>(
         reader: R,
         format: InputFormat,
-        batching: Batching,
+        segmentation: Segmentation,
         cancel: &CancellationToken,
     ) -> Result<Self, Error> {
         let result =
-            input::prepare_reader(reader, format.internal(), batching.limits()?, cancel).await;
+            input::prepare_reader(reader, format.internal(), segmentation.limits()?, cancel).await;
         result.map(|inner| Self { inner }).map_err(|e| {
             if cancel.is_cancelled() {
                 Error::Cancelled
@@ -180,7 +180,7 @@ pub struct DatasetStatus {
     pub status: UploadStatus,
     pub dataset: DatasetIdentity,
     pub persisted_case_count: i32,
-    pub batch_count: i32,
+    pub segment_count: i32,
     pub expires_at: DateTime<Utc>,
     pub cleanup_after: Option<DateTime<Utc>>,
     pub cleaned_at: Option<DateTime<Utc>>,
@@ -277,7 +277,14 @@ impl DatasetClient {
                 &self.owner,
                 host.resolver.clone(),
                 host.permits.clone(),
-                DatasetRequest::new(caller, row.id, row.binding_hash.clone(), purpose),
+                DatasetRequest::new(
+                    caller,
+                    row.id,
+                    row.identity.dataset_id,
+                    row.identity.dataset_version_id,
+                    row.binding_hash.clone(),
+                    purpose,
+                ),
             )
         } else {
             Ok(self.owner.clone())
@@ -321,7 +328,7 @@ impl DatasetClient {
         ))
         .await
     }
-    /// Rebuild the original source under its recorded batching policy, then replay
+    /// Rebuild the original source under its recorded segmentation policy, then replay
     /// only missing writes. Changed source or storage binding fails closed.
     pub async fn resume<R: tokio::io::AsyncRead + Unpin + Send>(
         &self,

@@ -20,11 +20,16 @@ async fn scoped_replay_publication_and_abort_keep_authority_and_query_budgets(db
     for table in [
         "dataset_uploads",
         "dataset_upload_objects",
+        "dataset_segments",
         "dataset_catalog",
     ] {
         sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE ON {table} TO {role}; CREATE POLICY caller ON {table} TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND ((tenant_id='{}' AND current_setting('vigilo.actor_id',true)='{}') OR (tenant_id='{}' AND current_setting('vigilo.actor_id',true)='{}')))", a.tenant_id(),a.actor_id(),b.tenant_id(),b.actor_id()))
             .execute(&db).await.unwrap();
     }
+    sqlx::raw_sql(&format!("GRANT DELETE ON dataset_segments TO {role}"))
+        .execute(&db)
+        .await
+        .unwrap();
     let options = db
         .connect_options()
         .as_ref()
@@ -43,7 +48,7 @@ async fn scoped_replay_publication_and_abort_keep_authority_and_query_budgets(db
         let input = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(input.path(), include_bytes!("../../../../cli/commands/run/fixtures/dataset-identity.json")).unwrap();
         let mut limits = FormatLimits::default();
-        limits.batch.max_cases = 1;
+        limits.segment.max_cases = 1;
         let cancel = CancellationToken::new();
         let prepared = prepare(input.path().into(), InputFormat::Json, limits.clone(), &cancel).await.unwrap();
         let scoped = access::Access::scoped(&user, a);
@@ -65,7 +70,7 @@ async fn scoped_replay_publication_and_abort_keep_authority_and_query_budgets(db
         let memory = Memory::default();
         memory.0.lock().unwrap().idle_pool=Some(user.clone());
         let store = Store::connect(memory.clone(),"cases".into(),limits.clone(),Resources::standard(),Budget::standard(),&cancel,"capability-probes/scoped".into()).await.unwrap();
-        memory.0.lock().unwrap().stop_after_batch = true;
+        memory.0.lock().unwrap().stop_after_segment = true;
         assert!(ingestion::ingest(scoped,&store,&row,lease,&prepared,&cancel).await.is_err());
         assert_eq!(scoped.load(row.id).await.unwrap().case_cursor,0);
         release(scoped,lease).await.unwrap();

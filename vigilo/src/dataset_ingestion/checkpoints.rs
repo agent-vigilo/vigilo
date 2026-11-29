@@ -35,7 +35,7 @@ use crate::{
     db::workflows::dataset_upload::{
         self as ledger,
         access::Access,
-        batches as checkpoint,
+        checkpoints as checkpoint,
     },
 };
 
@@ -107,7 +107,7 @@ impl<'a> Uploader<'a> {
             .iter()
             .take(1024)
             .position(|b| *b == b'\n')
-            .context("batch header missing or oversized")?
+            .context("segment header missing or oversized")?
             + 1;
         let header = encoded[..header_end].to_vec();
         drop(encoded);
@@ -151,16 +151,16 @@ impl<'a> Uploader<'a> {
             ensure!(!self.cancel.is_cancelled(), "dataset upload cancelled");
             let started = Instant::now();
             let admitted_deadline = started + Duration::from_secs(ADMISSION_SECONDS);
-            let acknowledged = checkpoint::plan(self.db, self.lease, &objects[first..]).await?;
+            let states = checkpoint::plan(self.db, self.lease, &objects[first..]).await?;
             let mut end = first;
             let mut changed = false;
-            for (file, acknowledged) in files[first..].iter().zip(acknowledged) {
-                if !acknowledged {
+            for (file, state) in files[first..].iter().zip(states) {
+                if state == checkpoint::WriteState::Missing {
                     let budget = transfer_budget(admitted_deadline);
                     let rebuild = self.rebuild(file);
                     let bytes = tokio::select! { biased;
                         _=self.cancel.cancelled()=>anyhow::bail!("dataset upload cancelled"),
-                        _=tokio::time::sleep_until(budget.deadline)=>anyhow::bail!("batch reconstruction deadline exceeded"),
+                        _=tokio::time::sleep_until(budget.deadline)=>anyhow::bail!("segment reconstruction deadline exceeded"),
                         result=rebuild=>result?,
                     };
                     // create verifies the exact complete remote bytes, including
@@ -173,8 +173,8 @@ impl<'a> Uploader<'a> {
                             self.cancel,
                         )
                         .await?;
-                    changed = true;
                 }
+                changed |= state != checkpoint::WriteState::Acknowledged;
                 end += 1;
                 if started.elapsed() >= CHECKPOINT_AFTER {
                     break;
@@ -189,7 +189,7 @@ impl<'a> Uploader<'a> {
         Ok(())
     }
 
-    /// Rebuild exactly one batch without adding another disk spool. Digest
+    /// Rebuild exactly one segment without adding another disk spool. Digest
     /// comparison catches source mutation before the storage boundary sees bytes.
     async fn rebuild(&self, file: &Pending) -> Result<Vec<u8>> {
         let mut input = tokio::fs::File::open(self.prepared.records.path()).await?;
@@ -199,11 +199,11 @@ impl<'a> Uploader<'a> {
             .reference
             .byte_count
             .checked_sub(file.header.len() as u64)
-            .context("batch header exceeds file")?;
+            .context("segment header exceeds file")?;
         let mut bytes = Vec::with_capacity(usize::try_from(file.object.reference.byte_count)?);
         bytes.extend_from_slice(&file.header);
         // Prepared records already have exactly the canonical JSONL encoding
-        // validated by the batch builder. Copy its bounded span, then prove the
+        // validated by the segment builder. Copy its bounded span, then prove the
         // reconstructed object still matches before admitting remote I/O.
         input.take(body_bytes).read_to_end(&mut bytes).await?;
         file.object.reference.verify(&bytes, &self.upload.limits)?;
@@ -284,5 +284,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "batches/postgres_tests.rs"]
+#[path = "checkpoints/postgres_tests.rs"]
 mod postgres_tests;

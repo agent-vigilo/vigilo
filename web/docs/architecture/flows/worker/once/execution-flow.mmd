@@ -56,7 +56,7 @@ sequenceDiagram
                 Vigilo->>Vigilo: Bind verified work to storage and credential services, fail without fallback
                 Vigilo->>Vigilo: Look up exact binding and file references in bounded byte cache
                 opt Cache miss or file over 1 MiB
-                    Vigilo->>Objects: Read required configuration, plan and case files
+                    Vigilo->>Objects: Read required configuration, plan and case segments
                     Objects-->>Vigilo: Immutable complete file bytes
                 end
                 Vigilo->>Vigilo: Verify bytes and retain eligible files within shared cache bounds

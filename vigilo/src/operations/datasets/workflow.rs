@@ -77,7 +77,7 @@ pub(super) async fn status(db: Access<'_>, id: Uuid) -> Result<DatasetStatus, Er
             status,
             dataset: identity.clone(),
             persisted_case_count: row.case_cursor,
-            batch_count: row.batch_count,
+            segment_count: row.segment_count,
             expires_at: row.expires_at,
             cleanup_after: row.cleanup_after,
             cleaned_at: row.cleaned_at,

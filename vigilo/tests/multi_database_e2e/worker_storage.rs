@@ -12,21 +12,21 @@ async fn resident_worker_storage_traffic_preserves_exact_results() -> anyhow::Re
     if IntegrationConfig::from_env()?.is_none() {
         return Ok(());
     }
-    for (name, batch_cases, batch_bytes, retry) in [
+    for (name, segment_cases, segment_bytes, retry) in [
         ("aligned", 100, 8 * 1024 * 1024, false),
         ("shared_file", 128, 8 * 1024 * 1024, false),
         ("reread", 8, 2048, false),
         ("retry", 128, 8 * 1024 * 1024, true),
     ] {
-        observe(name, batch_cases, batch_bytes, retry).await?;
+        observe(name, segment_cases, segment_bytes, retry).await?;
     }
     Ok(())
 }
 
 async fn observe(
     name: &str,
-    batch_cases: usize,
-    batch_bytes: usize,
+    segment_cases: usize,
+    segment_bytes: usize,
     retry: bool,
 ) -> anyhow::Result<()> {
     let fixture = E2eFixture::setup().await?.unwrap();
@@ -60,10 +60,10 @@ async fn observe(
             "yaml",
             "--storage-config",
             &owner_original,
-            "--batch-cases",
-            &batch_cases.to_string(),
-            "--batch-bytes",
-            &batch_bytes.to_string(),
+            "--segment-cases",
+            &segment_cases.to_string(),
+            "--segment-bytes",
+            &segment_bytes.to_string(),
         ],
     )?;
     let created = run_vigilo_json(
@@ -201,7 +201,7 @@ async fn observe(
     println!(
         "worker_storage_traffic={}",
         json!({"scenario":name,"cases":201,"chunks":3,
-        "batch_cases":batch_cases,"batch_bytes":batch_bytes,"injected_missing_read":retry,
+        "segment_cases":segment_cases,"segment_bytes":segment_bytes,"injected_missing_read":retry,
         "worker_binary":binary,"peak_rss_kib":peak_rss_kib,"traffic":traffic,
         "correctness":"exact persisted case IDs, ordinals, inputs, completed executions and passing gate coverage",
         "measurement":"local complete worker GET diagnostic; RSS includes runtime/Wasm; not a throughput estimate"})

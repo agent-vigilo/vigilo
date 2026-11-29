@@ -280,7 +280,7 @@ fn prepare_sync(
                 None => break,
             }
         } else {
-            let raw = line(&mut reader, limits.batch.max_bytes)?;
+            let raw = line(&mut reader, limits.segment.max_bytes)?;
             if raw.is_empty() {
                 break;
             }
@@ -297,12 +297,12 @@ fn prepare_sync(
             source,
         };
         identity.push(&record)?;
-        // The batch builder also checks envelope/header fit later. Bound each
+        // The segment builder also checks envelope/header fit later. Bound each
         // canonical record here before committing bytes to the validation spool.
         let encoded = serde_json::to_vec(&canonical_json(&serde_json::to_value(&record)?))?;
         ensure!(
-            encoded.len() < limits.batch.max_bytes,
-            "case record exceeds batch byte limit"
+            encoded.len() < limits.segment.max_bytes,
+            "case record exceeds segment byte limit"
         );
         quota.add(encoded.len() + 1 + 16)?;
         output.write_all(&encoded)?;

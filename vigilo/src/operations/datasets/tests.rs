@@ -18,7 +18,7 @@ async fn reader_and_file_preparation_keep_exact_ordered_identity_and_unknown_fie
     let prepared = PreparedDataset::prepare(
         SOURCE.as_bytes(),
         InputFormat::Json,
-        Batching::default(),
+        Segmentation::default(),
         &cancel,
     )
     .await
@@ -50,7 +50,7 @@ async fn reader_and_file_preparation_keep_exact_ordered_identity_and_unknown_fie
     let prepared = PreparedDataset::prepare(
         yaml.as_bytes(),
         InputFormat::Yaml,
-        Batching::new(2, 1024 * 1024).unwrap(),
+        Segmentation::new(2, 1024 * 1024).unwrap(),
         &cancel,
     )
     .await
@@ -58,7 +58,7 @@ async fn reader_and_file_preparation_keep_exact_ordered_identity_and_unknown_fie
     assert_eq!(
         prepared.identity(),
         identity,
-        "physical batching must not change logical identity"
+        "physical segmentation must not change logical identity"
     );
 }
 
@@ -74,7 +74,7 @@ async fn malformed_duplicate_and_oversized_sources_release_admission() {
             PreparedDataset::prepare(
                 source.as_bytes(),
                 InputFormat::Json,
-                Batching::default(),
+                Segmentation::default(),
                 &cancel
             )
             .await
@@ -87,7 +87,7 @@ async fn malformed_duplicate_and_oversized_sources_release_admission() {
         PreparedDataset::prepare(
             std::io::Cursor::new(serde_json::to_vec(&duplicate).unwrap()),
             InputFormat::Json,
-            Batching::default(),
+            Segmentation::default(),
             &cancel
         )
         .await
@@ -96,7 +96,7 @@ async fn malformed_duplicate_and_oversized_sources_release_admission() {
     let result = PreparedDataset::prepare(
         tokio::io::repeat(b'x'),
         InputFormat::Json,
-        Batching::default(),
+        Segmentation::default(),
         &cancel,
     )
     .await;
@@ -105,7 +105,7 @@ async fn malformed_duplicate_and_oversized_sources_release_admission() {
         PreparedDataset::prepare(
             SOURCE.as_bytes(),
             InputFormat::Json,
-            Batching::default(),
+            Segmentation::default(),
             &cancel
         )
         .await
@@ -144,7 +144,7 @@ async fn cancellation_during_receive_releases_reader_and_process_admission() {
         dropped: dropped.clone(),
     };
     let mut task = tokio::spawn(async move {
-        PreparedDataset::prepare(reader, InputFormat::Jsonl, Batching::default(), &token).await
+        PreparedDataset::prepare(reader, InputFormat::Jsonl, Segmentation::default(), &token).await
     });
     if tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
         .await
@@ -167,7 +167,7 @@ async fn cancellation_during_receive_releases_reader_and_process_admission() {
         PreparedDataset::prepare(
             SOURCE.as_bytes(),
             InputFormat::Json,
-            Batching::default(),
+            Segmentation::default(),
             &CancellationToken::new()
         )
         .await
@@ -178,7 +178,7 @@ async fn cancellation_during_receive_releases_reader_and_process_admission() {
 #[tokio::test]
 async fn invalid_limits_ids_and_precancelled_commands_do_no_service_io() {
     for (cases, bytes) in [(0, 1024), (65537, 1024), (1, 255), (1, 67108865)] {
-        assert!(Batching::new(cases, bytes).is_err());
+        assert!(Segmentation::new(cases, bytes).is_err());
     }
     let root = client();
     let service = root.datasets(OWNER).unwrap();
@@ -227,7 +227,7 @@ async fn invalid_limits_ids_and_precancelled_commands_do_no_service_io() {
     let source = PreparedDataset::prepare(
         SOURCE.as_bytes(),
         InputFormat::Json,
-        Batching::default(),
+        Segmentation::default(),
         &CancellationToken::new(),
     )
     .await
@@ -281,7 +281,7 @@ async fn public_dataset_futures_leave_stack_headroom_for_storage_polling() {
     let prepared = PreparedDataset::prepare(
         SOURCE.as_bytes(),
         InputFormat::Json,
-        Batching::default(),
+        Segmentation::default(),
         &cancel,
     )
     .await
