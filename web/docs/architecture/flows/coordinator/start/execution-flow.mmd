@@ -59,6 +59,7 @@ sequenceDiagram
                 end
             end
             opt Due deferred invocation work
+                Note over Vigilo,ExecutionDB: Database phases share the placement pool budget across lanes
                 Vigilo->>ExecutionDB: Close due deadlines and claim bounded remote requests
                 Vigilo->>Harness: Poll status or safely resubmit
                 Vigilo->>ExecutionDB: Save outcome or next check, queue ready chunk

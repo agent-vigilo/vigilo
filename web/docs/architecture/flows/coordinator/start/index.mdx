@@ -52,8 +52,10 @@ invalid shard summaries defer only their candidate; other runs continue. See the
 
 The coordinator bounds execution connection waits and defers aliases that
 encounter connection failures from lease recovery through outbox publication
-for the rest of the cycle. Dispatch excludes deferred aliases before claiming
-a cursor, and finalization waits for every required shard. See the
+for the rest of the cycle. Deferred invocation database operations share each
+placement's pool capacity across polling and expiry. HTTP requests run
+outside that limit. Dispatch excludes deferred aliases before claiming a
+cursor, and finalization waits for every required shard. See the
 [database runtime limits](/docs/configuration/runtime-limits/).
 
 ## Related

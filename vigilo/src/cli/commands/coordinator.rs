@@ -569,7 +569,10 @@ async fn recover_expired_chunk_leases(
     }
     let mut deferred = Vec::new();
     for (alias, (alias_stats, recovery_ms, db, jobs)) in batch.successes {
-        deferred.extend(jobs.into_iter().map(|job| (db.clone(), job)));
+        if !jobs.is_empty() {
+            let placement = std::sync::Arc::new(crate::deferred_runtime::Placement::new(db));
+            deferred.extend(jobs.into_iter().map(|job| (placement.clone(), job)));
+        }
         stats.recovered_chunks += alias_stats.recovered_chunks;
         stats.failed_chunks += alias_stats.failed_chunks;
 

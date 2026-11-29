@@ -62,7 +62,7 @@ flowchart TD
     AdmitPlan -. Candidate fails .-> CreationDeferred
     CreationDeferred --> RecoveryPlacement
     RecoveryPlacement -- Yes --> Circuit
-    RecoveryPlacement -- No --> DeferredWork[Expire and claim bounded deferred work on execution placements] --> Dispatch
+    RecoveryPlacement -- No --> DeferredWork[Expire and claim deferred work within each placement pool budget] --> Dispatch
     Circuit -- Open --> CircuitSkip
     Circuit -- Closed or probe --> Recover
     CircuitSkip --> RecoveryPlacement

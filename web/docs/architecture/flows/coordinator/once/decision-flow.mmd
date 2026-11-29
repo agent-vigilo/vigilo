@@ -71,7 +71,7 @@ flowchart TD
     RecoveryCatalog -- No --> RecoveryFail
     RecoveryCatalog -- Yes --> RecoveryPlacement
     RecoveryPlacement -- Yes --> Recover
-    RecoveryPlacement -- No --> DeferredWork[Expire and claim bounded deferred work on execution placements] --> DispatchClaim
+    RecoveryPlacement -- No --> DeferredWork[Expire and claim deferred work within each placement pool budget] --> DispatchClaim
     Recover --> RecoveryPlacement
     Recover -. Placement operation fails .-> RecoveryIsolated
     RecoveryIsolated --> RecoveryPlacement

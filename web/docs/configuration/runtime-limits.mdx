@@ -146,6 +146,11 @@ publication, a connection failure defers that alias through the rest of the
 cycle. Other placements continue, and runs that require a deferred placement
 wait for their full shard summary set.
 
+Deferred invocation work shares a database admission limit equal to the
+placement's pool size across expiry, polling, and cancellation. Admission
+covers each database operation and releases as soon as it finishes. HTTP
+calls run outside admission, so slow responses leave capacity for expiry.
+
 The standalone coordinator gives each placement one second to resolve its
 outbox pool and acquire the first connection. The backlog read and batch claim
 share that connection. After broker publication, each settlement connection has
