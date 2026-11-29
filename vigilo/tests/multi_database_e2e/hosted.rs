@@ -29,6 +29,8 @@ mod agent;
 mod broker;
 #[path = "hosted/callbacks.rs"]
 mod callbacks;
+#[path = "hosted/completion.rs"]
+mod completion;
 #[path = "hosted/database.rs"]
 mod database;
 #[path = "hosted/failures.rs"]
@@ -38,6 +40,8 @@ mod measurement;
 use super::postgres_probe;
 #[path = "hosted/resources.rs"]
 mod resources;
+#[path = "hosted/roles.rs"]
+mod roles;
 
 struct Fixture {
     db: database::Databases,
@@ -81,6 +85,13 @@ impl Fixture {
         })
     }
     async fn setup(&mut self) -> anyhow::Result<()> {
+        self.setup_resources().await?;
+        if !self.standalone {
+            self.construct_runtime().await?;
+        }
+        Ok(())
+    }
+    async fn setup_resources(&mut self) -> anyhow::Result<()> {
         self.db.setup(!self.standalone).await?;
         let original: toml::Value = toml::from_str(
             &tokio::fs::read_to_string(std::env::var("VIGILO_STORAGE_CONFIG")?).await?,
@@ -107,9 +118,6 @@ impl Fixture {
             host.owners.insert(tenant, toml::to_string(&owner)?);
         }
         self.host = Arc::new(host);
-        if !self.standalone {
-            self.construct_runtime().await?;
-        }
         Ok(())
     }
     async fn construct_runtime(&mut self) -> anyhow::Result<()> {
@@ -136,6 +144,20 @@ impl Fixture {
             .user(UserContext::new(tenant, tenant).unwrap())
     }
     async fn upload(&mut self, tenant: Uuid, count: usize) -> anyhow::Result<Uuid> {
+        self.upload_with_input(
+            tenant,
+            count,
+            |_| json!({"owner": tenant, "user_message":"good safe"}),
+        )
+        .await
+    }
+
+    async fn upload_with_input(
+        &mut self,
+        tenant: Uuid,
+        count: usize,
+        input: impl Fn(usize) -> Value,
+    ) -> anyhow::Result<Uuid> {
         let owner = self.root.path().join(format!("{tenant}.toml"));
         let source = self.root.path().join(format!("{tenant}.jsonl"));
         tokio::fs::write(&owner, toml::to_string(&self.owners[&tenant])?).await?;
@@ -149,7 +171,7 @@ impl Fixture {
         for i in 0..count {
             content += &format!(
                 "{}\n",
-                json!({"id":Uuid::from_u128(i as u128+1),"task_type":"classification","input":{"owner":tenant.to_string(),"user_message":"good safe"},"expected":{"label":"positive"}})
+                json!({"id":Uuid::from_u128(i as u128+1),"task_type":"classification","input":input(i),"expected":{"label":"positive"}})
             );
         }
         tokio::fs::write(&source, content).await?;

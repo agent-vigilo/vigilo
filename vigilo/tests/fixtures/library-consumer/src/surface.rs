@@ -23,7 +23,9 @@ use vigilo::operations::{
     datasets,
     evaluators,
     export,
+    placement,
     resources,
+    setup,
 };
 
 const STORAGE: &str =
@@ -53,6 +55,76 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
     let id = "0198f36d-f7db-7d90-998c-d60d498dd979".parse().unwrap();
     let cancel = CancellationToken::new();
     operation::<operations::RunStatus>(client.run_status(id));
+    let placement_operator =
+        placement::PlacementClient::new(client.clone(), Default::default()).unwrap();
+    operation::<placement::DatabasePlacementPage>(
+        placement_operator.list_database_placements(&Default::default()),
+    );
+    operation::<placement::DatabaseRegistration>(placement_operator.register_database_placement(
+        &placement::RegisterDatabasePlacement {
+            alias: "shard_001".into(),
+            database_url_reference: "SHARD_001_URL".into(),
+        },
+    ));
+    operation::<placement::DatabaseActivation>(placement_operator.activate_database_placement(
+        "shard_001",
+        &setup::DatabaseIdentity {
+            system_identifier: 1,
+            database: "vigilo".into(),
+            schema: "public".into(),
+        },
+    ));
+    operation::<Vec<placement::RunShardPlacement>>(placement_operator.list_run_shards(id));
+    operation::<placement::MoveRunShardOutcome>(placement_operator.move_run_shard(
+        &placement::MoveRunShardRequest {
+            operation_id: id,
+            run_id: id,
+            run_shard: 0,
+            expected_route_version: 1,
+            target_database_alias: "shard_001".into(),
+            max_batches: 1,
+        },
+    ));
+    operation::<placement::ShardRebalancePlan>(placement_operator.plan_shard_rebalance(
+        &placement::PlanShardRebalanceRequest {
+            operation_id: id,
+            source_database_alias: Some("primary".into()),
+            target_database_alias: "shard_001".into(),
+            max_items: 32,
+        },
+    ));
+    operation::<placement::ShardRebalanceApplyOutcome>(placement_operator.apply_shard_rebalance(
+        &placement::ApplyShardRebalanceRequest {
+            operation_id: id,
+            after_sequence: None,
+            max_items: 4,
+            max_batches: 8,
+        },
+    ));
+    operation::<setup::MigrationOutcome>(setup::apply_migrations(
+        client,
+        &setup::DatabaseIdentity {
+            system_identifier: 1,
+            database: "vigilo".into(),
+            schema: "public".into(),
+        },
+        None,
+    ));
+    operation::<setup::PlacementValidation>(setup::validate_placements(
+        client,
+        &setup::PlacementValidationRequest {
+            default_shard_database_alias: "primary".into(),
+            database_url_references: Default::default(),
+        },
+    ));
+    operation::<setup::EvaluatorInstallation>(setup::install_official_evaluators(
+        client,
+        &setup::EvaluatorCollectionPin {
+            collection: "2026.10.28.1".into(),
+            catalog_sha256: "0".repeat(64),
+        },
+        None,
+    ));
     operation::<operations::RunResults>(client.run_results(id));
     operation::<operations::Cancellation>(client.cancel_run(id));
     operation::<operations::ControlOutcome>(
@@ -67,6 +139,10 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
     ));
     operation::<operations::RunStatus>(restricted.run_status(caller, id));
     operation::<operations::RunResults>(restricted.run_results(caller, id));
+    let _ = |page: operations::RunPage| -> Vec<operations::RunListItem> { page.items };
+    operation::<operations::RunPage>(
+        restricted.list_runs(caller, operations::ListRunsRequest::default()),
+    );
 
     let runs = client.runs(STORAGE).unwrap();
     operation::<PreparedRun>(runs.prepare_run(input(), &cancel));
@@ -139,6 +215,8 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
     drop(sensitive.close());
     let _ = hosted;
     let _ = construction;
+    let _ = |event: operations::RunCompletedEventV1| (event.tenant_id, event.run_id);
+    let _ = role_construction;
     shared::<Client>();
     shared::<UserClient>();
     shared::<HostedRuntime>();
@@ -231,4 +309,34 @@ fn construction(config: operations::HostedConfig, pools: &operations::DatabasePo
     operation::<HostedRuntime>(HostedRuntime::new(config));
     operation::<()>(pools.validate());
     drop(pools.close());
+}
+
+fn role_construction(
+    binding: operations::RoleDatabaseBinding,
+    broker: operations::BrokerConfig,
+    caller: operations::UserContext,
+    client: &operations::RunClient,
+) {
+    let config = operations::RoleDatabaseBindings::new(
+        "primary".into(),
+        "primary".into(),
+        "single-default".into(),
+        [("primary".into(), binding)].into(),
+    );
+    let resources: Arc<dyn resources::Resolver> = Arc::new(Host);
+    let worker = operations::WorkerConfig::new(config.clone(), resources.clone(), broker.clone());
+    operation::<operations::RunClient>(operations::RunClient::new_for_user(
+        config.clone(),
+        resources.clone(),
+        caller,
+        None,
+    ));
+    operation::<operations::Coordinator>(operations::Coordinator::new(
+        config,
+        resources,
+        broker,
+        Default::default(),
+    ));
+    operation::<operations::Worker>(operations::Worker::new(worker));
+    let _: Result<operations::RunClient, Error> = client.for_caller(caller);
 }

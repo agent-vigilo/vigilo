@@ -193,6 +193,23 @@ test fixture; they are not installed by the runtime.
 
 The pre-commit hook runs nightly rustfmt only. The pre-push hook runs clippy, the service-free Rust tier, and the web typecheck. Database integration, blob storage integration, performance service integration, migration, end-to-end, evaluator compatibility, and documentation checks run as separate required CI jobs.
 
+Run the affected distributed scenario locally before pushing runtime or fixture
+changes. The shared runner builds the Wasm fixture, waits for test services on
+disposable loopback ports, and fails if the requested test is absent. It
+requires Bash 4 or later, Python 3, Docker Compose, and the `wasm32-wasip2` Rust target.
+Coverage runs also require `cargo-llvm-cov` and the `llvm-tools-preview` component.
+
+```bash
+bash scripts/testing/distributed-e2e.sh --exact unavailable_shard_does_not_block_healthy_placement_work
+bash scripts/testing/distributed-e2e.sh --coverage distributed-2
+```
+
+The coverage command selects the same tests as the corresponding CI job and
+uses the same four test threads. Use
+`--coverage all` to run every distributed scenario in one local pass. Each run
+records the selected tests and output under `target/e2e-logs/`. CI failures
+include a replay command and attach the logs to the failed job.
+
 The unit and contract, performance service integration, database integration,
 blob storage integration, and end-to-end jobs collect coverage in parallel. The
 Linux unit pass includes the service-free performance contract check; Docker-backed
@@ -251,8 +268,10 @@ workflow does not configure its protection rules.
 
 Release procedure:
 
-1. Commit and push the release changes, including the crate version and lockfile.
-2. Wait for **Build** to pass for the commit being released.
+1. Commit the release changes, including the crate version and lockfile. Run
+   `bash scripts/testing/distributed-e2e.sh --coverage all` on that commit
+   before pushing it.
+2. Push the release commit and wait for **Build** to pass for that commit.
 3. Tag that commit as `vX.Y.Z` and publish its GitHub release.
 4. Approve the `crates-io` environment deployment when required, then check the
    publish job's result.

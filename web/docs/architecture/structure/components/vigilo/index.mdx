@@ -62,8 +62,10 @@ bindings; the CLI supplies regular files and formats its operator JSON. See
 and the upload-specific signing contract.
 
 The CLI uses typed operations for creation, cancellation, status/watch,
-results summaries, datasets and evaluators. Operator setup and placement commands
-use private library workflows. CLI and hosted daemon
+results summaries, datasets and evaluators. Operator setup shares its workflows
+with the library's [setup operations](/docs/architecture/flows/setup/). The
+standalone placement client exposes bounded catalog reads, registration, and
+verified activation. CLI and hosted daemon
 adapters share orchestration and worker cycles. Neither pools nor persistence
 records are part of the public operation API.
 
@@ -78,7 +80,9 @@ The public `operations` module returns typed values for interface adapters:
 | Bounded ordinary and sensitive exports | `export::ExportClient` and `export::SensitiveExportClient` |
 | Dataset upload, resume and cleanup | `datasets::DatasetClient` |
 | Evaluator discovery, publication, state and tests | `evaluators::EvaluatorClient` |
-| Coordinator and worker execution | `Coordinator` and `Worker` handles from `HostedRuntime` |
+| Verified migrations, placement checks and pinned evaluator installation | `operations::setup` |
+| Database placement catalog, per-run routes, shard moves and bounded rebalancing | `placement::PlacementClient` |
+| Coordinator and worker execution | `Coordinator` and `Worker`, constructed directly or through `HostedRuntime` |
 | Authenticated callback acceptance and due invocation work | `HostedRuntime::invocations` when a callback issuer is configured |
 
 Prepared runs, datasets and evaluator packages are sealed verification results;
@@ -132,6 +136,24 @@ shared database pools, including externally retained clones. Coordinator shutdow
 drains its active cycle; worker shutdown drains admitted chunks. Dropping worker
 work stops its lease heartbeat; uncompleted work follows lease recovery rather
 than being reported as completed. Dropping a request cannot undo committed work.
+
+### Separate role construction
+
+Trusted hosts can construct `RunClient::new_for_user`, `Coordinator::new`, and
+`Worker::new` with separate `RoleDatabaseBindings`. Each database binding carries
+one role's login and the peer role names used by connection validation. The host
+supplies the resource resolver explicitly. Keep a run client for its configured
+control store and use `for_caller` to share its pools across authenticated callers.
+Prepared values remain bound to the client that created them. Run preparation
+reads placement metadata on control, and acceptance commits the plan for later
+scheduler advancement.
+
+Run client and coordinator construction validate the owning control connection.
+Worker construction validates configuration, then validates the fixed login and
+installation as each connection opens. Execution placement connections open on
+demand. The coordinator contains placement failures through its existing bounded
+cycles, and workers use the bound placement's local write fence for normal claims.
+Join running tasks before dropping the role handles that own the pools.
 
 ## Fixed database bindings
 
@@ -215,6 +237,21 @@ caller context. Connections are checked before serving reads; committing,
 rolling back, or dropping the transaction clears its context. Routing groups
 summary reads by database and never falls back to another credential binding.
 The embedding host supplies trusted identity and installs database access policy.
+
+`UserClient::list_runs(context, request)` returns run IDs, status, gate status,
+and creation time from the bound control database. Use `ListRunsRequest` to
+request 1–100 items per page. The default is 50. The page query seeks newest
+first by `(created_at, id)` and fetches one extra row to detect continuation.
+The transaction sets tenant and actor context and clears the exact-run and
+batch settings. Database row policies determine what the caller can see.
+
+Pass `RunPage::next` back as an opaque cursor for the same caller and control
+alias. Each page reads currently committed rows and rechecks access. New rows
+above the previous page's last key appear on a fresh traversal. Rows committed
+below that key can appear later in the current traversal. The page size caps
+returned items. Policies that filter out many candidates after the index seek
+can increase the number of rows examined. For sparse visibility, verify that
+the deployed row policy can use an index that also provides the page order.
 
 <Mermaid value={statusFlow} />
 

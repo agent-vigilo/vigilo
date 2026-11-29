@@ -399,6 +399,38 @@ async fn cross_shard_run_completes_and_exports_results() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn placement_failure_count(log: &str, alias: &str) -> usize {
+    let field = format!("database_alias={alias}");
+    let log = anstream::adapter::strip_str(log).to_string();
+    log.lines()
+        .filter(|line| {
+            line.contains("placement-scoped coordinator operation failed")
+                && line.split_ascii_whitespace().any(|word| word == field)
+        })
+        .count()
+}
+
+#[test]
+fn warning_count_is_independent_of_terminal_color() {
+    let plain = "WARN placement-scoped coordinator operation failed; containing failure database_alias=shard_001 operation=\"chunk_lease_recovery\"";
+    let colored = "WARN placement-scoped coordinator operation failed; containing failure \x1b[3mdatabase_alias\x1b[0m\x1b[2m=\x1b[0mshard_001 operation=\"chunk_lease_recovery\"";
+    assert_eq!(placement_failure_count(plain, SHARD_ALIAS), 1);
+    assert_eq!(placement_failure_count(colored, SHARD_ALIAS), 1);
+    assert_eq!(placement_failure_count("", SHARD_ALIAS), 0);
+    assert_eq!(
+        placement_failure_count(&plain.replace("shard_001", "shard_0010"), SHARD_ALIAS),
+        0
+    );
+    assert_eq!(
+        placement_failure_count("database_alias=shard_001", SHARD_ALIAS),
+        0
+    );
+    assert_eq!(
+        placement_failure_count(&format!("{plain}\n{colored}"), SHARD_ALIAS),
+        2
+    );
+}
+
 #[tokio::test]
 async fn unavailable_shard_does_not_block_healthy_placement_work() -> anyhow::Result<()> {
     let Some(fixture) = E2eFixture::setup().await? else {
@@ -439,12 +471,21 @@ async fn unavailable_shard_does_not_block_healthy_placement_work() -> anyhow::Re
         ..isolation_config.clone()
     };
 
-    run_vigilo_ok(
-        &unavailable_config,
-        PRIMARY_ALIAS,
-        "single-default",
-        ["coordinator", "--max-dispatch-per-cycle", "1", "once"],
-    )?;
+    let run_isolated_cycle = || -> anyhow::Result<()> {
+        let output = vigilo_command(&unavailable_config, PRIMARY_ALIAS, "single-default")
+            .env("RUST_LOG", "vigilo=warn")
+            .args(["coordinator", "--max-dispatch-per-cycle", "1", "once"])
+            .output()?;
+        let log = String::from_utf8_lossy(&output.stderr);
+        anyhow::ensure!(output.status.success(), "coordinator cycle failed: {log}");
+        let failed_operations = placement_failure_count(&log, SHARD_ALIAS);
+        assert_eq!(
+            failed_operations, 1,
+            "a connection failure must defer the placement for the rest of the cycle: {log}"
+        );
+        Ok(())
+    };
+    run_isolated_cycle()?;
     assert_eq!(
         dispatch_cursor_status_count(&fixture.primary, unavailable_run_id, "open").await?,
         1,
@@ -462,12 +503,7 @@ async fn unavailable_shard_does_not_block_healthy_placement_work() -> anyhow::Re
     );
 
     expire_chunk_lease(&fixture.primary, healthy_run_id).await?;
-    run_vigilo_ok(
-        &unavailable_config,
-        PRIMARY_ALIAS,
-        "single-default",
-        ["coordinator", "--max-dispatch-per-cycle", "1", "once"],
-    )?;
+    run_isolated_cycle()?;
     assert_eq!(
         run_chunk_recovery_state(&fixture.primary, healthy_run_id).await?,
         ("pending".to_string(), 1),

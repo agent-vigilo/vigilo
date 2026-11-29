@@ -1,0 +1,31 @@
+# Add isolated distributed test dependencies to docker-compose.single.yml.
+x-test-postgres: &test-postgres
+  image: postgres:16-alpine
+  environment:
+    POSTGRES_USER: postgres
+    POSTGRES_PASSWORD: password
+    POSTGRES_DB: agent_vigilo
+  ports:
+    - "127.0.0.1::5432"
+  healthcheck:
+    test: ["CMD", "pg_isready", "-U", "postgres", "-d", "agent_vigilo"]
+    interval: 5s
+    timeout: 5s
+    retries: 5
+
+services:
+  e2e-primary: *test-postgres
+  e2e-shard: *test-postgres
+  e2e-broker:
+    image: rabbitmq:3-management
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - "127.0.0.1::5672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s

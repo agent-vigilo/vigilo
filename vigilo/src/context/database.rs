@@ -35,6 +35,7 @@ pub(crate) use circuit_breaker::{
     CircuitPermit,
     CircuitTransition,
     DatabaseCircuitBreakers,
+    is_database_connection_failure,
     is_database_contention,
     is_database_unavailable,
 };
@@ -72,7 +73,6 @@ use crate::{
             DATABASE_PLACEMENT_ROLE_CONTROL_AND_SHARD,
             DATABASE_PLACEMENT_ROLE_SHARD,
             DATABASE_PLACEMENT_STATUS_ACTIVE,
-            DATABASE_PLACEMENT_STATUS_PROVISIONING,
             DEFAULT_DATABASE_URL_ENV,
             DatabasePlacement,
         },
@@ -83,6 +83,7 @@ use crate::{
 const SHARD_PLACEMENT_CACHE_TTL: Duration = Duration::from_secs(5);
 const SHARD_PLACEMENT_CACHE_CAPACITY: u64 = 10_000;
 const MAX_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const COORDINATOR_PLACEMENT_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Deadline policy for runtime database work.
 ///
@@ -229,6 +230,7 @@ pub(crate) struct Config {
     pub(crate) uri: String,
     pub(crate) max_connections_per_pool: u32,
     pub(crate) acquire_timeout: Duration,
+    pub(crate) execution_acquire_timeout: Duration,
     pub(crate) circuit_breaker_config: CircuitBreakerConfig,
     pub(crate) placement_config: PlacementConfig,
     pub(crate) operation_timeout_config: Option<DatabaseOperationTimeoutConfig>,
@@ -246,6 +248,7 @@ impl Config {
             uri,
             max_connections_per_pool,
             acquire_timeout,
+            execution_acquire_timeout: acquire_timeout,
             circuit_breaker_config,
             placement_config,
             operation_timeout_config: None,
@@ -257,6 +260,13 @@ impl Config {
         operation_timeout_config: Option<DatabaseOperationTimeoutConfig>,
     ) -> Self {
         self.operation_timeout_config = operation_timeout_config;
+        self
+    }
+
+    /// Caps checkout and connection establishment for separately pooled execution
+    /// placements while preserving the mandatory control pool's own budget.
+    pub(crate) fn with_execution_acquire_timeout(mut self, timeout: Duration) -> Self {
+        self.execution_acquire_timeout = self.acquire_timeout.min(timeout);
         self
     }
 }
@@ -292,6 +302,7 @@ pub(crate) struct DatabaseRouter {
     fixed_pools: Option<BTreeMap<String, FixedPlacementPool>>,
     pub(crate) max_connections_per_pool: u32,
     pub(crate) acquire_timeout: Duration,
+    execution_acquire_timeout: Duration,
     pub(crate) placement_config: PlacementConfig,
     pub(crate) circuit_breakers: DatabaseCircuitBreakers,
     pub(crate) operation_timeout_config: Option<DatabaseOperationTimeoutConfig>,
@@ -355,6 +366,7 @@ impl DatabaseRouter {
             fixed_pools: None,
             max_connections_per_pool: config.max_connections_per_pool,
             acquire_timeout: config.acquire_timeout,
+            execution_acquire_timeout: config.execution_acquire_timeout,
             placement_config: config.placement_config,
             circuit_breakers: circuit_breaker::DatabaseCircuitBreakers::new(
                 config.circuit_breaker_config,
@@ -373,6 +385,23 @@ impl DatabaseRouter {
     pub(crate) fn from_fixed_pools(
         config: Config,
         pools: BTreeMap<String, FixedPlacementPool>,
+    ) -> anyhow::Result<Self> {
+        Self::build_fixed_router(config, pools, true)
+    }
+
+    /// Caller-side planning reads the placement catalog on control. It does not
+    /// need a connection to the default execution placement.
+    pub(crate) fn from_fixed_user_pools(
+        config: Config,
+        pools: BTreeMap<String, FixedPlacementPool>,
+    ) -> anyhow::Result<Self> {
+        Self::build_fixed_router(config, pools, false)
+    }
+
+    fn build_fixed_router(
+        config: Config,
+        pools: BTreeMap<String, FixedPlacementPool>,
+        require_execution: bool,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             config.uri.is_empty(),
@@ -404,18 +433,20 @@ impl DatabaseRouter {
             ),
             "fixed control database binding has incompatible purpose"
         );
-        let execution = pools
-            .get(&config.placement_config.default_shard_database_alias)
-            .ok_or_else(|| {
-                anyhow::anyhow!("missing fixed database binding for default execution")
-            })?;
-        anyhow::ensure!(
-            matches!(
-                execution.role,
-                DATABASE_PLACEMENT_ROLE_SHARD | DATABASE_PLACEMENT_ROLE_CONTROL_AND_SHARD
-            ),
-            "fixed execution database binding has incompatible purpose"
-        );
+        if require_execution {
+            let execution = pools
+                .get(&config.placement_config.default_shard_database_alias)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("missing fixed database binding for default execution")
+                })?;
+            anyhow::ensure!(
+                matches!(
+                    execution.role,
+                    DATABASE_PLACEMENT_ROLE_SHARD | DATABASE_PLACEMENT_ROLE_CONTROL_AND_SHARD
+                ),
+                "fixed execution database binding has incompatible purpose"
+            );
+        }
         let mut router = Self::new(config);
         router.fixed_pools = Some(pools);
         Ok(router)
@@ -624,7 +655,45 @@ impl DatabaseRouter {
         self.resolve_placement_pool(&placement, started).await
     }
 
+    /// Resolves an operator's explicit move binding against the live catalog.
+    /// This path shares control and opens pools only for the two move endpoints.
+    pub(crate) async fn operator_execution_database(
+        &self,
+        alias: &str,
+        accepts_new_ownership: bool,
+        bindings: &BTreeMap<String, OperatorDatabaseBinding>,
+    ) -> anyhow::Result<PgPool> {
+        let placement = if accepts_new_ownership {
+            self.require_active_placement(alias).await?
+        } else {
+            self.require_serviceable_placement(alias).await?
+        };
+        require_shard_capable_placement(&placement)?;
+        if alias == self.control_database_alias() {
+            self.validate_control_pool_reference(&placement)?;
+            return Ok(self.control().await?.clone());
+        }
+        let reference = &placement.database_url_env;
+        let binding = bindings
+            .get(reference)
+            .ok_or_else(|| anyhow::anyhow!("undeclared shard database reference {reference}"))?;
+        binding
+            .pool
+            .get_or_try_init(|| {
+                runtime_pool_options(
+                    self.max_connections_per_pool,
+                    self.acquire_timeout,
+                    self.operation_timeout_config,
+                )
+                .connect_with(binding.options.clone())
+            })
+            .await
+            .cloned()
+            .map_err(Into::into)
+    }
+
     /// Returns a pool for one shard placement undergoing readiness verification.
+    #[cfg(test)]
     pub(crate) async fn provisioning_database(&self, alias: &str) -> anyhow::Result<PgPool> {
         let started = Instant::now();
         let alias = normalize_alias(alias.to_string(), "database alias")?;
@@ -633,7 +702,9 @@ impl DatabaseRouter {
             .await?
             .ok_or_else(|| anyhow::anyhow!("database placement alias {} was not found", alias))?;
 
-        if placement.status != DATABASE_PLACEMENT_STATUS_PROVISIONING {
+        if placement.status
+            != crate::models::database_placement::DATABASE_PLACEMENT_STATUS_PROVISIONING
+        {
             anyhow::bail!(
                 "database placement alias {} has status {}, which is not awaiting activation",
                 alias,
@@ -645,7 +716,7 @@ impl DatabaseRouter {
         self.resolve_placement_pool(&placement, started).await
     }
 
-    async fn resolve_placement_pool(
+    pub(crate) async fn resolve_placement_pool(
         &self,
         placement: &DatabasePlacement,
         started: Instant,
@@ -681,7 +752,7 @@ impl DatabaseRouter {
                     &placement.alias,
                     &database_url,
                     self.max_connections_per_pool,
-                    self.acquire_timeout,
+                    self.execution_acquire_timeout,
                     self.operation_timeout_config,
                 )
                 .await?
@@ -712,7 +783,7 @@ impl DatabaseRouter {
                 &placement.alias,
                 &database_url,
                 self.max_connections_per_pool,
-                self.acquire_timeout,
+                self.execution_acquire_timeout,
                 self.operation_timeout_config,
             )
             .await?;
@@ -986,7 +1057,7 @@ impl DatabaseRouter {
                     alias,
                     &database_url,
                     self.max_connections_per_pool,
-                    self.acquire_timeout,
+                    self.execution_acquire_timeout,
                     self.operation_timeout_config,
                 )
                 .await?
@@ -999,7 +1070,7 @@ impl DatabaseRouter {
                     alias,
                     &database_url,
                     self.max_connections_per_pool,
-                    self.acquire_timeout,
+                    self.execution_acquire_timeout,
                     self.operation_timeout_config,
                 )
                 .await?
@@ -1023,7 +1094,7 @@ impl DatabaseRouter {
                 alias,
                 &database_url,
                 self.max_connections_per_pool,
-                self.acquire_timeout,
+                self.execution_acquire_timeout,
                 self.operation_timeout_config,
             )
             .await?
@@ -1464,6 +1535,21 @@ impl DatabaseRouter {
     }
 
     pub(crate) async fn validate_placement_config(&self) -> anyhow::Result<()> {
+        self.validate_placement_bindings(
+            &self.placement_config.default_shard_database_alias,
+            |reference| self.resolve_database_url_env(reference).map(drop),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Validate the catalog using the caller's authority for resolving reference names.
+    /// Only the control pool participates. Reachability is a separate check.
+    pub(crate) async fn validate_placement_bindings(
+        &self,
+        default_shard_database_alias: &str,
+        validate_binding: impl Fn(&str) -> anyhow::Result<()> + Send,
+    ) -> anyhow::Result<usize> {
         anyhow::ensure!(
             self.fixed_pools.is_none(),
             "placement setup requires the standalone operator domain"
@@ -1476,7 +1562,7 @@ impl DatabaseRouter {
         }
 
         for placement in &placements {
-            self.resolve_database_url_env(&placement.database_url_env)?;
+            validate_binding(&placement.database_url_env)?;
         }
 
         let control_placements = placements
@@ -1509,7 +1595,7 @@ impl DatabaseRouter {
 
         validate_shard_capable_alias(
             &placements_by_alias,
-            &self.placement_config.default_shard_database_alias,
+            default_shard_database_alias,
             "VIGILO_DEFAULT_SHARD_DATABASE_ALIAS",
         )?;
 
@@ -1522,7 +1608,7 @@ impl DatabaseRouter {
             );
         }
 
-        Ok(())
+        Ok(placements.len())
     }
 
     fn resolve_database_url_env(&self, database_url_env: &str) -> anyhow::Result<String> {
@@ -1651,6 +1737,21 @@ pub(crate) struct PlacementPool {
     pool: OnceCell<PgPool>,
 }
 
+/// Explicit standalone operator credentials and their lazy, shared pool.
+pub(crate) struct OperatorDatabaseBinding {
+    pub(crate) options: sqlx::postgres::PgConnectOptions,
+    pool: OnceCell<PgPool>,
+}
+
+impl OperatorDatabaseBinding {
+    pub(crate) fn new(options: sqlx::postgres::PgConnectOptions) -> Self {
+        Self {
+            options,
+            pool: OnceCell::new(),
+        }
+    }
+}
+
 impl PlacementPool {
     #[allow(dead_code)]
     async fn get(
@@ -1683,7 +1784,9 @@ impl PlacementPool {
 
 /// Establish the standalone identity in PostgreSQL's startup packet, without
 /// adding a SQL exchange. Restricted request pools must not use this constructor.
-fn standalone_connect_options(uri: &str) -> Result<sqlx::postgres::PgConnectOptions, sqlx::Error> {
+pub(crate) fn standalone_connect_options(
+    uri: &str,
+) -> Result<sqlx::postgres::PgConnectOptions, sqlx::Error> {
     use std::str::FromStr;
     Ok(sqlx::postgres::PgConnectOptions::from_str(uri)?.options([
         ("vigilo.tenant_id", "00000000-0000-0000-0000-000000000000"),
@@ -1934,6 +2037,7 @@ mod tests {
                 uri: "postgres://lazy-control-pool".to_string(),
                 max_connections_per_pool: 5,
                 acquire_timeout: Duration::from_secs(10),
+                execution_acquire_timeout: Duration::from_secs(10),
                 circuit_breaker_config: CircuitBreakerConfig::default(),
                 placement_config: PlacementConfig::default_single_database(),
                 operation_timeout_config: None,
@@ -2722,6 +2826,61 @@ mod tests {
         let error = database_router.execution(run_id, 7).await.unwrap_err();
         assert!(error.to_string().contains("role control"));
         assert!(error.to_string().contains("not shard-capable"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires a PostgreSQL DATABASE_URL for sqlx router tests"]
+    async fn coordinator_execution_pool_bounds_checkout_and_resumes(pool: PgPool) {
+        sqlx::query("INSERT INTO database_placements (alias, database_url_env, role, status) VALUES ('shard_checkout', 'DATABASE_URL', 'shard', 'active')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let control_timeout = Duration::from_secs(10);
+        let router = DatabaseRouter::new(
+            Config::new(
+                isolated_database_url(&pool).await,
+                1,
+                control_timeout,
+                CircuitBreakerConfig::default(),
+                PlacementConfig::default_single_database(),
+            )
+            .with_execution_acquire_timeout(COORDINATOR_PLACEMENT_ACQUIRE_TIMEOUT),
+        );
+        assert_eq!(
+            router
+                .control()
+                .await
+                .unwrap()
+                .options()
+                .get_acquire_timeout(),
+            control_timeout
+        );
+        let execution = router.execution_database("shard_checkout").await.unwrap();
+        assert_eq!(
+            execution.options().get_acquire_timeout(),
+            Duration::from_secs(1)
+        );
+
+        let held = execution.acquire().await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3), execution.acquire())
+            .await
+            .expect("saturated execution pool exceeded its checkout budget");
+        assert!(matches!(result, Err(sqlx::Error::PoolTimedOut)));
+
+        let mut acquiring = std::pin::pin!(execution.acquire());
+        tokio::select! {
+            _ = &mut acquiring => panic!("checkout finished while the only connection was held"),
+            () = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        drop(held);
+        let mut connection = acquiring.await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>("SELECT 1")
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap(),
+            1
+        );
     }
 
     #[sqlx::test(migrations = "./migrations")]

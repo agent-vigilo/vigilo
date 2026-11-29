@@ -5,7 +5,11 @@
 //! databases, verify and activate their targets, drain or disable shard
 //! databases, assign empty run shards, and move or restore shard-owned routes.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    time::Instant,
+};
 
 use chrono::{
     DateTime,
@@ -15,7 +19,9 @@ use futures_util::TryStreamExt;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{
+    Connection,
     Executor,
+    PgConnection,
     PgPool,
     Postgres,
     Transaction,
@@ -66,6 +72,7 @@ use crate::{
 };
 
 mod queries;
+pub(crate) mod rebalance_steps;
 
 use queries::*;
 
@@ -83,6 +90,15 @@ pub(crate) struct DatabasePlacementActivationOutcome {
     pub(crate) readiness_verified: bool,
     pub(crate) migration_count: Option<usize>,
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct PlacementConflict(pub(crate) &'static str);
+
+/// A stored move fence can no longer authorize a route change.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct StaleShardMoveRoute(pub(crate) &'static str);
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 struct MigrationFingerprint {
@@ -167,6 +183,8 @@ pub(crate) struct ShardRebalanceOperation {
     pub(crate) completed_at: Option<DateTime<Utc>>,
     pub(crate) cancelled_at: Option<DateTime<Utc>>,
     pub(crate) updated_at: DateTime<Utc>,
+    #[serde(skip)]
+    library_max_items: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -186,9 +204,11 @@ pub(crate) struct ShardRebalanceItem {
     pub(crate) started_at: Option<DateTime<Utc>>,
     pub(crate) completed_at: Option<DateTime<Utc>>,
     pub(crate) updated_at: DateTime<Utc>,
+    #[serde(skip)]
+    move_operation_id: Option<Uuid>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, sqlx::FromRow)]
 pub(crate) struct PlannedShardRebalanceItem {
     pub(crate) run_id: Uuid,
     pub(crate) run_shard: i16,
@@ -243,6 +263,47 @@ pub(crate) struct ShardMoveOptions {
     pub(crate) dry_run: bool,
     pub(crate) verify_only: bool,
     pub(crate) force: bool,
+}
+
+/// Client-chosen identity and initial routing compare-and-swap fence.
+#[derive(Clone, Copy)]
+pub(crate) struct ShardMoveIdentity<'a> {
+    pub(crate) operation_id: Uuid,
+    pub(crate) starting_route_version: i64,
+    pub(crate) expected_source: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ShardMoveProgress {
+    #[error("target reset requires another move call")]
+    Resetting,
+    #[error("backfill requires another move call")]
+    Copying,
+    #[error("online replay requires another move call")]
+    CatchingUp,
+    #[error("admitted source work is still draining")]
+    Draining,
+    #[error("cutover requires another move call")]
+    CuttingOver,
+    #[error("move complete")]
+    Completed,
+}
+
+struct MoveBudget {
+    remaining: usize,
+}
+
+impl MoveBudget {
+    fn record_batch(&mut self) {
+        self.remaining -= 1;
+    }
+}
+
+struct ShardMoveStep<'a> {
+    identity: ShardMoveIdentity<'a>,
+    existing: Option<ShardMoveOperation>,
+    budget: MoveBudget,
+    bindings: Option<&'a BTreeMap<String, database::OperatorDatabaseBinding>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,6 +374,7 @@ struct ShardMoveOperation {
     run_shard: i16,
     source_database_alias: String,
     target_database_alias: String,
+    starting_route_version: i64,
     status: String,
     phase: String,
     target_reset_at: Option<DateTime<Utc>>,
@@ -523,14 +585,46 @@ pub(crate) async fn add_shard_database_placement(
         })?;
     }
 
-    database_placements::insert_database_placement(
+    database_placements::try_insert_database_placement(
         db,
         alias,
         database_url_env,
         DATABASE_PLACEMENT_ROLE_SHARD,
         DATABASE_PLACEMENT_STATUS_PROVISIONING,
     )
-    .await
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("database placement alias {} already exists", alias))
+}
+
+/// Creates a provisioning shard or returns the exact previously registered row.
+/// A retry never reopens a retired placement or rewrites catalog metadata.
+pub(crate) async fn register_shard_database_placement(
+    db: &PgPool,
+    alias: &str,
+    reference: &str,
+) -> anyhow::Result<(DatabasePlacement, bool)> {
+    if let Some(inserted) = database_placements::try_insert_database_placement(
+        db,
+        alias,
+        reference,
+        DATABASE_PLACEMENT_ROLE_SHARD,
+        DATABASE_PLACEMENT_STATUS_PROVISIONING,
+    )
+    .await?
+    {
+        return Ok((inserted, true));
+    }
+    let existing = database_placements::select_database_placement(db, alias)
+        .await?
+        .ok_or(PlacementConflict(
+            "registration changed while resolving a retry",
+        ))?;
+    if existing.role != DATABASE_PLACEMENT_ROLE_SHARD || existing.database_url_env != reference {
+        return Err(
+            PlacementConflict("placement alias already has a different registration").into(),
+        );
+    }
+    Ok((existing, false))
 }
 
 /// Verifies a registered target and atomically makes it eligible for routing.
@@ -543,8 +637,29 @@ pub(crate) async fn activate_database_placement(
     alias: &str,
 ) -> anyhow::Result<DatabasePlacementActivationOutcome> {
     validate_non_empty(alias, "database alias")?;
+    database_router
+        .run_database_operation(alias, "database_activation", async {
+            let control = database_router.control().await?;
+            activate_placement_with(control, alias, None, |snapshot, peers| async move {
+                verify_database_placement_readiness(database_router, control, &snapshot, &peers)
+                    .await
+            })
+            .await
+        })
+        .await
+}
 
-    let control_db = database_router.control().await?;
+/// Commits only the verified registration and peer set. The callback performs
+/// endpoint-specific readiness checks before any control lock is held.
+pub(crate) async fn activate_placement_with<F>(
+    control_db: &PgPool,
+    alias: &str,
+    max_peers: Option<i64>,
+    probe: impl FnOnce(DatabasePlacement, Vec<DatabasePlacement>) -> F,
+) -> anyhow::Result<DatabasePlacementActivationOutcome>
+where
+    F: Future<Output = anyhow::Result<usize>>,
+{
     let snapshot = database_placements::select_database_placement(control_db, alias)
         .await?
         .ok_or_else(|| anyhow::anyhow!("database placement alias {} was not found", alias))?;
@@ -558,18 +673,35 @@ pub(crate) async fn activate_database_placement(
         });
     }
     require_provisioning_shard_placement(&snapshot)?;
+    let limit = max_peers.map(|max| max + 1);
+    let peers = database_placements::list_activation_peers(control_db, limit).await?;
+    if max_peers.is_some_and(|max| peers.len() as i64 > max) {
+        return Err(PlacementConflict("activation exceeds the serviceable peer limit").into());
+    }
+    let migration_count = probe(snapshot.clone(), peers.clone()).await?;
 
-    let migration_count = database_router
-        .run_database_operation(alias, "database_activation", async {
-            verify_database_placement_readiness(database_router, &snapshot).await
-        })
+    // Take a new snapshot after waiting for the lock, even when the operator
+    // connection defaults to repeatable read.
+    let mut tx = control_db
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
         .await?;
-
-    let mut tx = control_db.begin().await?;
+    // Serialize only the final catalog check and write across activation aliases.
+    // Otherwise two aliases can each prove the same physical target is unused.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('vigilo:placement_activation', 0))")
+        .execute(&mut *tx)
+        .await?;
     let current = database_placements::select_database_placement_for_update(&mut tx, alias)
         .await?
         .ok_or_else(|| anyhow::anyhow!("database placement alias {} was not found", alias))?;
 
+    if current.database_url_env != snapshot.database_url_env
+        || current.role != snapshot.role
+        || current.created_at != snapshot.created_at
+    {
+        return Err(
+            PlacementConflict("placement registration changed during readiness checks").into(),
+        );
+    }
     if current.status == DATABASE_PLACEMENT_STATUS_ACTIVE {
         tx.commit().await?;
         return Ok(DatabasePlacementActivationOutcome {
@@ -580,15 +712,13 @@ pub(crate) async fn activate_database_placement(
         });
     }
     require_provisioning_shard_placement(&current)?;
-    if current.database_url_env != snapshot.database_url_env || current.role != snapshot.role {
-        anyhow::bail!(
-            "database placement alias {} changed while readiness was being verified; retry activation",
-            alias
-        );
+    if current != snapshot
+        || database_placements::list_activation_peers(&mut *tx, limit).await? != peers
+    {
+        return Err(PlacementConflict("placement catalog changed during readiness checks").into());
     }
 
-    let references = select_database_placement_references(&mut tx, alias).await?;
-    if references.route_count + references.creation_count + references.rebalance_count > 0 {
+    if has_database_activation_references(&mut tx, alias).await? {
         anyhow::bail!(
             "database placement alias {} gained control-plane references while provisioning; remove them before activation",
             alias
@@ -632,16 +762,19 @@ fn require_provisioning_shard_placement(placement: &DatabasePlacement) -> anyhow
 
 async fn verify_database_placement_readiness(
     database_router: &database::DatabaseRouter,
+    control_db: &PgPool,
     placement: &DatabasePlacement,
+    peers: &[DatabasePlacement],
 ) -> anyhow::Result<usize> {
-    let control_db = database_router.control().await?;
     let target_db = database_router
-        .provisioning_database(&placement.alias)
+        .resolve_placement_pool(placement, Instant::now())
         .await?;
     let target_identity = select_database_identity(&target_db).await?;
 
-    for existing in database_placements::list_serviceable_database_placements(control_db).await? {
-        let existing_db = database_router.placement(&existing.alias).await?;
+    for existing in peers {
+        let existing_db = database_router
+            .resolve_placement_pool(existing, Instant::now())
+            .await?;
         if select_database_identity(&existing_db).await? == target_identity {
             anyhow::bail!(
                 "database placement alias {} resolves to the same PostgreSQL database as serviceable placement {}",
@@ -651,32 +784,44 @@ async fn verify_database_placement_readiness(
         }
     }
 
-    let control_migrations = select_migration_fingerprints(control_db).await?;
-    let target_migrations = select_migration_fingerprints(&target_db).await?;
+    let mut target = target_db.acquire().await?;
+    verify_activation_target(control_db, &mut target, &placement.alias).await
+}
+
+/// Checks migration parity and rolls back a placement-local write probe.
+pub(crate) async fn verify_activation_target(
+    control: &PgPool,
+    target: &mut PgConnection,
+    alias: &str,
+) -> anyhow::Result<usize> {
+    let control_migrations = select_migration_fingerprints(control).await?;
+    let target_migrations = select_migration_fingerprints(&mut *target).await?;
     if target_migrations != control_migrations {
         anyhow::bail!(
             "database placement alias {} schema migrations do not match the control database",
-            placement.alias
+            alias
         );
     }
 
     let has_admissions = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM local_shard_admissions LIMIT 1)",
     )
-    .fetch_one(&target_db)
+    .fetch_one(&mut *target)
     .await?;
     if has_admissions {
         anyhow::bail!(
             "database placement alias {} already contains local shard ownership",
-            placement.alias
+            alias
         );
     }
 
-    verify_target_writable(&target_db, &placement.alias).await?;
+    verify_target_writable(target, alias).await?;
     Ok(target_migrations.len())
 }
 
-async fn select_migration_fingerprints(db: &PgPool) -> anyhow::Result<Vec<MigrationFingerprint>> {
+async fn select_migration_fingerprints<'e>(
+    db: impl Executor<'e, Database = Postgres>,
+) -> anyhow::Result<Vec<MigrationFingerprint>> {
     sqlx::query_as(
         r#"
         SELECT version, description, checksum
@@ -690,7 +835,7 @@ async fn select_migration_fingerprints(db: &PgPool) -> anyhow::Result<Vec<Migrat
     .map_err(Into::into)
 }
 
-async fn verify_target_writable(db: &PgPool, alias: &str) -> anyhow::Result<()> {
+async fn verify_target_writable(db: &mut PgConnection, alias: &str) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
     sqlx::query(
         r#"
@@ -1250,6 +1395,28 @@ pub(crate) async fn apply_shard_rebalance(
             anyhow::anyhow!("shard rebalance operation {} was not found", operation_id)
         })?;
 
+    if operation.library_max_items.is_some() {
+        let bounded = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            rebalance_steps::apply_known(
+                database_router,
+                None,
+                operation,
+                rebalance_steps::ApplyRequest {
+                    operation_id,
+                    after_sequence: -1,
+                    max_items: options.max_items.min(64) as u16,
+                    max_batches: 64,
+                },
+            ),
+        )
+        .await??;
+        return Ok(ShardRebalanceApplyOutcome {
+            operation: bounded.operation,
+            processed_items: bounded.items.into_iter().map(|entry| entry.item).collect(),
+        });
+    }
+
     if matches!(
         operation.status.as_str(),
         REBALANCE_OPERATION_STATUS_COMPLETED
@@ -1522,6 +1689,112 @@ pub(crate) async fn move_shard_placement(
     target_database_alias: &str,
     options: ShardMoveOptions,
 ) -> anyhow::Result<ShardMoveOutcome> {
+    move_shard_placement_inner(
+        database_router,
+        run_id,
+        run_shard,
+        target_database_alias,
+        options,
+        None,
+    )
+    .await
+}
+
+/// Advances a caller-identified move and returns after at most the requested
+/// number of data batches. A completed ID is an idempotent receipt.
+pub(crate) async fn advance_shard_move(
+    database_router: &database::DatabaseRouter,
+    bindings: Option<&BTreeMap<String, database::OperatorDatabaseBinding>>,
+    run_id: Uuid,
+    run_shard: i16,
+    target_database_alias: &str,
+    identity: ShardMoveIdentity<'_>,
+    max_batches: u16,
+) -> anyhow::Result<(ShardMoveProgress, u16)> {
+    let control = database_router.control().await?;
+    let existing = select_move_by_id(control, identity.operation_id).await?;
+    if let Some(operation) = &existing {
+        if !operation.matches_request(run_id, run_shard, target_database_alias, identity) {
+            return Err(PlacementConflict("move ID already belongs to another request").into());
+        }
+        match operation.status.as_str() {
+            "completed" => return Ok((ShardMoveProgress::Completed, 0)),
+            "active" => {}
+            _ => return Err(StaleShardMoveRoute("move operation is no longer active").into()),
+        }
+    }
+    let mut step = ShardMoveStep {
+        identity,
+        existing,
+        budget: MoveBudget {
+            remaining: usize::from(max_batches),
+        },
+        bindings,
+    };
+    let outcome = move_shard_placement_inner(
+        database_router,
+        run_id,
+        run_shard,
+        target_database_alias,
+        ShardMoveOptions {
+            dry_run: false,
+            verify_only: false,
+            force: false,
+        },
+        Some(&mut step),
+    )
+    .await;
+    let progress = match outcome {
+        Ok(_) => ShardMoveProgress::Completed,
+        Err(error) => error.downcast::<ShardMoveProgress>()?,
+    };
+    Ok((progress, max_batches - step.budget.remaining as u16))
+}
+
+impl ShardMoveOperation {
+    fn matches_request(
+        &self,
+        run_id: Uuid,
+        run_shard: i16,
+        target: &str,
+        identity: ShardMoveIdentity<'_>,
+    ) -> bool {
+        self.id == identity.operation_id
+            && self.run_id == run_id
+            && self.run_shard == run_shard
+            && self.target_database_alias == target
+            && self.starting_route_version == identity.starting_route_version
+            && identity
+                .expected_source
+                .is_none_or(|source| source == self.source_database_alias)
+    }
+}
+
+async fn move_execution_database(
+    router: &database::DatabaseRouter,
+    step: Option<&ShardMoveStep<'_>>,
+    alias: &str,
+    accepts_new_ownership: bool,
+) -> anyhow::Result<PgPool> {
+    if let Some(bindings) = step.and_then(|step| step.bindings) {
+        router
+            .operator_execution_database(alias, accepts_new_ownership, bindings)
+            .await
+    } else if accepts_new_ownership {
+        router.execution_target_database(alias).await
+    } else {
+        router.execution_database(alias).await
+    }
+}
+
+async fn move_shard_placement_inner(
+    database_router: &database::DatabaseRouter,
+    run_id: Uuid,
+    run_shard: i16,
+    target_database_alias: &str,
+    options: ShardMoveOptions,
+    mut step: Option<&mut ShardMoveStep<'_>>,
+) -> anyhow::Result<ShardMoveOutcome> {
     validate_run_shard(run_shard)?;
     validate_non_empty(target_database_alias, "target database alias")?;
 
@@ -1541,12 +1814,60 @@ pub(crate) async fn move_shard_placement(
             )
         })?;
 
+    if let Some(step) = step.as_deref() {
+        if step.existing.is_none()
+            && (current.status != SHARD_PLACEMENT_STATUS_ACTIVE
+                || current.route_version != step.identity.starting_route_version
+                || step
+                    .identity
+                    .expected_source
+                    .is_some_and(|source| source != current.database_alias)
+                || current.database_alias == target_database_alias)
+        {
+            return Err(StaleShardMoveRoute(
+                "the initial shard route is stale or already at the target",
+            )
+            .into());
+        }
+        if let Some(operation) = &step.existing {
+            let route_step = match current.status.as_str() {
+                SHARD_PLACEMENT_STATUS_ACTIVE
+                    if current.database_alias == operation.target_database_alias =>
+                {
+                    4
+                }
+                SHARD_PLACEMENT_STATUS_ACTIVE => 0,
+                SHARD_PLACEMENT_STATUS_COPYING => 1,
+                SHARD_PLACEMENT_STATUS_DRAINING => 2,
+                SHARD_PLACEMENT_STATUS_MOVING => 3,
+                _ => {
+                    return Err(
+                        StaleShardMoveRoute("shard route is no longer part of the move").into(),
+                    );
+                }
+            };
+            if operation.starting_route_version.checked_add(route_step)
+                != Some(current.route_version)
+                || (route_step != 4 && current.database_alias != operation.source_database_alias)
+            {
+                return Err(
+                    StaleShardMoveRoute("shard route is no longer part of the move").into(),
+                );
+            }
+        }
+    }
+
     let completed_operation = if !options.dry_run
         && !options.verify_only
         && current.database_alias == target_database_alias
         && current.status == SHARD_PLACEMENT_STATUS_ACTIVE
     {
-        select_latest_move_to_target(control_db, run_id, run_shard, target_database_alias).await?
+        if let Some(step) = step.as_deref() {
+            step.existing.clone()
+        } else {
+            select_latest_move_to_target(control_db, run_id, run_shard, target_database_alias)
+                .await?
+        }
     } else {
         None
     };
@@ -1570,17 +1891,23 @@ pub(crate) async fn move_shard_placement(
         );
     }
 
-    let source_db = database_router
-        .execution_database(&current.database_alias)
-        .await?;
-    let target_db = if options.verify_only || retrying_completed_move {
-        database_router
-            .execution_database(target_database_alias)
-            .await?
+    let source_db = move_execution_database(
+        database_router,
+        step.as_deref(),
+        &current.database_alias,
+        false,
+    )
+    .await?;
+    let target_db = if retrying_completed_move {
+        source_db.clone()
     } else {
-        database_router
-            .execution_target_database(target_database_alias)
-            .await?
+        move_execution_database(
+            database_router,
+            step.as_deref(),
+            target_database_alias,
+            !options.verify_only,
+        )
+        .await?
     };
     let copied_rows_by_table = std::collections::BTreeMap::<&'static str, u64>::new();
 
@@ -1612,9 +1939,36 @@ pub(crate) async fn move_shard_placement(
 
     if retrying_completed_move {
         let operation = completed_operation.expect("completed move retry has an operation");
-        let old_source = database_router
-            .execution_database(&operation.source_database_alias)
+        if let Some(step) = step.as_deref_mut() {
+            resume_activated_shard_move(
+                control_db,
+                &target_db,
+                &current,
+                &operation,
+                &mut step.budget,
+            )
             .await?;
+            return Ok(ShardMoveOutcome {
+                run_id,
+                run_shard,
+                source_database_alias: operation.source_database_alias,
+                target_database_alias: target_database_alias.to_string(),
+                dry_run: false,
+                verify_only: false,
+                forced: false,
+                active_work_count: 0,
+                moved: false,
+                placement: current,
+                tables: Vec::new(),
+            });
+        }
+        let old_source = move_execution_database(
+            database_router,
+            step.as_deref(),
+            &operation.source_database_alias,
+            false,
+        )
+        .await?;
         let mut identity_tx = old_source.begin().await?;
         let same_database = databases_share_identity(&mut identity_tx, &target_db).await?;
         identity_tx.commit().await?;
@@ -1708,32 +2062,70 @@ pub(crate) async fn move_shard_placement(
     }
 
     let claim_token = Uuid::now_v7();
-    let operation =
-        claim_shard_move_operation(control_db, &current, target_database_alias, claim_token)
-            .await?;
-    let prepared = match prepare_online_shard_move(
+    let operation = claim_shard_move_operation(
+        control_db,
+        &current,
+        target_database_alias,
+        claim_token,
+        step.as_deref().map(|step| step.identity),
+    )
+    .await?;
+    let result = apply_claimed_shard_move(
         database_router,
+        control_db,
         &source_db,
         &target_db,
         current,
         &operation,
         claim_token,
+        options.force,
+        step.map(|step| &mut step.budget),
     )
-    .await
-    {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            release_shard_move_claim(control_db, operation.id, claim_token).await?;
-            return Err(error);
-        }
-    };
+    .await;
+    if result.is_err() {
+        release_shard_move_claim(control_db, operation.id, claim_token).await?;
+    }
+    result
+}
+
+/// Owns one normal claim attempt from preparation through target admission.
+/// The caller releases the claim after a budget stop or a recoverable failure.
+#[allow(clippy::too_many_arguments)]
+async fn apply_claimed_shard_move(
+    database_router: &database::DatabaseRouter,
+    control_db: &PgPool,
+    source_db: &PgPool,
+    target_db: &PgPool,
+    current: ShardPlacement,
+    operation: &ShardMoveOperation,
+    claim_token: Uuid,
+    force: bool,
+    mut budget: Option<&mut MoveBudget>,
+) -> anyhow::Result<ShardMoveOutcome> {
+    let run_id = current.run_id;
+    let run_shard = current.run_shard;
+    let target_database_alias = operation.target_database_alias.as_str();
+    let copied_rows_by_table = BTreeMap::new();
+    let prepared = prepare_online_shard_move(
+        database_router,
+        source_db,
+        target_db,
+        current,
+        operation,
+        claim_token,
+        budget.as_deref_mut(),
+    )
+    .await?;
     let current = prepared.route;
     let initial_route = current.clone();
     let source_database_alias = current.database_alias.clone();
     let source_is_control = source_database_alias == database_router.control_database_alias();
-    let active_work_count = count_active_shard_work(&source_db, run_id, run_shard).await?;
+    let active_work_count =
+        move_active_work_count(source_db, run_id, run_shard, budget.is_some()).await?;
     if active_work_count > 0 {
-        release_shard_move_claim(control_db, operation.id, claim_token).await?;
+        if budget.is_some() {
+            return Err(ShardMoveProgress::Draining.into());
+        }
         return Err(ShardMoveDrainPending {
             run_id,
             run_shard,
@@ -1762,11 +2154,14 @@ pub(crate) async fn move_shard_placement(
     if current.database_alias == target_database_alias
         && current.status == SHARD_PLACEMENT_STATUS_ACTIVE
     {
+        if budget.is_some() {
+            return Err(StaleShardMoveRoute("shard route changed during move admission").into());
+        }
         let active_work_count =
             count_active_shard_work_with(&mut *source_tx, run_id, run_shard).await?;
         let reports = verify_move_tables_with_source(
             &mut source_tx,
-            &target_db,
+            target_db,
             run_id,
             run_shard,
             &copied_rows_by_table,
@@ -1789,7 +2184,7 @@ pub(crate) async fn move_shard_placement(
             target_database_alias: target_database_alias.to_string(),
             dry_run: false,
             verify_only: false,
-            forced: options.force,
+            forced: force,
             active_work_count,
             moved: false,
             placement: current,
@@ -1851,10 +2246,12 @@ pub(crate) async fn move_shard_placement(
         .await;
 
     let active_work_count =
-        count_active_shard_work_with(&mut *source_tx, run_id, run_shard).await?;
+        move_active_work_count(&mut *source_tx, run_id, run_shard, budget.is_some()).await?;
     if active_work_count > 0 {
         source_tx.commit().await?;
-        release_shard_move_claim(control_db, operation.id, claim_token).await?;
+        if budget.is_some() {
+            return Err(ShardMoveProgress::Draining.into());
+        }
         return Err(ShardMoveDrainPending {
             run_id,
             run_shard,
@@ -1863,8 +2260,13 @@ pub(crate) async fn move_shard_placement(
         .into());
     }
 
+    if budget.is_some() {
+        verify_cutover_source(&mut source_tx, &draining, target_database_alias).await?;
+    }
+
     let moving = if draining.status == SHARD_PLACEMENT_STATUS_DRAINING {
         let placement = if source_is_control {
+            validate_new_ownership_target(&mut source_tx, target_database_alias).await?;
             shard_placements::mark_shard_placement_moving(
                 &mut *source_tx,
                 run_id,
@@ -1899,22 +2301,32 @@ pub(crate) async fn move_shard_placement(
         .invalidate_execution_placement(run_id, run_shard)
         .await;
 
-    if update_claimed_move_phase(control_db, operation.id, claim_token, "cutover").await? != 1 {
+    let cutover_claim = if source_is_control {
+        update_claimed_move_phase(&mut *source_tx, operation.id, claim_token, "cutover").await?
+    } else {
+        update_claimed_move_phase(control_db, operation.id, claim_token, "cutover").await?
+    };
+    if cutover_claim != 1 {
         anyhow::bail!("shard move {} lost its claim before cutover", operation.id);
     }
     let remaining_dirty = if let Some(target_fence) = prepared.target_fence.as_ref() {
         replay_dirty_shard_keys(
-            &source_db,
-            &target_db,
+            &mut source_tx,
+            target_db,
             target_fence,
             operation.id,
             usize::MAX,
+            budget.as_deref_mut(),
         )
         .await?
     } else {
         0
     };
     if remaining_dirty != 0 {
+        if budget.is_some() {
+            source_tx.commit().await?;
+            return Err(ShardMoveProgress::CuttingOver.into());
+        }
         anyhow::bail!(
             "run {} shard {} final replay retained {} dirty key(s)",
             run_id,
@@ -1922,8 +2334,6 @@ pub(crate) async fn move_shard_placement(
             remaining_dirty
         );
     }
-    let reports = checkpoint_move_reports(control_db, operation.id).await?;
-
     let next_write_epoch = moving.write_epoch + 1;
     transition_local_shard_admission(
         &mut *source_tx,
@@ -1989,29 +2399,35 @@ pub(crate) async fn move_shard_placement(
             next_write_epoch
         );
     }
-    super::run_control::synchronize_destination(control_db, &target_db, run_id).await?;
-    transition_local_admission_with_fence(
-        &target_db,
-        LocalShardAdmissionDraft {
-            run_id,
-            run_shard,
-            database_alias: target_database_alias.to_string(),
-            write_epoch: placement.write_epoch,
-            state: LocalShardAdmissionState::Open,
-            redirect_database_alias: None,
-            move_fence: None,
-        },
-        &[
-            LocalShardAdmissionState::Prepared,
-            LocalShardAdmissionState::Closed,
-            LocalShardAdmissionState::Open,
-        ],
-    )
-    .await?;
+    if let Some(budget) = budget {
+        let fence = prepared
+            .target_fence
+            .as_ref()
+            .expect("bounded moves have a destination fence");
+        finish_bounded_destination(control_db, target_db, fence, budget).await?;
+    } else {
+        super::run_control::synchronize_destination(control_db, target_db, run_id).await?;
+        transition_local_admission_with_fence(
+            target_db,
+            open_move_destination(
+                run_id,
+                run_shard,
+                target_database_alias,
+                placement.write_epoch,
+            ),
+            &[
+                LocalShardAdmissionState::Prepared,
+                LocalShardAdmissionState::Closed,
+                LocalShardAdmissionState::Open,
+            ],
+        )
+        .await?;
+    }
     settle_completed_move_operation(control_db, operation.id, Some(claim_token)).await?;
     database_router
         .invalidate_execution_placement(run_id, run_shard)
         .await;
+    let reports = checkpoint_move_reports(control_db, operation.id).await?;
 
     Ok(ShardMoveOutcome {
         run_id,
@@ -2020,12 +2436,172 @@ pub(crate) async fn move_shard_placement(
         target_database_alias: target_database_alias.to_string(),
         dry_run: false,
         verify_only: false,
-        forced: options.force,
+        forced: force,
         active_work_count,
         moved: true,
         placement,
         tables: reports,
     })
+}
+
+fn open_move_destination(
+    run_id: Uuid,
+    run_shard: i16,
+    database_alias: &str,
+    write_epoch: i64,
+) -> LocalShardAdmissionDraft {
+    LocalShardAdmissionDraft {
+        run_id,
+        run_shard,
+        database_alias: database_alias.to_owned(),
+        write_epoch,
+        state: LocalShardAdmissionState::Open,
+        redirect_database_alias: None,
+        move_fence: None,
+    }
+}
+
+/// Accepts the draining source or the closed source in a split cutover's
+/// committed gap. An unrelated database binding cannot stand in for either.
+async fn verify_cutover_source(
+    tx: &mut Transaction<'_, Postgres>,
+    route: &ShardPlacement,
+    target: &str,
+) -> anyhow::Result<()> {
+    let local = select_local_shard_admission(&mut **tx, route.run_id, route.run_shard).await?;
+    let valid = local.is_some_and(|local| {
+        local.database_alias == route.database_alias
+            && ((local.write_epoch == route.write_epoch
+                && local.parsed_state().ok() == Some(LocalShardAdmissionState::Draining))
+                || (route.status == SHARD_PLACEMENT_STATUS_MOVING
+                    && route.write_epoch.checked_add(1) == Some(local.write_epoch)
+                    && local.parsed_state().ok() == Some(LocalShardAdmissionState::Closed)
+                    && local.redirect_database_alias.as_deref() == Some(target)))
+    });
+    if !valid {
+        return Err(PlacementConflict("move source does not hold the cutover admission").into());
+    }
+    Ok(())
+}
+
+/// The control route already changed and the old owner is fenced. Resume only
+/// target admission, with a new target claim if it still needs repair.
+async fn resume_activated_shard_move(
+    control: &PgPool,
+    target: &PgPool,
+    route: &ShardPlacement,
+    pending: &ShardMoveOperation,
+    budget: &mut MoveBudget,
+) -> anyhow::Result<()> {
+    if pending.phase != "cutover"
+        || pending.starting_route_version.checked_add(4) != Some(route.route_version)
+    {
+        return Err(StaleShardMoveRoute("activated shard route no longer matches the move").into());
+    }
+    let token = Uuid::now_v7();
+    let mut tx = control.begin().await?;
+    if lock_move_route_version(&mut tx, route.run_id, route.run_shard).await?
+        != Some(route.route_version)
+    {
+        return Err(StaleShardMoveRoute("shard route changed before destination recovery").into());
+    }
+    let operation = claim_move_with(&mut tx, pending.id, token).await?;
+    tx.commit().await?;
+    let result = async {
+        let fence = TargetMoveWriteFence::from_operation(&operation, route.write_epoch, token)?;
+        if prepare_activated_destination(target, &fence).await? {
+            finish_bounded_destination(control, target, &fence, budget).await?;
+        }
+        settle_completed_move_operation(control, operation.id, Some(token)).await
+    }
+    .await;
+    if result.is_err() {
+        release_shard_move_claim(control, operation.id, token).await?;
+    }
+    result
+}
+
+async fn prepare_activated_destination(
+    db: &PgPool,
+    fence: &TargetMoveWriteFence,
+) -> anyhow::Result<bool> {
+    let mut tx = db.begin().await?;
+    crate::db::shard_write_fence::lock_exclusive(&mut tx, fence.run_id, fence.run_shard).await?;
+    let local = select_local_shard_admission(&mut *tx, fence.run_id, fence.run_shard)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("activated shard has no target admission"))?;
+    if local.database_alias != fence.database_alias || local.write_epoch != fence.write_epoch {
+        return Err(PlacementConflict("activated target no longer owns the expected epoch").into());
+    }
+    if local.parsed_state()? == LocalShardAdmissionState::Open {
+        tx.commit().await?;
+        return Ok(false);
+    }
+    anyhow::ensure!(
+        local.parsed_state()? == LocalShardAdmissionState::Prepared,
+        "activated shard target is no longer prepared"
+    );
+    install_target_move_write_fence_with(&mut tx, fence).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Pages a copied control revision while the destination is still prepared.
+/// A checkpoint acknowledges only data already committed on the target.
+async fn finish_bounded_destination(
+    control: &PgPool,
+    target: &PgPool,
+    fence: &TargetMoveWriteFence,
+    budget: &mut MoveBudget,
+) -> anyhow::Result<()> {
+    let state = super::run_control::destination_revision(control, fence.run_id).await?;
+    if state.1 > 0 {
+        let mut cursor = destination_control_cursor(control, fence.move_fence.move_id).await?;
+        loop {
+            if budget.remaining == 0 {
+                return Err(ShardMoveProgress::CuttingOver.into());
+            }
+            let mut tx = target.begin().await?;
+            crate::db::shard_write_fence::lock_shared(&mut tx, fence.run_id, fence.run_shard)
+                .await?;
+            validate_target_move_write(&mut tx, fence).await?;
+            let (revision, examined, last_id) =
+                super::run_control::synchronize_destination_shard_page(
+                    &mut tx,
+                    fence.run_id,
+                    fence.run_shard,
+                    state,
+                    cursor,
+                    SHARD_MOVE_COPY_BATCH_SIZE as i64,
+                )
+                .await?;
+            tx.commit().await?;
+            if let Some(after) = last_id {
+                budget.record_batch();
+                save_destination_control_cursor(control, fence, revision, after).await?;
+                cursor = Some((revision, after));
+            }
+            if examined < SHARD_MOVE_COPY_BATCH_SIZE as i64 {
+                break;
+            }
+        }
+    }
+    let mut tx = target.begin().await?;
+    crate::db::shard_write_fence::lock_exclusive(&mut tx, fence.run_id, fence.run_shard).await?;
+    validate_target_move_write(&mut tx, fence).await?;
+    transition_local_shard_admission(
+        &mut *tx,
+        open_move_destination(
+            fence.run_id,
+            fence.run_shard,
+            &fence.database_alias,
+            fence.write_epoch,
+        ),
+        &[LocalShardAdmissionState::Prepared],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Restores an in-progress shard move to active ownership on its source.
@@ -2819,11 +3395,35 @@ fn move_key_expression(table_alias: &str, key_columns: &[&str]) -> String {
 async fn install_target_move_write_fence(
     target_db: &PgPool,
     fence: &TargetMoveWriteFence,
+    require_prepared: bool,
 ) -> anyhow::Result<()> {
     let mut tx = target_db.begin().await?;
     crate::db::shard_write_fence::lock_exclusive(&mut tx, fence.run_id, fence.run_shard).await?;
+    if require_prepared {
+        let local = select_local_shard_admission(&mut *tx, fence.run_id, fence.run_shard).await?;
+        if !local.is_some_and(|local| {
+            local.database_alias == fence.database_alias
+                && local.write_epoch == fence.write_epoch
+                && local
+                    .move_fence()
+                    .is_some_and(|authority| authority.move_id == fence.move_fence.move_id)
+        }) {
+            return Err(
+                PlacementConflict("move target does not hold the checkpointed admission").into(),
+            );
+        }
+    }
+    install_target_move_write_fence_with(&mut tx, fence).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn install_target_move_write_fence_with(
+    tx: &mut Transaction<'_, Postgres>,
+    fence: &TargetMoveWriteFence,
+) -> anyhow::Result<()> {
     install_local_shard_move_fence(
-        &mut *tx,
+        &mut **tx,
         LocalShardAdmissionDraft {
             run_id: fence.run_id,
             run_shard: fence.run_shard,
@@ -2835,7 +3435,6 @@ async fn install_target_move_write_fence(
         },
     )
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -2858,13 +3457,33 @@ async fn validate_target_move_write(
 async fn reset_target_move_rows(
     target_db: &PgPool,
     fence: &TargetMoveWriteFence,
-) -> anyhow::Result<()> {
+    budget: Option<&mut MoveBudget>,
+) -> anyhow::Result<bool> {
     let mut tx = target_db.begin().await?;
     crate::db::shard_write_fence::lock_exclusive(&mut tx, fence.run_id, fence.run_shard).await?;
     validate_target_move_write(&mut tx, fence).await?;
-    reset_target_shard_rows(&mut tx, fence.run_id, fence.run_shard).await?;
+    if let Some(budget) = budget {
+        for table in SHARD_TABLES.iter().rev() {
+            loop {
+                if budget.remaining == 0 {
+                    tx.commit().await?;
+                    return Ok(false);
+                }
+                let removed =
+                    reset_target_shard_page(&mut tx, *table, fence.run_id, fence.run_shard).await?;
+                if removed > 0 {
+                    budget.record_batch();
+                }
+                if removed < SHARD_MOVE_COPY_BATCH_SIZE as u64 {
+                    break;
+                }
+            }
+        }
+    } else {
+        reset_target_shard_rows(&mut tx, fence.run_id, fence.run_shard).await?;
+    }
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 async fn copy_target_move_rows(
@@ -2944,7 +3563,10 @@ async fn copy_and_checkpoint_move_page(
     Ok(())
 }
 
-async fn backfill_shard_move(context: &ShardMoveCopyContext<'_>) -> anyhow::Result<()> {
+async fn backfill_shard_move(
+    context: &ShardMoveCopyContext<'_>,
+    mut budget: Option<&mut MoveBudget>,
+) -> anyhow::Result<()> {
     for table in move_table_names() {
         let (mut page_number, mut cursor) = select_last_move_page(
             context.control_db,
@@ -2953,6 +3575,9 @@ async fn backfill_shard_move(context: &ShardMoveCopyContext<'_>) -> anyhow::Resu
         )
         .await?;
         loop {
+            if budget.as_ref().is_some_and(|budget| budget.remaining == 0) {
+                return Err(ShardMoveProgress::Copying.into());
+            }
             let rows = select_move_source_page(
                 context.source_db,
                 table,
@@ -2966,6 +3591,9 @@ async fn backfill_shard_move(context: &ShardMoveCopyContext<'_>) -> anyhow::Resu
             }
             copy_and_checkpoint_move_page(context, table, page_number, cursor.as_deref(), &rows)
                 .await?;
+            if let Some(budget) = budget.as_deref_mut() {
+                budget.record_batch();
+            }
             cursor = rows.last().map(|row| row.row_key.clone());
             page_number += 1;
         }
@@ -3004,30 +3632,44 @@ fn key_join_predicate(table_alias: &str, key_alias: &str, key_columns: &[&str]) 
 }
 
 async fn replay_dirty_shard_keys(
-    source_db: &PgPool,
+    source: &mut PgConnection,
     target_db: &PgPool,
     target_fence: &TargetMoveWriteFence,
     move_id: Uuid,
     max_batches: usize,
+    budget: Option<&mut MoveBudget>,
 ) -> anyhow::Result<i64> {
+    // During an online bounded pass, queue deletes for the final source fence.
+    // Replaying them there gives child-first ordering a stable view and avoids
+    // a parent cascade racing newly journaled child deletions.
+    let include_deletes = budget.is_none() || max_batches == usize::MAX;
+    let batch_limit = budget
+        .as_ref()
+        .map_or(max_batches, |budget| max_batches.min(budget.remaining));
+    let dirty_limit = budget
+        .as_ref()
+        .map(|_| SHARD_MOVE_FINAL_DIRTY_KEY_LIMIT + 1);
     let mut completed_batches = 0;
     for table in SHARD_TABLES {
-        while completed_batches < max_batches {
+        while completed_batches < batch_limit {
             let keys = select_dirty_shard_keys_for_table(
-                source_db,
+                &mut *source,
                 move_id,
                 table.name,
-                table.key_columns,
-                true,
+                false,
                 SHARD_MOVE_COPY_BATCH_SIZE,
             )
             .await?;
             if keys.is_empty() {
                 break;
             }
-            let current =
-                select_current_rows_for_dirty_keys(source_db, table.name, table.key_columns, &keys)
-                    .await?;
+            let current = select_current_rows_for_dirty_keys(
+                &mut *source,
+                table.name,
+                table.key_columns,
+                &keys,
+            )
+            .await?;
             let rows = current.values().cloned().collect::<Vec<_>>();
             upsert_target_move_rows(target_db, target_fence, table.name, table.key_columns, rows)
                 .await?;
@@ -3035,19 +3677,18 @@ async fn replay_dirty_shard_keys(
                 .into_iter()
                 .filter(|key| current.contains_key(&key.row_key.to_string()))
                 .collect::<Vec<_>>();
-            settle_replayed_dirty_keys(source_db, move_id, &replayed).await?;
+            settle_replayed_dirty_keys(&mut *source, move_id, &replayed).await?;
             completed_batches += 1;
         }
     }
 
-    for table in SHARD_TABLES.iter().rev() {
-        while completed_batches < max_batches {
+    for table in SHARD_TABLES.iter().rev().filter(|_| include_deletes) {
+        while completed_batches < batch_limit {
             let keys = select_dirty_shard_keys_for_table(
-                source_db,
+                &mut *source,
                 move_id,
                 table.name,
-                table.key_columns,
-                false,
+                true,
                 SHARD_MOVE_COPY_BATCH_SIZE,
             )
             .await?;
@@ -3066,12 +3707,15 @@ async fn replay_dirty_shard_keys(
                 &missing,
             )
             .await?;
-            settle_replayed_dirty_keys(source_db, move_id, &keys).await?;
+            settle_replayed_dirty_keys(&mut *source, move_id, &keys).await?;
             completed_batches += 1;
         }
     }
 
-    count_dirty_move_keys(source_db, move_id).await
+    if let Some(budget) = budget {
+        budget.remaining -= completed_batches;
+    }
+    count_dirty_move_keys(source, move_id, dirty_limit, include_deletes).await
 }
 
 async fn ensure_move_target_reset(
@@ -3080,11 +3724,14 @@ async fn ensure_move_target_reset(
     target_fence: &TargetMoveWriteFence,
     operation: &ShardMoveOperation,
     claim_token: Uuid,
+    budget: Option<&mut MoveBudget>,
 ) -> anyhow::Result<()> {
     if operation.target_reset_at.is_some() {
         return Ok(());
     }
-    reset_target_move_rows(target_db, target_fence).await?;
+    if !reset_target_move_rows(target_db, target_fence, budget).await? {
+        return Err(ShardMoveProgress::Resetting.into());
+    }
     let updated = mark_move_target_reset(control_db, operation.id, claim_token).await?;
     if updated != 1 {
         anyhow::bail!(
@@ -3102,11 +3749,17 @@ async fn prepare_online_shard_move(
     current: ShardPlacement,
     operation: &ShardMoveOperation,
     claim_token: Uuid,
+    mut budget: Option<&mut MoveBudget>,
 ) -> anyhow::Result<PreparedShardMove> {
     let control_db = database_router.control().await?;
     let mut identity_tx = source_db.begin().await?;
     let same_database = databases_share_identity(&mut identity_tx, target_db).await?;
     identity_tx.commit().await?;
+    if same_database && budget.is_some() {
+        return Err(
+            PlacementConflict("shard move endpoints use the same PostgreSQL database").into(),
+        );
+    }
     let mut route = current;
     if route.status != SHARD_PLACEMENT_STATUS_MOVING {
         let state = if route.status == SHARD_PLACEMENT_STATUS_DRAINING {
@@ -3126,6 +3779,7 @@ async fn prepare_online_shard_move(
                 move_fence: None,
             },
             route.status.as_str(),
+            budget.is_some(),
         )
         .await?;
     }
@@ -3228,30 +3882,54 @@ async fn prepare_online_shard_move(
     } else {
         let target_fence =
             TargetMoveWriteFence::from_operation(operation, route.write_epoch + 1, claim_token)?;
-        install_target_move_write_fence(target_db, &target_fence).await?;
-        ensure_move_target_reset(control_db, target_db, &target_fence, operation, claim_token)
-            .await?;
+        install_target_move_write_fence(
+            target_db,
+            &target_fence,
+            budget.is_some() && operation.target_reset_at.is_some(),
+        )
+        .await?;
+        ensure_move_target_reset(
+            control_db,
+            target_db,
+            &target_fence,
+            operation,
+            claim_token,
+            budget.as_deref_mut(),
+        )
+        .await?;
         if !matches!(
             operation.phase.as_str(),
             "catch_up" | "draining" | "cutover"
         ) {
-            backfill_shard_move(&ShardMoveCopyContext {
-                control_db,
-                source_db,
-                target_db,
-                target_fence: &target_fence,
-            })
+            backfill_shard_move(
+                &ShardMoveCopyContext {
+                    control_db,
+                    source_db,
+                    target_db,
+                    target_fence: &target_fence,
+                },
+                budget.as_deref_mut(),
+            )
             .await?;
         }
-        let remaining_dirty = replay_dirty_shard_keys(
-            source_db,
-            target_db,
-            &target_fence,
-            operation.id,
-            SHARD_MOVE_ONLINE_REPLAY_BATCHES,
-        )
-        .await?;
+        let remaining_dirty = if budget.is_some() && route.status == SHARD_PLACEMENT_STATUS_MOVING {
+            0
+        } else {
+            let mut source = source_db.acquire().await?;
+            replay_dirty_shard_keys(
+                &mut source,
+                target_db,
+                &target_fence,
+                operation.id,
+                SHARD_MOVE_ONLINE_REPLAY_BATCHES,
+                budget.as_deref_mut(),
+            )
+            .await?
+        };
         if remaining_dirty > SHARD_MOVE_FINAL_DIRTY_KEY_LIMIT {
+            if budget.is_some() {
+                return Err(ShardMoveProgress::CatchingUp.into());
+            }
             return Err(ShardMoveCatchUpPending {
                 run_id: operation.run_id,
                 run_shard: operation.run_shard,
@@ -3340,10 +4018,18 @@ async fn reconcile_source_admission_with_fence(
     db: &PgPool,
     mut draft: LocalShardAdmissionDraft,
     route_status: &str,
+    require_current_owner: bool,
 ) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
     crate::db::shard_write_fence::lock_exclusive(&mut tx, draft.run_id, draft.run_shard).await?;
     let current = select_local_shard_admission(&mut *tx, draft.run_id, draft.run_shard).await?;
+    if require_current_owner
+        && !current.as_ref().is_some_and(|local| {
+            local.database_alias == draft.database_alias && local.write_epoch == draft.write_epoch
+        })
+    {
+        return Err(PlacementConflict("move source does not hold the expected admission").into());
+    }
     // A crash can persist the local drain before the control route advances
     // from copying. Preserve the stricter local state; retry advances control.
     if route_status == SHARD_PLACEMENT_STATUS_COPYING
@@ -3370,6 +4056,22 @@ async fn reconcile_source_admission_with_fence(
 
 async fn count_active_shard_work(db: &PgPool, run_id: Uuid, run_shard: i16) -> anyhow::Result<i64> {
     count_active_shard_work_with(db, run_id, run_shard).await
+}
+
+async fn move_active_work_count<'e>(
+    executor: impl Executor<'e, Database = Postgres>,
+    run_id: Uuid,
+    run_shard: i16,
+    bounded: bool,
+) -> anyhow::Result<i64> {
+    if !bounded {
+        return count_active_shard_work_with(executor, run_id, run_shard).await;
+    }
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM run_chunks WHERE run_id=$1 AND run_shard=$2 AND status='leased')
+             OR EXISTS (SELECT 1 FROM execution_attempts WHERE run_id=$1 AND run_shard=$2 AND status='running')",
+    ).bind(run_id).bind(run_shard).fetch_one(executor).await?;
+    Ok(i64::from(busy))
 }
 
 fn normalized_prerequisite_row(table: &str, mut row: Value) -> anyhow::Result<Value> {

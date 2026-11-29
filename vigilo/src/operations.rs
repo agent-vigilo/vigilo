@@ -10,7 +10,7 @@
 //!
 //! # Release compatibility
 //!
-//! Pin the exact `vigilo` crate version (for example, `vigilo = "=0.1.0"`)
+//! Pin the exact `vigilo` crate version (for example, `vigilo = "=0.2.0"`)
 //! and check in the host application's `Cargo.lock`. Deploy the host,
 //! coordinator and workers with the same tested Vigilo release when they
 //! share an installation. Pin each tested artifact by digest in your
@@ -60,8 +60,10 @@ pub mod datasets;
 pub mod evaluators;
 pub mod export;
 pub mod invocations;
+pub mod placement;
 pub mod resources;
 pub(crate) mod results;
+pub mod setup;
 pub(crate) mod status;
 use std::time::Duration;
 
@@ -303,8 +305,14 @@ mod tests {
     }
 }
 
+mod run_events;
+pub use run_events::RunCompletedEventV1;
+
 mod user;
 pub use user::{
+    ListRunsRequest,
+    RunListItem,
+    RunPage,
     UserClient,
     UserConfig,
     UserContext,
@@ -317,6 +325,8 @@ pub use database_bindings::{
     DatabaseCredential,
     DatabasePools,
     DatabasePurpose,
+    RoleDatabaseBinding,
+    RoleDatabaseBindings,
 };
 
 mod hosted;
@@ -337,4 +347,5 @@ pub use hosted::{
     ShardTarget,
     WasmOptions,
     Worker,
+    WorkerConfig,
 };

@@ -21,10 +21,10 @@ flowchart TD
     CreationDeferred[Release ownership and continue bounded candidates]
     Circuit{Alias circuit admits operation?}
     CircuitSkip[Leave durable work pending and continue]
-    Recover[Read expired leases with bounded lookahead and limit eligible standalone invocations]
-    RecoveryIsolated[Count placement failure and continue aliases]
+    Recover[Read expired leases with bounded execution checkout and lookahead]
+    RecoveryIsolated[Count failure and defer connection-failed aliases for the cycle]
     Dispatch[Claim cursor, read scoped snapshot and route, fence admission, and commit with the cursor if colocated]
-    DispatchIsolated[Leave cursor open and exclude failed alias]
+    DispatchIsolated[Leave cursor open and defer connection-failed aliases for the cycle]
     Finalize[Read routed summaries, claim lease and recheck expiry under run lock before final commit]
     FinalizeIsolated[Scope deferral heartbeat; inspect next run]
     Aggregate[Restricted ready-shard discovery with bounded database and shard concurrency]
@@ -34,7 +34,7 @@ flowchart TD
     AggregationNext[Visit unchecked candidates before revisiting shards with ready work]
     AggregationDrain[Await all admitted page operations under database deadlines]
     Messaging{Messaging context available?}
-    Outbox[Claim owned batches; publish concurrently; commit scoped bookkeeping]
+    Outbox[Acquire connections with a deadline, claim owned batches, publish concurrently, and commit scoped bookkeeping]
     BrokerCircuit{Messaging circuit admits publish?}
     OutboxIsolated[Count placement failure and continue aliases]
     Wait[Wait for next tick]
@@ -62,7 +62,7 @@ flowchart TD
     AdmitPlan -. Candidate fails .-> CreationDeferred
     CreationDeferred --> RecoveryPlacement
     RecoveryPlacement -- Yes --> Circuit
-    RecoveryPlacement -- No --> DeferredWork[Expire and claim bounded deferred work on execution placements] --> Dispatch
+    RecoveryPlacement -- No --> DeferredWork[Expire and claim deferred work within each placement pool budget] --> Dispatch
     Circuit -- Open --> CircuitSkip
     Circuit -- Closed or probe --> Recover
     CircuitSkip --> RecoveryPlacement

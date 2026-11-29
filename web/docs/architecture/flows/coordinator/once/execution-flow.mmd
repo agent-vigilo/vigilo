@@ -42,17 +42,19 @@ sequenceDiagram
     Vigilo->>ControlDB: Discover routed execution aliases through restricted function
     ControlDB-->>Vigilo: Execution database aliases
     loop Serviceable execution placements
+        Note over Vigilo,ExecutionDB: Separate execution pools use a one-second checkout limit
         Vigilo->>ExecutionDB: Read expired leases with bounded lookahead and limit eligible standalone invocations
         Vigilo->>ExecutionDB: Bind exact claimed batch, recheck ownership, recover or fail chunks and settle atomically
         alt Placement operation succeeds
             ExecutionDB-->>Vigilo: Recovered chunks and poison chunks failed
         else Placement operation fails
             ExecutionDB-->>Vigilo: Database error
-            Vigilo->>Vigilo: Classify, count, and continue with next alias
+            Vigilo->>Vigilo: Count failure and defer connection-failed aliases for the cycle
         end
     end
 
     opt Due deferred invocation work
+        Note over Vigilo,ExecutionDB: Database phases share the placement pool budget across lanes
         Vigilo->>ExecutionDB: Close due deadlines and claim bounded remote requests
         Vigilo->>Harness: Poll status or safely resubmit under the request budget
         Vigilo->>ExecutionDB: Save outcome or next check, queue ready chunk
@@ -119,10 +121,12 @@ sequenceDiagram
     Vigilo->>ControlDB: List serviceable outbox placements
     ControlDB-->>Vigilo: Database aliases
     loop Serviceable outbox placements
+        Note over Vigilo,ExecutionDB: Resolve the pool and acquire the first outbox connection within one second
         Vigilo->>ExecutionDB: Read backlog and claim payload batch through restricted functions
         alt Placement operation succeeds
             ExecutionDB-->>Vigilo: Joined event payload batch with authoritative ledger ownership
             loop Bounded outbox publish concurrency
+                Note over Vigilo,ExecutionDB: Each completion or retry connection has a one-second acquisition deadline
                 Vigilo->>Vigilo: Acquire messaging circuit admission
                 alt Messaging circuit is open
                     Vigilo->>ExecutionDB: Begin scoped retry transaction, validate owner and claim token, commit ledger and delivery update

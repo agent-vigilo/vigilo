@@ -6,7 +6,10 @@
 
 use std::{
     collections::BTreeMap,
-    sync::Mutex,
+    sync::{
+        Arc,
+        Mutex,
+    },
     time::{
         Duration,
         Instant,
@@ -31,6 +34,7 @@ use reqwest::{
     StatusCode,
 };
 use sqlx::PgPool;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 use vigilo::invocation::{
     profile::poll_url,
@@ -181,9 +185,42 @@ fn callback_digest(callback: &wire::Callback) -> Result<[u8; 32]> {
     Ok(*blake3::hash(&serde_json::to_vec(callback)?).as_bytes())
 }
 
+/// Shares the coordinator's per-placement checkout budget across SQL phases.
+pub(crate) struct Placement {
+    pool: PgPool,
+    slots: Semaphore,
+}
+
+impl Placement {
+    pub(crate) fn new(pool: PgPool) -> Self {
+        let slots = Semaphore::new(pool.options().get_max_connections() as usize);
+        Self { pool, slots }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Database<'a> {
+    pool: &'a PgPool,
+    slots: Option<&'a Semaphore>,
+}
+
+impl<'a> Database<'a> {
+    fn direct(pool: &'a PgPool) -> Self {
+        Self { pool, slots: None }
+    }
+
+    async fn query<T>(self, operation: impl Future<Output = Result<T>>) -> Result<T> {
+        let _permit = match self.slots {
+            Some(slots) => Some(slots.acquire().await?),
+            None => None,
+        };
+        operation.await
+    }
+}
+
 async fn submit(
     context: &Context,
-    db: &PgPool,
+    db: Database<'_>,
     key: deferred::Attempt,
     route: &Route,
     mut claim: deferred::Claim,
@@ -222,13 +259,13 @@ async fn submit(
         {
             Ok(body) => body,
             Err(_) => {
-                deferred::accept(
-                    db,
+                db.query(deferred::accept(
+                    db.pool,
                     key,
                     claim.invocation_id,
                     deferred::CompletionProof::RequestClaim(claim.token),
                     &failure_outcome(claim.invocation_id),
-                )
+                ))
                 .await?;
                 return Ok(());
             }
@@ -265,7 +302,8 @@ async fn submit(
     match response {
         Ok(body) => {
             if wire::Receipt::decode(&body, claim.invocation_id, claim.requires_reference).is_ok() {
-                deferred::record_receipt(db, key, &claim, &body).await?;
+                db.query(deferred::record_receipt(db.pool, key, &claim, &body))
+                    .await?;
             }
             // An invalid receipt leaves the send ambiguous, just like a lost receipt.
         }
@@ -275,13 +313,13 @@ async fn submit(
                 .is_some_and(|status| (400..500).contains(&status))
                 && !error.retryable =>
         {
-            deferred::accept(
-                db,
+            db.query(deferred::accept(
+                db.pool,
                 key,
                 claim.invocation_id,
                 deferred::CompletionProof::RequestClaim(claim.token),
                 &failure_outcome(claim.invocation_id),
-            )
+            ))
             .await?;
         }
         Err(_) => {}
@@ -293,8 +331,8 @@ fn jitter(seconds: f64, cap: f64) -> f64 {
     (seconds * rand::random_range(0.85..=1.15)).min(cap)
 }
 
-async fn poll(context: &Context, db: &PgPool, job: Job) -> Result<()> {
-    let Some(poll) = jobs::claim_poll(db, job.key).await? else {
+async fn poll(context: &Context, db: Database<'_>, job: Job) -> Result<()> {
+    let Some(poll) = db.query(jobs::claim_poll(db.pool, job.key)).await? else {
         return Ok(());
     };
     let claim = poll.invocation;
@@ -310,13 +348,13 @@ async fn poll(context: &Context, db: &PgPool, job: Job) -> Result<()> {
     let url = match poll_url(status_url, &poll.reference) {
         Ok(url) => url,
         Err(_) => {
-            deferred::accept(
-                db,
+            db.query(deferred::accept(
+                db.pool,
                 job.key,
                 claim.invocation_id,
                 deferred::CompletionProof::RequestClaim(claim.token),
                 &failure_outcome(claim.invocation_id),
-            )
+            ))
             .await?;
             return Ok(());
         }
@@ -324,7 +362,9 @@ async fn poll(context: &Context, db: &PgPool, job: Job) -> Result<()> {
     let endpoint = url.origin().ascii_serialization();
     let delay = jitter(f64::from(10 << poll.poll_count.min(3)).min(60.0), 60.0);
     if !context.deferred_health().allows(&endpoint) {
-        return jobs::reschedule_poll(db, job.key, claim.token, delay).await;
+        return db
+            .query(jobs::reschedule_poll(db.pool, job.key, claim.token, delay))
+            .await;
     }
     let response = http::send(
         context.agent_credentials(),
@@ -355,7 +395,8 @@ async fn poll(context: &Context, db: &PgPool, job: Job) -> Result<()> {
                 poll.require_agent,
             ) {
                 Ok(PollResponse::Pending) => {
-                    jobs::reschedule_poll(db, job.key, claim.token, delay).await?
+                    db.query(jobs::reschedule_poll(db.pool, job.key, claim.token, delay))
+                        .await?
                 }
                 Ok(PollResponse::Final(outcome)) => {
                     let body = if matches!(&outcome, wire::Outcome::Completed { evidence, .. }
@@ -365,16 +406,23 @@ async fn poll(context: &Context, db: &PgPool, job: Job) -> Result<()> {
                     } else {
                         body
                     };
-                    deferred::accept(db, job.key, claim.invocation_id, proof, &body).await?;
+                    db.query(deferred::accept(
+                        db.pool,
+                        job.key,
+                        claim.invocation_id,
+                        proof,
+                        &body,
+                    ))
+                    .await?;
                 }
                 Err(_) => {
-                    deferred::accept(
-                        db,
+                    db.query(deferred::accept(
+                        db.pool,
                         job.key,
                         claim.invocation_id,
                         proof,
                         &failure_outcome(claim.invocation_id),
-                    )
+                    ))
                     .await?;
                 }
             }
@@ -385,27 +433,33 @@ async fn poll(context: &Context, db: &PgPool, job: Job) -> Result<()> {
                 .map(|at| (at - Utc::now()).num_milliseconds().max(0) as f64 / 1000.0)
                 .unwrap_or_default()
                 .max(f64::from(error.retry_delay_secs.unwrap_or_default()));
-            jobs::reschedule_poll(db, job.key, claim.token, delay.max(advice)).await?;
+            db.query(jobs::reschedule_poll(
+                db.pool,
+                job.key,
+                claim.token,
+                delay.max(advice),
+            ))
+            .await?;
         }
         Err(_) => {
-            deferred::accept(
-                db,
+            db.query(deferred::accept(
+                db.pool,
                 job.key,
                 claim.invocation_id,
                 proof,
                 &failure_outcome(claim.invocation_id),
-            )
+            ))
             .await?;
         }
     }
     Ok(())
 }
 
-async fn cancel(context: &Context, db: &PgPool, job: Job) -> Result<()> {
+async fn cancel(context: &Context, db: Database<'_>, job: Job) -> Result<()> {
     let Some(route) = job.route.cancellation else {
         return Ok(());
     };
-    let Some(claim) = jobs::claim_cancellation(db, job.key).await? else {
+    let Some(claim) = db.query(jobs::claim_cancellation(db.pool, job.key)).await? else {
         return Ok(());
     };
     let budget = timeout(claim.deadline, HTTP_TIMEOUT);
@@ -440,13 +494,13 @@ async fn cancel(context: &Context, db: &PgPool, job: Job) -> Result<()> {
         Err(error) if error.http_status == Some(404) => Some("unknown"),
         Err(_) => Some("failed"),
     };
-    jobs::finish_cancellation(
-        db,
+    db.query(jobs::finish_cancellation(
+        db.pool,
         job.key,
         claim.token,
         result,
         jitter(f64::from(5 << (claim.attempts - 1)), 30.0),
-    )
+    ))
     .await
 }
 
@@ -513,7 +567,7 @@ pub(crate) async fn start_case(
         let (target, issued) = callback.unzip();
         submit(
             context,
-            db,
+            Database::direct(db),
             key,
             &route,
             claim,
@@ -555,7 +609,7 @@ pub(crate) async fn advance_callback(
                 let context = context.with_invocation_credentials(request)?;
                 submit(
                     &context,
-                    db,
+                    Database::direct(db),
                     key,
                     &job.route,
                     claim,
@@ -567,7 +621,7 @@ pub(crate) async fn advance_callback(
         }
         Kind::Cancel => {
             let context = context.with_invocation_credentials(request)?;
-            cancel(&context, db, job).await?;
+            cancel(&context, Database::direct(db), job).await?;
         }
         Kind::Poll => anyhow::bail!("callback invocation cannot be polled"),
     }
@@ -576,7 +630,7 @@ pub(crate) async fn advance_callback(
 
 /// Runs separately capped work lanes without holding the placement recovery
 /// transaction or occupying a database-operation timeout during HTTP.
-pub(crate) type Work = Vec<(PgPool, Job)>;
+pub(crate) type Work = Vec<(Arc<Placement>, Job)>;
 
 pub(crate) async fn run(context: &Context, mut work: Work) -> Work {
     work.sort_by_key(|(_, job)| job.due_at);
@@ -606,21 +660,22 @@ pub(crate) async fn deliver_cancellations(context: &Context, mut cancellations: 
     lane(context, cancellations, CANCEL_PARALLELISM).await;
 }
 
-async fn lane(context: &Context, work: Vec<(PgPool, Job)>, concurrency: usize) {
+async fn lane(context: &Context, work: Vec<(Arc<Placement>, Job)>, concurrency: usize) {
     stream::iter(work).for_each_concurrent(concurrency, |(db,job)| async move {
+            let db = Database { pool: &db.pool, slots: Some(&db.slots) };
             let key = job.key;
             let lag_ms = (Utc::now()-job.due_at).num_milliseconds().max(0);
             let kind = job.kind;
             let result = match kind {
-                Kind::Expire => jobs::expire(&db,key,job.route.cancellation.is_some()).await.map(|_|()),
-                Kind::Cancel => cancel(context,&db,job).await,
-                Kind::Poll => poll(context,&db,job).await,
+                Kind::Expire => db.query(jobs::expire(db.pool,key,job.route.cancellation.is_some())).await.map(|_|()),
+                Kind::Cancel => cancel(context,db,job).await,
+                Kind::Poll => poll(context,db,job).await,
                 Kind::Submit => async {
                     if !context.deferred_health().allows(&endpoint_key(&job.route.http.url)?) {
-                    return jobs::postpone_submission(&db,key).await;
+                    return db.query(jobs::postpone_submission(db.pool,key)).await;
                 }
-                if let Some(claim) = deferred::reclaim_submission(&db,key,jobs::CLAIM_SECS).await? {
-                        submit(context,&db,key,&job.route,claim,true,None).await?;
+                if let Some(claim) = db.query(deferred::reclaim_submission(db.pool,key,jobs::CLAIM_SECS)).await? {
+                        submit(context,db,key,&job.route,claim,true,None).await?;
                     }
                     Ok(())
                 }.await,
@@ -635,6 +690,52 @@ async fn lane(context: &Context, work: Vec<(PgPool, Job)>, concurrency: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn deferred_queries_share_capacity_only_with_their_placement() {
+        let placement = || {
+            Placement::new(
+                sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect_lazy("postgresql://127.0.0.1:1/unused")
+                    .unwrap(),
+            )
+        };
+        let first = placement();
+        let other = placement();
+        let database = Database {
+            pool: &first.pool,
+            slots: Some(&first.slots),
+        };
+        let (release, held) = tokio::sync::oneshot::channel();
+        let first_query = database.query(async { Ok(held.await?) });
+        tokio::pin!(first_query);
+        assert!(futures_util::poll!(&mut first_query).is_pending());
+
+        let polling_or_expiry = database.query(async { Ok(42) });
+        tokio::pin!(polling_or_expiry);
+        assert!(futures_util::poll!(&mut polling_or_expiry).is_pending());
+        let other_database = Database {
+            pool: &other.pool,
+            slots: Some(&other.slots),
+        };
+        let other_query = other_database.query(async { Ok(43) });
+        tokio::pin!(other_query);
+        assert!(matches!(
+            futures_util::poll!(&mut other_query),
+            std::task::Poll::Ready(Ok(43))
+        ));
+        release.send(()).unwrap();
+        assert!(matches!(
+            futures_util::poll!(&mut first_query),
+            std::task::Poll::Ready(Ok(()))
+        ));
+        assert!(matches!(
+            futures_util::poll!(&mut polling_or_expiry),
+            std::task::Poll::Ready(Ok(42))
+        ));
+        assert_eq!(first.slots.available_permits(), 1);
+    }
 
     #[test]
     fn unhealthy_endpoint_admits_one_recovery_probe_and_recovers_on_answer() {

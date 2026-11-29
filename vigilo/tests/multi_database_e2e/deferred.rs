@@ -441,7 +441,9 @@ async fn mutations(db: &PgPool) -> anyhow::Result<i64> {
     .await?)
 }
 
-fn observed_cycle(fixture: &E2eFixture) -> anyhow::Result<(postgres_probe::Observation, u64)> {
+fn observed_cycle(
+    fixture: &E2eFixture,
+) -> anyhow::Result<(postgres_probe::Observation, u64, Output)> {
     let control = postgres_probe::Probe::start(&fixture.config.primary_url)?;
     let execution = postgres_probe::Probe::start(&fixture.config.shard_url)?;
     let config = IntegrationConfig {
@@ -449,13 +451,20 @@ fn observed_cycle(fixture: &E2eFixture) -> anyhow::Result<(postgres_probe::Obser
         shard_url: execution.url.clone(),
         ..fixture.config.clone()
     };
-    run_vigilo_ok(
-        &config,
-        SHARD_ALIAS,
-        "single-default",
-        ["coordinator", "once"],
-    )?;
-    Ok((control.finish()?, execution.finish()?.query_sync_exchanges))
+    let output = vigilo_command(&config, SHARD_ALIAS, "single-default")
+        .env("RUST_LOG", "vigilo=warn")
+        .args(["coordinator", "once"])
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "observed coordinator cycle failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok((
+        control.finish()?,
+        execution.finish()?.query_sync_exchanges,
+        output,
+    ))
 }
 
 #[tokio::test]
@@ -467,6 +476,21 @@ async fn deferred_backlog_limits_polling_and_expires_work_independently() -> any
     let run = create(&fixture, &server, "direct_probe", 34, true)?;
     cycle(&fixture, "coordinator")?;
     cycle(&fixture, "worker")?;
+    let submissions = server.calls.lock().unwrap().submissions.len();
+    let ready: (i64, i64) = sqlx::query_as(
+        "SELECT count(*),count(*) FILTER (WHERE invocation_status='waiting'
+         AND invocation_reference IS NOT NULL AND invocation_claim IS NULL
+         AND invocation_deadline>now())
+         FROM execution_attempts WHERE run_id=$1",
+    )
+    .bind(run)
+    .fetch_one(&fixture.shard)
+    .await?;
+    assert_eq!(
+        (submissions, ready),
+        (34, (34, 34)),
+        "worker did not leave all invocations ready to poll"
+    );
     sqlx::query("UPDATE execution_attempts SET invocation_next_at=now()+interval '1 minute' WHERE run_id=$1")
         .bind(run).execute(&fixture.shard).await?;
     // Server totals are database-wide. Only an isolated benchmark process may
@@ -477,7 +501,7 @@ async fn deferred_backlog_limits_polling_and_expires_work_independently() -> any
     } else {
         None
     };
-    let (idle_control, _) = observed_cycle(&fixture)?;
+    let (idle_control, _, _) = observed_cycle(&fixture)?;
     assert!(server.calls.lock().unwrap().polls.is_empty());
     let expired: Uuid =
         sqlx::query_scalar("SELECT min(id::text)::uuid FROM execution_attempts WHERE run_id=$1")
@@ -506,10 +530,11 @@ async fn deferred_backlog_limits_polling_and_expires_work_independently() -> any
         None
     };
     let started = Instant::now();
-    let (control, execution) = observed_cycle(&fixture)?;
-    // The idle observation is an upper bound on control traffic while polling.
+    let (control, execution, output) = observed_cycle(&fixture)?;
+    // Each cycle starts a fresh process. Compare its workload exchanges after
+    // accounting for the observed setup queries on each cold connection.
     assert!(
-        control.query_sync_exchanges <= idle_control.query_sync_exchanges,
+        control.workload_exchanges() <= idle_control.workload_exchanges(),
         "polling added control database protocol exchanges: idle={idle_control:?}, polling={control:?}"
     );
     if let (Some(before), Some(idle_end)) = (sql_before, sql_idle_end) {
@@ -519,13 +544,17 @@ async fn deferred_backlog_limits_polling_and_expires_work_independently() -> any
         assert_eq!(idle, busy, "polling changed control stream SQL categories");
         println!("deferred backlog control SQL statement categories: {busy:?}");
     }
+    println!("deferred control protocol: idle={idle_control:?}, polling={control:?}");
     let writes = mutations(&fixture.shard).await? - before_writes;
-    let max_lag_ms:i64=sqlx::query_scalar("SELECT max(EXTRACT(EPOCH FROM updated_at-$2)*1000)::bigint FROM execution_attempts WHERE run_id=$1 AND invocation_status='completed'")
-        .bind(run).bind(due_at).fetch_one(&fixture.shard).await?;
     let calls = server.calls.lock().unwrap().polls.values().sum::<usize>();
-    assert_eq!(calls, 32);
     let states:Vec<(String,i64)>=sqlx::query_as("SELECT invocation_status::text,count(*)::bigint FROM execution_attempts WHERE run_id=$1 GROUP BY invocation_status ORDER BY 1")
         .bind(run).fetch_all(&fixture.shard).await?;
+    assert_eq!(
+        calls,
+        32,
+        "poll count with attempt states {states:?}, control={control:?}, execution_exchanges={execution}. Coordinator stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(
         states,
         vec![
@@ -534,6 +563,8 @@ async fn deferred_backlog_limits_polling_and_expires_work_independently() -> any
             ("waiting".into(), 1)
         ]
     );
+    let max_lag_ms:i64=sqlx::query_scalar("SELECT max(EXTRACT(EPOCH FROM updated_at-$2)*1000)::bigint FROM execution_attempts WHERE run_id=$1 AND invocation_status='completed'")
+        .bind(run).bind(due_at).fetch_one(&fixture.shard).await?;
     println!(
         "deferred backlog: HTTP polls={calls} accepted=32 expired=1 waiting=1 control_exchanges={} execution_exchanges={execution} execution_row_mutations={writes} max_completion_lag_ms={max_lag_ms} cycle_ms={}",
         control.query_sync_exchanges,

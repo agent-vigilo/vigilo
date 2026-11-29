@@ -353,6 +353,29 @@ from every active or draining placement. A failed check leaves the placement in
 Activation validates the secret available to that command process, so deploy
 the same environment variable to coordinators and workers before activating.
 
+### Library operator calls
+
+`vigilo::operations::placement::PlacementClient` shares the standalone operator
+`Client` control pool. Supply a map of operator-owned PostgreSQL URLs keyed by
+the catalog's connection reference names. The control client supplies the
+`DATABASE_URL` binding. Deploy matching references to the runtimes that will
+serve the placement. The library uses its explicit map for shard references.
+
+`list_database_placements` reads one control page ordered by alias, with a limit
+of 100 rows and an exclusive continuation alias. `list_run_shards` reads one
+run's routes in logical shard order, with up to 128 rows and the current route
+version and write epoch. Both calls use a single data query on control.
+
+`register_database_placement` creates a provisioning shard. The same alias and
+reference return the current row on retry. A conflicting registration fails.
+For activation, first provision the target with
+[verified setup](/docs/architecture/flows/setup/). Pass the expected PostgreSQL
+cluster, database, and schema to `activate_database_placement`. The operator
+logins need access to `pg_catalog.pg_control_system()` for physical duplicate
+checks. Activation checks up to 128 active or draining peers within a 30-second
+deadline. A retry after activation reports the active row and whether this
+invocation ran a readiness probe.
+
 Set the default for future run shards:
 
 ```text
@@ -395,11 +418,11 @@ stateDiagram-v2
 | `draining` | Rejected | Rejected | Served |
 | `disabled` | Rejected | Rejected | Blocked |
 
-Activation performs target I/O before taking the placement lifecycle lock, then
-rechecks the registered role, environment reference, and absence of routing
-references while atomically changing `provisioning` to `active`. This keeps slow
-network checks outside the control transaction without exposing an unchecked
-target. Concurrent activation attempts are idempotent.
+Activation performs target and peer I/O before opening the control transaction.
+The final transition serializes activation commits in the control catalog and
+rechecks the registration, the verified peer set, and the absence of ownership
+references. Competing attempts with the same registration can observe the
+winning active row. A change to the peer set requires a fresh verification.
 
 New-ownership writes take a shared row lock on the target placement through
 route commit. Drain and disable take an exclusive row lock on the same catalog
@@ -495,6 +518,7 @@ stateDiagram-v2
     copying --> draining: backfill complete and catch-up bounded
     draining --> draining: admitted work remains
     draining --> moving: active work reaches zero
+    moving --> moving: bounded final replay
     moving --> active: final replay, activate target, clear target fence
     copying --> active: abort
     draining --> active: abort
@@ -558,6 +582,32 @@ their last key, and dirty replay stays version guarded. Repeating a move after
 fenced activation returns a verified no-op.
 `--force` cannot bypass the active-work or write-admission fence.
 
+### Bounded library moves
+
+Call `PlacementClient::move_run_shard` with the run and shard, the active
+source's route version from `list_run_shards`, the target alias, and a
+caller-generated operation UUID. Keep those fields for retries. Each call
+accepts a budget of 1–64 nonempty batches across target reset, source backfill,
+journal replay, and destination control repair. A batch handles up to 1,000
+rows or keys. Copy and replay pages aim for 4 MiB of row data and can carry a
+single larger row so the cursor advances. The two move endpoints use the
+operator's explicit bindings and shared placement pools.
+
+Use the returned progress to resume with the same UUID. The caller may choose a
+different budget on retry. A stale initial route or a different request using the
+same UUID conflicts. If a call is interrupted, its claim can remain leased for
+up to five minutes. A call has a 30-second deadline. A completed UUID returns a
+read-only receipt even after a subsequent move.
+
+Online backfill seeks the next native primary-key page. The source journal
+indexes the captured action for each key so replay can page updates and deletes
+in dependency order. Library moves defer journal deletes to the exclusive
+source fence, where the target can apply them in child-first order. A budget
+stop during final replay leaves the route `moving`. After the control route
+activates, the target admission stays `prepared` until the move finishes any
+bounded repair of its copied run-control revision. Calls resume that repair
+from its committed cursor before opening the target at the new write epoch.
+
 Dry-run and verify-only output uses `full_fingerprint` verification with
 source/target counts and checksums. Executed moves use
 `checkpoint_and_replay`: they report checkpoint copy counts and leave
@@ -607,7 +657,8 @@ vigilo rebalance cancel <operation_id>
 
 A rebalance plan records one item per targeted `run_id + run_shard` in the
 control database.
-Apply is resumable and bounded. The `rebalance apply` process atomically claims
+CLI apply is resumable and caps the number of items per invocation. The
+`rebalance apply` process atomically claims
 one item immediately before processing it, completes that item's single-shard
 move, and then selects another item. Multiple apply processes can work on the
 same plan because their item claims do not overlap. Only pending items or
@@ -626,3 +677,47 @@ changed with `--lease-seconds` or `VIGILO_REBALANCE_LEASE_SECONDS`.
 Drain-source planning includes shards owned by an `active` or `draining`
 source. Every target is revalidated as `active` when the route is activated,
 so a target that begins draining during a copy cannot receive the shard.
+
+### Bounded library rebalancing
+
+Call `PlacementClient::plan_shard_rebalance` with a caller-generated UUID,
+the target alias, and a total item limit of 1–256. Supply a source alias to
+drain that placement. Omit it to fill the target using observed active
+placement counts. Retry with the same request until the plan seals. Each
+call scans at most one page of 128 placements and one page of 256 route
+entries. The route cursor advances even when the page contains only
+creating runs. Selected items and the next cursor commit together on control.
+
+```mermaid
+stateDiagram-v2
+    [*] --> planning
+    planning --> planning: checkpoint another planning page
+    planning --> planned: seal selected items
+    planning --> completed: no items selected
+    planned --> running: claim an item
+    running --> running: checkpoint a move or settle an item
+    running --> completed: all items settled successfully
+    running --> failed: all items settled with failures
+    planning --> cancelled: cancel plan
+    planned --> cancelled: cancel plan
+    running --> cancelled: cancel plan
+```
+
+Fill-target planning observes committed metadata across calls. It fills toward
+the observed rounded-up average and selects at most each donor's observed
+excess. Every item retains its source and route version for apply-time
+validation. Planning leaves execution placement connections idle.
+
+Pass the sealed plan ID to `apply_shard_rebalance` with an item-claim limit and
+a shared move batch budget, both from 1 through 64. Each claim persists the
+same single-shard move ID across budget stops and lease recovery. The returned
+sequence can advance to later items when an earlier shard is still draining.
+Resume from the beginning to revisit deferred items after reaching the end.
+Stale routes fail individually, and terminal plans return their durable totals.
+Each call has a 30-second deadline. An interrupted apply can retain its item
+claim for up to six minutes while the move's own claim expires.
+
+The CLI can apply a library plan with the same bounded mover and configured
+placement credentials. CLI-created plans use the CLI apply workflow.
+Cancelling a plan can leave an unfinished single-shard move. Use the move ID
+from apply to resume it independently, or abort the move through the CLI.
