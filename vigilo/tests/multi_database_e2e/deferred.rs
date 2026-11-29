@@ -531,9 +531,10 @@ async fn deferred_backlog_limits_polling_and_expires_work_independently() -> any
     };
     let started = Instant::now();
     let (control, execution, output) = observed_cycle(&fixture)?;
-    // The idle observation is an upper bound on control traffic while polling.
+    // Each cycle starts a fresh process. Compare its workload exchanges after
+    // accounting for the observed setup queries on each cold connection.
     assert!(
-        control.query_sync_exchanges <= idle_control.query_sync_exchanges,
+        control.workload_exchanges() <= idle_control.workload_exchanges(),
         "polling added control database protocol exchanges: idle={idle_control:?}, polling={control:?}"
     );
     if let (Some(before), Some(idle_end)) = (sql_before, sql_idle_end) {
@@ -543,6 +544,7 @@ async fn deferred_backlog_limits_polling_and_expires_work_independently() -> any
         assert_eq!(idle, busy, "polling changed control stream SQL categories");
         println!("deferred backlog control SQL statement categories: {busy:?}");
     }
+    println!("deferred control protocol: idle={idle_control:?}, polling={control:?}");
     let writes = mutations(&fixture.shard).await? - before_writes;
     let calls = server.calls.lock().unwrap().polls.values().sum::<usize>();
     let states:Vec<(String,i64)>=sqlx::query_as("SELECT invocation_status::text,count(*)::bigint FROM execution_attempts WHERE run_id=$1 GROUP BY invocation_status ORDER BY 1")
