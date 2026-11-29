@@ -399,6 +399,38 @@ async fn cross_shard_run_completes_and_exports_results() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn placement_failure_count(log: &str, alias: &str) -> usize {
+    let field = format!("database_alias={alias}");
+    let log = anstream::adapter::strip_str(log).to_string();
+    log.lines()
+        .filter(|line| {
+            line.contains("placement-scoped coordinator operation failed")
+                && line.split_ascii_whitespace().any(|word| word == field)
+        })
+        .count()
+}
+
+#[test]
+fn warning_count_is_independent_of_terminal_color() {
+    let plain = "WARN placement-scoped coordinator operation failed; containing failure database_alias=shard_001 operation=\"chunk_lease_recovery\"";
+    let colored = "WARN placement-scoped coordinator operation failed; containing failure \x1b[3mdatabase_alias\x1b[0m\x1b[2m=\x1b[0mshard_001 operation=\"chunk_lease_recovery\"";
+    assert_eq!(placement_failure_count(plain, SHARD_ALIAS), 1);
+    assert_eq!(placement_failure_count(colored, SHARD_ALIAS), 1);
+    assert_eq!(placement_failure_count("", SHARD_ALIAS), 0);
+    assert_eq!(
+        placement_failure_count(&plain.replace("shard_001", "shard_0010"), SHARD_ALIAS),
+        0
+    );
+    assert_eq!(
+        placement_failure_count("database_alias=shard_001", SHARD_ALIAS),
+        0
+    );
+    assert_eq!(
+        placement_failure_count(&format!("{plain}\n{colored}"), SHARD_ALIAS),
+        2
+    );
+}
+
 #[tokio::test]
 async fn unavailable_shard_does_not_block_healthy_placement_work() -> anyhow::Result<()> {
     let Some(fixture) = E2eFixture::setup().await? else {
@@ -446,13 +478,7 @@ async fn unavailable_shard_does_not_block_healthy_placement_work() -> anyhow::Re
             .output()?;
         let log = String::from_utf8_lossy(&output.stderr);
         anyhow::ensure!(output.status.success(), "coordinator cycle failed: {log}");
-        let failed_operations = log
-            .lines()
-            .filter(|line| {
-                line.contains("placement-scoped coordinator operation failed")
-                    && line.contains(&format!("database_alias={SHARD_ALIAS}"))
-            })
-            .count();
+        let failed_operations = placement_failure_count(&log, SHARD_ALIAS);
         assert_eq!(
             failed_operations, 1,
             "a connection failure must defer the placement for the rest of the cycle: {log}"
