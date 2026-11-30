@@ -1,5 +1,7 @@
 //! Public publication and cleanup contract against PostgreSQL and real S3.
 
+#[path = "evaluator_registry_services/assets.rs"]
+mod assets;
 #[path = "support/evaluator_package.rs"]
 mod evaluator_package;
 

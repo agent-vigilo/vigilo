@@ -15,6 +15,15 @@ pub fn package(name: &str, artifact: &str, files: &[(&str, &[u8])]) -> Result<Ve
 }
 
 pub fn archive(name: &str, path: &std::path::Path, files: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+    archive_version(name, "0.1.0", path, files)
+}
+
+pub fn archive_version(
+    name: &str,
+    release: &str,
+    path: &std::path::Path,
+    files: &[(&str, &[u8])],
+) -> Result<Vec<u8>> {
     let mut wasm = std::fs::read(path)?;
     fn leb(mut n: usize) -> Vec<u8> {
         let mut b = Vec::new();
@@ -34,7 +43,7 @@ pub fn archive(name: &str, path: &std::path::Path, files: &[(&str, &[u8])]) -> R
     let mut custom = leb(section.len());
     custom.extend_from_slice(section.as_bytes());
     custom.extend_from_slice(
-        json!({"name":name,"version":"0.1.0"})
+        json!({"name":name,"version":release})
             .to_string()
             .as_bytes(),
     );
@@ -43,7 +52,7 @@ pub fn archive(name: &str, path: &std::path::Path, files: &[(&str, &[u8])]) -> R
     wasm.extend(custom);
     let version = if files.is_empty() { 1 } else { 2 };
     let mut manifest = format!(
-        "format='vigilo/evaluator-package/v{version}'\n[package]\nname='{name}'\nversion='0.1.0'\n[artifact]\npath='evaluator.wasm'\nblake3='{}'\n[wit]\npackage='vigilo:evaluator'\nworld='evaluator-world'\ninterface='evaluator'\nversion='1.0.0'\ncontract_hash='{}'\n",
+        "format='vigilo/evaluator-package/v{version}'\n[package]\nname='{name}'\nversion='{release}'\n[artifact]\npath='evaluator.wasm'\nblake3='{}'\n[wit]\npackage='vigilo:evaluator'\nworld='evaluator-world'\ninterface='evaluator'\nversion='1.0.0'\ncontract_hash='{}'\n",
         blake3::hash(&wasm).to_hex(),
         blake3::hash(include_bytes!("../../wit/evaluator/v1.0.0/evaluator.wit")).to_hex()
     );

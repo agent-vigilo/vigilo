@@ -420,7 +420,7 @@ mod tests {
                 "set-state"
             ]
         );
-        assert_eq!(visible_subcommands(cleanup), ["once", "start"]);
+        assert_eq!(visible_subcommands(cleanup), ["once", "removed", "start"]);
         assert_eq!(
             visible_subcommands(run_shard),
             ["list", "show", "assign", "move", "abort-move"]

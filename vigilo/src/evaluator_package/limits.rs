@@ -5,7 +5,7 @@ use anyhow::{
     ensure,
 };
 
-pub(super) const MAX_MANIFEST: u64 = 1024 * 1024;
+pub(crate) const MAX_MANIFEST: u64 = 1024 * 1024;
 
 /// Operator limits for receiving and validating portable evaluator packages.
 #[derive(Clone, Copy, Debug)]

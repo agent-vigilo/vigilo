@@ -131,9 +131,9 @@ evaluator operations, and multi-database routing.
 
 The ingestion tier kills and resumes real upload and run-plan CLI processes,
 checks frozen inputs and finalized reuse, verifies the dispatch boundary, and
-checks exact cleanup. The evaluator registry tier verifies signed uploads,
-exact archive retention, concurrent publication, and bounded cleanup on the
-same services:
+checks exact cleanup. The evaluator registry tier uses the same services to
+verify versioned asset access, removed-release retention, signed uploads,
+exact archive retention, concurrent publication, and bounded cleanup.
 
 ```bash
 cargo build -p response-resource-fixture --target wasm32-wasip2 --release --locked

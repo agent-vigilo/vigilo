@@ -6,6 +6,7 @@
 
 mod cleanup;
 mod persistence;
+mod retention;
 
 use std::{
     collections::BTreeMap,
@@ -19,6 +20,7 @@ pub use cleanup::{
     CleanupOutcome,
     RegistryCleanup,
 };
+pub use retention::RetirementOutcome;
 use serde::{
     Deserialize,
     Serialize,
@@ -88,7 +90,11 @@ impl RegistryBinding {
         Ok(self.0.staging.acquire().await?)
     }
 
-    async fn transport(&self) -> anyhow::Result<Arc<S3Transport>> {
+    pub(super) fn storage_hash(&self) -> &str {
+        &self.0.hash
+    }
+
+    pub(super) async fn transport(&self) -> anyhow::Result<Arc<S3Transport>> {
         Ok(self
             .0
             .transport
@@ -345,10 +351,11 @@ impl RegistryStorage {
     }
 
     fn objects(&self, attempt: UploadAttempt) -> String {
-        format!(
-            "{}/attempts/{}/{}/",
-            self.root, attempt.registry, attempt.id
-        )
+        self.objects_for(attempt.registry, attempt.id)
+    }
+
+    fn objects_for(&self, registry: Uuid, attempt: Uuid) -> String {
+        format!("{}/attempts/{registry}/{attempt}/", self.root)
     }
 }
 
@@ -770,7 +777,7 @@ impl PackageRegistry {
             use std::io::Seek;
             let mut file = file;
             file.rewind().map_err(|e| Error::Dependency(e.into()))?;
-            let verified = evaluator_package::load_archive(file, limits)
+            let mut verified = evaluator_package::load_archive(file, limits)
                 .map_err(|_| Error::InvalidInput("invalid uploaded evaluator archive"))?;
             if verified.summary.fingerprint != fingerprint
                 || verified.input.name != evaluator.name
@@ -780,10 +787,11 @@ impl PackageRegistry {
                     "uploaded evaluator differs from preflight",
                 ));
             }
+            let files = verified.take_served_files();
             let component = wasm
                 .prepare_portable(verified.input)
                 .map_err(Error::Dependency)?;
-            Ok::<_, Error>((component, verified.files, permit))
+            Ok::<_, Error>((component, files, permit))
         })
         .await
         .map_err(|e| Error::Dependency(e.into()))??;

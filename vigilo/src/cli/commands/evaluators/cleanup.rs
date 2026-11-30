@@ -43,6 +43,11 @@ pub(crate) enum Command {
         #[arg(long)]
         after: Option<UploadAttempt>,
     },
+    /// Retire one bounded page of extracted files from permanently removed releases
+    Removed {
+        #[command(flatten)]
+        options: Options,
+    },
     /// Run cleanup periodically as a standalone process
     Start {
         #[command(flatten)]
@@ -55,7 +60,9 @@ pub(crate) enum Command {
 impl Command {
     pub(super) async fn exec(self, context: Context) -> anyhow::Result<()> {
         let options = match &self {
-            Self::Once { options, .. } | Self::Start { options, .. } => options,
+            Self::Once { options, .. }
+            | Self::Removed { options }
+            | Self::Start { options, .. } => options,
         };
         let limits = CleanupLimits::new(options.max_markers, options.max_deletes)?;
         let cleanup =
@@ -69,6 +76,21 @@ impl Command {
                 anyhow::ensure!(
                     outcome.failed_attempts == 0,
                     "some evaluator upload attempts need retry"
+                );
+            }
+            Self::Removed { .. } => {
+                let outcome = cleanup.sweep_removed(limits, &cancel).await?;
+                tracing::info!(
+                    examined = outcome.examined,
+                    live_preparations = outcome.live_preparations,
+                    retired_releases = outcome.retired_releases,
+                    deleted_keys = outcome.deleted_keys,
+                    failed_releases = outcome.failed_releases,
+                    "evaluator release retention sweep complete"
+                );
+                anyhow::ensure!(
+                    outcome.failed_releases == 0,
+                    "some evaluator release deletions need retry"
                 );
             }
             Self::Start {

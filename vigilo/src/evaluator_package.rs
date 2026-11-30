@@ -44,13 +44,13 @@ pub(crate) use assets::{
     Files,
     read_source,
 };
-use limits::MAX_MANIFEST;
+pub(crate) use limits::MAX_MANIFEST;
 pub use limits::PackageLimits;
 
 const FORMAT: &str = "vigilo/evaluator-package/v1";
 const DOCUMENTED_FORMAT: &str = "vigilo/evaluator-package/v2";
-const MANIFEST: &str = "Vigilo.toml";
-const WASM: &str = "evaluator.wasm";
+pub(crate) const MANIFEST: &str = "Vigilo.toml";
+pub(crate) const WASM: &str = "evaluator.wasm";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +109,19 @@ pub(crate) struct VerifiedPackage {
     pub(crate) input: PackageInput,
     pub(crate) files: Files,
     pub(crate) summary: PackageSummary,
+    linked_manifest: Option<Vec<u8>>,
+}
+
+impl VerifiedPackage {
+    /// The registry serves the exact manifest when the README links to it.
+    /// Keep it outside the optional member table used to verify the tarball.
+    pub(crate) fn take_served_files(&mut self) -> Files {
+        let mut files = std::mem::take(&mut self.files);
+        if let Some(manifest) = self.linked_manifest.take() {
+            files.insert(MANIFEST.into(), manifest);
+        }
+        files
+    }
 }
 
 /// Package facts for preflight and collection indexing.
@@ -142,7 +155,7 @@ pub(crate) fn load(path: &Path, limits: PackageLimits) -> anyhow::Result<Option<
     let manifest: Manifest = toml::from_str(text)?;
     let files = assets::read_declared(path, manifest.files.keys(), limits)?;
     let wasm = read_file(&path.join(WASM), limits.wasm_bytes)?;
-    verify(manifest, wasm, files, limits).map(Some)
+    verify(manifest, wasm, files, limits, Some(bytes)).map(Some)
 }
 
 fn read_file(path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
@@ -184,6 +197,7 @@ pub(crate) fn load_archive(
         wasm,
         members,
         limits,
+        Some(manifest),
     )
 }
 
@@ -265,6 +279,7 @@ fn verify(
     wasm: Vec<u8>,
     files: Files,
     limits: PackageLimits,
+    manifest_bytes: Option<Vec<u8>>,
 ) -> anyhow::Result<VerifiedPackage> {
     ensure!(
         match manifest.format.as_str() {
@@ -274,7 +289,7 @@ fn verify(
         },
         "unsupported evaluator package format or file layout"
     );
-    assets::validate(&files, limits)?;
+    let links_manifest = assets::validate(&files, limits)?;
     ensure!(
         manifest.files.len() == files.len()
             && files.iter().all(|(path, bytes)| manifest
@@ -325,6 +340,7 @@ fn verify(
         },
         files,
         summary,
+        linked_manifest: manifest_bytes.filter(|_| links_manifest),
     })
 }
 
@@ -377,7 +393,7 @@ pub(crate) fn write(
         "package manifest exceeds byte limit"
     );
     // Validate before creating an output file, including names and supported ABI.
-    let verified = verify(manifest, input.wasm, files, limits)?;
+    let verified = verify(manifest, input.wasm, files, limits, None)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

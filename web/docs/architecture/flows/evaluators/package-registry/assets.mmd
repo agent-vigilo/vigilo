@@ -1,0 +1,14 @@
+flowchart TD
+    Request["Exact version and package member"] --> Scope{"Visibility route"}
+    Scope -->|Public| Anonymous["Configured public policy identity"]
+    Scope -->|Private| Caller["Authenticated caller identity"]
+    Anonymous --> Lookup["Read under registry row policies"]
+    Caller --> Lookup
+    Lookup --> Allowed{"Visible object?"}
+    Allowed -->|No| Missing["Return 404"]
+    Allowed -->|Yes| Verify["Verify size and digest in private storage"]
+    Verify --> Readme{"README?"}
+    Readme -->|Yes| Render["Render Markdown with versioned links"]
+    Readme -->|No| Transfer["Stream inline image or download"]
+    Render --> Headers["Apply visibility cache and content headers"]
+    Transfer --> Headers

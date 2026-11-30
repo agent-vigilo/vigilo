@@ -5,6 +5,7 @@
 //! remains deployment-owned. Prepared packages prove bytes and ABI before insertion.
 //! Bounded metadata pages never load Wasm. Blocking compilation/execution hold
 //! shared admission, never SQL connections, and install no interface process state.
+mod assets;
 mod db;
 mod http;
 mod registry;
@@ -13,6 +14,10 @@ pub(crate) mod test_storage;
 mod types;
 use std::sync::Arc;
 
+pub use assets::{
+    PackageAssetBody,
+    PackageAssets,
+};
 pub use http::{
     TestAuthority,
     TestRequest,
@@ -332,12 +337,13 @@ impl EvaluatorClient {
         drop(out);
         let wasm = self.runtime.wasm().await.map_err(Error::Dependency)?;
         let work = tokio::task::spawn_blocking(move || {
-            let verified = crate::evaluator_package::load_archive(file.reopen()?, limits)?;
+            let mut verified = crate::evaluator_package::load_archive(file.reopen()?, limits)?;
+            let files = verified.take_served_files();
             let component = wasm.prepare_portable(verified.input)?;
             Ok::<_, anyhow::Error>(PreparedPackage {
                 component,
                 file,
-                files: verified.files,
+                files,
                 archive_bytes: length,
                 package_fingerprint: verified.summary.fingerprint,
                 _permit: permit,

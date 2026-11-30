@@ -158,8 +158,9 @@ Use CommonMark links or images to reference supporting files. Relative paths
 resolve from the evaluator directory, with URL escapes decoded once. Heading
 anchors and HTTPS URLs stay external to package discovery. Supported supporting
 files include PNG, JPEG, WebP, GIF, SVG, Markdown, text, JSON, CSV, TSV, YAML,
-TOML, and PDF. Missing files, symlinks, and paths that escape the evaluator
-directory fail packaging.
+TOML, and PDF. Raw HTML, unsafe URL schemes, missing files, symlinks, and paths
+that escape the evaluator directory fail packaging. Rendered READMEs and their
+files are served at [versioned package URLs](../architecture/flows/evaluators/package-registry/index.mdx#versioned-package-assets).
 
 Official collection publication uses a clean Git checkout and verifies that
 the bundled documentation is tracked. Bump the evaluator version and rebuild

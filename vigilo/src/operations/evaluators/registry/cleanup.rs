@@ -5,8 +5,8 @@ use super::*;
 /// Hard limits for one cleanup pass. The delete budget includes markers.
 #[derive(Clone, Copy)]
 pub struct CleanupLimits {
-    markers: u16,
-    deletes: u16,
+    pub(super) markers: u16,
+    pub(super) deletes: u16,
 }
 
 impl Default for CleanupLimits {
@@ -48,9 +48,9 @@ pub struct CleanupOutcome {
 /// The database role must see all attempt claims in this registry.
 #[derive(Clone)]
 pub struct RegistryCleanup {
-    database: Database,
-    storage: Arc<RegistryStorage>,
-    admission: Arc<tokio::sync::Mutex<()>>,
+    pub(super) database: Database,
+    pub(super) storage: Arc<RegistryStorage>,
+    pub(super) admission: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl crate::operations::Client {

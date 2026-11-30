@@ -28,10 +28,10 @@ use super::{
     read_file,
 };
 
-pub(super) const README: &str = "README.md";
+pub(crate) const README: &str = "README.md";
 pub(crate) type Files = BTreeMap<String, Vec<u8>>;
 
-pub(super) fn member_path(path: &str) -> anyhow::Result<()> {
+pub(crate) fn member_path(path: &str) -> anyhow::Result<()> {
     ensure!(
         path.split('/').all(|part| {
             !matches!(part, "" | "." | "..")
@@ -83,7 +83,7 @@ pub(crate) fn asset_media_type(path: &str) -> anyhow::Result<&'static str> {
     })
 }
 
-fn decode_segment(segment: &str) -> anyhow::Result<String> {
+pub(crate) fn decode_segment(segment: &str) -> anyhow::Result<String> {
     let bytes = segment.as_bytes();
     for (i, byte) in bytes.iter().enumerate() {
         if *byte == b'%' {
@@ -91,59 +91,87 @@ fn decode_segment(segment: &str) -> anyhow::Result<String> {
                 bytes
                     .get(i + 1..i + 3)
                     .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit)),
-                "invalid percent escape in README link"
+                "invalid percent escape in asset path"
             );
         }
     }
     let decoded = percent_encoding::percent_decode_str(segment).decode_utf8()?;
     ensure!(
         !decoded.contains('/'),
-        "encoded path separator in README link"
+        "encoded path separator in asset path"
     );
     Ok(decoded.into_owned())
 }
 
+pub(crate) enum Destination<'a> {
+    Anchor,
+    External(reqwest::Url),
+    Local { path: String, suffix: &'a str },
+}
+
+/// Share URL interpretation between package validation and rendered documents.
+pub(crate) fn destination(url: &str) -> anyhow::Result<Destination<'_>> {
+    ensure!(
+        !url.chars().any(char::is_control) && !url.contains('\\'),
+        "invalid README URL"
+    );
+    if url.starts_with('#') {
+        return Ok(Destination::Anchor);
+    }
+    if url
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|part| part.contains(':'))
+    {
+        let external = reqwest::Url::parse(url).context("invalid external README URL")?;
+        ensure!(
+            external.scheme() == "https" && external.has_host() && !external.cannot_be_a_base(),
+            "unsupported README URL scheme: {url}"
+        );
+        return Ok(Destination::External(external));
+    }
+    let end = url.find(['?', '#']).unwrap_or(url.len());
+    let path = url[..end]
+        .trim_start_matches("./")
+        .split('/')
+        .map(decode_segment)
+        .collect::<anyhow::Result<Vec<_>>>()?
+        .join("/");
+    member_path(&path)?;
+    Ok(Destination::Local {
+        path,
+        suffix: &url[end..],
+    })
+}
+
+pub(crate) fn readme_events(readme: &[u8]) -> anyhow::Result<Parser<'_>> {
+    Ok(Parser::new(
+        std::str::from_utf8(readme).context("README.md must be UTF-8")?,
+    ))
+}
+
 fn dependencies(readme: &[u8], limits: PackageLimits) -> anyhow::Result<BTreeSet<String>> {
     let mut paths = BTreeSet::new();
-    for event in Parser::new(std::str::from_utf8(readme).context("README.md must be UTF-8")?) {
-        let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event else {
-            continue;
+    for event in readme_events(readme)? {
+        let url = match event {
+            Event::Html(_) | Event::InlineHtml(_) => {
+                anyhow::bail!("raw HTML is disabled in evaluator READMEs")
+            }
+            Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => dest_url,
+            _ => continue,
         };
-        if dest_url.starts_with('#') {
-            continue;
-        }
-        // A scheme in the first path component is an external destination.
-        // Only HTTPS with a host is supported. Protocol-relative links fail
-        // local path validation below.
-        if dest_url
-            .split(['/', '?', '#'])
-            .next()
-            .is_some_and(|part| part.contains(':'))
+        if let Destination::Local { path, .. } = destination(&url)?
+            && !matches!(path.as_str(), README | WASM)
         {
-            ensure!(
-                reqwest::Url::parse(&dest_url).is_ok_and(|url| url.scheme() == "https"
-                    && url.has_host()
-                    && !url.cannot_be_a_base()),
-                "unsupported README URL scheme: {dest_url}"
-            );
-            continue;
-        }
-        let raw = dest_url
-            .split(['?', '#'])
-            .next()
-            .unwrap_or_default()
-            .trim_start_matches("./");
-        let path = raw
-            .split('/')
-            .map(decode_segment)
-            .collect::<anyhow::Result<Vec<_>>>()?
-            .join("/");
-        member_path(&path)?;
-        if !matches!(path.as_str(), README | MANIFEST | WASM) {
+            if path == MANIFEST {
+                paths.insert(path);
+                continue;
+            }
             limit(&path, limits)?;
             paths.insert(path);
             ensure!(
-                paths.len() as u64 + 3 <= limits.file_count,
+                (paths.len() + 3 - usize::from(paths.contains(MANIFEST))) as u64
+                    <= limits.file_count,
                 "package exceeds file count limit"
             );
         }
@@ -189,7 +217,10 @@ pub(crate) fn read_source(root: &Path, limits: PackageLimits) -> anyhow::Result<
     let used = files[README].len() as u64;
     read_paths(
         root,
-        paths.iter().map(String::as_str),
+        paths
+            .iter()
+            .map(String::as_str)
+            .filter(|path| *path != MANIFEST),
         limits,
         used,
         &mut files,
@@ -232,13 +263,13 @@ fn read_paths<'a>(
 }
 
 /// Enforce the README's exact dependency set and the common package limits.
-pub(super) fn validate(files: &Files, limits: PackageLimits) -> anyhow::Result<()> {
+pub(super) fn validate(files: &Files, limits: PackageLimits) -> anyhow::Result<bool> {
     ensure!(
         files.len() as u64 + 2 <= limits.file_count,
         "package exceeds file count limit"
     );
     if files.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let mut remaining = limits.documentation_bytes;
     for (path, bytes) in files {
@@ -254,10 +285,11 @@ pub(super) fn validate(files: &Files, limits: PackageLimits) -> anyhow::Result<(
     let readme = files
         .get(README)
         .context("package assets require README.md")?;
-    let paths = dependencies(readme, limits)?;
+    let mut paths = dependencies(readme, limits)?;
+    let links_manifest = paths.remove(MANIFEST);
     ensure!(
         paths.len() + 1 == files.len() && paths.iter().all(|path| files.contains_key(path)),
         "package files do not match the README's local links"
     );
-    Ok(())
+    Ok(links_manifest)
 }

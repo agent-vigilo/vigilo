@@ -4,8 +4,11 @@ use vigilo::operations::{
     Client,
     Config,
     evaluators::{
+        CleanupLimits,
+        EvaluatorId,
         Options,
         RegistryBinding,
+        State,
     },
 };
 
@@ -192,8 +195,21 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
         let rejected_result = output(&plan_args(restaged)).await;
         client.put_object().bucket(&bucket).key(&key).body(original.clone().into()).send().await?;
         ensure!(!rejected_result?.status.success(), "corrupt registry Wasm was admitted");
+        let id = EvaluatorId::parse(&format!("{namespace}/sentiment-basic-en:0.1.0"))?;
+        publisher.set_state(&id, State::Removed, None).await?;
+        let cleanup = root_client.evaluator_registry_cleanup(&registry_owner).await?;
+        assert_eq!(cleanup.sweep_removed(CleanupLimits::default(), &cancel).await?.examined, 0);
+        let due = "UPDATE evaluator_package_retirements SET next_at=clock_timestamp() WHERE attempt_id=$1";
+        sqlx::query(due).bind(evaluator).execute(&db).await?;
+        let pending = cleanup.sweep_removed(CleanupLimits::default(), &cancel).await?;
+        assert_eq!((pending.live_preparations, pending.deleted_keys), (1, 0));
+        assert!(!output(&plan_args(Uuid::now_v7())).await?.status.success(), "removed evaluator started new preparation");
         let replacement = success(&plan_args(restaged)).await?;
         ensure!(replacement["data"]["plan_status"]=="ready", "restaging did not resume");
+        sqlx::query(due).bind(evaluator).execute(&db).await?;
+        let retired = cleanup.sweep_removed(CleanupLimits::default(), &cancel).await?;
+        assert_eq!((retired.retired_releases, retired.deleted_keys), (1, 1));
+        assert!(client.get_object().bucket(&bucket).key(&key).send().await.is_err());
         let fresh: Uuid = sqlx::query_scalar("SELECT artifact_id FROM cell_evaluator_pins WHERE run_id=$1")
             .bind(restaged).fetch_one(&db).await?;
         assert_ne!(fresh, old);
@@ -296,6 +312,10 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
             .send()
             .await?;
     }
+    sqlx::query("DELETE FROM evaluator_package_retirements WHERE attempt_id=$1")
+        .bind(evaluator)
+        .execute(&db)
+        .await?;
     sqlx::query("DELETE FROM evaluator_package_releases WHERE attempt_id=$1")
         .bind(evaluator)
         .execute(&db)
