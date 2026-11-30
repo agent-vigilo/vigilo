@@ -5,7 +5,7 @@ import path from 'node:path';
 import {test} from 'node:test';
 
 import {identity, mergeManifest, verifyDeployment, writeRoutes} from './docs-release.mjs';
-import {archiveBase, destination, docsPath, releaseLine, releaseStatus} from '../src/components/DocVersions/releases.mjs';
+import {archiveBase, destination, docsHome, docsPath, releaseBase, releaseLine, releaseStatus, withReleaseTheme} from '../src/components/DocVersions/releases.mjs';
 
 const release = (version, digit = 'a') => identity(version, `v${version}`, digit.repeat(40));
 const empty = {schemaVersion: 1, releases: [], archivedLines: []};
@@ -58,6 +58,21 @@ test('switching preserves an available page and falls back inside the selected r
   assert.equal(docsPath('/docs/a/', '/'), '/docs/a');
   assert.equal(destination(base, '/docs/a', ['/docs/a'], '#anchor'), base + '/docs/a/#anchor');
   assert.equal(destination(base, '/docs/missing', ['/docs/a'], '#anchor'), base + '/docs/guides/');
+});
+
+test('a release moves from normal docs to its retained snapshot when superseded', () => {
+  const previous = mergeManifest(empty, release('0.2.0'), []);
+  assert.equal(releaseBase('0.2.0', previous.latest) + docsHome, '/docs/guides/');
+  const successor = mergeManifest(previous.manifest, release('0.3.0'), []);
+  assert.equal(releaseBase('0.3.0', successor.latest) + docsHome, '/docs/guides/');
+  assert.equal(releaseBase('0.2.0', successor.latest) + docsHome, '/releases/0.2.0/docs/guides/');
+});
+
+test('theme handoff preserves an archive URL and its anchor', () => {
+  const page = '/releases/0.2.0/docs/guides/#setup';
+  assert.equal(withReleaseTheme(page, 'light'), '/releases/0.2.0/docs/guides/?docusaurus-theme=light#setup');
+  assert.equal(withReleaseTheme(page, 'dark'), '/releases/0.2.0/docs/guides/?docusaurus-theme=dark#setup');
+  assert.equal(withReleaseTheme('/docs/guides/'), '/docs/guides/');
 });
 
 test('public deployment verifies the archive and keeps newer docs live for an older patch', () => {

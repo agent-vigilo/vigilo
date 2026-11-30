@@ -2,9 +2,10 @@ import {useEffect, useRef, useState, type MouseEvent, type ReactNode} from 'reac
 import * as Popover from '@radix-ui/react-popover';
 import Head from '@docusaurus/Head';
 import {useLocation} from '@docusaurus/router';
+import {useColorMode, type ColorMode} from '@docusaurus/theme-common';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
 
-import {archiveBase, destination, docsHome, docsPath, manifestPath, releaseMetaName, releaseLine, releaseStatus, versionPattern} from './releases.mjs';
+import {destination, docsHome, docsPath, manifestPath, releaseBase, releaseMetaName, releaseLine, releaseStatus, versionPattern, withReleaseTheme} from './releases.mjs';
 import styles from './styles.module.css';
 
 type Release = {version: string};
@@ -45,7 +46,7 @@ function useManifest(enabled: boolean) {
 }
 
 /** Switch using the target release's route list, including preserved anchors. */
-async function switchRelease(event: MouseEvent<HTMLAnchorElement>, base: string, page: string) {
+async function switchRelease(event: MouseEvent<HTMLAnchorElement>, base: string, page: string, theme?: ColorMode) {
   if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   let target = base + docsHome;
@@ -55,7 +56,7 @@ async function switchRelease(event: MouseEvent<HTMLAnchorElement>, base: string,
   } catch {
     // The release landing page stays available if its route list cannot be loaded.
   }
-  window.location.assign(target);
+  window.location.assign(withReleaseTheme(target, theme));
 }
 
 export function DocReleaseMetadata(): ReactNode {
@@ -70,6 +71,7 @@ export function DocVersionPicker(): ReactNode {
   const beta = siteConfig.customFields?.docsBeta === true;
   const label = release ? `v${release}` : 'Unreleased';
   const location = useLocation();
+  const {colorMode} = useColorMode();
   const [open, setOpen] = useState(false);
   const heading = useRef<HTMLParagraphElement>(null);
   const {manifest, failed} = useManifest(open && Boolean(release));
@@ -110,12 +112,14 @@ export function DocVersionPicker(): ReactNode {
           {release && !manifest && !failed && <p role="status" className={styles.feedback}>Loading releases…</p>}
           {Array.from(lines, ([line, target]) => {
             const isLatest = latest === target;
-            const base = isLatest ? '' : archiveBase(target);
+            const base = releaseBase(target, latest);
+            const theme = base + '/' === siteConfig.baseUrl ? undefined : colorMode;
             const current = target === release;
             const isBeta = target.startsWith('0.');
             return (
               <a key={line} className={styles.item} aria-current={current ? 'true' : undefined}
-                href={base + docsHome} onClick={(event) => { void switchRelease(event, base, page); }}>
+                href={withReleaseTheme(base + docsHome, theme)}
+                onClick={(event) => { void switchRelease(event, base, page, theme); }}>
                 <span className={styles.line}>{isBeta ? `v${target}` : line}</span>
                 <span className={styles.version}>
                   {isLatest && 'Latest'}
@@ -134,6 +138,7 @@ export function DocVersionPicker(): ReactNode {
 
 export function ReleaseHistory(): ReactNode {
   const {siteConfig} = useDocusaurusContext();
+  const {colorMode} = useColorMode();
   const released = Boolean(siteConfig.customFields?.docsRelease);
   const {manifest, failed} = useManifest(released);
   if (!released || manifest?.releases.length === 0) {
@@ -141,13 +146,16 @@ export function ReleaseHistory(): ReactNode {
   }
   if (failed) return <p role="status">Release history is unavailable.</p>;
   if (!manifest) return <p role="status">Loading releases…</p>;
+  const latest = manifest.releases[0]?.version;
   return (
     <ul className={styles.releases}>
       {manifest.releases.map(({version}) => {
-        const label = releaseStatus(version, manifest.releases[0]?.version, manifest.archivedLines);
+        const label = releaseStatus(version, latest, manifest.archivedLines);
+        const base = releaseBase(version, latest);
+        const theme = base + '/' === siteConfig.baseUrl ? undefined : colorMode;
         return (
           <li key={version}>
-            <a href={archiveBase(version) + docsHome}>v{version}</a>
+            <a href={withReleaseTheme(base + docsHome, theme)}>v{version}</a>
             {label && <span className={styles.status}>{label}</span>}
           </li>
         );
