@@ -43,6 +43,8 @@ pub(crate) enum StorageFormat {
     RunConfiguration,
     #[serde(rename = "vigilo/gate-counts/v1")]
     GateCounts,
+    #[serde(rename = "vigilo/evaluator-wasm/v1")]
+    EvaluatorWasm,
 }
 
 impl StorageFormat {
@@ -52,6 +54,7 @@ impl StorageFormat {
             Self::DatasetSourceFields | Self::RunConfiguration => limits.source_bytes,
             Self::DatasetManifest | Self::RunPlanManifest => limits.root_bytes,
             Self::OrdinalIndex | Self::RunChunks | Self::GateCounts => limits.page_bytes,
+            Self::EvaluatorWasm => 64 * 1024 * 1024,
         }
     }
 }
@@ -914,7 +917,7 @@ pub(crate) struct LogicalDatasetRef {
 
 impl StorageDocument for RunConfiguration {
     const SCHEMA: StorageFormat = StorageFormat::RunConfiguration;
-    fn validate(&self, _: &FormatLimits) -> Result<()> {
+    fn validate(&self, limits: &FormatLimits) -> Result<()> {
         schema(self.schema, Self::SCHEMA)?;
         let fields = self
             .snapshot
@@ -931,6 +934,7 @@ impl StorageDocument for RunConfiguration {
             "aggregation_policy_hash",
             "execution_plan_hash",
             "execution_plan",
+            "staged_evaluators",
             "chunk_size",
             "executability",
         ];
@@ -997,6 +1001,7 @@ impl StorageDocument for RunConfiguration {
                 && plan.hash()? == self.snapshot["execution_plan_hash"],
             "configuration execution plan identity mismatch"
         );
+        crate::contracts::evaluator_abi::staged_objects(&self.snapshot, &plan.evaluators, limits)?;
         ensure!(
             super::identity::hash_serialized_json(&super::identity::canonical_json(
                 &self.snapshot["profile"]

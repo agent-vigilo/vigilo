@@ -2,11 +2,25 @@
 //!
 //! Runtime support for individual WIT versions belongs to `crate::evaluator_abi`.
 
+use std::collections::BTreeMap;
+
+use anyhow::{
+    Context as _,
+    Result,
+    ensure,
+};
 use serde::{
     Deserialize,
     Serialize,
 };
 use uuid::Uuid;
+
+use super::case_storage::{
+    FormatLimits,
+    ObjectRef,
+    StorageFormat,
+    validate_digest,
+};
 
 /// Complete identity of one supported evaluator component contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,10 +49,66 @@ pub(crate) struct ResolvedEvaluator {
     pub(crate) evaluator_ref: String,
     pub(crate) evaluator_id: Uuid,
     pub(crate) content_hash: String,
+    pub(crate) wasm_size_bytes: i64,
     pub(crate) abi: EvaluatorAbiIdentity,
     pub(crate) runtime: String,
     pub(crate) runtime_version: String,
     pub(crate) runtime_fingerprint: String,
+}
+
+/// Deduplicate by digest before taking locks. A repeated digest with a different
+/// size is invalid even if it came from independently resolved versions.
+pub(crate) fn artifact_identities(
+    evaluators: &[ResolvedEvaluator],
+) -> Result<BTreeMap<&str, (Uuid, i64)>> {
+    let mut unique = BTreeMap::new();
+    for evaluator in evaluators {
+        validate_digest(&evaluator.content_hash)?;
+        ensure!(
+            (1..=64 * 1024 * 1024).contains(&evaluator.wasm_size_bytes),
+            "invalid pinned Wasm size"
+        );
+        if let Some((_, size)) = unique.insert(
+            evaluator.content_hash.as_str(),
+            (evaluator.evaluator_id, evaluator.wasm_size_bytes),
+        ) {
+            ensure!(
+                size == evaluator.wasm_size_bytes,
+                "pinned Wasm size disagrees for the same digest"
+            );
+        }
+    }
+    Ok(unique)
+}
+
+/// Verify that every distinct frozen Wasm identity has one cell object reference.
+pub(crate) fn staged_objects(
+    snapshot: &serde_json::Value,
+    evaluators: &[ResolvedEvaluator],
+    limits: &FormatLimits,
+) -> Result<BTreeMap<String, ObjectRef>> {
+    let expected = artifact_identities(evaluators)?;
+    let objects: BTreeMap<String, ObjectRef> = serde_json::from_value(
+        snapshot
+            .get("staged_evaluators")
+            .context("run plan has no staged evaluator objects")?
+            .clone(),
+    )?;
+    ensure!(
+        objects.len() == expected.len(),
+        "staged evaluator coverage differs from run plan"
+    );
+    for (digest, (_, bytes)) in expected {
+        let object = objects.get(digest).context("missing staged evaluator")?;
+        object.validate(limits)?;
+        ensure!(
+            object.digest == digest
+                && object.byte_count as i64 == bytes
+                && object.schema == StorageFormat::EvaluatorWasm,
+            "staged evaluator reference differs from the frozen plan"
+        );
+    }
+    Ok(objects)
 }
 
 /// Frozen evaluator execution plan stored in each run snapshot.
@@ -92,6 +162,7 @@ mod tests {
             evaluator_ref: evaluator_ref.to_string(),
             evaluator_id: Uuid::nil(),
             content_hash: content_hash.to_string(),
+            wasm_size_bytes: 1,
             abi: abi_identity(),
             runtime: "wasmtime".to_string(),
             runtime_version: "44.0.0".to_string(),

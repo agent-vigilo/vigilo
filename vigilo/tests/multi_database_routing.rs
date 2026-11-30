@@ -4,6 +4,8 @@
 //! databases. It drives the `vigilo` binary for public CLI behavior and uses
 //! SQL only for schema setup, seed data, and persistence assertions.
 
+#[path = "support/evaluator_package.rs"]
+mod evaluator_package;
 mod support;
 
 use std::{
@@ -54,7 +56,7 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
     let shard = connect(&config.shard_url).await?;
     migrate(&primary).await?;
     migrate(&shard).await?;
-    seed_evaluator(&primary).await?;
+    seed_evaluator(&config.primary_url).await?;
     configure_shard_placement(&primary).await?;
 
     let default_run_id = create_run(&config, PRIMARY_ALIAS, 1).await?;
@@ -355,7 +357,7 @@ async fn shard_move_replays_cross_database_updates_and_deletes() -> anyhow::Resu
     let shard = connect(&config.shard_url).await?;
     migrate(&primary).await?;
     migrate(&shard).await?;
-    seed_evaluator(&primary).await?;
+    seed_evaluator(&config.primary_url).await?;
     configure_shard_placement(&primary).await?;
     let run_id = create_run(&config, PRIMARY_ALIAS, 1).await?;
     insert_extra_run_chunk(&primary, run_id, 0).await?;
@@ -505,7 +507,7 @@ async fn library_shard_move_budgets_drain_replay_and_destination_repair() -> any
     let shard = connect(&config.shard_url).await?;
     migrate(&primary).await?;
     migrate(&shard).await?;
-    seed_evaluator(&primary).await?;
+    seed_evaluator(&config.primary_url).await?;
     configure_shard_placement(&primary).await?;
     let run = create_run(&config, PRIMARY_ALIAS, 1).await?;
     let original_chunk: Uuid = sqlx::query_scalar("SELECT id FROM run_chunks WHERE run_id=$1")
@@ -639,7 +641,7 @@ async fn library_rebalance_shares_budget_and_resumes_exclusive_claims() -> anyho
     let shard = connect(&config.shard_url).await?;
     migrate(&primary).await?;
     migrate(&shard).await?;
-    seed_evaluator(&primary).await?;
+    seed_evaluator(&config.primary_url).await?;
     configure_shard_placement(&primary).await?;
     let mut runs = Vec::new();
     for _ in 0..3 {
@@ -830,66 +832,23 @@ async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn seed_evaluator(primary: &PgPool) -> anyhow::Result<()> {
-    let abi_contract_hash = blake3::hash(include_bytes!("../wit/evaluator/v1.0.0/evaluator.wit"))
-        .to_hex()
-        .to_string();
-    sqlx::query(
-        r#"
-        INSERT INTO evaluators (
-            namespace,
-            name,
-            version,
-            content_hash,
-            wasm_bytes,
-            wasm_size_bytes,
-            interface_name,
-            interface_version,
-            wit_world,
-            abi_contract_hash,
-            abi_adapter,
-            runtime,
-            runtime_version,
-            runtime_fingerprint,
-            state
+async fn seed_evaluator(database_url: &str) -> anyhow::Result<()> {
+    use vigilo::operations::evaluators::{
+        Options,
+        RegistryBinding,
+    };
+    let owner = fs::read_to_string(std::env::var("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")?)?;
+    let client = Client::new(Config::new(database_url.to_owned()))?
+        .with_evaluator_registry(RegistryBinding::new(&owner)?);
+    let publisher = client.evaluators("test", Options::default())?;
+    let bytes = evaluator_package::fixture("sentiment-basic-en", "sentiment_basic_en.wasm")?;
+    let prepared = publisher
+        .prepare_package(
+            bytes.as_slice(),
+            &tokio_util::sync::CancellationToken::new(),
         )
-        VALUES (
-            'test',
-            'json-schema',
-            '1.0.0',
-            'multi-database-routing-json-schema',
-            decode('', 'hex'),
-            0,
-            'vigilo:evaluator/evaluator',
-            '1.0.0',
-            'evaluator-world',
-            $1,
-            'vigilo-evaluator-v1@1',
-            'wasmtime',
-            'integration',
-            'integration',
-            'active'::evaluator_state
-        )
-        ON CONFLICT (namespace, name, version) DO UPDATE
-        SET content_hash = EXCLUDED.content_hash,
-            wasm_bytes = EXCLUDED.wasm_bytes,
-            wasm_size_bytes = EXCLUDED.wasm_size_bytes,
-            interface_name = EXCLUDED.interface_name,
-            interface_version = EXCLUDED.interface_version,
-            wit_world = EXCLUDED.wit_world,
-            abi_contract_hash = EXCLUDED.abi_contract_hash,
-            abi_adapter = EXCLUDED.abi_adapter,
-            runtime = EXCLUDED.runtime,
-            runtime_version = EXCLUDED.runtime_version,
-            runtime_fingerprint = EXCLUDED.runtime_fingerprint,
-            state = EXCLUDED.state,
-            updated_at = now()
-        "#,
-    )
-    .bind(abi_contract_hash)
-    .execute(primary)
-    .await?;
-
+        .await?;
+    publisher.publish(prepared).await?;
     Ok(())
 }
 
@@ -1078,7 +1037,7 @@ case_groups:
       task_type: classification
     evaluators:
       - id: response_schema
-        ref: test/json-schema:1.0.0
+        ref: test/sentiment-basic-en:0.1.0
         required: true
         dimension: format
         blocking: true

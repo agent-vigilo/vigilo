@@ -20,6 +20,9 @@ use crate::{
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn portable_publication_matches_source_and_preserves_conflict_guards(pool: PgPool) {
+    let storage = crate::operations::evaluators::test_storage::Storage::start()
+        .await
+        .unwrap();
     let context = Context::new(
         database::Config::new(
             pool.connect_options().to_url_lossy().to_string(),
@@ -31,15 +34,15 @@ async fn portable_publication_matches_source_and_preserves_conflict_guards(pool:
         None,
         wasm::Config::default(),
         OutputFormat::Json,
-    );
+    )
+    .with_evaluator_registry(storage.binding.clone());
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../evaluators/sentiment-basic-en");
-    let prepared = context
+    let (prepared, files) = context
         .wasm()
         .await
         .unwrap()
         .prepare_evaluator(source.clone(), "release".into(), Default::default())
-        .unwrap()
-        .0;
+        .unwrap();
     let input = |bytes: Vec<u8>| PackageInput {
         name: prepared.name.clone(),
         version: prepared.version.clone(),
@@ -54,25 +57,28 @@ async fn portable_publication_matches_source_and_preserves_conflict_guards(pool:
     evaluator_package::write(
         &archive,
         input(prepared.wasm_bytes.clone()),
-        Default::default(),
+        files.clone(),
         Default::default(),
     )
     .unwrap();
     let original = publish_vigilo_evaluator(&context, source, "release".into(), Default::default())
         .await
         .unwrap();
-    assert!(matches!(original, PublishEvaluatorOutcome::Inserted(_)));
+    assert!(!original.reused);
     for _ in 0..2 {
         let replay =
             publish_vigilo_evaluator(&context, archive.clone(), "dev".into(), Default::default())
                 .await
                 .unwrap();
-        assert!(matches!(replay, PublishEvaluatorOutcome::Skipped(_)));
-        assert_eq!(replay.evaluator().id, original.evaluator().id);
-        assert_eq!(replay.evaluator().content_hash, prepared.wasm_hash);
-        assert_eq!(replay.evaluator().wasm_bytes, prepared.wasm_bytes);
+        assert!(replay.reused);
+        assert_eq!(replay.evaluator.id, original.evaluator.id);
+        assert_eq!(replay.evaluator.content_hash, prepared.wasm_hash);
         assert_eq!(
-            replay.evaluator().abi_contract_hash,
+            replay.evaluator.wasm_size_bytes,
+            prepared.wasm_bytes.len() as i64
+        );
+        assert_eq!(
+            replay.evaluator.abi_contract_hash,
             prepared.abi.contract_hash
         );
     }
@@ -80,17 +86,11 @@ async fn portable_publication_matches_source_and_preserves_conflict_guards(pool:
     // An extra valid custom section changes content without changing the ABI.
     changed.extend_from_slice(&[0, 2, 1, b'x']);
     let conflict = dir.path().join("conflict.tar.gz");
-    evaluator_package::write(
-        &conflict,
-        input(changed),
-        Default::default(),
-        Default::default(),
-    )
-    .unwrap();
+    evaluator_package::write(&conflict, input(changed), files, Default::default()).unwrap();
     let error = publish_vigilo_evaluator(&context, conflict, "dev".into(), Default::default())
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("different content hash"));
+    assert!(error.to_string().contains("different package"));
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluators")
         .fetch_one(&pool)
         .await

@@ -131,6 +131,12 @@ impl Fixture {
             "single-default".into(),
         );
         config.agent_credentials_allow_http_loopback = true;
+        let registry =
+            tokio::fs::read_to_string(std::env::var("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")?)
+                .await?;
+        config.evaluator_registry = Some(vigilo::operations::evaluators::RegistryBinding::new(
+            &registry,
+        )?);
         config.coordinator.tick_seconds = 1;
         config.worker_max_inflight_chunks = 2;
         config.callback_issuer = self.callback_issuer.clone().map(|value| value as _);

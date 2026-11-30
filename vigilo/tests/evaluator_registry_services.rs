@@ -433,8 +433,9 @@ async fn hosted_isolation(pool: &PgPool, storage: &Storage) -> Result<()> {
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture';
          GRANT USAGE ON SCHEMA public TO {role};
          ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
-         GRANT SELECT ON evaluators, evaluator_package_registry TO {role};
-         CREATE POLICY fixture_registry ON evaluators TO {role} USING (false);
+         GRANT SELECT, INSERT ON evaluators TO {role};
+         GRANT SELECT ON evaluator_package_registry TO {role};
+         CREATE POLICY fixture_registry ON evaluators TO {role} USING (namespace = 'caller');
          GRANT SELECT, INSERT ON evaluator_package_claims, evaluator_package_releases TO {role};
          CREATE POLICY fixture_claims ON evaluator_package_claims TO {role} USING
            (tenant_id = current_setting('vigilo.tenant_id', true)::uuid

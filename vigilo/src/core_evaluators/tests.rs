@@ -162,6 +162,9 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         output::OutputFormat,
         wasm,
     };
+    let storage = crate::operations::evaluators::test_storage::Storage::start()
+        .await
+        .unwrap();
     let context = Context::new(
         database::Config::new(
             pool.connect_options().to_url_lossy().to_string(),
@@ -173,7 +176,8 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         None,
         wasm::Config::default(),
         OutputFormat::Json,
-    );
+    )
+    .with_evaluator_registry(storage.binding.clone());
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../evaluators/sentiment-basic-en");
     let prepared = context
@@ -280,10 +284,14 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         Default::default(),
     )
     .unwrap();
+    let publisher =
+        crate::operations::evaluators::EvaluatorClient::operator(context.clone(), "vigilo")
+            .await
+            .unwrap();
     let original_hash = entry.artifact_blake3.clone();
     entry.artifact_blake3 = "0".repeat(64);
     assert!(
-        publish_archive(&context, path.clone(), &entry, Default::default())
+        publish_archive(&publisher, path.clone(), &entry)
             .await
             .is_err()
     );
@@ -293,7 +301,7 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .unwrap();
     assert_eq!(count, 0);
     entry.artifact_blake3 = original_hash;
-    publish_archive(&context, newer_path, &newer_entry, Default::default())
+    publish_archive(&publisher, newer_path, &newer_entry)
         .await
         .unwrap();
     let newer_before: serde_json::Value =

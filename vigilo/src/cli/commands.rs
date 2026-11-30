@@ -413,6 +413,7 @@ mod tests {
                 "publish",
                 "package",
                 "cleanup",
+                "evict",
                 "show",
                 "search",
                 "test",

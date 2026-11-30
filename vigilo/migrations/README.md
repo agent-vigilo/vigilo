@@ -24,6 +24,8 @@ placement owns.
 | 0040 | Indexed shard move replay and destination control checkpoints |
 | 0041 | Bounded rebalance planning cursors, candidate indexes, and stable item move IDs |
 | 0042 | Object-backed evaluator release metadata and upload ownership claims |
+| 0043 | Cell Wasm generations, run pins, and terminal release |
+| 0044 | Metadata-only evaluator catalog linked to published registry releases |
 
 Each table has one `create_<table>.sql` file containing its definition,
 partitions, initial indexes, comments, and associated integrity functions/triggers.

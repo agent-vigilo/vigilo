@@ -56,15 +56,14 @@ Run creation resolves each profile evaluator to one immutable tuple:
 evaluator id + artifact content hash + ABI identity + host adapter + runtime version
 ```
 
-That tuple is stored in the run's hashed execution plan. Workers resolve the
-immutable run configuration through references in the execution database, verify the object and plan hashes, fetch the evaluator from
-the control registry by database id, and compare the pinned artifact and ABI
-fields before compiling it. The prepared-evaluator cache is keyed by artifact hash, contract hash, and adapter.
+The hashed execution plan stores that tuple and the exact Wasm size. Before
+acceptance the cell stages and pins the matching object. Workers verify the
+immutable run configuration and the staged Wasm before compiling with the
+pinned ABI. The prepared-evaluator cache includes the cell generation and ABI.
 
-Registry lifecycle changes affect new runs. An already-created run continues
-with its pinned artifact, including after that evaluator is deprecated or
-yanked. Deleting or mutating a pinned registry row causes execution to fail
-closed instead of silently selecting replacement code.
+Registry lifecycle changes affect new runs. An accepted run continues with its
+pinned cell artifact after registry unavailability, deprecation, or yanking.
+A missing or corrupted cell object fails verification before compilation.
 
 ## Adapter Boundary
 

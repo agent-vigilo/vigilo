@@ -121,8 +121,13 @@ This tier checks Ceph persistence and transport faults. Dataset ingestion also
 uses a disposable PostgreSQL database initialized through `setup`:
 
 ```bash
+cargo build -p sentiment-basic-en --target wasm32-wasip2 --release --locked
 cargo test -p vigilo --locked --features blob-storage-services --test dataset_ingestion_services -- --nocapture
 ```
+
+Set `VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG` to a registry owner TOML for
+tests that publish evaluators or stage Wasm, including dataset run planning,
+evaluator operations, and multi-database routing.
 
 The ingestion tier kills and resumes real upload and run-plan CLI processes,
 checks frozen inputs and finalized reuse, verifies the dispatch boundary, and

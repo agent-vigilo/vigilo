@@ -275,7 +275,7 @@ impl Fixture {
             identity::hash_serialized_json(&identity::canonical_json(&profile)).unwrap();
         let configuration = RunConfiguration {
             schema: StorageFormat::RunConfiguration,
-            snapshot: json!({"profile":profile,"agent":profile["agent"],"dataset_ref":{"dataset_id":dataset_id,"dataset_version":null,"dataset_version_id":dataset_version_id,"dataset_hash":dataset.dataset_hash,"case_count":count},"dataset_version_id":dataset_version_id,"profile_version_id":"fixture/1","profile_hash":profile_hash,"dataset_hash":dataset.dataset_hash,"aggregation_policy_hash":execution.aggregation_policy_hash,"execution_plan_hash":execution.hash().unwrap(),"execution_plan":execution,"chunk_size":100,"executability":{"expected_execution_count":count,"expected_evaluator_execution_count":count,"unique_evaluator_ref_count":1,"runnable_evaluator_ref_count":1}}),
+            snapshot: json!({"profile":profile,"agent":profile["agent"],"dataset_ref":{"dataset_id":dataset_id,"dataset_version":null,"dataset_version_id":dataset_version_id,"dataset_hash":dataset.dataset_hash,"case_count":count},"dataset_version_id":dataset_version_id,"profile_version_id":"fixture/1","profile_hash":profile_hash,"dataset_hash":dataset.dataset_hash,"aggregation_policy_hash":execution.aggregation_policy_hash,"execution_plan_hash":execution.hash().unwrap(),"execution_plan":execution,"staged_evaluators":{},"chunk_size":100,"executability":{"expected_execution_count":count,"expected_evaluator_execution_count":count,"unique_evaluator_ref_count":1,"runnable_evaluator_ref_count":1}}),
         };
         let config = metadata(&memory, &limits, &configuration);
         let manifest = RunPlanManifest {

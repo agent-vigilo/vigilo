@@ -21,6 +21,7 @@ mod dataset_ingestion;
 mod db;
 mod deferred_runtime;
 mod evaluator_abi;
+mod evaluator_artifacts;
 mod evaluator_package;
 mod evaluator_requests;
 mod evaluators;

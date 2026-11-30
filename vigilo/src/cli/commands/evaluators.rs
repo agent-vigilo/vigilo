@@ -104,6 +104,14 @@ pub(crate) enum SubCommand {
         #[command(subcommand)]
         command: cleanup::Command,
     },
+    /// Reclaim one bounded page of idle Wasm from cell storage
+    Evict {
+        /// Operator-owned cell storage configuration file
+        #[arg(long)]
+        storage_config: PathBuf,
+        #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u16).range(1..=256))]
+        limit: u16,
+    },
     /// Show evaluator details
     Show {
         /// Fully qualified evaluator identifier (<namespace>/<name>:<version>)
@@ -177,6 +185,24 @@ impl Executable for SubCommand {
         match self {
             SubCommand::List => list(context).await,
             SubCommand::Cleanup { command } => command.exec(context).await,
+            SubCommand::Evict {
+                storage_config,
+                limit,
+            } => {
+                let owner = crate::blob_storage::config::OwnerConfig::load(&storage_config)?;
+                let outcome = crate::operations::evaluators::evict_cell(
+                    context.dbr().await?.control().await?,
+                    &owner,
+                    limit,
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .await?;
+                context
+                    .out()
+                    .await?
+                    .write_value(&json!({"data": outcome}))?;
+                Ok(())
+            }
             SubCommand::Publish {
                 wasm: _,
                 package_limits,

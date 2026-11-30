@@ -11,7 +11,11 @@ pub fn package(name: &str, artifact: &str, files: &[(&str, &[u8])]) -> Result<Ve
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../target/wasm32-wasip2/release")
         .join(artifact);
-    let mut wasm = std::fs::read(&path)?;
+    archive(name, &path, files)
+}
+
+pub fn archive(name: &str, path: &std::path::Path, files: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+    let mut wasm = std::fs::read(path)?;
     fn leb(mut n: usize) -> Vec<u8> {
         let mut b = Vec::new();
         loop {

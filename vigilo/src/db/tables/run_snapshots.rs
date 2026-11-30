@@ -102,6 +102,7 @@ mod tests {
                 evaluator_ref: "vigilo/sentiment-basic-en:0.1.0".to_string(),
                 evaluator_id: Uuid::now_v7(),
                 content_hash: "content-hash".to_string(),
+                wasm_size_bytes: 1,
                 abi: crate::evaluator_abi::current_identity(),
                 runtime: "wasmtime".to_string(),
                 runtime_version: "44.0.0".to_string(),

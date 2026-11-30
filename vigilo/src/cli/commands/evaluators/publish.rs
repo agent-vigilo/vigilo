@@ -20,7 +20,7 @@ pub(super) async fn exec(
     let outcome =
         crate::evaluators::publish_vigilo_evaluator(&context, evaluator_path, profile, limits)
             .await?;
-    let evaluator = outcome.evaluator();
+    let evaluator = outcome.evaluator;
     info!(
         "finished evaluator publish for {}/{}:{}",
         evaluator.namespace, evaluator.name, evaluator.version,

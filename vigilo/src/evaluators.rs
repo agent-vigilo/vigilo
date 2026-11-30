@@ -5,90 +5,84 @@
 
 use std::path::PathBuf;
 
+#[cfg(test)]
 use tracing::info;
 
 use crate::{
     context::Context,
+    operations::evaluators::{
+        EvaluatorClient,
+        Publication,
+    },
+};
+#[cfg(test)]
+use crate::{
     db::tables::evaluators as evaluator_table,
     models::evaluator::{
-        Evaluator,
         EvaluatorDraft,
+        EvaluatorState,
     },
 };
 
 const EVALUATOR_NAMESPACE: &str = "vigilo";
 
-/// Result of attempting to publish one evaluator package.
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) enum PublishEvaluatorOutcome {
-    Inserted(Evaluator),
-    Skipped(Evaluator),
+    Inserted,
+    Skipped(EvaluatorState),
 }
 
-impl PublishEvaluatorOutcome {
-    pub(crate) fn evaluator(&self) -> &Evaluator {
-        match self {
-            Self::Inserted(evaluator) | Self::Skipped(evaluator) => evaluator,
-        }
-    }
-}
-
-/// Publishes one evaluator package into the built-in `vigilo` namespace.
+/// Publish the exact archive supplied by an operator. Source and portable
+/// directories are packaged into a private canonical archive first.
 pub(crate) async fn publish_vigilo_evaluator(
     context: &Context,
     evaluator_path: PathBuf,
     profile: String,
     limits: crate::evaluator_package::PackageLimits,
-) -> anyhow::Result<PublishEvaluatorOutcome> {
-    let (component, _) =
-        context
-            .wasm()
-            .await?
-            .prepare_evaluator(evaluator_path, profile, limits)?;
-
-    publish_prepared(context, component).await
-}
-
-/// Publishes an artifact already validated by the host runtime.
-pub(crate) async fn publish_prepared(
-    context: &Context,
-    component: crate::context::wasm::Component,
-) -> anyhow::Result<PublishEvaluatorOutcome> {
-    let draft = EvaluatorDraft {
-        namespace: EVALUATOR_NAMESPACE.to_string(),
-        name: component.name,
-        version: component.version,
-        content_hash: component.wasm_hash,
-        wasm_bytes: component.wasm_bytes,
-        interface_name: component.interface_name,
-        interface_version: component.interface_version,
-        wit_world: component.wit_world,
-        abi_contract_hash: component.abi.contract_hash,
-        abi_adapter: component.abi.adapter,
-        runtime: component.runtime,
-        runtime_version: component.runtime_version,
-        runtime_fingerprint: component.runtime_fingerprint,
-        description: component.description,
-        tags: component.tags,
-        metadata: component.metadata,
+) -> anyhow::Result<Publication> {
+    let publisher =
+        EvaluatorClient::operator_with_limits(context.clone(), EVALUATOR_NAMESPACE, limits).await?;
+    let scratch = tempfile::tempdir()?;
+    let path = if evaluator_path.is_dir() {
+        let wasm = context.wasm().await?.clone();
+        let output = scratch.path().join("package.tar.gz");
+        tokio::task::spawn_blocking(move || {
+            let (component, files) = wasm.prepare_evaluator(evaluator_path, profile, limits)?;
+            crate::evaluator_package::write(
+                &output,
+                crate::evaluator_package::PackageInput {
+                    name: component.name,
+                    version: component.version,
+                    description: component.description,
+                    tags: component.tags,
+                    metadata: component.metadata,
+                    abi: component.abi,
+                    wasm: component.wasm_bytes,
+                },
+                files,
+                limits,
+            )?;
+            Ok::<_, anyhow::Error>(output)
+        })
+        .await??
+    } else {
+        evaluator_path
     };
-
-    publish_evaluator_draft(context, draft).await
-}
-
-async fn publish_evaluator_draft(
-    context: &Context,
-    draft: EvaluatorDraft,
-) -> anyhow::Result<PublishEvaluatorOutcome> {
-    // Evaluator registry rows are control-database metadata. Keep this lookup
-    // choice inside the evaluator publishing workflow.
-    let db = context.dbr().await?.control().await?;
-    let mut connection = db.acquire().await?;
-    publish_draft_on(&mut connection, draft).await
+    let file = tokio::fs::File::open(path).await?;
+    anyhow::ensure!(
+        file.metadata().await?.is_file(),
+        "evaluator archive must be a regular file"
+    );
+    let prepared = publisher
+        .prepare_package(file, &tokio_util::sync::CancellationToken::new())
+        .await?;
+    Ok(publisher.publish(prepared).await?)
 }
 
 /// Shared immutable publication, scoped by the caller's existing connection.
 /// Conflict reconciliation runs only after a raced insert; no bytes are replaced.
+#[cfg(test)]
 pub(crate) async fn publish_draft_on(
     db: &mut sqlx::PgConnection,
     draft: EvaluatorDraft,
@@ -110,7 +104,7 @@ pub(crate) async fn publish_draft_on(
                 "evaluator {}/{}:{} already exists, skipping",
                 existing.namespace, existing.name, existing.version
             );
-            return Ok(PublishEvaluatorOutcome::Skipped(existing));
+            return Ok(PublishEvaluatorOutcome::Skipped(existing.state));
         }
 
         anyhow::bail!(
@@ -149,7 +143,7 @@ pub(crate) async fn publish_draft_on(
         .await?
             && existing.content_hash == draft.content_hash
         {
-            return Ok(PublishEvaluatorOutcome::Skipped(existing));
+            return Ok(PublishEvaluatorOutcome::Skipped(existing.state));
         }
         anyhow::bail!(
             "evaluator publication conflicts with an immutable version or content identity"
@@ -160,7 +154,7 @@ pub(crate) async fn publish_draft_on(
         evaluator.namespace, evaluator.name, evaluator.version,
     );
 
-    Ok(PublishEvaluatorOutcome::Inserted(evaluator))
+    Ok(PublishEvaluatorOutcome::Inserted)
 }
 
 #[cfg(all(test, feature = "evaluator-abi-fixtures"))]

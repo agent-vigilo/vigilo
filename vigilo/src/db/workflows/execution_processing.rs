@@ -81,10 +81,7 @@ use crate::{
             RunProfile,
         },
     },
-    db::tables::{
-        evaluator_results,
-        evaluators,
-    },
+    db::tables::evaluator_results,
     models::run_chunk::RunChunk,
 };
 
@@ -277,9 +274,35 @@ pub(crate) struct RunEvaluatorCatalogEntry {
     pub(crate) evaluator_version: String,
     pub(crate) content_hash: String,
     pub(crate) abi: EvaluatorAbiIdentity,
-    pub(crate) evaluator_runtime: String,
     pub(crate) evaluator_runtime_version: String,
-    pub(crate) evaluator_runtime_fingerprint: String,
+    pub(crate) staged: Option<StagedEvaluator>,
+}
+
+/// The execution-local read capability for a verified run object.
+#[derive(Clone)]
+pub(crate) struct StagedEvaluator {
+    pub(crate) reference: crate::contracts::case_storage::ObjectRef,
+    pub(crate) store: std::sync::Arc<dyn crate::blob_storage::BlobStorage>,
+}
+
+impl std::fmt::Debug for StagedEvaluator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.reference.fmt(f)
+    }
+}
+
+impl RunEvaluatorCatalogEntry {
+    pub(crate) fn cache_key(&self) -> anyhow::Result<String> {
+        let staged = self
+            .staged
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("evaluator has no cell Wasm reference"))?;
+        Ok(format!(
+            "{}/{}",
+            staged.reference.key,
+            self.abi.cache_key(&self.content_hash)
+        ))
+    }
 }
 
 /// Lookup table keyed by fully qualified evaluator ref.
@@ -347,9 +370,8 @@ pub(crate) fn build_pinned_evaluator_catalog(
             evaluator_version: identity.version,
             content_hash: evaluator.content_hash,
             abi: evaluator.abi,
-            evaluator_runtime: evaluator.runtime,
             evaluator_runtime_version: evaluator.runtime_version,
-            evaluator_runtime_fingerprint: evaluator.runtime_fingerprint,
+            staged: None,
         };
         if catalog
             .insert(evaluator.evaluator_ref.clone(), entry)
@@ -578,9 +600,9 @@ pub(crate) fn evaluator_refs_from_profile(profile: &RunProfile) -> anyhow::Resul
 /// Component compilation is single-flight through the registry cache, so
 /// concurrent requests for the same artifact and ABI share one load operation.
 ///
-/// On a cache miss, this fetches the evaluator by immutable database id,
-/// verifies every pinned artifact, ABI, and runtime field, typed-links the
-/// selected adapter, and caches the compiled component for the process.
+/// A cache miss verifies the pinned cell object's bytes and typed-links the
+/// selected adapter without a registry read. The cache key includes its
+/// generation so a replacement must prove its own stored bytes.
 pub(crate) async fn get_or_load_component(
     context: &Context,
     evaluator_ref: &str,
@@ -588,43 +610,24 @@ pub(crate) async fn get_or_load_component(
 ) -> anyhow::Result<crate::evaluator_abi::PreparedEvaluator> {
     let context = context.clone();
     let evaluator_ref_owned = evaluator_ref.to_string();
-    let evaluator_ref_for_closure = evaluator_ref_owned.clone();
-    let evaluator = evaluator.clone();
-    let cache_key = evaluator.abi.cache_key(&evaluator.content_hash);
+    let cache_key = evaluator.cache_key()?;
+    let staged = evaluator
+        .staged
+        .clone()
+        .expect("cache key requires a staged evaluator");
+    let abi = evaluator.abi.clone();
     let cache = context.reg().await?.clone();
     let component = cache
         .try_get_with(cache_key, async move {
-            let db = context.dbr().await?.control().await?;
-            let evaluator_record = evaluators::select_evaluator_by_id(db, evaluator.evaluator_id)
-                .await?
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "pinned evaluator '{}' ({}) was not found during worker execution",
-                        evaluator_ref_for_closure,
-                        evaluator.evaluator_id,
-                    )
-                })?;
-            let actual_interface = evaluator_record.interface_name.rsplit_once('/');
-            let matches_plan = evaluator_record.content_hash == evaluator.content_hash
-                && actual_interface.is_some_and(|(package, interface)| {
-                    package == evaluator.abi.package && interface == evaluator.abi.interface
-                })
-                && evaluator_record.wit_world == evaluator.abi.world
-                && evaluator_record.interface_version == evaluator.abi.version
-                && evaluator_record.abi_contract_hash == evaluator.abi.contract_hash
-                && evaluator_record.abi_adapter == evaluator.abi.adapter
-                && evaluator_record.runtime == evaluator.evaluator_runtime
-                && evaluator_record.runtime_version == evaluator.evaluator_runtime_version
-                && evaluator_record.runtime_fingerprint == evaluator.evaluator_runtime_fingerprint;
-            if !matches_plan {
-                anyhow::bail!(
-                    "pinned evaluator '{}' no longer matches the run execution plan",
-                    evaluator_ref_for_closure
-                );
-            }
-
+            let bytes = crate::dataset_ingestion::read_bytes(
+                staged.store.as_ref(),
+                &staged.reference,
+                crate::blob_storage::Budget::standard(),
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await?;
             let wasm = context.wasm().await?;
-            wasm.compile_evaluator(&evaluator_record.wasm_bytes, &evaluator.abi)
+            wasm.compile_evaluator(&bytes, &abi)
         })
         .await
         .map_err(|err| {
@@ -1991,9 +1994,8 @@ mod tests {
             evaluator_version: "1.0.0".to_string(),
             content_hash: "artifact-hash".to_string(),
             abi: crate::evaluator_abi::current_identity(),
-            evaluator_runtime: "wasmtime".to_string(),
             evaluator_runtime_version: "44.0.0".to_string(),
-            evaluator_runtime_fingerprint: "runtime-fingerprint".to_string(),
+            staged: None,
         }
     }
 

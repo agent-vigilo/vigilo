@@ -70,15 +70,21 @@ impl crate::operations::Client {
 impl RegistryCleanup {
     async fn open(database: Database, owner: OwnerConfig) -> Result<Self, Error> {
         let storage = RegistryStorage::open(owner).await?;
-        Ok(Self {
+        Ok(Self::bound(database, storage))
+    }
+
+    fn bound(database: Database, storage: Arc<RegistryStorage>) -> Self {
+        Self {
             storage,
             database,
             admission: Arc::default(),
-        })
+        }
     }
 
     pub(crate) async fn operator(context: &Context, owner: OwnerConfig) -> Result<Self, Error> {
-        Self::open(Database::Cli(context.clone()), owner).await
+        let binding = RegistryBinding::standalone(owner).map_err(Error::Dependency)?;
+        let storage = RegistryStorage::configured(&binding).await?;
+        Ok(Self::bound(Database::Cli(context.clone()), storage))
     }
 
     /// Process one expired marker page. A page with zero expired markers

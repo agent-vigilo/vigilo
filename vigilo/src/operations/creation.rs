@@ -185,7 +185,7 @@ pub(crate) async fn prepare(
         .clone()
         .unwrap_or_else(|| identity.dataset_version_id.to_string());
     let profile_version_id = format!("{}/{}", profile.profile_id, profile.profile_version);
-    let snapshot = json!({
+    let mut snapshot = json!({
         "dataset_ref":identity.0,"dataset_manifest":catalog.manifest.0,
         "dataset_version_id":identity.dataset_version_id,"dataset_hash":identity.dataset_hash,
         "profile_version_id":profile_version_id,"profile_hash":profile_hash,
@@ -259,6 +259,19 @@ pub(crate) async fn prepare(
         let lease = run_plan::claim_as(access, id).await?;
         let result = async {
             let store = run_planning::connect(db, &plan, lease, owner, cancel).await?;
+            let staged = crate::evaluator_artifacts::stage(
+                context,
+                db,
+                lease,
+                store.as_ref(),
+                &plan.storage_binding_hash,
+                owner.alias(),
+                &plan.limits,
+                &execution.evaluators,
+                cancel,
+            )
+            .await?;
+            snapshot["staged_evaluators"] = serde_json::to_value(staged)?;
             run_planning::prepare(
                 &Session {
                     db,

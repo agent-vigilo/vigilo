@@ -133,6 +133,12 @@ pub struct RunClient {
     caller: Option<crate::db::scope::UserContext>,
 }
 impl RunClient {
+    /// Bind the registry read authority used for cold cell staging.
+    pub fn with_evaluator_registry(mut self, registry: super::evaluators::RegistryBinding) -> Self {
+        self.context = self.context.with_evaluator_registry(registry);
+        self
+    }
+
     /// Constructs a caller-bound client with only user database credentials.
     /// Validates the control connection. Preparation reads placement metadata
     /// there, and durable acceptance hands advancement to the scheduler.

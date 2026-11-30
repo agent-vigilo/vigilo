@@ -34,9 +34,14 @@ The agent service mounts `./models` into the container as `/models`.
 
 The profile uses the bundled evaluator `vigilo/sentiment-basic-en:0.1.0`. Build and publish it before creating runs:
 
+Start the dev services and export the S3 credentials from the selected dev
+environment file. The local registry uses [the development registry binding](../infra/dev/registry-storage.toml).
+
 ```bash
 cargo build --manifest-path evaluators/sentiment-basic-en/Cargo.toml --target wasm32-wasip2 --release
-DATABASE_URL='postgres://postgres:password@localhost:5432/agent_vigilo' cargo run -p vigilo -- evaluator publish evaluators/sentiment-basic-en --release
+export DATABASE_URL='postgres://postgres:password@localhost:5432/agent_vigilo'
+export VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG="$PWD/infra/dev/registry-storage.toml"
+cargo run -p vigilo -- evaluator publish evaluators/sentiment-basic-en --release
 ```
 
 ## Validate

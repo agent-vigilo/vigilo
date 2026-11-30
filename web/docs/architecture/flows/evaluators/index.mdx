@@ -64,11 +64,10 @@ explicitly. CLI search fills its requested result count through bounded pages;
 CLI list walks pages without downloading artifact bytes.
 
 `set_state` preserves artifact identity. Removed versions remain terminal;
-republication of identical bytes preserves their existing state and metadata.
-State reasons are bounded to 64 KiB. Ordinary publication performs the existing
-identity lookup, content lookup and insert; exact replay needs only the identity
-lookup. A concurrent insertion conflict is reconciled by reading the exact version,
-without overwriting bytes or adding queries to the ordinary successful path.
+republication of the same logical package preserves the version's current
+state and metadata. State reasons are bounded to 64 KiB. Publication checks the
+exact version and fingerprint before transferring the archive. A concurrent
+insertion conflict is reconciled against that same identity.
 
 ## Embedded Caller Boundary
 

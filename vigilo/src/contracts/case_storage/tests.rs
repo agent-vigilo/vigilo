@@ -793,7 +793,7 @@ fn run_configuration_is_bounded_and_keeps_cases_outside_snapshot() {
         schema: StorageFormat::RunConfiguration,
         snapshot: json!({
             "profile": profile, "agent": profile["agent"], "dataset_ref": {"dataset_id": manifest().dataset_id, "dataset_version": null, "dataset_version_id": manifest().dataset_version_id, "dataset_hash": manifest().dataset_hash, "case_count": 3}, "dataset_version_id": manifest().dataset_version_id, "profile_version_id": "example/1",
-            "profile_hash": identity::hash_serialized_json(&canonical_json(&profile)).unwrap(), "dataset_hash": manifest().dataset_hash, "aggregation_policy_hash": "0".repeat(64), "execution_plan_hash": plan.hash().unwrap(), "execution_plan": plan, "chunk_size": 100, "executability": {"expected_execution_count":3,"expected_evaluator_execution_count":3,"unique_evaluator_ref_count":1,"runnable_evaluator_ref_count":1},
+            "profile_hash": identity::hash_serialized_json(&canonical_json(&profile)).unwrap(), "dataset_hash": manifest().dataset_hash, "aggregation_policy_hash": "0".repeat(64), "execution_plan_hash": plan.hash().unwrap(), "execution_plan": plan,"staged_evaluators":{}, "chunk_size": 100, "executability": {"expected_execution_count":3,"expected_evaluator_execution_count":3,"unique_evaluator_ref_count":1,"runnable_evaluator_ref_count":1},
         }),
     };
     let encoded = encode(&configuration, &FormatLimits::default()).unwrap();

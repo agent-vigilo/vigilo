@@ -9,11 +9,13 @@ impl PackageRegistry {
     ) -> Result<Option<PackageRelease>, Error> {
         bounded(async {
             let mut connection = self.client.connection().await?;
-            let found: Option<(String, Option<Json<PackageRelease>>)> = sqlx::query_as(
-                "SELECT fingerprint, CASE WHEN fingerprint = $4 THEN descriptor END
-                 FROM evaluator_package_releases
-                 WHERE namespace = $1 AND name = $2 AND version = $3",
-            )
+            static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                format!("SELECT r.fingerprint, CASE WHEN r.fingerprint = $4
+                           THEN r.descriptor || jsonb_build_object('evaluator', {}, 'fingerprint', r.fingerprint) END
+                           FROM evaluator_package_releases r JOIN evaluators e ON e.id = r.attempt_id
+                          WHERE r.namespace = $1 AND r.name = $2 AND r.version = $3", db::DESCRIPTOR)
+            });
+            let found: Option<(String, Option<Json<PackageRelease>>)> = sqlx::query_as(QUERY.as_str())
             .bind(&request.evaluator.namespace)
             .bind(&request.evaluator.name)
             .bind(&request.evaluator.version)
@@ -79,7 +81,12 @@ impl PackageRegistry {
             .bind(attempt.id)
             .bind(caller.map(UserContext::tenant_id))
             .bind(&release.fingerprint)
-            .bind(Json(release))
+            .bind(Json(serde_json::json!({
+                "archive": release.archive,
+                "wasm": release.wasm,
+                "files": release.files,
+                "storage_binding": release.storage_binding,
+            })))
             .bind(publish_before)
             .execute(&mut *tx)
             .await?
@@ -87,6 +94,19 @@ impl PackageRegistry {
             if inserted == 0 {
                 return Ok(false);
             }
+            sqlx::query(
+                "INSERT INTO evaluators (
+                    id, namespace, name, version, content_hash, wasm_size_bytes,
+                    interface_name, interface_version, wit_world, abi_contract_hash, abi_adapter,
+                    runtime, runtime_version, runtime_fingerprint, description, tags, metadata,
+                    state, state_reason, created_at, updated_at
+                 )
+                 SELECT id, namespace, name, version, content_hash, wasm_size_bytes,
+                    interface_name, interface_version, wit_world, abi_contract_hash, abi_adapter,
+                    runtime, runtime_version, runtime_fingerprint, description, tags, metadata,
+                    state, state_reason, created_at, updated_at
+                   FROM jsonb_populate_record(NULL::evaluators, $1)"
+            ).bind(Json(&release.evaluator)).execute(&mut *tx).await?;
             tx.finish().await?;
             Ok(true)
         })

@@ -109,12 +109,12 @@ pub(super) async fn show(c: &mut PgConnection, id: &EvaluatorId) -> anyhow::Resu
         .ok_or(Error::InvalidInput("evaluator metadata exceeds 8 MiB"))?
         .0)
 }
-type ArtifactColumns = (Option<Json<Descriptor>>, Option<Vec<u8>>);
+type ArtifactColumns = (Option<Json<Descriptor>>, String, Json<PackageObject>);
 
 pub(super) async fn artifact(
     c: &mut PgConnection,
     id: &EvaluatorId,
-) -> anyhow::Result<(Descriptor, Vec<u8>)> {
+) -> anyhow::Result<(Descriptor, String, PackageObject)> {
     let row: Option<ArtifactColumns> = sqlx::query_as(ARTIFACT.as_str())
         .bind(&id.namespace)
         .bind(&id.name)
@@ -126,8 +126,8 @@ pub(super) async fn artifact(
         row.0
             .ok_or(Error::InvalidInput("evaluator metadata exceeds 8 MiB"))?
             .0,
-        row.1
-            .ok_or(Error::InvalidInput("evaluator artifact exceeds 64 MiB"))?,
+        row.1,
+        row.2.0,
     ))
 }
 pub(super) async fn page(
@@ -173,7 +173,7 @@ pub(super) async fn page(
     Ok(Page { items, next })
 }
 
-const DESCRIPTOR: &str = r#"jsonb_build_object('id',e.id,'namespace',e.namespace,'name',e.name,'version',e.version,'content_hash',e.content_hash,'wasm_size_bytes',e.wasm_size_bytes,'interface_name',e.interface_name,'interface_version',e.interface_version,'wit_world',e.wit_world,'abi_contract_hash',e.abi_contract_hash,'abi_adapter',e.abi_adapter,'runtime',e.runtime,'runtime_version',e.runtime_version,'runtime_fingerprint',e.runtime_fingerprint,'description',e.description,'tags',e.tags,'metadata',e.metadata,'state',e.state,'state_reason',e.state_reason,'created_at',e.created_at,'updated_at',e.updated_at)"#;
+pub(super) const DESCRIPTOR: &str = r#"jsonb_build_object('id',e.id,'namespace',e.namespace,'name',e.name,'version',e.version,'content_hash',e.content_hash,'wasm_size_bytes',e.wasm_size_bytes,'interface_name',e.interface_name,'interface_version',e.interface_version,'wit_world',e.wit_world,'abi_contract_hash',e.abi_contract_hash,'abi_adapter',e.abi_adapter,'runtime',e.runtime,'runtime_version',e.runtime_version,'runtime_fingerprint',e.runtime_fingerprint,'description',e.description,'tags',e.tags,'metadata',e.metadata,'state',e.state,'state_reason',e.state_reason,'created_at',e.created_at,'updated_at',e.updated_at)"#;
 static SHOW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         r#"WITH d AS MATERIALIZED (SELECT {DESCRIPTOR} AS payload FROM evaluators e WHERE namespace=$1 AND name=$2 AND version=$3) SELECT CASE WHEN octet_length(payload::text)<=8388608 THEN payload END FROM d"#
@@ -181,7 +181,11 @@ static SHOW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 });
 static ARTIFACT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        r#"WITH d AS MATERIALIZED (SELECT {DESCRIPTOR} AS payload,CASE WHEN octet_length(wasm_bytes)<=67108864 THEN wasm_bytes END AS wasm FROM evaluators e WHERE namespace=$1 AND name=$2 AND version=$3) SELECT CASE WHEN octet_length(payload::text)<=8388608 THEN payload END,wasm FROM d"#
+        r#"WITH d AS MATERIALIZED (
+             SELECT {DESCRIPTOR} AS payload, r.descriptor->>'storage_binding' AS binding, r.descriptor->'wasm' AS wasm
+               FROM evaluators e JOIN evaluator_package_releases r ON r.attempt_id=e.id
+              WHERE e.namespace=$1 AND e.name=$2 AND e.version=$3
+           ) SELECT CASE WHEN octet_length(payload::text)<=8388608 THEN payload END,binding,wasm FROM d"#
     )
 });
 static PAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {

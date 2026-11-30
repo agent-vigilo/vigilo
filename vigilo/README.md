@@ -43,8 +43,8 @@ Follow the [getting-started guide](https://agentvigilo.com/docs/guides/getting-s
 to start the local services, configure an agent endpoint, and run the example.
 Bring your test cases, choose your evaluators, and define the criteria for passing.
 
-For an existing deployment, `vigilo setup` applies database migrations and
-installs the latest compatible core evaluators. Use
+`vigilo setup` applies database migrations and installs the latest compatible
+core evaluators using `VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG`. Use
 `--evaluators YYYY.MM.DD.N` to pin a published collection, or
 `--skip-evaluators` for database-only setup.
 

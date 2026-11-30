@@ -151,6 +151,7 @@ pub enum Error {
 #[derive(Clone)]
 pub struct Client {
     database: std::sync::Arc<database::DatabaseRouter>,
+    evaluator_registry: Option<evaluators::RegistryBinding>,
 }
 impl Client {
     /// Validates configuration without connecting, reading CLI arguments or setting
@@ -180,6 +181,7 @@ impl Client {
         )
         .map_err(|_| Error::InvalidConfiguration("invalid control database alias"))?;
         Ok(Self {
+            evaluator_registry: None,
             database: std::sync::Arc::new(database::DatabaseRouter::new(database::Config::new(
                 config.database_url,
                 config.max_connections,
@@ -188,6 +190,20 @@ impl Client {
                 placement,
             ))),
         })
+    }
+
+    /// Configure the trusted registry binding for publishing, setup and run preparation.
+    pub fn with_evaluator_registry(mut self, registry: evaluators::RegistryBinding) -> Self {
+        self.evaluator_registry = Some(registry);
+        self
+    }
+
+    fn context(&self) -> crate::context::Context {
+        let context = crate::context::Context::for_operations(self.database.clone());
+        match &self.evaluator_registry {
+            Some(registry) => context.with_evaluator_registry(registry.clone()),
+            None => context,
+        }
     }
 
     /// Binds run operations to operator-owned storage TOML, without reading a
@@ -202,7 +218,7 @@ impl Client {
             .validate(&Default::default())
             .map_err(|_| Error::InvalidConfiguration("invalid storage binding"))?;
         Ok(RunClient::from_context(
-            crate::context::Context::for_operations(self.database.clone()),
+            self.context(),
             owner,
             Default::default(),
             None,

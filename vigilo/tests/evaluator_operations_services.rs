@@ -47,6 +47,12 @@ use vigilo::{
 mod evaluator_package;
 use evaluator_package::fixture;
 
+fn registry_binding() -> Result<RegistryBinding> {
+    let owner =
+        std::fs::read_to_string(std::env::var("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")?)?;
+    Ok(RegistryBinding::new(&owner)?)
+}
+
 fn input(requests: Value) -> TestInput {
     TestInput::from_json(&json!({"run_id":"fixture","execution_id":"fixture","attempt_id":"fixture","case":{"id":"case","task_type":"text","input":{}},"actual":{},"evaluator_config":requests}).to_string()).unwrap()
 }
@@ -159,7 +165,8 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     let cancel = CancellationToken::new();
     let operator = operations::Client::new(operations::Config::new(
         pool.connect_options().to_url_lossy().to_string(),
-    ))?;
+    ))?
+    .with_evaluator_registry(registry_binding()?);
     let offline = operator.evaluators("fixture", Options::default())?;
     let package = fixture("http-request", "http_request_fixture.wasm")?;
     let prepared = offline.prepare_package(package.as_slice(), &cancel).await?;
@@ -208,7 +215,7 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     *host.role.lock().unwrap() = Some(role.clone());
     let actor = operations::UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
     let other = operations::UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture';GRANT USAGE ON SCHEMA public TO {role};ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;GRANT SELECT,INSERT,UPDATE ON evaluators TO {role};CREATE POLICY caller ON evaluators TO {role} USING(current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}')",actor.actor_id(),actor.tenant_id())).execute(&pool).await?;
+    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture';GRANT USAGE ON SCHEMA public TO {role};ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;GRANT SELECT,INSERT,UPDATE ON evaluators TO {role};GRANT SELECT ON evaluator_package_registry, evaluator_package_claims, evaluator_package_releases TO {role}; CREATE POLICY replay_claims ON evaluator_package_claims TO {role} USING (false); CREATE POLICY local_release ON evaluator_package_releases TO {role} USING (tenant_id IS NULL); CREATE POLICY caller ON evaluators TO {role} USING(current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}')",actor.actor_id(),actor.tenant_id())).execute(&pool).await?;
     let mut url = pool
         .connect_options()
         .as_ref()
@@ -230,6 +237,7 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
             "fixture",
             Options {
                 test_authority: Some(host.clone()),
+                registry_storage: Some(registry_binding()?),
                 ..Default::default()
             },
         )
@@ -419,7 +427,8 @@ async fn cli(pool: &PgPool, args: &[&str]) -> Result<Value> {
 async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPool) -> Result<()> {
     let root = operations::Client::new(operations::Config::new(
         pool.connect_options().to_url_lossy().to_string(),
-    ))?;
+    ))?
+    .with_evaluator_registry(registry_binding()?);
     let client = root.evaluators("fixture", Options::default())?;
     let cancel = CancellationToken::new();
     let package = fixture("http-request", "http_request_fixture.wasm")?;
@@ -464,7 +473,7 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
         "state command skipped shared workflow"
     );
     for i in 0..20 {
-        sqlx::query("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_bytes,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint,metadata) VALUES('bulk',$1,'0.1.0',$2,''::bytea,0,'vigilo:evaluator/evaluator','1.0.0','evaluator-world',$3,'vigilo-evaluator-v1@1','wasmtime','fixture','fixture',jsonb_build_object('large',repeat('x',524288)))")
+        sqlx::query("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint,metadata) VALUES('bulk',$1,'0.1.0',$2,0,'vigilo:evaluator/evaluator','1.0.0','evaluator-world',$3,'vigilo-evaluator-v1@1','wasmtime','fixture','fixture',jsonb_build_object('large',repeat('x',524288)))")
    .bind(format!("item{i:02}")).bind(format!("{i:064x}")).bind("a".repeat(64)).execute(&pool).await?;
     }
     let search = cli(

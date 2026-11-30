@@ -56,6 +56,29 @@ impl S3Transport {
     pub(crate) async fn registry_put(&self, key: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
         let length = bytes.len() as u64;
         let digest = blake3::hash(&bytes);
+        self.registry_upload(key, length, digest, ByteStream::from(bytes))
+            .await
+    }
+
+    /// Upload a server-owned scratch file using its verified exact identity.
+    pub(crate) async fn registry_put_file(
+        &self,
+        key: &str,
+        path: &Path,
+        length: u64,
+        digest: blake3::Hash,
+    ) -> anyhow::Result<()> {
+        let body = ByteStream::read_from().path(path).build().await?;
+        self.registry_upload(key, length, digest, body).await
+    }
+
+    async fn registry_upload(
+        &self,
+        key: &str,
+        length: u64,
+        digest: blake3::Hash,
+        body: ByteStream,
+    ) -> anyhow::Result<()> {
         let result = self
             .client
             .put_object()
@@ -63,7 +86,7 @@ impl S3Transport {
             .key(self.key(key)?)
             .content_length(i64::try_from(length)?)
             .if_none_match("*")
-            .body(ByteStream::from(bytes))
+            .body(body)
             .send()
             .await
             .map_err(classify);

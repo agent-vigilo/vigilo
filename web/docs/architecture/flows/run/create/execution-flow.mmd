@@ -2,7 +2,8 @@ sequenceDiagram
     actor User
     participant CLI
     participant Control as Control PostgreSQL
-    participant Storage as Blob adapter
+    participant Storage as Cell storage
+    participant Registry as Registry storage
     participant Execution as Execution PostgreSQL
     User->>CLI: run create, profile and dataset source
     Note over CLI,Control: Metadata transactions retain command identity, no transaction spans blob I/O
@@ -10,6 +11,12 @@ sequenceDiagram
         CLI->>Storage: Validate and publish immutable dataset
     end
     CLI->>Control: Freeze creating run and exact evaluator and placement identities
+    CLI->>Control: Pin cell Wasm generations for the run
+    opt Cold evaluator digest
+        CLI->>Registry: Read and verify the immutable Wasm
+        CLI->>Storage: Write and verify the exact staged generation
+        CLI->>Control: Confirm staged generation
+    end
     loop Bounded verified case segments
         CLI->>Storage: Verify cases and publish immutable chunk, gate and configuration files
         CLI->>Control: Fence ownership and acknowledge progress

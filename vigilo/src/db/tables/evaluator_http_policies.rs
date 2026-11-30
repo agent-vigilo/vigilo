@@ -77,7 +77,7 @@ mod tests {
         let other = Uuid::now_v7();
         let run = Uuid::now_v7();
         let role = format!("policy_refresh_{}", Uuid::now_v7().simple());
-        let id: Uuid = sqlx::query_scalar("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_bytes,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint) VALUES ('test','scoped-http','1','hash','',0,'evaluator','1','world','hash','adapter','wasmtime','test','test') RETURNING id").fetch_one(&pool).await.unwrap();
+        let id: Uuid = sqlx::query_scalar("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint) VALUES ('test','scoped-http','1','hash',0,'evaluator','1','world','hash','adapter','wasmtime','test','test') RETURNING id").fetch_one(&pool).await.unwrap();
         for (tenant, action) in [(owner, "allow"), (other, "deny"), (Uuid::nil(), "allow")] {
             sqlx::query("INSERT INTO evaluator_http_policies(tenant_id,evaluator_id,uri,method,action) VALUES($1,$2,'https://judge.example/v1','POST',$3::evaluator_http_policy_action)")
                 .bind(tenant).bind(id).bind(action).execute(&pool).await.unwrap();
@@ -137,7 +137,7 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     #[ignore = "requires PostgreSQL"]
     async fn policy_load_is_scoped_and_revisions_change_with_rules(pool: PgPool) {
-        let id: Uuid = sqlx::query_scalar("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_bytes,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint) VALUES ('test','http','1','hash','',0,'evaluator','1','world','hash','adapter','wasmtime','test','test') RETURNING id").fetch_one(&pool).await.unwrap();
+        let id: Uuid = sqlx::query_scalar("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint) VALUES ('test','http','1','hash',0,'evaluator','1','world','hash','adapter','wasmtime','test','test') RETURNING id").fetch_one(&pool).await.unwrap();
         let unknown = Uuid::from_u128(1);
         assert!(load(&pool, &[id, unknown]).await.unwrap().is_empty());
         sqlx::query("INSERT INTO evaluator_http_policies(evaluator_id,uri,method,action) VALUES ($1,'https://judge.example/v1','POST','allow')").bind(id).execute(&pool).await.unwrap();

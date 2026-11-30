@@ -50,12 +50,11 @@ HTTP permissions; they are separate from the harness call to the target.
 - Workers attach a process `worker_id`, host label, internal queue message UUID, broker message id, attempt lease, and heartbeat timestamp to newly allocated attempts.
 - While a chunk is processing, the worker renews the chunk lease and current running attempt leases. Terminal execution transitions require current-attempt authority and a live attempt lease for that worker.
 - Run context caches verify the execution plan and scoring-policy hashes from the
-  immutable run snapshot. Evaluator component caches use the artifact hash, WIT
-  contract hash, and adapter id, preventing collisions across ABI versions.
-- Workers fetch each evaluator by its pinned registry id and reject artifact or
-  ABI drift before dispatching its prepared version-specific host adapter. The
-  adapter is resolved once per cached artifact, not per case. Lifecycle changes
-  affect new runs without changing an already-created run.
+  immutable run snapshot. Evaluator component caches use the staged generation,
+  artifact hash, WIT contract hash, and adapter id.
+- Workers fetch each evaluator from its pinned cell object on a cache miss,
+  verify the exact bytes and compile for the plan's ABI. Registry lifecycle
+  changes affect newly prepared runs.
 - Workers use a shared HTTP client and run chunk cases with bounded chunk-local parallelism before persisting results in batch.
 - For deferred completion, the worker stores submission intent on the execution
   shard before calling the harness. It can release the chunk while waiting and

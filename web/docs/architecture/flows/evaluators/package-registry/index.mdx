@@ -7,10 +7,14 @@ description: Object-backed evaluator publication and standalone upload cleanup.
 import Mermaid from '@theme/Mermaid';
 import publishFlow from './publication.mmd';
 import cleanupFlow from './cleanup.mmd';
+import cellLifecycle from './cell-wasm.mmd';
 
 # Package registry
 
-Embedding hosts can open an object-backed publisher through
+CLI publication and setup store packages in the object-backed registry.
+Configure `VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG` for standalone commands,
+or supply an explicit `RegistryBinding` to library operations. Embedding
+hosts can also open a presigned-upload publisher through
 `EvaluatorService::package_registry` in `vigilo::operations::evaluators`.
 The host authenticates the caller and authorizes the bound publication
 namespace before deriving a caller handle with `user(UserContext)`. The
@@ -18,6 +22,10 @@ publisher uses the registry database and a private S3-compatible bucket. The
 database stores only release metadata, the exact archive digest and size, and
 verified references for the Wasm, README, and supporting files. Published
 archives are retained indefinitely.
+
+Standalone processes can use `VIGILO_EVALUATOR_REGISTRY_ENDPOINT` for a
+different network route to the same physical bucket and prefix. The owner
+configuration still defines the durable registry identity.
 
 ## Publication
 
@@ -68,3 +76,29 @@ scan when it reaches the end. An embedding host can schedule the same operation
 through `Client::evaluator_registry_cleanup` and `RegistryCleanup::sweep`.
 
 <Mermaid value={cleanupFlow} />
+
+## Cell staging and eviction
+
+Before publishing a ready run plan, preparation stages and verifies the exact
+Wasm for each distinct digest in the cell's run storage. It pins ready copies
+by tenant and storage binding. The verified run configuration records each
+object's key, digest and size. Workers load and compile those exact objects
+using the run's existing storage authority. Accepted admission and workers can
+continue while the artifact registry is unavailable.
+
+Terminal runs release their pins. Every staged copy becomes eligible for
+eviction 24 hours after its last pin is released. An eviction claim retires the
+specific generation before deleting its key. New work can pin a replacement
+generation during that deletion. A failed deletion leaves the retired
+generation available for retry.
+
+<Mermaid value={cellLifecycle} />
+
+```bash
+vigilo evaluator evict --storage-config ./cell-storage.toml --limit 64
+```
+
+Schedule the bounded command per cell storage binding, or call
+`Client::evict_cell_evaluators` from an embedding host. The operator needs
+visibility of all cell artifact and pin rows for that binding and authority to
+delete the exact retired cell objects.

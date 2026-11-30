@@ -255,6 +255,9 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
         .context("configuration must be an object")?;
     fields.remove("dataset_manifest");
     fields.remove("storage_binding_hash");
+    fields
+        .entry("staged_evaluators")
+        .or_insert_with(|| json!({}));
     let configuration = writer
         .document(
             "configuration",

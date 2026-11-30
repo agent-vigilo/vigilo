@@ -136,6 +136,7 @@ fn retained_provider_shapes_reproduce_mapped_inputs_and_wasm_scores() {
             evaluator_ref: "vigilo/sentiment-basic-en:0.1.0".into(),
             evaluator_id: Uuid::nil(),
             content_hash: evaluator_digest.clone(),
+            wasm_size_bytes: 1,
             abi: current_identity(),
             runtime: "wasmtime".into(),
             runtime_version: env!("VIGILO_WASMTIME_VERSION").into(),

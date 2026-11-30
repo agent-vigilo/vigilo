@@ -16,10 +16,7 @@ use super::{
     Error,
 };
 use crate::{
-    context::{
-        Context,
-        database,
-    },
+    context::database,
     core_evaluators,
     db::migrations,
 };
@@ -163,7 +160,7 @@ pub async fn install_official_evaluators_with_limits(
         ));
     }
     core_evaluators::install(
-        &Context::for_operations(client.database.clone()),
+        &client.context(),
         Some(&pin.collection),
         Some(&pin.catalog_sha256),
         github_token,

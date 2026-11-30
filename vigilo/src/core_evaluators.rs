@@ -38,7 +38,6 @@ use crate::{
         PackageLimits,
         Wit,
     },
-    evaluators::PublishEvaluatorOutcome,
 };
 
 const API: &str = "https://api.github.com/repos/agent-vigilo/vigilo";
@@ -394,6 +393,12 @@ where
         installed: 0,
         already_present: 0,
     };
+    let publisher = crate::operations::evaluators::EvaluatorClient::operator_with_limits(
+        context.clone(),
+        "vigilo",
+        limits,
+    )
+    .await?;
     for entry in catalog.evaluators {
         let installed = async {
             if let Some(row) = existing.remove(&entry.name) {
@@ -404,7 +409,7 @@ where
             let path = tempfile::Builder::new().suffix(".tar.gz").tempfile()?.into_temp_path();
             let response = fetch(asset_url(&outcome.collection, &entry.asset)?, false).await?;
             download(response, &path, &entry).await?;
-            publish_archive(context, path, &entry, limits).await
+            publish_archive(&publisher, path, &entry).await
         }
         .await
         .with_context(|| format!("install vigilo/{}:{} from {}", entry.name, entry.version, outcome.collection))?;
@@ -441,24 +446,16 @@ fn verify_installed(existing: &EvaluatorRuntimeMetadata, entry: &Entry) -> anyho
 
 /// Validates downloaded package identity against its catalog before registry writes.
 async fn publish_archive(
-    context: &Context,
+    publisher: &crate::operations::evaluators::EvaluatorClient,
     path: impl AsRef<std::path::Path> + Send + 'static,
     entry: &Entry,
-    limits: PackageLimits,
 ) -> anyhow::Result<bool> {
-    let wasm = context.wasm().await?.clone();
-    // The blocking preparation owns the scratch file even if the caller drops
-    // the future. A cancelled preparation cannot reach publication.
-    let (component, _) = tokio::task::spawn_blocking(move || {
-        wasm.prepare_evaluator(path.as_ref().to_path_buf(), "release".into(), limits)
-    })
-    .await
-    .context("join official evaluator preparation")??;
-    verify_component(&component, entry)?;
-    Ok(matches!(
-        crate::evaluators::publish_prepared(context, component).await?,
-        PublishEvaluatorOutcome::Inserted(_)
-    ))
+    let file = tokio::fs::File::open(path).await?;
+    let package = publisher
+        .prepare_package(file, &tokio_util::sync::CancellationToken::new())
+        .await?;
+    verify_component(&package.component, entry)?;
+    Ok(!publisher.publish(package).await?.reused)
 }
 
 /// Streams a bounded archive to an owned temporary path and verifies its checksum.

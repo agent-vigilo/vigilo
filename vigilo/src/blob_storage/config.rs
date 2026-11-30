@@ -291,8 +291,20 @@ impl OwnerConfig {
     }
 
     pub(crate) async fn evaluator_registry(&self) -> Result<S3Transport> {
+        self.evaluator_registry_at(None).await
+    }
+
+    pub(crate) async fn evaluator_registry_at(
+        &self,
+        endpoint: Option<&str>,
+    ) -> Result<S3Transport> {
         self.validate(&FormatLimits::default())?;
-        Ok(S3Transport::build(&self.s3_write_config(String::new())).await?)
+        let mut config = self.s3_write_config(String::new());
+        if let Some(endpoint) = endpoint {
+            validate_endpoint(endpoint, config.allow_http)?;
+            config.endpoint = Some(endpoint.into());
+        }
+        Ok(S3Transport::build(&config).await?)
     }
 
     fn s3_write_config(&self, probe_key: String) -> S3Config {

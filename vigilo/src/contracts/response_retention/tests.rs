@@ -193,6 +193,7 @@ fn replay_dependency_check_never_treats_identity_as_availability() {
             evaluator_ref: "vigilo/test:1.0.0".into(),
             evaluator_id: Uuid::nil(),
             content_hash: hash(b"evaluator"),
+            wasm_size_bytes: 1,
             abi: crate::contracts::evaluator_abi::EvaluatorAbiIdentity {
                 package: "vigilo:evaluator".into(),
                 world: "evaluator".into(),

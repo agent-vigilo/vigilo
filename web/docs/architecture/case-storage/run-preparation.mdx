@@ -42,6 +42,9 @@ Inline and file YAML/JSON inputs use the same ingestion and preparation path.
 Set `VIGILO_STORAGE_CONFIG` for creators, coordinators, and workers, or supply
 `--storage-config` to creation. Runtime credentials need read access to the
 recorded owner; workers do not write capability probes.
+Set `VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG` for creators that stage cold
+evaluator Wasm. The creator records the exact verified cell objects in the
+ready plan. Workers use the run's cell binding to read those objects.
 
 ## Preparation Flow
 
