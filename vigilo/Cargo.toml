@@ -87,6 +87,11 @@ path = "tests/dataset_ingestion_services.rs"
 required-features = ["blob-storage-services"]
 
 [[test]]
+name = "evaluator_registry_services"
+path = "tests/evaluator_registry_services.rs"
+required-features = ["blob-storage-services"]
+
+[[test]]
 name = "agent_http_services"
 path = "tests/agent_http_services.rs"
 required-features = ["agent-http-services"]

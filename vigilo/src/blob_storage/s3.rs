@@ -21,6 +21,9 @@ use aws_sdk_s3::{
 
 use super::*;
 
+#[path = "s3/registry.rs"]
+mod registry;
+
 /// Logical owner configuration, not part of a persisted object reference.
 /// Omit endpoint for AWS; allow HTTP only for a deliberately local endpoint.
 /// Credential variable names select a static/session pair; None uses the AWS
@@ -98,7 +101,7 @@ impl S3Storage {
     }
 }
 impl S3Transport {
-    async fn build(config: &S3Config) -> Result<Self> {
+    pub(super) async fn build(config: &S3Config) -> Result<Self> {
         let invalid = || StorageError::new(ErrorKind::Invalid);
         // Validate the namespace and owner with the same logical-key contract.
         ObjectRef::for_bytes(

@@ -51,6 +51,16 @@ impl Connection {
             Ok(Self::Operator(pool.acquire().await?))
         }
     }
+    pub(super) async fn transaction(
+        pool: &PgPool,
+        caller: Option<UserContext>,
+    ) -> anyhow::Result<Self> {
+        if caller.is_some() {
+            Self::open(pool, caller).await
+        } else {
+            Ok(Self::User(pool.begin().await?))
+        }
+    }
     pub async fn finish(self) -> anyhow::Result<()> {
         if let Self::User(tx) = self {
             tx.commit().await?;
@@ -61,6 +71,10 @@ impl Connection {
 /// Validate the shared registry's independent protection once at trusted factory
 /// construction. Namespace/visibility policy remains deployment-owned.
 pub(super) async fn validate(pool: &PgPool) -> anyhow::Result<()> {
+    validate_table(pool, "evaluators").await
+}
+
+pub(super) async fn validate_table(pool: &PgPool, table: &str) -> anyhow::Result<()> {
     let valid: bool = sqlx::query_scalar(
         r#"SELECT current_setting('row_security')='on' AND c.relrowsecurity
  AND EXISTS(SELECT 1 FROM pg_policy WHERE polrelid=c.oid)
@@ -70,8 +84,9 @@ pub(super) async fn validate(pool: &PgPool) -> anyhow::Result<()> {
  AND NOT has_schema_privilege(c.relnamespace,'CREATE')
  AND NOT has_table_privilege(c.oid,'TRUNCATE')
  AND NOT has_table_privilege(c.oid,'TRIGGER')
- FROM pg_class c WHERE c.oid='evaluators'::regclass"#,
+ FROM pg_class c WHERE c.oid=$1::regclass"#,
     )
+    .bind(table)
     .fetch_one(pool)
     .await?;
     anyhow::ensure!(

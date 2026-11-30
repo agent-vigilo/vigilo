@@ -7,6 +7,7 @@
 //! shared admission, never SQL connections, and install no interface process state.
 mod db;
 mod http;
+mod registry;
 mod types;
 use std::sync::Arc;
 
@@ -15,6 +16,7 @@ pub use http::{
     TestRequest,
     TestResolver,
 };
+pub use registry::*;
 use tokio_util::sync::CancellationToken;
 pub use types::*;
 use uuid::Uuid;
@@ -68,6 +70,7 @@ impl Runtime {
 enum Database {
     Router(Arc<crate::context::database::DatabaseRouter>),
     Pool(sqlx::PgPool),
+    Cli(Context),
 }
 /// Reuse this trusted factory across requests; it is not an authenticated caller.
 #[derive(Clone)]
@@ -239,12 +242,21 @@ impl EvaluatorClient {
         })
     }
     async fn connection(&self) -> anyhow::Result<db::Connection> {
-        let pool = match &self.database {
+        db::Connection::open(self.database.pool().await?, self.caller).await
+    }
+}
+
+impl Database {
+    async fn pool(&self) -> anyhow::Result<&sqlx::PgPool> {
+        Ok(match self {
             Database::Pool(p) => p,
             Database::Router(r) => r.control().await?,
-        };
-        db::Connection::open(pool, self.caller).await
+            Database::Cli(context) => context.dbr().await?.control().await?,
+        })
     }
+}
+
+impl EvaluatorClient {
     /// Receives the bounded archive into private scratch before verification and compilation.
     /// No input-selected server path is opened; cancellation releases receipt work.
     pub async fn prepare_package<R: tokio::io::AsyncRead + Unpin + Send>(

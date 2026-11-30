@@ -56,7 +56,7 @@ jobs:
         with:
           components: clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy -p vigilo --locked --features blob-storage-services --test blob_storage_services --test dataset_ingestion_services -- -D warnings
+      - run: cargo clippy -p vigilo --locked --features blob-storage-services --test blob_storage_services --test dataset_ingestion_services --test evaluator_registry_services -- -D warnings
       - run: cargo clippy -p vigilo --locked --features agent-http-services --test agent_http_services -- -D warnings
       - run: cargo clippy -p vigilo --locked --features evaluator-http-services --test evaluator_http_services --test evaluator_operations_services -- -D warnings
 
@@ -445,6 +445,10 @@ jobs:
           up -d --build --wait --wait-timeout 240 ceph
       - name: Apply schema through setup to a fresh control database
         run: cargo llvm-cov run --no-report -p vigilo --locked -- setup --skip-evaluators
+      - name: Build the evaluator registry Wasm fixture
+        run: |
+          rustup target add wasm32-wasip2
+          cargo build -p response-resource-fixture --target wasm32-wasip2 --release --locked
       - name: Verify signed storage and restart persistence with coverage
         run: >-
           VIGILO_BLOB_TEST_RESTART_CONTAINER="${COMPOSE_PROJECT_NAME}-ceph-1"
@@ -465,6 +469,10 @@ jobs:
         run: >-
           cargo llvm-cov --no-report -p vigilo --locked
           --features blob-storage-services --test dataset_ingestion_services -- --nocapture
+      - name: Verify evaluator package publication and cleanup with coverage
+        run: >-
+          cargo llvm-cov --no-report -p vigilo --locked
+          --features blob-storage-services --test evaluator_registry_services -- --nocapture
       - name: Generate storage coverage report
         run: >-
           cargo llvm-cov report

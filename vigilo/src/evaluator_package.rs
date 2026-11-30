@@ -36,7 +36,7 @@ use crate::{
 };
 
 #[path = "evaluator_package/assets.rs"]
-mod assets;
+pub(crate) mod assets;
 #[path = "evaluator_package/limits.rs"]
 mod limits;
 
@@ -248,6 +248,18 @@ fn archive_members(reader: impl Read, limits: PackageLimits) -> anyhow::Result<F
     Ok(members)
 }
 
+pub(crate) fn validate_identity(name: &str, version: &str) -> anyhow::Result<()> {
+    ensure!(
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "invalid evaluator package name"
+    );
+    cargo_metadata::semver::Version::parse(version).context("invalid evaluator package version")?;
+    Ok(())
+}
+
 fn verify(
     manifest: Manifest,
     wasm: Vec<u8>,
@@ -271,17 +283,7 @@ fn verify(
                 .is_some_and(|digest| blake3::hash(bytes).to_hex().as_str() == digest)),
         "evaluator package file manifest or digest mismatch"
     );
-    ensure!(
-        !manifest.package.name.is_empty()
-            && manifest
-                .package
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-        "invalid evaluator package name"
-    );
-    cargo_metadata::semver::Version::parse(&manifest.package.version)
-        .context("invalid evaluator package version")?;
+    validate_identity(&manifest.package.name, &manifest.package.version)?;
     ensure!(
         manifest.artifact.path == WASM,
         "artifact path must be evaluator.wasm"

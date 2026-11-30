@@ -20,6 +20,7 @@ use super::{
     s3::{
         S3Config,
         S3Storage,
+        S3Transport,
     },
 };
 use crate::contracts::case_storage::{
@@ -277,6 +278,24 @@ impl OwnerConfig {
         cancel: &CancellationToken,
     ) -> Result<Box<dyn super::BlobStorage>> {
         self.validate(&limits)?;
+        Ok(Box::new(
+            S3Storage::open(
+                self.s3_write_config(probe_key),
+                limits,
+                RESOURCES.get_or_init(Resources::standard).clone(),
+                budget,
+                cancel,
+            )
+            .await?,
+        ))
+    }
+
+    pub(crate) async fn evaluator_registry(&self) -> Result<S3Transport> {
+        self.validate(&FormatLimits::default())?;
+        Ok(S3Transport::build(&self.s3_write_config(String::new())).await?)
+    }
+
+    fn s3_write_config(&self, probe_key: String) -> S3Config {
         match self {
             Self::S3 {
                 alias,
@@ -290,33 +309,24 @@ impl OwnerConfig {
                 credential_variables,
                 credentials_provider,
                 read_endpoint_override: _,
-            } => Ok(Box::new(
-                S3Storage::open(
-                    S3Config {
-                        alias: alias.clone(),
-                        probe_key,
-                        bucket: bucket.clone(),
-                        prefix: prefix.clone(),
-                        region: region.clone(),
-                        endpoint: endpoint.clone(),
-                        allow_http: *allow_http,
-                        path_style: *path_style,
-                        credentials_provider: credentials_provider.clone(),
-                        credential_variables: credential_variables.as_ref().map(|v| {
-                            (
-                                v.access_key.clone(),
-                                v.secret_key.clone(),
-                                v.session_token.clone(),
-                            )
-                        }),
-                    },
-                    limits,
-                    RESOURCES.get_or_init(Resources::standard).clone(),
-                    budget,
-                    cancel,
-                )
-                .await?,
-            )),
+            } => S3Config {
+                alias: alias.clone(),
+                probe_key,
+                bucket: bucket.clone(),
+                prefix: prefix.clone(),
+                region: region.clone(),
+                endpoint: endpoint.clone(),
+                allow_http: *allow_http,
+                path_style: *path_style,
+                credentials_provider: credentials_provider.clone(),
+                credential_variables: credential_variables.as_ref().map(|v| {
+                    (
+                        v.access_key.clone(),
+                        v.secret_key.clone(),
+                        v.session_token.clone(),
+                    )
+                }),
+            },
         }
     }
 }

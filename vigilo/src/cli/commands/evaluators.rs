@@ -35,6 +35,7 @@ use crate::{
     models::evaluator::EvaluatorState,
 };
 
+mod cleanup;
 mod publish;
 mod search;
 mod set_state;
@@ -97,6 +98,11 @@ pub(crate) enum SubCommand {
         release: bool,
         #[arg(long, conflicts_with = "release")]
         profile: Option<String>,
+    },
+    /// Reclaim abandoned registry uploads in bounded passes
+    Cleanup {
+        #[command(subcommand)]
+        command: cleanup::Command,
     },
     /// Show evaluator details
     Show {
@@ -170,6 +176,7 @@ impl Executable for SubCommand {
     async fn exec(self, context: Context) -> anyhow::Result<()> {
         match self {
             SubCommand::List => list(context).await,
+            SubCommand::Cleanup { command } => command.exec(context).await,
             SubCommand::Publish {
                 wasm: _,
                 package_limits,

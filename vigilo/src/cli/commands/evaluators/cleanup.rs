@@ -1,0 +1,116 @@
+//! Standalone entry point for the evaluator registry maintenance operation.
+
+use std::{
+    path::PathBuf,
+    time::Duration,
+};
+
+use clap::{
+    Args,
+    Subcommand,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    blob_storage::config::OwnerConfig,
+    context::Context,
+    operations::evaluators::{
+        CleanupLimits,
+        CleanupOutcome,
+        RegistryCleanup,
+        UploadAttempt,
+    },
+};
+
+#[derive(Debug, Args)]
+pub(crate) struct Options {
+    /// Operator-owned evaluator registry storage configuration file
+    #[arg(long)]
+    storage_config: PathBuf,
+    #[arg(long, default_value_t = CleanupLimits::DEFAULT_MARKERS, value_parser = clap::value_parser!(u16).range(1..=256))]
+    max_markers: u16,
+    #[arg(long, default_value_t = CleanupLimits::DEFAULT_DELETES, value_parser = clap::value_parser!(u16).range(2..=1000))]
+    max_deletes: u16,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Process one bounded page of expired upload attempts
+    Once {
+        #[command(flatten)]
+        options: Options,
+        /// Continue after the marker reported by the preceding pass
+        #[arg(long)]
+        after: Option<UploadAttempt>,
+    },
+    /// Run cleanup periodically as a standalone process
+    Start {
+        #[command(flatten)]
+        options: Options,
+        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=86400))]
+        interval_seconds: u64,
+    },
+}
+
+impl Command {
+    pub(super) async fn exec(self, context: Context) -> anyhow::Result<()> {
+        let options = match &self {
+            Self::Once { options, .. } | Self::Start { options, .. } => options,
+        };
+        let limits = CleanupLimits::new(options.max_markers, options.max_deletes)?;
+        let cleanup =
+            RegistryCleanup::operator(&context, OwnerConfig::load(&options.storage_config)?)
+                .await?;
+        let cancel = CancellationToken::new();
+        match self {
+            Self::Once { after, .. } => {
+                let outcome = cleanup.sweep(limits, after, &cancel).await?;
+                report(&outcome);
+                anyhow::ensure!(
+                    outcome.failed_attempts == 0,
+                    "some evaluator upload attempts need retry"
+                );
+            }
+            Self::Start {
+                interval_seconds, ..
+            } => {
+                let mut interval = tokio::time::interval(Duration::from_secs(interval_seconds));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut after = None;
+                let shutdown = crate::runtime::shutdown_signal();
+                tokio::pin!(shutdown);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut shutdown => return Ok(()),
+                        _ = interval.tick() => {}
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = &mut shutdown => return Ok(()),
+                        result = cleanup.sweep(limits, after, &cancel) => match result {
+                            Ok(outcome) => {
+                                report(&outcome);
+                                after = outcome.next;
+                            }
+                            Err(error) => tracing::warn!(%error, "evaluator cleanup sweep will retry"),
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn report(outcome: &CleanupOutcome) {
+    tracing::info!(
+        expired_markers = outcome.expired_markers,
+        published_markers_cleared = outcome.published_markers_cleared,
+        reclaimed_attempts = outcome.reclaimed_attempts,
+        deleted_keys = outcome.deleted_keys,
+        failed_attempts = outcome.failed_attempts,
+        next = outcome.next.map(|attempt| attempt.to_string()),
+        "evaluator cleanup sweep complete"
+    );
+}

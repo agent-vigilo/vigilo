@@ -313,7 +313,7 @@ async fn wait_for_service_stop(
 ///
 /// On Unix this waits for Ctrl-C or SIGTERM. On non-Unix platforms this waits
 /// only for Ctrl-C.
-async fn shutdown_signal() {
+pub(crate) async fn shutdown_signal() {
     // ctrl-C is always supported and is the cross-platform shutdown trigger
     let ctrl_c = async {
         tokio::signal::ctrl_c()

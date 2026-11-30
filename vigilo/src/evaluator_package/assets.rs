@@ -55,33 +55,32 @@ pub(super) fn limit(path: &str, limits: PackageLimits) -> anyhow::Result<u64> {
     if path == README {
         return Ok(limits.readme_bytes);
     }
+    asset_media_type(path)?;
+    Ok(limits.asset_bytes)
+}
+
+pub(crate) fn asset_media_type(path: &str) -> anyhow::Result<&'static str> {
     let extension = Path::new(path)
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    ensure!(
-        matches!(
-            extension.as_str(),
-            "png"
-                | "jpg"
-                | "jpeg"
-                | "webp"
-                | "gif"
-                | "svg"
-                | "md"
-                | "txt"
-                | "json"
-                | "csv"
-                | "tsv"
-                | "yaml"
-                | "yml"
-                | "toml"
-                | "pdf"
-        ),
-        "unsupported evaluator package asset type: {path}"
-    );
-    Ok(limits.asset_bytes)
+    Ok(match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "md" => "text/markdown",
+        "txt" => "text/plain",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
+        "yaml" | "yml" => "application/yaml",
+        "toml" => "application/toml",
+        "pdf" => "application/pdf",
+        _ => anyhow::bail!("unsupported evaluator package asset type: {path}"),
+    })
 }
 
 fn decode_segment(segment: &str) -> anyhow::Result<String> {

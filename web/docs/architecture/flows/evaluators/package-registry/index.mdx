@@ -1,0 +1,70 @@
+---
+title: Package registry
+sidebar_position: 6
+description: Object-backed evaluator publication and standalone upload cleanup.
+---
+
+import Mermaid from '@theme/Mermaid';
+import publishFlow from './publication.mmd';
+import cleanupFlow from './cleanup.mmd';
+
+# Package registry
+
+Embedding hosts can open an object-backed publisher through
+`EvaluatorService::package_registry` in `vigilo::operations::evaluators`.
+The host authenticates the caller and authorizes the bound publication
+namespace before deriving a caller handle with `user(UserContext)`. The
+publisher uses the registry database and a private S3-compatible bucket. The
+database stores only release metadata, the exact archive digest and size, and
+verified references for the Wasm, README, and supporting files. Published
+archives are retained indefinitely.
+
+## Publication
+
+`begin_upload` looks up the version with one indexed query. A matching
+fingerprint returns the committed release. A mismatch returns a conflict.
+For a new version, the service records a private marker and issues a 15-minute
+PUT URL signed for the declared compressed length and conditional creation.
+Send every returned header and keep the URL private. Use the original
+preflight request to recover the outcome after an uncertain response.
+
+`finish_upload` verifies the archive, logical fingerprint, embedded identity,
+and supported ABI. It verifies each extracted object before committing the
+release and the attempt claim in one transaction. The version becomes visible
+at commit. The publication window is one hour.
+
+<Mermaid value={publishFlow} />
+
+Keep the storage prefix exclusive to the registry and the bucket private.
+Configure the endpoint with an enforced upper bound on the total duration of
+an admitted write, including its commit. Supply the bound through
+`UploadPolicy::new`. URL expiry bounds when a write can start. The cleanup
+deadline also includes the write completion bound and a clock-skew margin.
+Publisher startup verifies that the endpoint rejects oversized and duplicate
+PUTs and rejects an unsigned access-control header.
+
+The hosted database role needs read access to the registry identity and
+row-protected access to the release and claim tables. The operator publisher
+is available through `EvaluatorClient::package_registry`.
+
+## Cleanup
+
+Run cleanup against the same registry database and storage binding. The
+maintenance role needs complete claim visibility and insert access to record
+cleanup ownership.
+
+```bash
+vigilo evaluator cleanup once --storage-config ./registry-storage.toml
+vigilo evaluator cleanup start --storage-config ./registry-storage.toml
+```
+
+A pass reads up to 64 expired markers and submits at most 256 deletions by
+default. An empty page makes zero database queries. A published claim preserves
+the release objects. An unpublished claim reserves the attempt for cleanup
+before deleting its objects, with the marker removed last. Partial deletions
+leave a marker for retry. Use the reported cursor with `once --after` to continue
+a page scan. `start` advances the cursor every five minutes and starts another
+scan when it reaches the end. An embedding host can schedule the same operation
+through `Client::evaluator_registry_cleanup` and `RegistryCleanup::sweep`.
+
+<Mermaid value={cleanupFlow} />

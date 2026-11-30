@@ -1,0 +1,137 @@
+//! Short indexed release lookups and transactional ownership claims.
+
+use super::*;
+
+impl PackageRegistry {
+    pub(super) async fn existing(
+        &self,
+        request: &PackageUploadRequest,
+    ) -> Result<Option<PackageRelease>, Error> {
+        bounded(async {
+            let mut connection = self.client.connection().await?;
+            let found: Option<(String, Option<Json<PackageRelease>>)> = sqlx::query_as(
+                "SELECT fingerprint, CASE WHEN fingerprint = $4 THEN descriptor END
+                 FROM evaluator_package_releases
+                 WHERE namespace = $1 AND name = $2 AND version = $3",
+            )
+            .bind(&request.evaluator.namespace)
+            .bind(&request.evaluator.name)
+            .bind(&request.evaluator.version)
+            .bind(&request.fingerprint)
+            .fetch_optional(&mut *connection)
+            .await?;
+            connection.finish().await?;
+            let Some((fingerprint, release)) = found else {
+                return Ok(None);
+            };
+            if request.fingerprint != fingerprint {
+                return Err(
+                    Error::Conflict("evaluator version already has a different package").into(),
+                );
+            }
+            let Json(release) =
+                release.ok_or_else(|| anyhow::anyhow!("registry release lacks its descriptor"))?;
+            anyhow::ensure!(
+                fingerprint == release.fingerprint
+                    && self.storage.binding == release.storage_binding,
+                "published evaluator storage binding or fingerprint differs"
+            );
+            Ok(Some(release))
+        })
+        .await
+    }
+
+    /// Claim and manifest become visible in the same transaction. Any loss of
+    /// the commit acknowledgement leaves the durable marker for reconciliation.
+    pub(super) async fn commit(
+        &self,
+        attempt: UploadAttempt,
+        publish_before: i64,
+        release: &PackageRelease,
+    ) -> Result<bool, Error> {
+        bounded(async {
+            let caller = self.client.caller;
+            let mut tx = db::Connection::transaction(self.client.database.pool().await?, caller).await?;
+            let claimed = sqlx::query(
+                "INSERT INTO evaluator_package_claims (attempt_id, published, tenant_id, actor_id)
+                 SELECT $1, true, $2, $3 WHERE clock_timestamp() < to_timestamp($4::bigint)
+                 ON CONFLICT (attempt_id) DO NOTHING",
+            )
+            .bind(attempt.id)
+            .bind(caller.map(UserContext::tenant_id))
+            .bind(caller.map(UserContext::actor_id))
+            .bind(publish_before)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if claimed == 0 {
+                return Ok(false);
+            }
+            let inserted = sqlx::query(
+                "INSERT INTO evaluator_package_releases
+                   (namespace, name, version, attempt_id, tenant_id, fingerprint, descriptor)
+                 SELECT $1, $2, $3, $4, $5, $6, $7 WHERE clock_timestamp() < to_timestamp($8::bigint)
+                 ON CONFLICT (namespace, name, version) DO NOTHING",
+            )
+            .bind(&release.evaluator.namespace)
+            .bind(&release.evaluator.name)
+            .bind(&release.evaluator.version)
+            .bind(attempt.id)
+            .bind(caller.map(UserContext::tenant_id))
+            .bind(&release.fingerprint)
+            .bind(Json(release))
+            .bind(publish_before)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if inserted == 0 {
+                return Ok(false);
+            }
+            tx.finish().await?;
+            Ok(true)
+        })
+        .await
+    }
+}
+
+/// Use two set-based statements: the second observes claims that committed
+/// while the first statement waited for a conflicting insert.
+pub(super) async fn claim_cleanup(
+    database: &Database,
+    attempts: &[UploadAttempt],
+) -> Result<(Uuid, BTreeMap<Uuid, bool>), Error> {
+    bounded(async {
+        let mut tx = database.pool().await?.begin().await?;
+        // A deployment policy hiding rows from this role must abort cleanup.
+        let (_, registry): (String, Uuid) = sqlx::query_as(
+            "SELECT set_config('row_security', 'off', true), id FROM evaluator_package_registry WHERE singleton",
+        ).fetch_one(&mut *tx).await?;
+        let (ids, expires): (Vec<_>, Vec<_>) = attempts.iter()
+            .filter(|attempt| attempt.registry == registry)
+            .map(|attempt| (attempt.id, attempt.reclaim_after))
+            .unzip();
+        if ids.is_empty() {
+            return Ok((registry, BTreeMap::new()));
+        }
+        sqlx::query(
+            "INSERT INTO evaluator_package_claims (attempt_id, published)
+             SELECT id, false FROM unnest($1::uuid[], $2::bigint[]) AS attempt(id, expiry)
+             WHERE clock_timestamp() >= to_timestamp(expiry)
+             ORDER BY id
+             ON CONFLICT (attempt_id) DO NOTHING",
+        )
+        .bind(&ids)
+        .bind(&expires)
+        .execute(&mut *tx)
+        .await?;
+        let rows: Vec<(Uuid, bool)> = sqlx::query_as(
+            "SELECT attempt_id, published FROM evaluator_package_claims WHERE attempt_id = ANY($1)",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok((registry, rows.into_iter().collect()))
+    })
+    .await
+}

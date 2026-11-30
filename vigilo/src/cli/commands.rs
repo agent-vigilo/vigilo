@@ -400,6 +400,7 @@ mod tests {
     fn nested_help_follows_resource_ownership() {
         let command = TestCli::command();
         let evaluator = command.find_subcommand("evaluator").unwrap();
+        let cleanup = evaluator.find_subcommand("cleanup").unwrap();
         let run = command.find_subcommand("run").unwrap();
         let run_shard = run.find_subcommand("shard").unwrap();
         let database = command.find_subcommand("database").unwrap();
@@ -411,12 +412,14 @@ mod tests {
                 "list",
                 "publish",
                 "package",
+                "cleanup",
                 "show",
                 "search",
                 "test",
                 "set-state"
             ]
         );
+        assert_eq!(visible_subcommands(cleanup), ["once", "start"]);
         assert_eq!(
             visible_subcommands(run_shard),
             ["list", "show", "assign", "move", "abort-move"]
