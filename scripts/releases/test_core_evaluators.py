@@ -27,36 +27,56 @@ class ReleasePolicyTests(unittest.TestCase):
 class ArchiveCatalogTests(unittest.TestCase):
     def test_catalog_describes_exact_archive_without_extracting(self):
         import hashlib
-        import io
         from pathlib import Path
-        import tarfile
         import tempfile
         from core_evaluators import describe
-        manifest = b'''format = "vigilo/evaluator-package/v1"
-[package]
-name = "test"
-version = "0.1.0"
-[artifact]
-blake3 = "content"
-[wit]
-package = "vigilo:evaluator"
-'''
+        package = dict(name="test", version="0.1.0", artifact_blake3="content",
+                       wit={"package": "vigilo:evaluator"}, files={"README.md": "digest"})
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "test-0.1.0.tar.gz"
-            with tarfile.open(path, "w:gz") as archive:
-                for name, data in [("Vigilo.toml", manifest), ("evaluator.wasm", b"wasm")]:
-                    header = tarfile.TarInfo(name)
-                    header.size = len(data)
-                    archive.addfile(header, io.BytesIO(data))
-            entry = describe(path)
+            path.write_bytes(b"exact bytes from the verified packager")
+            entry = describe(path, package)
             self.assertEqual(entry["size_bytes"], path.stat().st_size)
             self.assertEqual(entry["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
             self.assertEqual(entry["name"], "test")
+            self.assertEqual(entry["artifact_blake3"], "content")
             self.assertEqual(list(Path(directory).iterdir()), [path])
             renamed = path.with_name("wrong.tar.gz")
             path.rename(renamed)
             with self.assertRaisesRegex(ValueError, "filename"):
-                describe(renamed)
+                describe(renamed, package)
+
+    def test_collection_checks_the_tracked_paths_reported_by_the_packager(self):
+        import json
+        from pathlib import Path
+        import subprocess
+        import tempfile
+        from unittest.mock import patch
+        from core_evaluators import build
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "evaluators" / "example"
+            source.mkdir(parents=True)
+            (source / "Vigilo.toml").touch()
+            (source / "Cargo.toml").write_text('[package]\nname = "example"\nversion = "0.1.0"\n')
+            archive = root / "example-0.1.0.tar.gz"
+            archive.write_bytes(b"archive")
+            description = json.dumps({"data": {
+                "name": "example", "version": "0.1.0", "artifact_blake3": "content",
+                "wit": {}, "files": {"README.md": "digest", "docs/data.json": "digest"},
+            }})
+            with patch("core_evaluators.command", side_effect=["", "", description, ""]) as command:
+                self.assertEqual(build(root, root, Path("vigilo"))[0]["asset"], archive.name)
+                command.assert_called_with(
+                    "git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--",
+                    str(Path("evaluators/example/README.md")),
+                    str(Path("evaluators/example/docs/data.json")),
+                )
+            missing = subprocess.CalledProcessError(1, "git ls-files")
+            with patch("core_evaluators.command", side_effect=["", "", description, missing]):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    build(root, root, Path("vigilo"))
 
 
 class LicensePackagingTests(unittest.TestCase):

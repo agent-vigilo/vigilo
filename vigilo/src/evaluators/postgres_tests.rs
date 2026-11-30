@@ -37,8 +37,9 @@ async fn portable_publication_matches_source_and_preserves_conflict_guards(pool:
         .wasm()
         .await
         .unwrap()
-        .prepare_evaluator(source.clone(), "release".into())
-        .unwrap();
+        .prepare_evaluator(source.clone(), "release".into(), Default::default())
+        .unwrap()
+        .0;
     let input = |bytes: Vec<u8>| PackageInput {
         name: prepared.name.clone(),
         version: prepared.version.clone(),
@@ -50,15 +51,22 @@ async fn portable_publication_matches_source_and_preserves_conflict_guards(pool:
     };
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("package.tar.gz");
-    evaluator_package::write(&archive, input(prepared.wasm_bytes.clone())).unwrap();
-    let original = publish_vigilo_evaluator(&context, source, "release".into())
+    evaluator_package::write(
+        &archive,
+        input(prepared.wasm_bytes.clone()),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let original = publish_vigilo_evaluator(&context, source, "release".into(), Default::default())
         .await
         .unwrap();
     assert!(matches!(original, PublishEvaluatorOutcome::Inserted(_)));
     for _ in 0..2 {
-        let replay = publish_vigilo_evaluator(&context, archive.clone(), "dev".into())
-            .await
-            .unwrap();
+        let replay =
+            publish_vigilo_evaluator(&context, archive.clone(), "dev".into(), Default::default())
+                .await
+                .unwrap();
         assert!(matches!(replay, PublishEvaluatorOutcome::Skipped(_)));
         assert_eq!(replay.evaluator().id, original.evaluator().id);
         assert_eq!(replay.evaluator().content_hash, prepared.wasm_hash);
@@ -72,8 +80,14 @@ async fn portable_publication_matches_source_and_preserves_conflict_guards(pool:
     // An extra valid custom section changes content without changing the ABI.
     changed.extend_from_slice(&[0, 2, 1, b'x']);
     let conflict = dir.path().join("conflict.tar.gz");
-    evaluator_package::write(&conflict, input(changed)).unwrap();
-    let error = publish_vigilo_evaluator(&context, conflict, "dev".into())
+    evaluator_package::write(
+        &conflict,
+        input(changed),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let error = publish_vigilo_evaluator(&context, conflict, "dev".into(), Default::default())
         .await
         .unwrap_err();
     assert!(error.to_string().contains("different content hash"));

@@ -17,7 +17,7 @@ sequenceDiagram
     alt Source directory
         Vigilo->>Vigilo: Resolve source profile, WIT file and package identity
     else Portable directory or archive
-        Vigilo->>Vigilo: Read bounded manifest and Wasm without extraction
+        Vigilo->>Vigilo: Verify bounded manifest, Wasm, and declared README files without extraction
         Vigilo->>Vigilo: Verify artifact hash and embedded package identity
     end
     Vigilo->>Vigilo: Resolve exact supported WIT ABI and contract hash

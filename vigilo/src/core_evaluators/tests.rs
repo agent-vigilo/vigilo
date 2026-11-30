@@ -1,5 +1,7 @@
 use super::*;
 
+const MAX_ARCHIVE: u64 = PackageLimits::DEFAULT.archive_bytes;
+
 fn catalog() -> Catalog {
     let abi = crate::evaluator_abi::current_identity();
     serde_json::from_value(serde_json::json!({
@@ -62,8 +64,8 @@ fn discovery_orders_collection_sequences_numerically_and_excludes_other_releases
 
 #[test]
 fn catalog_binds_assets_versions_and_unique_names_with_bounded_sizes() {
-    catalog().validate("2026.10.28.1").unwrap();
-    assert!(catalog().validate("2026.10.28.2").is_err());
+    catalog().validate("2026.10.28.1", MAX_ARCHIVE).unwrap();
+    assert!(catalog().validate("2026.10.28.2", MAX_ARCHIVE).is_err());
     for mutate in [
         (|c: &mut Catalog| c.format = "other".into()) as fn(&mut Catalog),
         |c| c.evaluators.clear(),
@@ -79,11 +81,11 @@ fn catalog_binds_assets_versions_and_unique_names_with_bounded_sizes() {
     ] {
         let mut value = catalog();
         mutate(&mut value);
-        assert!(value.validate("2026.10.28.1").is_err());
+        assert!(value.validate("2026.10.28.1", MAX_ARCHIVE).is_err());
     }
     let mut value = catalog();
     value.evaluators[0].size_bytes = MAX_ARCHIVE;
-    value.validate("2026.10.28.1").unwrap();
+    value.validate("2026.10.28.1", MAX_ARCHIVE).unwrap();
 }
 
 #[test]
@@ -178,8 +180,9 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .wasm()
         .await
         .unwrap()
-        .prepare_evaluator(source, "release".into())
-        .unwrap();
+        .prepare_evaluator(source, "release".into(), Default::default())
+        .unwrap()
+        .0;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("package.tar.gz");
     let mut entry = catalog().evaluators.remove(0);
@@ -238,6 +241,8 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
             abi: prepared.abi.clone(),
             wasm: other_bytes,
         },
+        Default::default(),
+        Default::default(),
     )
     .unwrap();
     let newer_path = directory.path().join("newer.tar.gz");
@@ -256,6 +261,8 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
             abi: prepared.abi.clone(),
             wasm: newer_bytes,
         },
+        Default::default(),
+        Default::default(),
     )
     .unwrap();
     crate::evaluator_package::write(
@@ -269,12 +276,14 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
             abi: prepared.abi,
             wasm: prepared.wasm_bytes,
         },
+        Default::default(),
+        Default::default(),
     )
     .unwrap();
     let original_hash = entry.artifact_blake3.clone();
     entry.artifact_blake3 = "0".repeat(64);
     assert!(
-        publish_archive(&context, path.clone(), &entry)
+        publish_archive(&context, path.clone(), &entry, Default::default())
             .await
             .is_err()
     );
@@ -284,7 +293,7 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .unwrap();
     assert_eq!(count, 0);
     entry.artifact_blake3 = original_hash;
-    publish_archive(&context, newer_path, &newer_entry)
+    publish_archive(&context, newer_path, &newer_entry, Default::default())
         .await
         .unwrap();
     let newer_before: serde_json::Value =
@@ -393,6 +402,7 @@ async fn install_fixture(
         context,
         Some(&catalog.collection),
         Some(&sha),
+        Default::default(),
         |url, api| {
             let (expected_api, expected_name, data) =
                 responses.pop_front().expect("unexpected archive request");
@@ -425,7 +435,7 @@ async fn discover_fixture(
     replies: Vec<serde_json::Value>,
 ) -> anyhow::Result<Catalog> {
     let mut replies = std::collections::VecDeque::from(replies);
-    discover(pin, None, |url, api| {
+    discover(pin, None, MAX_ARCHIVE, |url, api| {
         assert_eq!(url.scheme(), "https");
         assert_eq!(
             url.host_str().unwrap(),
@@ -507,7 +517,7 @@ async fn discovery_rejects_missing_assets_forged_catalogs_and_hidden_releases() 
             .await
             .is_err()
     );
-    let error = discover(None, None, |_, _| {
+    let error = discover(None, None, MAX_ARCHIVE, |_, _| {
         std::future::ready(Err(anyhow::anyhow!("transport failure")))
     })
     .await;
@@ -521,7 +531,7 @@ async fn pinned_catalog_checks_the_original_bytes() {
     bytes.push(b'\n');
     let actual_sha = format!("{:x}", Sha256::digest(&bytes));
     for (sha, expected) in [(compact_sha, false), (actual_sha, true)] {
-        let result = discover(Some("2026.10.28.1"), Some(&sha), |_, api| {
+        let result = discover(Some("2026.10.28.1"), Some(&sha), MAX_ARCHIVE, |_, api| {
             let data = if api {
                 serde_json::to_vec(&release_json("2026.10.28.1")).unwrap()
             } else {

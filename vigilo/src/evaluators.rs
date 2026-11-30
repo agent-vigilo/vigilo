@@ -38,11 +38,13 @@ pub(crate) async fn publish_vigilo_evaluator(
     context: &Context,
     evaluator_path: PathBuf,
     profile: String,
+    limits: crate::evaluator_package::PackageLimits,
 ) -> anyhow::Result<PublishEvaluatorOutcome> {
-    let component = context
-        .wasm()
-        .await?
-        .prepare_evaluator(evaluator_path, profile)?;
+    let (component, _) =
+        context
+            .wasm()
+            .await?
+            .prepare_evaluator(evaluator_path, profile, limits)?;
 
     publish_prepared(context, component).await
 }

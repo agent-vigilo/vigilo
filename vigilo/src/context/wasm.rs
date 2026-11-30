@@ -796,10 +796,12 @@ impl Wasm {
         &self,
         package_path: PathBuf,
         profile: String,
-    ) -> anyhow::Result<Component> {
-        if let Some(package) = crate::evaluator_package::load(&package_path)? {
-            return self.prepare_portable(package);
+        limits: crate::evaluator_package::PackageLimits,
+    ) -> anyhow::Result<(Component, crate::evaluator_package::Files)> {
+        if let Some(package) = crate::evaluator_package::load(&package_path, limits)? {
+            return Ok((self.prepare_portable(package.input)?, package.files));
         }
+        let files = crate::evaluator_package::read_source(&package_path, limits)?;
         let manifest = read_manifest(&package_path)?;
         let manifest_profile = manifest.get_profile(&profile)?;
         let wit_metadata = resolve_wit_metadata(&package_path, manifest.wit.as_ref())?;
@@ -843,18 +845,27 @@ impl Wasm {
                 "evaluation manifest was modified after wasm build"
             ));
         }
-        let wasm_bytes = fs::read(&wasm_path).map_err(|err| {
+        anyhow::ensure!(
+            fs_wasm_metadata.is_file() && fs_wasm_metadata.len() <= limits.wasm_bytes,
+            "evaluator artifact exceeds its limit or is not a regular file"
+        );
+        let wasm_bytes = fs::File::open(&wasm_path).map_err(|err| {
             anyhow::anyhow!(
                 "failed to read wasm bytes at {}: {}",
                 wasm_path.display(),
                 err
             )
         })?;
+        let wasm_bytes = crate::evaluator_package::read_bounded(wasm_bytes, limits.wasm_bytes)?;
         let wasm_bytes = ensure_embedded_package_metadata(
             wasm_bytes,
             &package_metadata.name,
             &package_metadata.version,
         )?;
+        anyhow::ensure!(
+            wasm_bytes.len() as u64 <= limits.wasm_bytes,
+            "evaluator artifact exceeds the byte limit after embedding identity"
+        );
         let wasm_hash = blake3::hash(&wasm_bytes).to_hex().to_string();
 
         let prepared = self.compile_evaluator(&wasm_bytes, &abi)?;
@@ -862,24 +873,27 @@ impl Wasm {
 
         let runtime_version = WASM_RUNTIME_VERSION.to_owned();
 
-        Ok(Component {
-            name: package_metadata.name,
-            version: package_metadata.version,
-            description: evaluator_metadata.description,
-            tags: evaluator_metadata.tags,
-            metadata: evaluator_metadata.metadata,
-            interface_name: format!("{}/{}", abi.package, abi.interface),
-            interface_version: abi.version.clone(),
-            wit_world: abi.world.clone(),
-            abi,
-            runtime: WASM_RUNTIME_NAME.to_string(),
-            runtime_version,
-            runtime_fingerprint: self.fingerprint.clone(),
-            component: prepared,
-            wasm_hash,
-            wasm_bytes,
-            serialized,
-        })
+        Ok((
+            Component {
+                name: package_metadata.name,
+                version: package_metadata.version,
+                description: evaluator_metadata.description,
+                tags: evaluator_metadata.tags,
+                metadata: evaluator_metadata.metadata,
+                interface_name: format!("{}/{}", abi.package, abi.interface),
+                interface_version: abi.version.clone(),
+                wit_world: abi.world.clone(),
+                abi,
+                runtime: WASM_RUNTIME_NAME.to_string(),
+                runtime_version,
+                runtime_fingerprint: self.fingerprint.clone(),
+                component: prepared,
+                wasm_hash,
+                wasm_bytes,
+                serialized,
+            },
+            files,
+        ))
     }
 
     /// Compile already verified portable input using the same embedded identity
@@ -1167,9 +1181,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runtime = Wasm::new(Config::default()).unwrap();
         let good = dir.path().join("good.tar.gz");
-        crate::evaluator_package::write(&good, package(bytes.clone(), "sentiment-basic-en"))
+        let documentation = crate::evaluator_package::Files::from([(
+            "README.md".into(),
+            b"# Sentiment evaluator".to_vec(),
+        )]);
+        crate::evaluator_package::write(
+            &good,
+            package(bytes.clone(), "sentiment-basic-en"),
+            documentation.clone(),
+            Default::default(),
+        )
+        .unwrap();
+        let (component, packaged_files) = runtime
+            .prepare_evaluator(good, "dev".into(), Default::default())
             .unwrap();
-        let component = runtime.prepare_evaluator(good, "dev".into()).unwrap();
+        assert_eq!(packaged_files, documentation);
         assert_eq!(component.wasm_bytes, bytes);
         assert_eq!(component.wasm_hash, blake3::hash(&bytes).to_hex().as_str());
         assert_eq!(component.abi, abi);
@@ -1177,8 +1203,10 @@ mod tests {
             .prepare_portable(
                 crate::evaluator_package::load_archive(
                     fs::File::open(dir.path().join("good.tar.gz")).unwrap(),
+                    Default::default(),
                 )
-                .unwrap(),
+                .unwrap()
+                .input,
             )
             .unwrap();
         assert_eq!(from_reader.wasm_bytes, component.wasm_bytes);
@@ -1200,9 +1228,17 @@ mod tests {
             ),
         ] {
             let path = dir.path().join(format!("{label}.tar.gz"));
-            crate::evaluator_package::write(&path, package(wasm, name)).unwrap();
+            crate::evaluator_package::write(
+                &path,
+                package(wasm, name),
+                Default::default(),
+                Default::default(),
+            )
+            .unwrap();
             assert!(
-                runtime.prepare_evaluator(path, "dev".into()).is_err(),
+                runtime
+                    .prepare_evaluator(path, "dev".into(), Default::default())
+                    .is_err(),
                 "accepted {label}"
             );
         }

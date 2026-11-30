@@ -22,6 +22,7 @@ use tracing::{
 use super::{
     Executable,
     args::{
+        EvaluatorPackageOptions,
         WasmOptions,
         parsers::{
             parse_dir,
@@ -65,6 +66,8 @@ pub(crate) enum SubCommand {
     Publish {
         #[command(flatten)]
         wasm: WasmOptions,
+        #[command(flatten)]
+        package_limits: EvaluatorPackageOptions,
 
         /// Source directory, portable package directory, or .tar.gz archive
         #[arg(value_parser = parse_package_path)]
@@ -82,6 +85,8 @@ pub(crate) enum SubCommand {
     Package {
         #[command(flatten)]
         wasm: WasmOptions,
+        #[command(flatten)]
+        package_limits: EvaluatorPackageOptions,
         /// Evaluator source directory containing Vigilo.toml
         #[arg(value_parser = parse_dir)]
         evaluator_path: PathBuf,
@@ -167,22 +172,35 @@ impl Executable for SubCommand {
             SubCommand::List => list(context).await,
             SubCommand::Publish {
                 wasm: _,
+                package_limits,
                 evaluator_path,
                 release,
                 profile,
-            } => publish::exec(context, evaluator_path, release, profile).await,
+            } => {
+                publish::exec(
+                    context,
+                    evaluator_path,
+                    release,
+                    profile,
+                    package_limits.limits(),
+                )
+                .await
+            }
             SubCommand::Package {
                 wasm: _,
+                package_limits,
                 evaluator_path,
                 output,
                 release,
                 profile,
             } => {
-                let component = context
-                    .wasm()
-                    .await?
-                    .prepare_evaluator(evaluator_path, get_manifest_profile(release, profile))?;
-                crate::evaluator_package::write(
+                let limits = package_limits.limits();
+                let (component, files) = context.wasm().await?.prepare_evaluator(
+                    evaluator_path,
+                    get_manifest_profile(release, profile),
+                    limits,
+                )?;
+                let summary = crate::evaluator_package::write(
                     &output,
                     crate::evaluator_package::PackageInput {
                         name: component.name,
@@ -193,7 +211,13 @@ impl Executable for SubCommand {
                         abi: component.abi,
                         wasm: component.wasm_bytes,
                     },
+                    files,
+                    limits,
                 )?;
+                context
+                    .out()
+                    .await?
+                    .write_value(&json!({"data": summary}))?;
                 info!("created evaluator package: {}", output.display());
                 Ok(())
             }

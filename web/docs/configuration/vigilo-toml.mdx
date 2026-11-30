@@ -59,11 +59,27 @@ contract_hash = "<hash of the supported WIT contract>"
 - The WIT fields must resolve to a supported host ABI and its exact contract hash.
   Vigilo selects its own adapter and verifies typed component linking.
 
-The manifest is limited to 1 MiB and Wasm to 64 MiB. Compressed and expanded
-archives are limited to 66 MiB. Archives contain exactly the two root regular
-files `Vigilo.toml` and `evaluator.wasm`; duplicate members, directories, links,
-extra files, and nonzero trailing data are rejected. Directory inputs also require
-regular manifest and Wasm files. No archive contents are extracted to disk.
+Use `vigilo/evaluator-package/v1` for archives with the two root files shown
+above. Archives with a root `README.md` use `vigilo/evaluator-package/v2` and
+add a `[files]` table mapping the README and each linked local path to the
+BLAKE3 digest of its exact bytes.
+
+```toml
+[files]
+"README.md" = "<README digest>"
+"examples/input.json" = "<asset digest>"
+```
+
+Members are regular USTAR files with package-relative UTF-8 paths. The reader
+verifies the exact README dependency set and checks each member's digest without
+extracting the archive to disk. Duplicate, undeclared, or non-regular members
+fail validation. The logical fingerprint hashes the canonical typed manifest,
+including the Wasm digest and path-ordered file digests, using BLAKE3
+derive-key context `vigilo evaluator package fingerprint v1`. Repacking the
+same manifest and files preserves the fingerprint.
+
+The manifest is limited to 1 MiB. See [package limits](../guides/publishing.mdx#package-limits)
+for operator settings covering compressed and expanded archive content.
 
 ## Source Manifest
 

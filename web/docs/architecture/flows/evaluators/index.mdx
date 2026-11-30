@@ -37,8 +37,9 @@ Each command page includes:
 publication namespace and shared runtime limits. `prepare_package` accepts an
 asynchronous archive reader, verifies the package and returns a sealed artifact;
 `publish` consumes it and returns metadata plus an explicit reuse flag. Input never
-selects a server filesystem path. Archives are bounded to 66 MiB, manifests to
-1 MiB and Wasm to 64 MiB. Preparation uses private scratch and one shared
+selects a server filesystem path. `Options::package_limits` sets receipt and
+expansion budgets. The prepared package exposes its verified logical
+fingerprint through `package_fingerprint()`. Preparation uses private scratch and one shared
 preparation slot, retained until publication or artifact drop. Compilation runs on
 a blocking thread; no database transaction spans input receipt or compilation.
 

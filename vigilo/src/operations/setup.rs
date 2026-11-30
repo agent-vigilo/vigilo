@@ -142,6 +142,19 @@ pub async fn install_official_evaluators(
     pin: &EvaluatorCollectionPin,
     github_token: Option<&str>,
 ) -> Result<EvaluatorInstallation, Error> {
+    install_official_evaluators_with_limits(client, pin, github_token, Default::default()).await
+}
+
+/// Installs a pinned collection under explicit operator package limits.
+pub async fn install_official_evaluators_with_limits(
+    client: &Client,
+    pin: &EvaluatorCollectionPin,
+    github_token: Option<&str>,
+    limits: super::evaluators::PackageLimits,
+) -> Result<EvaluatorInstallation, Error> {
+    limits
+        .validate()
+        .map_err(|_| Error::InvalidConfiguration("invalid evaluator package limits"))?;
     core_evaluators::parse_collection(&pin.collection)
         .map_err(|_| Error::InvalidInput("invalid official evaluator collection identifier"))?;
     if !core_evaluators::valid_hash(&pin.catalog_sha256) {
@@ -154,6 +167,7 @@ pub async fn install_official_evaluators(
         Some(&pin.collection),
         Some(&pin.catalog_sha256),
         github_token,
+        limits,
     )
     .await
     .map_err(Error::Dependency)

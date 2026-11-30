@@ -24,6 +24,7 @@ use super::{
     UserClient,
     UserContext,
 };
+pub use crate::evaluator_package::PackageLimits;
 use crate::{
     context::{
         Context,
@@ -40,6 +41,7 @@ use crate::{
 #[derive(Default, Clone)]
 pub struct Options {
     pub wasm: super::WasmOptions,
+    pub package_limits: PackageLimits,
     pub http: crate::evaluator_http::transport::Limits,
     pub test_authority: Option<Arc<dyn TestResolver>>,
 }
@@ -100,6 +102,7 @@ pub struct EvaluatorClient {
 /// It is not permission to publish into a namespace.
 pub struct PreparedPackage {
     component: Component,
+    package_fingerprint: String,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl PreparedPackage {
@@ -111,6 +114,10 @@ impl PreparedPackage {
     }
     pub fn content_hash(&self) -> &str {
         &self.component.wasm_hash
+    }
+    /// Logical package identity calculated from the validated manifest and file digests.
+    pub fn package_fingerprint(&self) -> &str {
+        &self.package_fingerprint
     }
 }
 /// Decoded local fixture with host-generated response handles. It contains no
@@ -141,6 +148,10 @@ fn namespace(value: &str) -> Result<(), Error> {
     Ok(())
 }
 fn runtime(options: Options, cli: Option<Context>) -> Result<Arc<Runtime>, Error> {
+    options
+        .package_limits
+        .validate()
+        .map_err(|_| Error::InvalidConfiguration("invalid evaluator package limits"))?;
     options
         .wasm
         .validate()
@@ -234,7 +245,7 @@ impl EvaluatorClient {
         };
         db::Connection::open(pool, self.caller).await
     }
-    /// Streams at most 66 MiB into private scratch before verification/compilation.
+    /// Receives the bounded archive into private scratch before verification and compilation.
     /// No input-selected server path is opened; cancellation releases receipt work.
     pub async fn prepare_package<R: tokio::io::AsyncRead + Unpin + Send>(
         &self,
@@ -249,20 +260,23 @@ impl EvaluatorClient {
         let file = tempfile::NamedTempFile::new().map_err(|e| Error::Dependency(e.into()))?;
         let mut out =
             tokio::fs::File::from_std(file.reopen().map_err(|e| Error::Dependency(e.into()))?);
-        const CAP: u64 = 66 * 1024 * 1024;
-        let mut reader = reader.take(CAP + 1);
+        let limits = self.runtime.options.package_limits;
+        let mut reader = reader.take(limits.archive_bytes + 1);
         let length = tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Cancelled),r=tokio::io::copy(&mut reader,&mut out)=>r.map_err(|e|Error::Dependency(e.into()))?};
-        if length > CAP {
-            return Err(Error::InvalidInput("evaluator package exceeds 66 MiB"));
+        if length > limits.archive_bytes {
+            return Err(Error::InvalidInput(
+                "evaluator package exceeds compressed archive limit",
+            ));
         }
         out.flush().await.map_err(|e| Error::Dependency(e.into()))?;
         drop(out);
         let wasm = self.runtime.wasm().await.map_err(Error::Dependency)?;
         let work = tokio::task::spawn_blocking(move || {
-            let input = crate::evaluator_package::load_archive(file.reopen()?)?;
-            let component = wasm.prepare_portable(input)?;
+            let verified = crate::evaluator_package::load_archive(file.reopen()?, limits)?;
+            let component = wasm.prepare_portable(verified.input)?;
             Ok::<_, anyhow::Error>(PreparedPackage {
                 component,
+                package_fingerprint: verified.summary.fingerprint,
                 _permit: permit,
             })
         });
