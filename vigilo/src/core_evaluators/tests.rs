@@ -196,12 +196,14 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     // Create a second valid portable version from the real Wasm fixture. Change
     // only its root package identity, preserving section sizes and executable ABI.
     let mut newer_bytes = prepared.wasm_bytes.clone();
-    let (offset, length, mut identity) = wasmparser::Parser::new(0)
+    let (offset, length, mut identity) = wasmtime::wasmparser::Parser::new(0)
         .parse_all(&newer_bytes)
         .find_map(|payload| match payload.unwrap() {
-            wasmparser::Payload::CustomSection(section) if section.name() == "vigilo.package" => {
+            wasmtime::wasmparser::Payload::CustomSection(section)
+                if section.name() == "vigilo.package" =>
+            {
                 Some((
-                    section.data_offset(),
+                    usize::try_from(section.data_offset()).unwrap(),
                     section.data().len(),
                     serde_json::from_slice::<serde_json::Value>(section.data()).unwrap(),
                 ))

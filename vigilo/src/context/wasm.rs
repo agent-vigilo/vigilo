@@ -26,6 +26,7 @@ use std::{
     },
 };
 
+use anyhow::Context as _;
 use cargo_metadata::MetadataCommand;
 use cargo_toml::Manifest;
 use serde::{
@@ -42,17 +43,24 @@ use tracing::{
     debug,
     warn,
 };
-use wasmparser::{
-    Parser,
-    Payload,
-};
 use wasmtime::{
     Config as EngineConfig,
     Engine,
     Store,
     StoreLimits,
     StoreLimitsBuilder,
-    component::ResourceTable,
+    component::{
+        ResourceTable,
+        wit_parser::{
+            Resolve,
+            UnresolvedPackageGroup,
+            WorldKey,
+        },
+    },
+    wasmparser::{
+        Parser,
+        Payload,
+    },
 };
 use wasmtime_wasi::{
     WasiCtx,
@@ -194,17 +202,6 @@ struct EvaluatorMetadata {
     description: Option<String>,
     tags: Value,
     metadata: Value,
-}
-
-struct WitWorld {
-    name: String,
-    exports: Vec<String>,
-}
-
-struct WitDocument {
-    package: String,
-    version: Option<String>,
-    worlds: Vec<WitWorld>,
 }
 
 #[derive(Debug)]
@@ -350,91 +347,7 @@ fn ensure_embedded_package_metadata(
     }
 }
 
-/// Parse wit file and return struct.
-fn parse_wit_file(path: &PathBuf) -> anyhow::Result<WitDocument> {
-    let content = fs::read_to_string(path)?;
-
-    let mut package: Option<String> = None;
-    let mut version: Option<String> = None;
-    let mut worlds: Vec<WitWorld> = Vec::new();
-
-    let mut current_world: Option<WitWorld> = None;
-    let mut world_depth: i32 = 0;
-
-    for raw in content.lines() {
-        let line = raw.split("//").next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-
-        if package.is_none() && line.starts_with("package ") && line.ends_with(';') {
-            let body = line
-                .trim_start_matches("package ")
-                .trim_end_matches(';')
-                .trim();
-
-            if let Some((pkg, ver)) = body.split_once('@') {
-                package = Some(pkg.trim().to_string());
-                version = Some(ver.trim().to_string());
-            } else {
-                package = Some(body.to_string());
-            }
-            continue;
-        }
-
-        if current_world.is_none() && line.starts_with("world ") && line.contains('{') {
-            let name_part = line
-                .trim_start_matches("world ")
-                .split('{')
-                .next()
-                .unwrap_or("")
-                .trim();
-
-            if !name_part.is_empty() {
-                current_world = Some(WitWorld {
-                    name: name_part.to_string(),
-                    exports: Vec::new(),
-                });
-                world_depth = 1;
-                continue;
-            }
-        }
-
-        if let Some(world) = current_world.as_mut() {
-            if line.starts_with("export ") && line.ends_with(';') {
-                let export_name = line
-                    .trim_start_matches("export ")
-                    .trim_end_matches(';')
-                    .trim();
-                if !export_name.is_empty() {
-                    world.exports.push(export_name.to_string());
-                }
-            }
-
-            let opens = line.chars().filter(|c| *c == '{').count() as i32;
-            let closes = line.chars().filter(|c| *c == '}').count() as i32;
-            world_depth += opens - closes;
-
-            if world_depth <= 0 {
-                let finished = current_world.take().expect("world exists");
-                worlds.push(finished);
-                world_depth = 0;
-            }
-        }
-    }
-
-    let package = package.ok_or_else(|| {
-        anyhow::anyhow!("missing package declaration in WIT file {}", path.display())
-    })?;
-
-    Ok(WitDocument {
-        package,
-        version,
-        worlds,
-    })
-}
-
-/// Resolve wit file metadata and return as struct.
+/// Check the source declaration against a registered ABI using only the manifest's WIT file.
 fn resolve_wit_metadata(
     package_path: &Path,
     manifest_wit: Option<&Wit>,
@@ -444,53 +357,56 @@ fn resolve_wit_metadata(
     };
 
     let wit_path = package_path.join(&wit.path);
-    let parsed = parse_wit_file(&wit_path)?;
-
-    let world = parsed.worlds.iter().find(|w| w.name == wit.world);
-
-    let has_interface_export = world
-        .map(|w| w.exports.iter().any(|e| e == &wit.interface))
-        .unwrap_or(false);
-
+    let contents = fs::read_to_string(&wit_path)
+        .with_context(|| format!("read WIT file {}", wit_path.display()))?;
+    let parsed = UnresolvedPackageGroup::parse(&wit_path, &contents)
+        .map_err(|(sources, error)| anyhow::Error::msg(error.render(&sources)))
+        .with_context(|| format!("parse WIT file {}", wit_path.display()))?;
+    let mut resolved = Resolve::default();
+    let package_id = resolved
+        .push_group(parsed)
+        .with_context(|| format!("resolve WIT file {}", wit_path.display()))?;
+    let package = &resolved.packages[package_id];
     let abi_identity = resolve_declaration(&wit.package, &wit.world, &wit.interface, &wit.version)?
         .identity()
         .clone();
-    let package_matches = parsed.package == wit.package;
-    let version_matches = parsed.version.as_deref() == Some(wit.version.as_str());
-    let world_matches = world.is_some();
-    let interface_matches = has_interface_export;
 
     if !wit.strict {
         warn!("[wit].strict=false is deprecated; supported evaluator ABIs are always verified");
     }
-    if !package_matches {
-        anyhow::bail!(
-            "WIT package mismatch (config={}, file={})",
-            wit.package,
-            parsed.package,
-        );
-    }
-    if !version_matches {
-        anyhow::bail!(
-            "WIT version mismatch (config={}, file={})",
-            wit.version,
-            parsed.version.unwrap_or_else(|| "<missing>".to_string()),
-        );
-    }
-    if !world_matches {
-        anyhow::bail!(
+    let package_name = format!("{}:{}", package.name.namespace, package.name.name);
+    anyhow::ensure!(
+        package_name == wit.package,
+        "WIT package mismatch (config={}, file={package_name})",
+        wit.package,
+    );
+    let version = package.name.version.as_ref().map(ToString::to_string);
+    anyhow::ensure!(
+        version.as_deref() == Some(wit.version.as_str()),
+        "WIT version mismatch (config={}, file={})",
+        wit.version,
+        version.as_deref().unwrap_or("<missing>"),
+    );
+    let world = package.worlds.get(&wit.world).ok_or_else(|| {
+        anyhow::anyhow!(
             "WIT world '{}' not found in {}",
             wit.world,
-            wit_path.display(),
-        );
-    }
-    if !interface_matches {
-        anyhow::bail!(
-            "WIT interface '{}' is not exported by world '{}'",
-            wit.interface,
-            wit.world,
-        );
-    }
+            wit_path.display()
+        )
+    })?;
+    // Match the declared package interface itself. A function or inline
+    // interface with the same name has a different component export identity.
+    let exported = package.interfaces.get(&wit.interface).is_some_and(|id| {
+        resolved.worlds[*world]
+            .exports
+            .contains_key(&WorldKey::Interface(*id))
+    });
+    anyhow::ensure!(
+        exported,
+        "WIT interface '{}' is not exported by world '{}'",
+        wit.interface,
+        wit.world,
+    );
 
     Ok(WitMetadata {
         abi: Some(abi_identity),
@@ -1345,14 +1261,77 @@ mod tests {
     }
 
     #[test]
-    fn wit_parser_rejects_files_without_a_package_declaration() {
+    fn wit_metadata_accepts_one_line_world_and_block_comments() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("evaluator.wit");
-        fs::write(&path, "world evaluator-world {}\n").unwrap();
+        fs::write(
+            dir.path().join("evaluator.wit"),
+            "/* evaluator ABI */ package vigilo:evaluator@1.0.0;\n\
+             interface evaluator {}\n\
+             world evaluator-world { export evaluator; }\n",
+        )
+        .unwrap();
+        let wit = manifest_wit(
+            "vigilo:evaluator",
+            "1.0.0",
+            "evaluator-world",
+            "evaluator",
+            true,
+        );
 
-        let err = error_message(parse_wit_file(&path));
+        let metadata = resolve_wit_metadata(dir.path(), Some(&wit)).unwrap();
+        assert_eq!(
+            metadata.abi.unwrap(),
+            crate::evaluator_abi::current_identity()
+        );
+    }
 
-        assert!(err.contains("missing package declaration"));
+    #[test]
+    fn wit_metadata_rejects_commented_world_and_malformed_interface() {
+        let dir = tempdir().unwrap();
+        let wit = manifest_wit(
+            "vigilo:evaluator",
+            "1.0.0",
+            "evaluator-world",
+            "evaluator",
+            true,
+        );
+        for (label, contents) in [
+            (
+                "commented world",
+                TEST_WIT.replace("world evaluator-world", "/*\nworld evaluator-world") + "*/",
+            ),
+            (
+                "malformed interface",
+                TEST_WIT.replace("interface evaluator {}", "interface evaluator { broken }"),
+            ),
+        ] {
+            fs::write(dir.path().join("evaluator.wit"), contents).unwrap();
+            assert!(
+                resolve_wit_metadata(dir.path(), Some(&wit)).is_err(),
+                "accepted {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn wit_metadata_requires_a_package_declaration() {
+        let dir = tempdir().unwrap();
+        fs::write(
+            dir.path().join("evaluator.wit"),
+            "world evaluator-world {}\n",
+        )
+        .unwrap();
+        let wit = manifest_wit(
+            "vigilo:evaluator",
+            "1.0.0",
+            "evaluator-world",
+            "evaluator",
+            true,
+        );
+
+        let error = resolve_wit_metadata(dir.path(), Some(&wit)).unwrap_err();
+        assert!(error.to_string().contains("parse WIT file"));
+        assert!(format!("{error:#}").contains("no `package` header"));
     }
 
     #[test]

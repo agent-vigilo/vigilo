@@ -47,10 +47,8 @@ toml = { version = "1.1.2"}
 tracing = { version = "0.1.44" }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.8", features = ["v7", "serde"] }
-wasmtime = { version = "44.0.0" }
-wasmtime-wasi = { version = "44.0.0" }
-wasmparser = { version = "0.248.0" }
-wit-parser = { version = "0.248.0" }
+wasmtime = { version = "51.0.0", features = ["reexport-wasmparser", "wit-parser"] }
+wasmtime-wasi = { version = "51.0.0" }
 serde_json = { version = "1.0.149", features = ["raw_value"] }
 serde_yaml = "0.9"
 tar = "0.4"
