@@ -291,7 +291,14 @@ impl Fixture {
         .context("hosted completion deadline")?
     }
     async fn exercise(&mut self) -> anyhow::Result<()> {
-        self.setup().await?;
+        self.setup_resources().await?;
+        let policy = Arc::new(resources::DestinationPolicy {
+            origin: self.host.origin.clone(),
+            tenants: self.owners.keys().copied().collect(),
+            approved: Default::default(),
+        });
+        Arc::get_mut(&mut self.host).unwrap().destination = Some(policy.clone());
+        self.construct_runtime().await?;
         let owners: Vec<_> = self.owners.keys().copied().collect();
         let mut runs = Vec::new();
         let mut uploads = BTreeMap::new();
@@ -364,7 +371,7 @@ impl Fixture {
         }
         self.start_worker();
         self.start_worker();
-        for (owner, run) in runs {
+        for &(owner, run) in &runs {
             let status = self.await_terminal(owner, run).await?;
             anyhow::ensure!(status.gate_passed, "hosted run failed: {status:?}");
             assert_eq!(status.details.terminal_execution_count, 101);
@@ -383,6 +390,10 @@ impl Fixture {
             assert_eq!(count, 101);
         }
         assert_eq!(self.agent.calls.load(Ordering::SeqCst), 202);
+        assert_eq!(
+            *policy.approved.lock().unwrap(),
+            runs.into_iter().map(|identity| (identity, 101)).collect()
+        );
         assert!(matches!(
             self.worker_handles[0].once().await,
             Err(vigilo::operations::Error::Conflict(_))

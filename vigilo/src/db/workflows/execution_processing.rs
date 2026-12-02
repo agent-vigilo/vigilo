@@ -954,6 +954,7 @@ async fn evaluate_case_execution(
                 let invocation = agent_client::invoke(
                     agent_client::Services {
                         client: context.http().await?,
+                        destination: context.agent_destination(),
                         limits: context.agent_http_limits(),
                         credentials: context.agent_credentials(),
                         resources: context.accepted_resources(),

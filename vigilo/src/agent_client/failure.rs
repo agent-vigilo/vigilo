@@ -18,6 +18,8 @@ pub(crate) const MAX_RETRY_AFTER_SECS: u32 = 86_400;
 pub(crate) enum Kind {
     Configuration,
     CredentialUnavailable,
+    DestinationDenied,
+    DestinationUnavailable,
     Authentication,
     RateLimited,
     HttpStatus,
@@ -52,6 +54,12 @@ impl std::fmt::Display for Failure {
 impl std::error::Error for Failure {}
 
 impl Failure {
+    pub(crate) fn timeout(message: &str) -> Self {
+        let mut failure = Self::terminal(Kind::Timeout, message);
+        failure.retryable = true;
+        failure
+    }
+
     /// Transient resolver failures reuse durable attempt retries, with no remote
     /// diagnostic body or credential material in persisted error details.
     pub(crate) fn credential_unavailable() -> Self {

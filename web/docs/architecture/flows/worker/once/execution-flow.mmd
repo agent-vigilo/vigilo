@@ -68,26 +68,32 @@ sequenceDiagram
                 Vigilo->>Queue: Hold delivery unacked while chunk is owned
                 opt Inline harness invocation
                     Vigilo->>Vigilo: Validate profile byte limits against worker ceilings
+                    Vigilo->>Vigilo: Authorize and pin socket addresses when host policy is configured
                     opt Profile references a credential
                         Vigilo->>Credentials: Resolve trusted binding with runtime IDs and destination
                         Credentials-->>Vigilo: Transient header or typed failure
                     end
-                    alt Request and credential validation succeed
+                    alt Request, destination and credential checks succeed
                         Vigilo->>Agent: Invoke bounded request with attempt correlation and authorized credential
                         Agent-->>Vigilo: Response headers and encoded body, native trial outcomes include executed agent
                         Vigilo->>Vigilo: Capture decoded original bytes under size and deadline limits
                         Vigilo->>Vigilo: Map once and pack retained evidence with exact provenance
                         Vigilo->>Vigilo: Retain status, HTTP latency, supported usage and Retry-After
-                    else Validation or credential resolution fails
+                    else A preflight check fails
                         Vigilo->>Vigilo: Retain bounded failure diagnostics and skip the agent call
                     end
                 end
                 opt Deferred harness completion
                     Vigilo->>ExecutionDB: Commit submission intent or load accepted evidence
                     opt New deferred invocation
-                        Vigilo->>Agent: Submit native request with deadline and callback when configured
-                        Agent-->>Vigilo: Acceptance receipt
-                        Vigilo->>ExecutionDB: Save receipt and schedule first status check for polling
+                        Vigilo->>Vigilo: Check destination and resolve any credential
+                        alt Preflight succeeds
+                            Vigilo->>Agent: Submit native request with deadline and callback when configured
+                            Agent-->>Vigilo: Acceptance receipt
+                            Vigilo->>ExecutionDB: Save receipt and schedule first status check for polling
+                        else Destination check fails
+                            Vigilo->>Vigilo: Handle failure before opening a connection
+                        end
                     end
                 end
                 opt Complete successful agent invocation

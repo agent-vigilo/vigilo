@@ -63,6 +63,7 @@ pub(crate) fn dataset_owner(
 #[derive(Clone)]
 pub(super) struct Configuration {
     resolver: Option<Arc<dyn Resolver>>,
+    destination: Option<Arc<crate::agent_client::destination::Guard>>,
     request: Option<Arc<Request>>,
     permits: Arc<tokio::sync::Semaphore>,
 }
@@ -70,6 +71,7 @@ impl Default for Configuration {
     fn default() -> Self {
         Self {
             resolver: None,
+            destination: None,
             request: None,
             permits: Arc::new(tokio::sync::Semaphore::new(64)),
         }
@@ -208,9 +210,17 @@ impl Context {
     }
     /// Bind a host resolver before constructing a hosted application runtime.
     pub(crate) fn with_resource_resolver(mut self, resolver: Arc<dyn Resolver>) -> Self {
+        self.4.destination = resolver
+            .agent_destination_policy()
+            .map(crate::agent_client::destination::Guard::new)
+            .map(Arc::new);
         self.4.resolver = Some(resolver);
         self
     }
+    pub(crate) fn agent_destination(&self) -> Option<&crate::agent_client::destination::Guard> {
+        self.4.destination.as_deref()
+    }
+
     pub(crate) fn uses_injected_resources(&self) -> bool {
         self.4.resolver.is_some()
     }

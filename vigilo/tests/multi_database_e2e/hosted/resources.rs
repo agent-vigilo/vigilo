@@ -2,7 +2,10 @@
 //! Different owners use different object prefixes and agent credentials. No grant
 //! comes from case input, environment fallback or another caller's cached reply.
 use std::{
-    collections::BTreeMap,
+    collections::{
+        BTreeMap,
+        BTreeSet,
+    },
     sync::Mutex,
     time::{
         Duration,
@@ -20,8 +23,13 @@ pub(super) struct Host {
     pub origin: String,
     pub calls: Mutex<Vec<Request>>,
     pub deny: std::sync::atomic::AtomicBool,
+    pub destination: Option<Arc<DestinationPolicy>>,
 }
 impl Resolver for Host {
+    fn agent_destination_policy(&self) -> Option<Arc<dyn AgentDestinationPolicy>> {
+        self.destination.clone().map(|policy| policy as _)
+    }
+
     fn bindings(&self, request: Request) -> Resolution<'_, Bindings> {
         Box::pin(async move {
             if self.deny.load(std::sync::atomic::Ordering::SeqCst) {
@@ -80,6 +88,30 @@ impl Resolver for Host {
                 expires_at: chrono::Utc::now() + chrono::Duration::seconds(60),
                 request,
             })
+        })
+    }
+}
+
+pub(super) struct DestinationPolicy {
+    pub origin: String,
+    pub tenants: BTreeSet<Uuid>,
+    pub approved: Mutex<BTreeMap<(Uuid, Uuid), usize>>,
+}
+
+impl AgentDestinationPolicy for DestinationPolicy {
+    fn authorize<'a>(&'a self, candidate: AgentDestination<'a>) -> Resolution<'a, ()> {
+        Box::pin(async move {
+            if !self.tenants.contains(&candidate.tenant_id)
+                || candidate.origin != self.origin
+                || !candidate.address.ip().is_loopback()
+            {
+                return Err(Error::Denied);
+            }
+            let mut approved = self.approved.lock().map_err(|_| Error::Unavailable)?;
+            *approved
+                .entry((candidate.tenant_id, candidate.run_id))
+                .or_default() += 1;
+            Ok(())
         })
     }
 }

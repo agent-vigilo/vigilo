@@ -30,6 +30,228 @@ fn case() -> TestCase {
     serde_json::from_value(serde_json::json!({"id":"case", "task_type":"text", "input":"hello", "tags":[], "metadata":{}})).unwrap()
 }
 
+#[tokio::test]
+async fn changed_dns_answer_is_checked_before_a_retry_or_credential_lookup() {
+    use std::{
+        collections::BTreeMap,
+        sync::{
+            Arc,
+            atomic::{
+                AtomicBool,
+                Ordering,
+            },
+        },
+        time::Duration,
+    };
+
+    use agent_client::{
+        credentials,
+        deferred,
+        destination,
+        failure::Kind,
+    };
+    use vigilo::operations::resources::{
+        AgentDestination,
+        AgentDestinationPolicy,
+        Error,
+        Resolution,
+    };
+
+    static CHANGED: AtomicBool = AtomicBool::new(false);
+    const TENANT: Uuid = Uuid::from_u128(1);
+    const RUN: Uuid = Uuid::from_u128(2);
+
+    struct Policy(String);
+    impl AgentDestinationPolicy for Policy {
+        fn authorize<'a>(&'a self, candidate: AgentDestination<'a>) -> Resolution<'a, ()> {
+            Box::pin(async move {
+                assert_eq!(candidate.tenant_id, TENANT);
+                assert_eq!(candidate.run_id, RUN);
+                assert_eq!(candidate.origin, self.0);
+                match candidate.address.ip().to_string().as_str() {
+                    "127.0.0.1" => Ok(()),
+                    "127.0.0.2" => Err(Error::Denied),
+                    _ => panic!("unexpected DNS answer"),
+                }
+            })
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let origin = format!("http://agent.invalid:{port}");
+    let url = format!("{origin}/invoke");
+    let mut guard = destination::Guard::new(Arc::new(Policy(origin)));
+    guard.lookup = |host, requested_port| {
+        assert_eq!(host, "agent.invalid");
+        let octet = if CHANGED.load(Ordering::SeqCst) { 2 } else { 1 };
+        Ok(vec![([127, 0, 0, octet], requested_port).into()])
+    };
+
+    let provider = credentials::Provider::default();
+    let headers = BTreeMap::new();
+    let send = |credential| {
+        deferred::send(
+            &provider,
+            Some(&guard),
+            TENANT,
+            credentials::Execution {
+                resources: None,
+                run_id: RUN,
+                execution_id: Uuid::from_u128(3),
+                attempt_id: Uuid::from_u128(4),
+            },
+            deferred::Message {
+                method: reqwest::Method::GET,
+                url: &url,
+                headers: &headers,
+                credential,
+                body: None,
+                timeout: Duration::from_secs(2),
+                max_bytes: 2,
+                expected_status: reqwest::StatusCode::OK,
+            },
+        )
+    };
+
+    let serve_first = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            assert!(request.len() < 4096);
+            request.push(stream.read_u8().await.unwrap());
+        }
+        let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("get /invoke http/1.1\r\n"));
+        assert!(request.contains(&format!("\r\nhost: agent.invalid:{port}\r\n")));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .await
+            .unwrap();
+    };
+    let (first, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(send(None), serve_first)
+    })
+    .await
+    .unwrap();
+    assert_eq!(first.unwrap(), b"ok");
+
+    CHANGED.store(true, Ordering::SeqCst);
+    for credential in [None, Some("unconfigured")] {
+        let failure = send(credential).await.unwrap_err();
+        assert_eq!(failure.kind, Kind::DestinationDenied);
+        assert!(!failure.retryable);
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn pinned_https_verifies_the_original_hostname_and_does_not_redirect() {
+    use std::{
+        collections::BTreeMap,
+        sync::Arc,
+        time::Duration,
+    };
+
+    use agent_client::destination::Guard;
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{
+            ServerConfig,
+            pki_types::{
+                CertificateDer,
+                PrivateKeyDer,
+                pem::PemObject,
+            },
+        },
+    };
+    use vigilo::operations::resources::{
+        AgentDestination,
+        AgentDestinationPolicy,
+        Resolution,
+    };
+
+    struct AllowLoopback;
+    impl AgentDestinationPolicy for AllowLoopback {
+        fn authorize<'a>(&'a self, candidate: AgentDestination<'a>) -> Resolution<'a, ()> {
+            Box::pin(async move {
+                assert!(candidate.address.ip().is_loopback());
+                Ok(())
+            })
+        }
+    }
+    let mut guard = Guard::new(Arc::new(AllowLoopback));
+    guard.lookup = |_, port| Ok(vec![([127, 0, 0, 1], port).into()]);
+    guard.trusted_root = Some(
+        reqwest::Certificate::from_pem(include_bytes!("fixtures/agent-http-tls/test-root.pem"))
+            .unwrap(),
+    );
+
+    let certificate =
+        CertificateDer::from_pem_slice(include_bytes!("fixtures/agent-http-tls/server.pem"))
+            .unwrap();
+    let key =
+        PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/agent-http-tls/server-key.pem"))
+            .unwrap();
+    let config = ServerConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![certificate], key)
+    .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    for host in ["agent.invalid", "other.invalid"] {
+        let url = format!("https://{host}:{port}/invoke");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let client = guard
+            .client(
+                &url,
+                &BTreeMap::new(),
+                Some(Uuid::from_u128(1)),
+                Uuid::from_u128(2),
+                deadline,
+            )
+            .await
+            .unwrap();
+        let serve = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let stream = acceptor.accept(socket).await;
+            if host == "other.invalid" {
+                assert!(stream.is_err());
+                return;
+            }
+            let mut stream = stream.unwrap();
+            assert_eq!(stream.get_ref().1.server_name(), Some("agent.invalid"));
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(request.len() < 4096);
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: https://other.invalid/\r\nContent-Length: 0\r\n\r\n",
+            ).await.unwrap();
+        };
+        let (result, ()) = tokio::time::timeout_at(deadline, async {
+            tokio::join!(client.get(url).send(), serve)
+        })
+        .await
+        .unwrap();
+        if host == "agent.invalid" {
+            assert_eq!(result.unwrap().status(), reqwest::StatusCode::FOUND);
+        } else {
+            assert!(result.unwrap_err().is_connect());
+        }
+    }
+}
+
 async fn call(response: &str, limit: u64) -> anyhow::Result<contracts::evaluator::AgentOutput> {
     call_bytes(response.as_bytes(), limit).await
 }
@@ -81,6 +303,7 @@ async fn invoke_bytes(response: &[u8], limit: u64) -> anyhow::Result<agent_clien
     });
     let result = agent_client::invoke(
         agent_client::Services {
+            destination: None,
             resources: None,
             client: &reqwest::Client::new(),
             credentials: &agent_client::credentials::Provider::default(),
@@ -154,6 +377,7 @@ async fn oversized_request_and_profile_fail_before_connection() {
     };
     let result = agent_client::invoke(
         agent_client::Services {
+            destination: None,
             resources: None,
             client: &reqwest::Client::new(),
             limits,
@@ -176,6 +400,7 @@ async fn oversized_request_and_profile_fail_before_connection() {
     p.harness.http_mut().max_response_bytes = Some(11);
     let result = agent_client::invoke(
         agent_client::Services {
+            destination: None,
             resources: None,
             client: &reqwest::Client::new(),
             limits,
@@ -214,6 +439,7 @@ async fn response_timeout_remains_enforced_during_body_read() {
     });
     let result = agent_client::invoke(
         agent_client::Services {
+            destination: None,
             resources: None,
             client: &reqwest::Client::new(),
             limits: Limits::default(),
@@ -294,6 +520,7 @@ async fn credential_reference_without_provider_fails_closed() {
     let profile = serde_json::from_value(value).unwrap();
     let err = agent_client::invoke(
         agent_client::Services {
+            destination: None,
             resources: None,
             client: &reqwest::Client::new(),
             limits: Limits::default(),
@@ -681,6 +908,7 @@ async fn timeout_after_remote_acceptance_can_repeat_effects_with_distinct_attemp
             for (index, attempt) in attempts.iter().enumerate() {
                 let result = agent_client::invoke(
                     agent_client::Services {
+            destination: None,
             resources: None,client: &client, limits: Limits::default(), credentials: &credentials},
                     run, execution, *attempt, &p, &case(),
                 ).await;

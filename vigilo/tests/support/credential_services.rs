@@ -122,6 +122,7 @@ async fn invoke(
 ) -> anyhow::Result<contracts::evaluator::AgentOutput> {
     agent_client::invoke(
         agent_client::Services {
+            destination: None,
             resources: None,
             client: &reqwest::Client::new(),
             limits: Limits::default(),
@@ -435,6 +436,7 @@ async fn usage_is_adapter_specific_and_correlation_cannot_be_overridden() {
         }
         let invocation = agent_client::invoke(
             agent_client::Services {
+                destination: None,
                 resources: None,
                 client: &reqwest::Client::new(),
                 limits: Limits::default(),

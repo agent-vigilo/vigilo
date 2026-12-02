@@ -61,6 +61,10 @@ responses; typed invocation failures either settle immediately or schedule a dur
 with bounded backoff and accepted Retry-After advice. See
 [agent HTTP limits](../../../../configuration/runtime-limits.mdx#agent-http-bodies).
 
+When configured, the worker's host checks the connection candidates before
+credential lookup for inline and deferred requests. A failed check sends no
+agent traffic. See [agent destination policy](/docs/configuration/runtime-limits/#agent-http-destination-policy).
+
 Credential references resolve through the operator-configured local or service
 provider before the agent call. Resolved headers are transient; provider failures
 follow typed terminal or durable retry policy. Credential-bearing calls disable
