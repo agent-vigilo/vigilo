@@ -22,6 +22,8 @@ impl Context {
                     .no_brotli()
                     .no_deflate()
                     .no_zstd()
+                    // The worker owns invocation retries, including HTTP/2 protocol failures.
+                    .retry(reqwest::retry::never())
                     .build()
                     .map_err(|e| anyhow::anyhow!("http client initialization failed: {}", e))
             })

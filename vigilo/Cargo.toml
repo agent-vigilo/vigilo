@@ -37,7 +37,7 @@ moka = { version = "0.12.15", features = ["future"] }
 async-rs = { version = "0.8.14", default-features = false, features = ["tokio"] }
 lapin = { version = "4.13.0" }
 rand = "0.9.4"
-reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["http2", "json", "rustls-tls"] }
 rustls = "0.23.48"
 rustls-native-certs = "0.8.4"
 serde = { version = "1.0.228", features = ["derive"] }
@@ -68,6 +68,7 @@ cargo_metadata = "0.23.1"
 
 [dev-dependencies]
 anstream = { version = "1.0.0", default-features = false }
+h2 = "0.4.20"
 tokio-rustls = { version = "0.26.6", default-features = false }
 url = "2.5.8"
 

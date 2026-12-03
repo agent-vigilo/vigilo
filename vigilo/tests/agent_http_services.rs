@@ -150,7 +150,7 @@ async fn changed_dns_answer_is_checked_before_a_retry_or_credential_lookup() {
 }
 
 #[tokio::test]
-async fn pinned_https_verifies_the_original_hostname_and_does_not_redirect() {
+async fn pinned_https_prefers_http2_and_preserves_hostname_and_redirect_rules() {
     use std::{
         collections::BTreeMap,
         sync::Arc,
@@ -159,7 +159,7 @@ async fn pinned_https_verifies_the_original_hostname_and_does_not_redirect() {
 
     use agent_client::destination::Guard;
     use tokio_rustls::{
-        TlsAcceptor,
+        LazyConfigAcceptor,
         rustls::{
             ServerConfig,
             pki_types::{
@@ -167,6 +167,7 @@ async fn pinned_https_verifies_the_original_hostname_and_does_not_redirect() {
                 PrivateKeyDer,
                 pem::PemObject,
             },
+            server::Acceptor,
         },
     };
     use vigilo::operations::resources::{
@@ -205,10 +206,22 @@ async fn pinned_https_verifies_the_original_hostname_and_does_not_redirect() {
     .with_no_client_auth()
     .with_single_cert(vec![certificate], key)
     .unwrap();
-    let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    for host in ["agent.invalid", "other.invalid"] {
+    let http2 = b"h2".as_slice();
+    let http1 = b"http/1.1".as_slice();
+    for (host, protocols, expected_version) in [
+        (
+            "agent.invalid",
+            &[http2, http1][..],
+            Some(http::Version::HTTP_2),
+        ),
+        ("agent.invalid", &[http1][..], Some(http::Version::HTTP_11)),
+        ("agent.invalid", &[][..], Some(http::Version::HTTP_11)),
+        ("other.invalid", &[http2, http1][..], None),
+    ] {
+        let mut server = config.clone();
+        server.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
         let url = format!("https://{host}:{port}/invoke");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         let client = guard
@@ -223,18 +236,52 @@ async fn pinned_https_verifies_the_original_hostname_and_does_not_redirect() {
             .unwrap();
         let serve = async {
             let (socket, _) = listener.accept().await.unwrap();
-            let stream = acceptor.accept(socket).await;
-            if host == "other.invalid" {
+            let handshake = LazyConfigAcceptor::new(Acceptor::default(), socket)
+                .await
+                .unwrap();
+            let offered: Vec<_> = handshake
+                .client_hello()
+                .alpn()
+                .into_iter()
+                .flatten()
+                .collect();
+            assert_eq!(offered, [http2, http1]);
+            let stream = handshake.into_stream(Arc::new(server)).await;
+            if expected_version.is_none() {
                 assert!(stream.is_err());
                 return;
             }
             let mut stream = stream.unwrap();
             assert_eq!(stream.get_ref().1.server_name(), Some("agent.invalid"));
+            assert_eq!(
+                stream.get_ref().1.alpn_protocol(),
+                protocols.first().copied()
+            );
+            if expected_version == Some(http::Version::HTTP_2) {
+                let mut connection = h2::server::handshake(stream).await.unwrap();
+                let (request, mut response) = connection.accept().await.unwrap().unwrap();
+                assert_eq!(request.uri().path(), "/invoke");
+                response
+                    .send_response(
+                        http::Response::builder()
+                            .status(http::StatusCode::FOUND)
+                            .header(http::header::LOCATION, "https://other.invalid/")
+                            .body(())
+                            .unwrap(),
+                        true,
+                    )
+                    .unwrap();
+                connection.graceful_shutdown();
+                // Drive the response and shutdown. The client can close after the response.
+                let _ = std::future::poll_fn(|cx| connection.poll_closed(cx)).await;
+                return;
+            }
             let mut request = Vec::new();
             while !request.ends_with(b"\r\n\r\n") {
                 assert!(request.len() < 4096);
                 request.push(stream.read_u8().await.unwrap());
             }
+            assert!(request.starts_with(b"GET /invoke HTTP/1.1\r\n"));
             stream.write_all(
                 b"HTTP/1.1 302 Found\r\nLocation: https://other.invalid/\r\nContent-Length: 0\r\n\r\n",
             ).await.unwrap();
@@ -244,8 +291,10 @@ async fn pinned_https_verifies_the_original_hostname_and_does_not_redirect() {
         })
         .await
         .unwrap();
-        if host == "agent.invalid" {
-            assert_eq!(result.unwrap().status(), reqwest::StatusCode::FOUND);
+        if let Some(version) = expected_version {
+            let response = result.unwrap();
+            assert_eq!(response.version(), version);
+            assert_eq!(response.status(), reqwest::StatusCode::FOUND);
         } else {
             assert!(result.unwrap_err().is_connect());
         }

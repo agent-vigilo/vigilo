@@ -59,6 +59,10 @@ limits. See [Agent Credentials](./agent-credentials.mdx).
 
 ## Agent HTTP Destination Policy
 
+Outbound HTTPS for agents, evaluators, and credential services offers HTTP/2
+first and supports HTTP/1.1 for older endpoints. The client and server select
+the HTTP version during the TLS handshake before sending a request.
+
 Library hosts can install an `AgentDestinationPolicy` through
 `Resolver::agent_destination_policy` when constructing their runtime. The
 policy receives the verified tenant and run IDs, the original HTTP origin, and
