@@ -35,6 +35,9 @@ pub(crate) mod credentials;
 #[path = "agent_client/diagnostics.rs"]
 pub(crate) mod diagnostics;
 
+#[path = "agent_client/destination.rs"]
+pub(crate) mod destination;
+
 /// Successful output plus bounded evidence retained independently of evaluator results.
 #[derive(Debug)]
 pub(crate) struct Invocation {
@@ -45,6 +48,7 @@ pub(crate) struct Invocation {
 /// Process services used for one invocation; contains no resolved secrets.
 pub(crate) struct Services<'a> {
     pub(crate) client: &'a reqwest::Client,
+    pub(crate) destination: Option<&'a destination::Guard>,
     pub(crate) limits: limits::Limits,
     pub(crate) credentials: &'a credentials::Provider,
     pub(crate) resources: Option<std::sync::Arc<vigilo::operations::resources::Request>>,
@@ -526,6 +530,26 @@ async fn invoke_inner(
         limits::serialize(&request, limits.max_request_bytes)
     }
     .map_err(|err| Failure::terminal(Kind::BodyLimit, err))?;
+    let timeout = Duration::from_secs(u64::from(timeout_secs));
+    let checked_deadline = tokio::time::Instant::now() + timeout;
+    let checked_client = if let Some(guard) = services.destination {
+        Some(
+            guard
+                .client(
+                    &http.url,
+                    &http.headers,
+                    services
+                        .resources
+                        .as_ref()
+                        .map(|request| request.tenant_id()),
+                    run_id,
+                    checked_deadline,
+                )
+                .await?,
+        )
+    } else {
+        None
+    };
     let resolved = match http.credential.as_deref() {
         Some(reference) => Some(
             services
@@ -545,14 +569,25 @@ async fn invoke_inner(
         ),
         None => None,
     };
-    let client = if resolved.is_some() {
+    let client = if let Some(client) = &checked_client {
+        client
+    } else if resolved.is_some() {
         services.credentials.client().await?
     } else {
         services.client
     };
+    let now = tokio::time::Instant::now();
+    let deadline = if checked_client.is_some() {
+        if checked_deadline <= now {
+            return Err(Failure::timeout("agent HTTP deadline exceeded").into());
+        }
+        checked_deadline
+    } else {
+        now + timeout
+    };
     let mut request = client
         .request(method, &http.url)
-        .timeout(Duration::from_secs(u64::from(timeout_secs)))
+        .timeout(deadline - now)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(request_body);
     for (name, value) in &http.headers {
@@ -575,7 +610,6 @@ async fn invoke_inner(
         .build()
         .map_err(|err| Failure::transport(err, "invalid agent HTTP request", None))?;
     observation.start_http();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(u64::from(timeout_secs));
     let response = client
         .execute(request)
         .await

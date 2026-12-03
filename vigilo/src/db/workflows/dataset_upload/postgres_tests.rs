@@ -12,10 +12,12 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-#[path = "postgres_tests/batches.rs"]
-mod batch_tests;
 #[path = "postgres_tests/scoped.rs"]
 mod scoped;
+#[path = "postgres_tests/checkpoints.rs"]
+mod segment_tests;
+#[path = "postgres_tests/sharing.rs"]
+mod sharing;
 use crate::{
     blob_storage::{
         Budget,
@@ -57,24 +59,30 @@ async fn fixture(db: &PgPool) -> (Upload, Lease) {
     let lease = claim(db, row.id, false).await.unwrap();
     (row, lease)
 }
-fn batch(row: &Upload, start: i32, end: i32) -> Object {
-    let reference = ObjectRef::for_bytes(
-        "cases".into(),
-        format!("uploads/{}/batch/{start}", row.id),
-        StorageFormat::CaseBatch,
-        b"batch",
-        &row.limits,
+fn segment(row: &Upload, start: i32, end: i32) -> Object {
+    ingestion::reference(
+        row,
+        "segment",
+        0,
+        start,
+        end,
+        StorageFormat::CaseSegment,
+        format!("segment {start}-{end}").as_bytes(),
     )
+    .unwrap()
+}
+
+/// A known fixture failure has finished, so the test can elapse its retry window.
+async fn elapse_delete_quarantine(db: &PgPool, upload: Uuid) {
+    let updated = sqlx::query(
+        "UPDATE dataset_segments SET delete_retry_after=clock_timestamp()-interval '1 second'
+         WHERE retiring_upload_id=$1",
+    )
+    .bind(upload)
+    .execute(db)
+    .await
     .unwrap();
-    Object {
-        object_key: reference.key.clone(),
-        kind: "batch".into(),
-        level: 0,
-        range_start: Some(start),
-        range_end: Some(end),
-        reference: Json(reference),
-        acknowledged: false,
-    }
+    assert_eq!(updated.rows_affected(), 1);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -90,15 +98,15 @@ async fn leases_fence_stale_owners_and_acknowledgements_are_contiguous(db: PgPoo
             .is_some_and(|until| until > chrono::Utc::now())
     );
     assert!(status.expires_at > chrono::Utc::now());
-    let first = batch(&row, 0, 1);
-    let gap = batch(&row, 2, 3);
+    let first = segment(&row, 0, 1);
+    let gap = segment(&row, 2, 3);
     assert!(!plan(&db, lease, &first, false).await.unwrap());
     plan(&db, lease, &gap, false).await.unwrap();
     assert!(acknowledge(&db, lease, &gap, false).await.is_err());
     acknowledge(&db, lease, &first, false).await.unwrap();
     acknowledge(&db, lease, &first, false).await.unwrap();
     let progress = load(&db, row.id).await.unwrap();
-    assert_eq!((progress.case_cursor, progress.batch_count), (1, 1));
+    assert_eq!((progress.case_cursor, progress.segment_count), (1, 1));
     let mut changed = first.clone();
     changed.reference.digest = "3".repeat(64);
     assert!(plan(&db, lease, &changed, false).await.is_err());
@@ -145,7 +153,7 @@ async fn changed_input_owner_limits_and_unowned_keys_cannot_replay(db: PgPool) {
         .is_err()
     );
     let mut limits = row.limits.0.clone();
-    limits.batch.max_cases = 1;
+    limits.segment.max_cases = 1;
     assert!(
         begin(
             &db,
@@ -158,13 +166,13 @@ async fn changed_input_owner_limits_and_unowned_keys_cannot_replay(db: PgPool) {
         .await
         .is_err()
     );
-    let mut unowned = batch(&row, 0, 1);
-    unowned.reference.key = "uploads/someone-else/file".into();
+    let mut unowned = segment(&row, 0, 1);
+    unowned.reference.key = "datasets/another-dataset/segments/unowned".into();
     unowned.object_key = unowned.reference.key.clone();
     assert!(plan(&db, lease, &unowned, false).await.is_err());
     abort(&db, row.id).await.unwrap();
     abort(&db, row.id).await.unwrap();
-    assert!(plan(&db, lease, &batch(&row, 0, 1), false).await.is_err());
+    assert!(plan(&db, lease, &segment(&row, 0, 1), false).await.is_err());
     assert!(claim(&db, row.id, true).await.is_err());
     sqlx::query("UPDATE dataset_uploads SET cleanup_after=now()-interval '1 second' WHERE id=$1")
         .bind(row.id)
@@ -195,15 +203,16 @@ async fn expiry_is_bounded_and_revokes_authority(db: PgPool) {
 struct State {
     objects: HashMap<String, Vec<u8>>,
     creates: HashMap<String, u32>,
-    stop_after_batch: bool,
+    segment_puts: Vec<String>,
+    stop_after_segment: bool,
     idle_pool: Option<PgPool>,
     stop_after_index: bool,
     fail_delete: bool,
     observe_upload: Option<(PgPool, Uuid)>,
-    registrations_at_batch_put: Vec<i64>,
-    stop_at_batch: Option<usize>,
-    delay_batch_once: Option<std::time::Duration>,
-    abort_after_batch: bool,
+    registrations_at_segment_put: Vec<i64>,
+    stop_at_segment: Option<usize>,
+    delay_segment_once: Option<std::time::Duration>,
+    abort_after_segment: bool,
 }
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<State>>);
@@ -242,40 +251,44 @@ impl Transport for Memory {
         _: std::time::Duration,
     ) -> std::result::Result<(), StorageError> {
         self.assert_no_database_transaction().await;
-        if r.key.contains("/batch/") {
-            let delay = self.0.lock().unwrap().delay_batch_once.take();
+        if r.key.contains("/segments/") {
+            let delay = self.0.lock().unwrap().delay_segment_once.take();
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
             }
             let observe = self.0.lock().unwrap().observe_upload.clone();
             if let Some((db, upload)) = observe {
-                let count: i64 = sqlx::query_scalar("SELECT count(*) FROM dataset_upload_objects WHERE upload_id=$1 AND kind='batch'")
+                let count: i64 = sqlx::query_scalar("SELECT count(*) FROM dataset_upload_objects WHERE upload_id=$1 AND kind='segment'")
                     .bind(upload).fetch_one(&db).await.unwrap();
-                let abort_now = self.0.lock().unwrap().abort_after_batch;
+                let abort_now = self.0.lock().unwrap().abort_after_segment;
                 if abort_now {
                     abort(&db, upload).await.unwrap();
                 }
                 self.0
                     .lock()
                     .unwrap()
-                    .registrations_at_batch_put
+                    .registrations_at_segment_put
                     .push(count);
             }
         }
         let bytes = tokio::fs::read(path).await.unwrap();
         let mut s = self.0.lock().unwrap();
+        if r.schema == StorageFormat::CaseSegment {
+            s.segment_puts.push(r.key.clone());
+        }
         if s.objects.contains_key(&r.key) {
             return Err(error(ErrorKind::Conflict));
         }
         s.objects.insert(r.key.clone(), bytes);
         *s.creates.entry(r.key.clone()).or_default() += 1;
-        if r.key.contains("/batch/") && s.stop_at_batch == Some(s.registrations_at_batch_put.len())
+        if r.key.contains("/segments/")
+            && s.stop_at_segment == Some(s.registrations_at_segment_put.len())
         {
-            s.stop_at_batch = None;
+            s.stop_at_segment = None;
             return Err(error(ErrorKind::Cancelled));
         }
-        if r.key.contains("/batch/") && s.stop_after_batch {
-            s.stop_after_batch = false;
+        if r.key.contains("/segments/") && s.stop_after_segment {
+            s.stop_after_segment = false;
             return Err(error(ErrorKind::Cancelled));
         }
         if r.key.contains("/index/") && s.stop_after_index {
@@ -307,7 +320,7 @@ impl Transport for Memory {
         let mut state = self.0.lock().unwrap();
         if state.fail_delete {
             state.fail_delete = false;
-            return Err(error(ErrorKind::Unauthorized));
+            return Err(error(ErrorKind::Transient));
         }
         state.objects.remove(key);
         Ok(())
@@ -316,7 +329,7 @@ impl Transport for Memory {
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
-async fn batch_group_registers_before_io_and_partial_upload_keeps_atomic_progress(db: PgPool) {
+async fn segment_group_registers_before_io_and_partial_upload_keeps_atomic_progress(db: PgPool) {
     let input = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         input.path(),
@@ -324,7 +337,7 @@ async fn batch_group_registers_before_io_and_partial_upload_keeps_atomic_progres
     )
     .unwrap();
     let mut limits = FormatLimits::default();
-    limits.batch.max_cases = 1;
+    limits.segment.max_cases = 1;
     let cancel = CancellationToken::new();
     let prepared = prepare(
         input.path().to_owned(),
@@ -360,7 +373,7 @@ async fn batch_group_registers_before_io_and_partial_upload_keeps_atomic_progres
     {
         let mut state = memory.0.lock().unwrap();
         state.observe_upload = Some((db.clone(), row.id));
-        state.stop_at_batch = Some(2);
+        state.stop_at_segment = Some(2);
     }
     assert!(
         ingestion::ingest(&db, &store, &row, lease, &prepared, &cancel)
@@ -368,13 +381,13 @@ async fn batch_group_registers_before_io_and_partial_upload_keeps_atomic_progres
             .is_err()
     );
     assert_eq!(
-        memory.0.lock().unwrap().registrations_at_batch_put,
+        memory.0.lock().unwrap().registrations_at_segment_put,
         vec![3, 3],
         "all exact group keys must be durable before any group PUT"
     );
     let progress = load(&db, row.id).await.unwrap();
     assert_eq!(
-        (progress.case_cursor, progress.batch_count),
+        (progress.case_cursor, progress.segment_count),
         (0, 0),
         "partial group must not advance progress"
     );
@@ -385,7 +398,7 @@ async fn batch_group_registers_before_io_and_partial_upload_keeps_atomic_progres
         .await
         .unwrap();
     let progress = load(&db, row.id).await.unwrap();
-    assert_eq!((progress.case_cursor, progress.batch_count), (3, 3));
+    assert_eq!((progress.case_cursor, progress.segment_count), (3, 3));
     assert!(
         memory
             .0
@@ -408,7 +421,7 @@ async fn object_commit_before_ack_recovers_exactly_and_finalizes_multilevel_inde
     )
     .unwrap();
     let mut limits = FormatLimits::default();
-    limits.batch.max_cases = 1;
+    limits.segment.max_cases = 1;
     limits.page_entries = 2;
     let cancel = CancellationToken::new();
     let prepared = prepare(
@@ -442,7 +455,7 @@ async fn object_commit_before_ack_recovers_exactly_and_finalizes_multilevel_inde
     )
     .await
     .unwrap();
-    memory.0.lock().unwrap().stop_after_batch = true;
+    memory.0.lock().unwrap().stop_after_segment = true;
     assert!(
         ingestion::ingest(&db, &store, &row, lease, &prepared, &cancel)
             .await
@@ -484,7 +497,7 @@ async fn object_commit_before_ack_recovers_exactly_and_finalizes_multilevel_inde
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
-async fn corrupt_acknowledged_batch_never_publishes_and_abort_cleanup_is_exact(db: PgPool) {
+async fn corrupt_acknowledged_segment_never_publishes_and_abort_cleanup_is_exact(db: PgPool) {
     let input = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         input.path(),
@@ -523,8 +536,8 @@ async fn corrupt_acknowledged_batch_never_publishes_and_abort_cleanup_is_exact(d
     )
     .await
     .unwrap();
-    // Seed an acknowledged batch whose physical content is then altered.
-    let mut builder = crate::contracts::case_storage::CaseBatchBuilder::new(
+    // Seed an acknowledged segment whose physical content is then altered.
+    let mut builder = crate::contracts::case_storage::CaseSegmentBuilder::new(
         prepared.identity.dataset_id,
         0,
         &prepared.limits,
@@ -539,7 +552,8 @@ async fn corrupt_acknowledged_batch_never_publishes_and_abort_cleanup_is_exact(d
             .unwrap();
     }
     let bytes = builder.finish().unwrap();
-    let b = ingestion::reference(&row, "batch", 0, 0, 3, StorageFormat::CaseBatch, &bytes).unwrap();
+    let b =
+        ingestion::reference(&row, "segment", 0, 0, 3, StorageFormat::CaseSegment, &bytes).unwrap();
     plan(&db, lease, &b, false).await.unwrap();
     memory
         .0
@@ -579,6 +593,7 @@ async fn corrupt_acknowledged_batch_never_publishes_and_abort_cleanup_is_exact(d
             .unwrap()
             .is_empty()
     );
+    elapse_delete_quarantine(&db, row.id).await;
     let mut complete = false;
     for _ in 0..10 {
         complete = ingestion::cleanup(&db, &store, cleaner, 1, &cancel)
@@ -613,7 +628,7 @@ async fn lease_expiring_while_waiting_for_row_lock_cannot_be_resurrected(db: PgP
         .await
         .unwrap();
     let pool = db.clone();
-    let b = batch(&row, 0, 1);
+    let b = segment(&row, 0, 1);
     let waiter = tokio::spawn(async move { plan(&pool, lease, &b, false).await });
     tokio::time::timeout(std::time::Duration::from_secs(1),async{
         loop{let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%dataset_uploads%' AND query LIKE '%FOR UPDATE%')").fetch_one(&db).await.unwrap();if waiting{break;}tokio::task::yield_now().await;}

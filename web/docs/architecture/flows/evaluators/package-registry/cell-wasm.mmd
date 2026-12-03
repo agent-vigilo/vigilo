@@ -1,0 +1,16 @@
+flowchart TD
+    Prepare["Prepare a run"] --> Pin["Pin the current cell generation"]
+    Pin --> Ready{"Generation ready?"}
+    Ready -->|Cold| Stage["Verify registry Wasm and store the exact cell copy"]
+    Ready -->|Ready| Plan["Publish verified run plan"]
+    Stage --> Plan
+    Plan --> Run["Admission, execution and retries retain the pin"]
+    Run --> Terminal["Terminal run releases its pins"]
+    Terminal --> Last{"Last pin?"}
+    Last -->|Yes| Idle["Eligible after 24 hours idle"]
+    Idle -->|New pin| Pin
+    Idle -->|Eviction claim| Retired["Retire the generation and delete its exact key"]
+    Retired -->|Interrupted delete| Retry["Retry the retired key in a later pass"]
+    Retired -->|Confirmed delete| Gone["Remove retired generation metadata"]
+    Retired -. New work .-> New["Allocate a different generation"]
+    New --> Stage

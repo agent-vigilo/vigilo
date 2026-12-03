@@ -1,0 +1,515 @@
+//! Public publication and cleanup contract against PostgreSQL and real S3.
+
+#[path = "evaluator_registry_services/assets.rs"]
+mod assets;
+#[path = "support/evaluator_package.rs"]
+mod evaluator_package;
+
+use std::time::Duration;
+
+use anyhow::{
+    Context,
+    Result,
+    ensure,
+};
+use aws_sdk_s3::{
+    Client as S3,
+    config::{
+        BehaviorVersion,
+        Credentials,
+        Region,
+        retry::RetryConfig,
+    },
+    primitives::ByteStream,
+};
+use futures_util::FutureExt;
+use sqlx::{
+    ConnectOptions,
+    PgPool,
+};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+use vigilo::operations::{
+    Client,
+    Config,
+    Error,
+    UserClient,
+    UserConfig,
+    UserContext,
+    evaluators::{
+        CleanupLimits,
+        EvaluatorId,
+        Options,
+        PackagePreflight,
+        PackageUpload,
+        PackageUploadRequest,
+        UploadPolicy,
+    },
+};
+
+struct Storage {
+    s3: S3,
+    bucket: String,
+    prefix: String,
+    toml: String,
+}
+
+impl Storage {
+    fn open() -> Result<Self> {
+        let variable = |name: &str| std::env::var(name).with_context(|| format!("set {name}"));
+        let endpoint = variable("VIGILO_BLOB_TEST_ENDPOINT")?;
+        let bucket = variable("VIGILO_BLOB_TEST_BUCKET")?;
+        let prefix = format!("evaluator-acceptance/{}", Uuid::now_v7());
+        let region =
+            std::env::var("VIGILO_BLOB_TEST_REGION").unwrap_or_else(|_| "us-east-1".into());
+        let session_token = std::env::var("VIGILO_BLOB_TEST_SESSION_TOKEN").ok();
+        let mut config = aws_sdk_s3::config::Builder::new()
+            .behavior_version(BehaviorVersion::latest())
+            .region(Region::new(region.clone()))
+            .retry_config(RetryConfig::disabled())
+            .timeout_config(
+                aws_sdk_s3::config::timeout::TimeoutConfig::builder()
+                    .operation_timeout(Duration::from_secs(15))
+                    .build(),
+            )
+            .credentials_provider(Credentials::new(
+                variable("VIGILO_BLOB_TEST_ACCESS_KEY_ID")?,
+                variable("VIGILO_BLOB_TEST_SECRET_ACCESS_KEY")?,
+                session_token.clone(),
+                None,
+                "evaluator-acceptance",
+            ))
+            .force_path_style(true);
+        let mut toml = format!(
+            "provider = 's3'\nalias = 'registry'\nbucket = '{bucket}'\nprefix = '{prefix}'\nregion = '{region}'\nallow_http = true\npath_style = true\n",
+        );
+        if endpoint != "aws" {
+            toml.push_str(&format!("endpoint = '{endpoint}'\n"));
+            config = config.endpoint_url(endpoint);
+        }
+        toml.push_str("[credential_variables]\naccess_key = 'VIGILO_BLOB_TEST_ACCESS_KEY_ID'\nsecret_key = 'VIGILO_BLOB_TEST_SECRET_ACCESS_KEY'\n");
+        if session_token.is_some() {
+            toml.push_str("session_token = 'VIGILO_BLOB_TEST_SESSION_TOKEN'\n");
+        }
+        Ok(Self {
+            s3: S3::from_conf(config.build()),
+            bucket,
+            prefix,
+            toml,
+        })
+    }
+
+    async fn keys(&self) -> Result<Vec<String>> {
+        let page = self
+            .s3
+            .list_objects_v2()
+            .bucket(&self.bucket)
+            .prefix(format!("{}/", self.prefix))
+            .max_keys(64)
+            .send()
+            .await?;
+        ensure!(
+            !page.is_truncated().unwrap_or(false),
+            "fixture object budget exceeded"
+        );
+        Ok(page
+            .contents()
+            .iter()
+            .filter_map(|entry| entry.key().map(str::to_owned))
+            .collect())
+    }
+
+    async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
+        assert!(key.starts_with(&format!("{}/", self.prefix)));
+        self.s3
+            .put_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .body(ByteStream::from(bytes))
+            .send()
+            .await?;
+        Ok(())
+    }
+
+    async fn read(&self, key: &str) -> Result<Vec<u8>> {
+        assert!(key.starts_with(&format!("{}/", self.prefix)));
+        let response = self
+            .s3
+            .get_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .send()
+            .await?;
+        ensure!(
+            response
+                .content_length()
+                .is_some_and(|len| (0..=5_000_000).contains(&len))
+        );
+        Ok(response.body.collect().await?.into_bytes().to_vec())
+    }
+
+    async fn clear(&self) -> Result<()> {
+        for key in self.keys().await? {
+            self.s3
+                .delete_object()
+                .bucket(&self.bucket)
+                .key(key)
+                .send()
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+fn upload(preflight: PackagePreflight) -> PackageUpload {
+    match preflight {
+        PackagePreflight::Upload(upload) => upload,
+        PackagePreflight::Published(_) => panic!("expected upload attempt"),
+    }
+}
+
+async fn send(http: &reqwest::Client, ticket: &PackageUpload, bytes: Vec<u8>) -> Result<u16> {
+    let mut request = http.put(&ticket.url);
+    for (name, value) in &ticket.headers {
+        if name != "content-length" {
+            request = request.header(name, value);
+        }
+    }
+    Ok(request
+        .header("content-length", bytes.len())
+        .body(bytes)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)?
+        .status()
+        .as_u16())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn registry_publication_and_cleanup(pool: PgPool) -> Result<()> {
+    let storage = Storage::open()?;
+    let result = std::panic::AssertUnwindSafe(exercise(&pool, &storage))
+        .catch_unwind()
+        .await;
+    let cleaned = storage.clear().await;
+    match result {
+        Ok(result) => result.and(cleaned),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
+    let url = pool.connect_options().to_url_lossy().to_string();
+    let client = Client::new(Config::new(url.clone()))?;
+    let evaluator = client.evaluators("vigilo", Options::default())?;
+    let registry = evaluator
+        .package_registry(&storage.toml, UploadPolicy::new(Duration::from_secs(120))?)
+        .await
+        .context("qualify registry upload endpoint")?;
+    let cleanup = client.evaluator_registry_cleanup(&storage.toml).await?;
+    let cancel = CancellationToken::new();
+    // Cold startup and the empty sweep both work without a listening database.
+    let offline = Client::new(Config::new(
+        "postgresql://unused:unused@127.0.0.1:1/unused".into(),
+    ))?;
+    let offline_cleanup = offline.evaluator_registry_cleanup(&storage.toml).await?;
+    let empty = tokio::time::timeout(
+        Duration::from_secs(3),
+        offline_cleanup.sweep(CleanupLimits::default(), None, &cancel),
+    )
+    .await??;
+    assert_eq!(empty.expired_markers, 0);
+
+    let readme = b"# Fixture\n\n[empty example](examples/empty.json)\n";
+    let archive = evaluator_package::package(
+        "registry-fixture",
+        "response_resource_fixture.wasm",
+        &[("README.md", readme), ("examples/empty.json", b"")],
+    )?;
+    let prepared = evaluator
+        .prepare_package(archive.as_slice(), &cancel)
+        .await?;
+    let mut request = PackageUploadRequest {
+        evaluator: EvaluatorId::parse("vigilo/registry-fixture:0.1.0")?,
+        fingerprint: prepared.package_fingerprint().into(),
+        archive_bytes: archive.len() as u64,
+    };
+    drop(prepared);
+    let first = upload(registry.begin_upload(&request).await?);
+    let second = upload(registry.begin_upload(&request).await?);
+    assert_ne!(first.attempt, second.attempt);
+    assert_eq!(
+        first
+            .attempt
+            .to_string()
+            .parse::<vigilo::operations::evaluators::UploadAttempt>()?,
+        first.attempt
+    );
+    assert!(matches!(
+        registry
+            .finish_upload(&request, first.attempt, &cancel)
+            .await,
+        Err(Error::Conflict(_))
+    ));
+
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut oversized = archive.clone();
+    oversized.push(0);
+    assert!((400..500).contains(&send(&http, &first, oversized).await?));
+    assert_eq!(send(&http, &first, archive.clone()).await?, 200);
+    let mut altered = archive.clone();
+    altered[0] ^= 1;
+    assert_eq!(send(&http, &first, altered).await?, 412);
+    assert_eq!(send(&http, &second, archive.clone()).await?, 200);
+
+    let wrong_archive =
+        evaluator_package::fixture("wrong-evaluator", "response_resource_fixture.wasm")?;
+    let wrong_request = PackageUploadRequest {
+        evaluator: EvaluatorId::parse("vigilo/wrong-evaluator:0.1.0")?,
+        fingerprint: request.fingerprint.clone(),
+        archive_bytes: wrong_archive.len() as u64,
+    };
+    let wrong = upload(registry.begin_upload(&wrong_request).await?);
+    assert_eq!(send(&http, &wrong, wrong_archive).await?, 200);
+    assert!(matches!(
+        registry
+            .finish_upload(&wrong_request, wrong.attempt, &cancel)
+            .await,
+        Err(Error::InvalidInput(_))
+    ));
+
+    // Separate handles model two hosts racing the version constraint.
+    let other = Client::new(Config::new(url))?
+        .evaluators("vigilo", Options::default())?
+        .package_registry(&storage.toml, UploadPolicy::new(Duration::from_secs(120))?)
+        .await?;
+    let (a, b) = tokio::join!(
+        registry.finish_upload(&request, first.attempt, &cancel),
+        other.finish_upload(&request, second.attempt, &cancel),
+    );
+    let a = a?;
+    let b = b?;
+    assert_eq!(a.evaluator.id, b.evaluator.id);
+    assert_eq!(
+        a.archive.blake3,
+        blake3::hash(&archive).to_hex().to_string()
+    );
+    assert_eq!(a.archive.bytes, archive.len() as u64);
+    let archive_key = format!("{}/{}", storage.prefix, a.archive.key);
+    assert_eq!(storage.read(&archive_key).await?, archive);
+    let wasm = storage
+        .read(&format!("{}/{}", storage.prefix, a.wasm.key))
+        .await?;
+    assert_eq!(a.wasm.bytes, wasm.len() as u64);
+    assert_eq!(a.wasm.blake3, blake3::hash(&wasm).to_hex().to_string());
+    assert_eq!(a.wasm.media_type, "application/wasm");
+    for (path, expected) in [
+        ("README.md", readme.as_slice()),
+        ("examples/empty.json", b"".as_slice()),
+    ] {
+        let file = &a.files[path];
+        assert_eq!(
+            storage
+                .read(&format!("{}/{}", storage.prefix, file.key))
+                .await?,
+            expected
+        );
+        assert_eq!(file.blake3, blake3::hash(expected).to_hex().to_string());
+    }
+    let published: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluator_package_releases")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(published, 1);
+    let keys = storage.keys().await?;
+    let (winning_id, losing_id) =
+        if a.evaluator.id.to_string() == first.attempt.to_string().rsplit('/').next().unwrap() {
+            (first.attempt, second.attempt)
+        } else {
+            (second.attempt, first.attempt)
+        };
+    let marker = keys
+        .iter()
+        .find(|key| key.ends_with(&format!("/pending/{losing_id}")))
+        .context("losing attempt marker")?;
+    assert!(matches!(
+        registry.begin_upload(&request).await?,
+        PackagePreflight::Published(_)
+    ));
+    assert_eq!(
+        other
+            .finish_upload(&request, winning_id, &cancel)
+            .await?
+            .evaluator
+            .id,
+        a.evaluator.id,
+        "retry recovered the committed release across hosts"
+    );
+    request.fingerprint = "0".repeat(64);
+    assert!(matches!(
+        registry.begin_upload(&request).await,
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(
+        storage.keys().await?,
+        keys,
+        "preflight performed no object writes"
+    );
+
+    // Expire the losing attempt and restore the winner's marker, modeling a
+    // crash before the confirmed publisher could acknowledge the marker.
+    let (root, token) = marker.split_once("/pending/").unwrap();
+    let expiry = chrono::Utc::now().timestamp() - 1;
+    let (_, loser) = token.split_once('/').unwrap();
+    let registry_id = loser.split_once('/').unwrap().0;
+    let loser_marker = format!("{root}/pending/{expiry:012}/{loser}");
+    storage
+        .put(&loser_marker, storage.read(marker).await?)
+        .await?;
+    storage
+        .s3
+        .delete_object()
+        .bucket(&storage.bucket)
+        .key(marker)
+        .send()
+        .await?;
+    let winner_marker = format!(
+        "{root}/pending/{expiry:012}/{registry_id}/{}",
+        a.evaluator.id
+    );
+    storage
+        .put(
+            &winner_marker,
+            b"restored after uncertain response".to_vec(),
+        )
+        .await?;
+
+    let short = cleanup
+        .sweep(CleanupLimits::new(1, 2)?, None, &cancel)
+        .await?;
+    assert_eq!(short.expired_markers, 1);
+    assert!(short.next.is_some());
+    assert!(short.deleted_keys <= 2);
+    let mut published_markers_cleared = short.published_markers_cleared;
+    let mut reclaimed = short.reclaimed_attempts;
+    let mut after = short.next;
+    let cleanup = client.evaluator_registry_cleanup(&storage.toml).await?;
+    for _ in 0..8 {
+        let outcome = cleanup
+            .sweep(CleanupLimits::new(1, 2)?, after, &cancel)
+            .await?;
+        assert_eq!(outcome.failed_attempts, 0);
+        assert!(outcome.deleted_keys <= 2);
+        published_markers_cleared += outcome.published_markers_cleared;
+        reclaimed += outcome.reclaimed_attempts;
+        after = outcome.next;
+        if reclaimed == 1 && published_markers_cleared == 1 {
+            break;
+        }
+    }
+    assert_eq!((reclaimed, published_markers_cleared), (1, 1));
+    assert_eq!(storage.read(&archive_key).await?, archive);
+    // The invalid late attempt remains in its write window.
+    assert_eq!(storage.keys().await?.len(), 6);
+    let foreign = format!(
+        "{root}/pending/{expiry:012}/{}/{}",
+        Uuid::now_v7(),
+        a.evaluator.id
+    );
+    storage.put(&foreign, b"another registry".to_vec()).await?;
+    let sweep = cleanup
+        .sweep(CleanupLimits::default(), None, &cancel)
+        .await?;
+    assert_eq!((sweep.expired_markers, sweep.deleted_keys), (1, 0));
+    assert_eq!(storage.read(&foreign).await?, b"another registry");
+    hosted_isolation(pool, storage).await
+}
+
+async fn hosted_isolation(pool: &PgPool, storage: &Storage) -> Result<()> {
+    let role = format!("evaluator_package_{}", Uuid::now_v7().simple());
+    let actor = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
+    let other = UserContext::new(actor.tenant_id(), Uuid::now_v7()).unwrap();
+    sqlx::raw_sql(&format!(
+        "CREATE ROLE {role} LOGIN PASSWORD 'fixture';
+         GRANT USAGE ON SCHEMA public TO {role};
+         ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
+         GRANT SELECT, INSERT ON evaluators TO {role};
+         GRANT SELECT ON evaluator_package_registry TO {role};
+         CREATE POLICY fixture_registry ON evaluators TO {role} USING (namespace = 'caller');
+         GRANT SELECT, INSERT ON evaluator_package_claims, evaluator_package_releases TO {role};
+         CREATE POLICY fixture_claims ON evaluator_package_claims TO {role} USING
+           (tenant_id = current_setting('vigilo.tenant_id', true)::uuid
+            AND actor_id = current_setting('vigilo.actor_id', true)::uuid);
+         CREATE POLICY fixture_releases ON evaluator_package_releases TO {role} USING
+           (tenant_id = current_setting('vigilo.tenant_id', true)::uuid);"
+    ))
+    .execute(pool)
+    .await?;
+    let result = std::panic::AssertUnwindSafe(hosted_publish(pool, &role, storage, actor, other))
+        .catch_unwind()
+        .await;
+    let cleaned = sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
+        .execute(pool)
+        .await
+        .context("drop registry fixture role");
+    match result {
+        Ok(result) => result.and(cleaned.map(drop)),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+async fn hosted_publish(
+    pool: &PgPool,
+    role: &str,
+    storage: &Storage,
+    actor: UserContext,
+    other: UserContext,
+) -> Result<()> {
+    let mut url = pool
+        .connect_options()
+        .as_ref()
+        .clone()
+        .username(role)
+        .password("fixture")
+        .to_url_lossy();
+    url.set_query(None);
+    let users = UserClient::new(UserConfig {
+        control: Config::new(url.to_string()),
+        database_role: role.into(),
+        execution_databases: Default::default(),
+    })?;
+    let evaluator = users.evaluators("caller", Options::default()).await?;
+    let service = evaluator
+        .package_registry(&storage.toml, UploadPolicy::new(Duration::from_secs(120))?)
+        .await?;
+    let cancel = CancellationToken::new();
+    let archive = evaluator_package::fixture("hosted-fixture", "response_resource_fixture.wasm")?;
+    let bound = evaluator.user(actor);
+    let prepared = bound.prepare_package(archive.as_slice(), &cancel).await?;
+    let request = PackageUploadRequest {
+        evaluator: EvaluatorId::parse("caller/hosted-fixture:0.1.0")?,
+        fingerprint: prepared.package_fingerprint().into(),
+        archive_bytes: archive.len() as u64,
+    };
+    drop(prepared);
+    let publisher = service.user(actor);
+    let ticket = upload(publisher.begin_upload(&request).await?);
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    assert_eq!(send(&http, &ticket, archive).await?, 200);
+    assert!(matches!(
+        service
+            .user(other)
+            .finish_upload(&request, ticket.attempt, &cancel)
+            .await,
+        Err(Error::InvalidInput(_))
+    ));
+    let release = publisher
+        .finish_upload(&request, ticket.attempt, &cancel)
+        .await?;
+    assert_eq!(release.evaluator.namespace, "caller");
+    Ok(())
+}

@@ -18,6 +18,7 @@ use serde::{
     Deserialize,
     Serialize,
 };
+use uuid::Uuid;
 use vigilo::invocation::profile::{
     CancellationEndpoint,
     Completion,
@@ -117,15 +118,33 @@ pub(crate) struct Message<'a> {
 /// Executes one bounded exchange including credential lookup and body capture.
 pub(crate) async fn send(
     provider: &credentials::Provider,
+    destination: Option<&super::destination::Guard>,
+    tenant_id: Uuid,
     scope: credentials::Execution,
     message: Message<'_>,
 ) -> Result<Vec<u8>, Failure> {
     let deadline = tokio::time::Instant::now() + message.timeout;
+    let checked_client = if let Some(guard) = destination {
+        Some(
+            guard
+                .client(
+                    message.url,
+                    message.headers,
+                    Some(tenant_id),
+                    scope.run_id,
+                    deadline,
+                )
+                .await?,
+        )
+    } else {
+        None
+    };
     tokio::time::timeout_at(deadline, async {
-        let mut request = provider
-            .client()
-            .await?
-            .request(message.method, message.url);
+        let client = match &checked_client {
+            Some(client) => client,
+            None => provider.client().await?,
+        };
+        let mut request = client.request(message.method, message.url);
         if message
             .headers
             .keys()
@@ -158,6 +177,9 @@ pub(crate) async fn send(
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body);
         }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(Failure::timeout("deferred HTTP deadline exceeded"));
+        }
         let response = request
             .header(diagnostics::REQUEST_ID_HEADER, attempt_id.to_string())
             .send()
@@ -185,11 +207,7 @@ pub(crate) async fn send(
         Ok(body.bytes().to_vec())
     })
     .await
-    .unwrap_or_else(|_| {
-        let mut failure = Failure::terminal(Kind::Timeout, "deferred HTTP deadline exceeded");
-        failure.retryable = true;
-        Err(failure)
-    })
+    .unwrap_or_else(|_| Err(Failure::timeout("deferred HTTP deadline exceeded")))
 }
 
 pub(crate) fn submit_method(route: &Route) -> Result<Method> {

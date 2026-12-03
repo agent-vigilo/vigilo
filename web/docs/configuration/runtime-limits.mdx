@@ -57,6 +57,28 @@ consume additional memory. Select ceilings alongside worker concurrency. See
 Worker credential resolution has separate source, response, concurrency, and deadline
 limits. See [Agent Credentials](./agent-credentials.mdx).
 
+## Agent HTTP Destination Policy
+
+Library hosts can install an `AgentDestinationPolicy` through
+`Resolver::agent_destination_policy` when constructing their runtime. The
+policy receives the verified tenant and run IDs, the original HTTP origin, and
+each candidate socket address. Without a policy, including in the standalone
+CLI, the deployment network controls which destinations are reachable.
+
+With a policy, each inline invocation, deferred submission, status poll,
+cancellation, and retry checks its destination before looking up agent
+credentials or opening a connection. Every candidate must be approved, even
+for requests without credentials. Vigilo connects directly to the approved
+addresses using the original HTTP authority and TLS hostname. It disables
+redirects and ambient proxies and creates a fresh client for each exchange.
+Credential service calls and evaluator HTTP have their own transport rules.
+
+The destination check admits up to 64 concurrent checks and at most 64
+addresses per lookup. It uses at most ten seconds within the request's
+existing deadline. A denial ends the current operation without connecting.
+DNS or policy unavailability follows the invocation's bounded retry rules and
+requires a new check on retry.
+
 ## Command Scope
 
 ```mermaid

@@ -5,7 +5,10 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use super::*;
-use crate::db::workflows::run_shard_summary::test_support::record_queries;
+use crate::{
+    db::workflows::run_shard_summary::test_support::record_queries,
+    models::evaluator::EvaluatorDraft,
+};
 fn draft(namespace: &str, name: &str, version: &str, seed: u8) -> EvaluatorDraft {
     EvaluatorDraft {
         namespace: namespace.into(),
@@ -63,11 +66,11 @@ async fn concurrent_identical_publication_reconciles_without_overwriting(pool: P
     assert_ne!(
         matches!(
             results.0.unwrap(),
-            crate::evaluators::PublishEvaluatorOutcome::Inserted(_)
+            crate::evaluators::PublishEvaluatorOutcome::Inserted
         ),
         matches!(
             results.1.unwrap(),
-            crate::evaluators::PublishEvaluatorOutcome::Inserted(_)
+            crate::evaluators::PublishEvaluatorOutcome::Inserted
         )
     );
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluators")
@@ -207,9 +210,14 @@ async fn metadata_pages_and_immutable_state_preserve_query_budgets(pool: PgPool)
         0
     );
     c.finish().await.unwrap();
-    assert!(
-        matches!(publish(&pool,draft("vigilo","a","1.0.0",1)).await.unwrap(),crate::evaluators::PublishEvaluatorOutcome::Skipped(e) if e.state==crate::models::evaluator::EvaluatorState::Removed)
-    );
+    assert!(matches!(
+        publish(&pool, draft("vigilo", "a", "1.0.0", 1))
+            .await
+            .unwrap(),
+        crate::evaluators::PublishEvaluatorOutcome::Skipped(
+            crate::models::evaluator::EvaluatorState::Removed
+        )
+    ));
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -378,7 +378,7 @@ impl EvaluatorLoaderService {
         }
     }
 
-    /// Returns a prepared evaluator from cache or loads it from the registry.
+    /// Returns a prepared evaluator from cache or loads its staged cell object.
     ///
     /// Errors if:
     /// - evaluator ref format is invalid
@@ -393,7 +393,7 @@ impl EvaluatorLoaderService {
         execution_processing::get_or_load_component(&self.context, evaluator_ref, evaluator).await
     }
 
-    /// Preloads a pinned evaluator catalog into the registry cache.
+    /// Preloads the pinned cell artifacts into the component cache.
     async fn warm_catalog(
         &self,
         evaluator_catalog: &execution_processing::RunEvaluatorCatalog,
@@ -407,11 +407,7 @@ impl EvaluatorLoaderService {
         let cache = self.context.reg().await?;
         let mut misses = Vec::new();
         for (evaluator_ref, evaluator) in evaluator_catalog {
-            if cache
-                .get(&evaluator.abi.cache_key(&evaluator.content_hash))
-                .await
-                .is_some()
-            {
+            if cache.get(&evaluator.cache_key()?).await.is_some() {
                 stats.cache_hits += 1;
                 continue;
             }
@@ -509,9 +505,19 @@ impl EvaluatorLoaderService {
                 );
                 let snapshot =
                     run_snapshots::decode_worker_snapshot(reader.configuration.snapshot.clone())?;
-                let evaluator_catalog = execution_processing::build_pinned_evaluator_catalog(
+                let staged = crate::evaluator_artifacts::catalog(
+                    &reader.configuration.snapshot, &snapshot.execution_plan.evaluators, tenant_id, &reader.limits,
+                )?;
+                let mut evaluator_catalog = execution_processing::build_pinned_evaluator_catalog(
                     snapshot.execution_plan.evaluators.clone(),
                 )?;
+                for entry in evaluator_catalog.values_mut() {
+                    entry.staged = Some(execution_processing::StagedEvaluator {
+                        reference: staged.get(&entry.content_hash)
+                            .ok_or_else(|| anyhow::anyhow!("missing staged evaluator"))?.clone(),
+                        store: reader.store.clone(),
+                    });
+                }
                 let expected_refs =
                     execution_processing::evaluator_refs_from_profile(&snapshot.profile)?;
                 if expected_refs.len() != evaluator_catalog.len()

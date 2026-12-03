@@ -71,7 +71,7 @@ flowchart TD
     RecoveryCatalog -- No --> RecoveryFail
     RecoveryCatalog -- Yes --> RecoveryPlacement
     RecoveryPlacement -- Yes --> Recover
-    RecoveryPlacement -- No --> DeferredWork[Expire and claim deferred work within each placement pool budget] --> DispatchClaim
+    RecoveryPlacement -- No --> DeferredWork[Claim deferred work, check remote destinations and advance eligible work] --> DispatchClaim
     Recover --> RecoveryPlacement
     Recover -. Placement operation fails .-> RecoveryIsolated
     RecoveryIsolated --> RecoveryPlacement
@@ -105,7 +105,7 @@ flowchart TD
     OutboxCatalog -- No --> OutboxFail
     OutboxCatalog -- Yes --> OutboxPlacement
     OutboxPlacement -- Yes --> ClaimOutbox
-    OutboxPlacement -- No --> StopRequests[Deliver bounded remote cancellations] --> Stats
+    OutboxPlacement -- No --> StopRequests[Check destinations before delivering bounded remote cancellations] --> Stats
 
     ClaimOutbox --> Events
     ClaimOutbox -. Placement operation fails .-> OutboxIsolated

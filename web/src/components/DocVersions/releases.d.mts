@@ -5,6 +5,8 @@ export const releaseMetaName: string;
 export function releaseLine(version: string): string;
 export function releaseStatus(version: string, latest: string | undefined, archivedLines: string[]): 'Latest' | 'Archived' | undefined;
 export function archiveBase(version: string): string;
+export function releaseBase(version: string, latest: string | undefined): string;
+export function withReleaseTheme(href: string, theme?: 'light' | 'dark'): string;
 export function compareVersions(left: string, right: string): number;
 export function docsPath(pathname: string, baseUrl: string): string;
 export function destination(base: string, path: string, routes: string[], fragment?: string): string;

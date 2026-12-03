@@ -97,6 +97,8 @@ impl BrokerConfig {
 pub struct HostedConfig {
     pub databases: DatabasePools,
     pub resources: Arc<dyn super::resources::Resolver>,
+    /// Registry read authority for user-side preparation of cold cell artifacts.
+    pub evaluator_registry: Option<super::evaluators::RegistryBinding>,
     pub broker: BrokerConfig,
     pub default_execution_alias: String,
     pub shard_assignment_policy: String,
@@ -125,6 +127,7 @@ impl HostedConfig {
         Self {
             databases,
             resources,
+            evaluator_registry: None,
             broker,
             default_execution_alias,
             shard_assignment_policy,
@@ -206,7 +209,7 @@ impl HostedRuntime {
                 config.shard_assignment_policy.clone(),
             )
         };
-        let user = Context::for_operations(router(Authority::User)?)
+        let mut user = Context::for_operations(router(Authority::User)?)
             .with_agent_credentials(
                 crate::agent_client::credentials::Provider::default()
                     .with_http_loopback(config.agent_credentials_allow_http_loopback),
@@ -218,6 +221,9 @@ impl HostedRuntime {
             .with_evaluator_http(http)
             .with_http_policy_max_age(config.policy_max_age_seconds)
             .map_err(|_| Error::InvalidConfiguration("invalid policy freshness"))?;
+        if let Some(registry) = config.evaluator_registry {
+            user = user.with_evaluator_registry(registry);
+        }
         let scheduler = user
             .authority_view(router(Authority::Scheduler)?, config.policy_max_age_seconds)
             .map_err(Error::Dependency)?;

@@ -17,9 +17,10 @@ flowchart TD
     Paused{Verified local work paused?}
     DelayPaused[Delay message without spending retry budget]
     Context[Bind verified resources and verify pinned run context]
-    Warm[Warm evaluator components]
+    Warm[Verify cell Wasm and warm evaluator components]
     Cases[Read exact immutable bytes from bounded cache or storage; verify complete files and membership]
     Limits[Validate and serialize request within byte ceilings]
+    Destination{No destination policy or every socket candidate approved?}
     Credentials{Credential absent or trusted resolution succeeds?}
     Http[Invoke configured harness, validate target identity and bound evidence]
     Permit[Acquire Wasm evaluation permits]
@@ -66,9 +67,11 @@ flowchart TD
     CompletionKind -- Inline --> Limits
     CompletionKind -- Deferred --> ReadyEvidence{Accepted evidence ready?}
     ReadyEvidence -- Yes --> Permit
-    ReadyEvidence -- New invocation --> Submit[Commit intent and send bounded submission] --> CheckDeferred
+    ReadyEvidence -- New invocation --> Submit[Commit intent, check destination and send bounded submission if allowed] --> CheckDeferred
     ReadyEvidence -- Waiting --> CheckDeferred
-    Limits --> Credentials
+    Limits --> Destination
+    Destination -- Yes --> Credentials
+    Destination -- No --> Persist
     Limits -. Invalid request or byte limit .-> Persist
     Credentials -- Yes --> Http
     Credentials -- No --> Persist

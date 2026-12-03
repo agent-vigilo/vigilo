@@ -154,7 +154,7 @@ impl Fixture {
     async fn with_size(
         db: &PgPool,
         case_count: usize,
-        batch_cases: usize,
+        segment_cases: usize,
         page_entries: usize,
     ) -> Self {
         let file = tempfile::NamedTempFile::new().unwrap();
@@ -168,7 +168,7 @@ impl Fixture {
         }
         std::fs::write(file.path(), source).unwrap();
         let mut limits = FormatLimits::default();
-        limits.batch.max_cases = batch_cases;
+        limits.segment.max_cases = segment_cases;
         limits.page_entries = page_entries;
         let cancel = CancellationToken::new();
         let prepared = prepare_input(
@@ -554,7 +554,7 @@ async fn corrupted_or_missing_dataset_cannot_publish_run_plan(db: PgPool) {
         .unwrap()
         .objects
         .keys()
-        .find(|key| key.contains("/batch/"))
+        .find(|key| key.contains("/segments/"))
         .unwrap()
         .clone();
     let original = f.memory.0.lock().unwrap().objects.remove(&key).unwrap();
@@ -817,7 +817,7 @@ async fn blob_admission_resumes_bounded_pages_and_reads_exact_cross_file_chunks(
         .unwrap()
         .objects
         .keys()
-        .find(|key| key.contains("/batch/"))
+        .find(|key| key.contains("/segments/"))
         .unwrap()
         .clone();
     memory.0.lock().unwrap().objects.get_mut(&key).unwrap()[0] ^= 1;
@@ -825,7 +825,7 @@ async fn blob_admission_resumes_bounded_pages_and_reads_exact_cross_file_chunks(
     for chunk in &chunks {
         rejected |= reader.cases(chunk, &f.cancel).await.is_err();
     }
-    assert!(rejected, "corrupt assigned case file was accepted");
+    assert!(rejected, "corrupt assigned case segment was accepted");
     let snapshot: serde_json::Value = sqlx::query_scalar(
         "SELECT config_snapshot FROM run_snapshots WHERE run_id=$1 AND run_shard=0",
     )

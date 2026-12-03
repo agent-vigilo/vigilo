@@ -22,6 +22,7 @@ use tracing::{
 use super::{
     Executable,
     args::{
+        EvaluatorPackageOptions,
         WasmOptions,
         parsers::{
             parse_dir,
@@ -34,6 +35,7 @@ use crate::{
     models::evaluator::EvaluatorState,
 };
 
+mod cleanup;
 mod publish;
 mod search;
 mod set_state;
@@ -65,6 +67,8 @@ pub(crate) enum SubCommand {
     Publish {
         #[command(flatten)]
         wasm: WasmOptions,
+        #[command(flatten)]
+        package_limits: EvaluatorPackageOptions,
 
         /// Source directory, portable package directory, or .tar.gz archive
         #[arg(value_parser = parse_package_path)]
@@ -82,6 +86,8 @@ pub(crate) enum SubCommand {
     Package {
         #[command(flatten)]
         wasm: WasmOptions,
+        #[command(flatten)]
+        package_limits: EvaluatorPackageOptions,
         /// Evaluator source directory containing Vigilo.toml
         #[arg(value_parser = parse_dir)]
         evaluator_path: PathBuf,
@@ -92,6 +98,19 @@ pub(crate) enum SubCommand {
         release: bool,
         #[arg(long, conflicts_with = "release")]
         profile: Option<String>,
+    },
+    /// Reclaim abandoned registry uploads in bounded passes
+    Cleanup {
+        #[command(subcommand)]
+        command: cleanup::Command,
+    },
+    /// Reclaim one bounded page of idle Wasm from cell storage
+    Evict {
+        /// Operator-owned cell storage configuration file
+        #[arg(long)]
+        storage_config: PathBuf,
+        #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u16).range(1..=256))]
+        limit: u16,
     },
     /// Show evaluator details
     Show {
@@ -165,24 +184,56 @@ impl Executable for SubCommand {
     async fn exec(self, context: Context) -> anyhow::Result<()> {
         match self {
             SubCommand::List => list(context).await,
+            SubCommand::Cleanup { command } => command.exec(context).await,
+            SubCommand::Evict {
+                storage_config,
+                limit,
+            } => {
+                let owner = crate::blob_storage::config::OwnerConfig::load(&storage_config)?;
+                let outcome = crate::operations::evaluators::evict_cell(
+                    context.dbr().await?.control().await?,
+                    &owner,
+                    limit,
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .await?;
+                context
+                    .out()
+                    .await?
+                    .write_value(&json!({"data": outcome}))?;
+                Ok(())
+            }
             SubCommand::Publish {
                 wasm: _,
+                package_limits,
                 evaluator_path,
                 release,
                 profile,
-            } => publish::exec(context, evaluator_path, release, profile).await,
+            } => {
+                publish::exec(
+                    context,
+                    evaluator_path,
+                    release,
+                    profile,
+                    package_limits.limits(),
+                )
+                .await
+            }
             SubCommand::Package {
                 wasm: _,
+                package_limits,
                 evaluator_path,
                 output,
                 release,
                 profile,
             } => {
-                let component = context
-                    .wasm()
-                    .await?
-                    .prepare_evaluator(evaluator_path, get_manifest_profile(release, profile))?;
-                crate::evaluator_package::write(
+                let limits = package_limits.limits();
+                let (component, files) = context.wasm().await?.prepare_evaluator(
+                    evaluator_path,
+                    get_manifest_profile(release, profile),
+                    limits,
+                )?;
+                let summary = crate::evaluator_package::write(
                     &output,
                     crate::evaluator_package::PackageInput {
                         name: component.name,
@@ -193,7 +244,13 @@ impl Executable for SubCommand {
                         abi: component.abi,
                         wasm: component.wasm_bytes,
                     },
+                    files,
+                    limits,
                 )?;
+                context
+                    .out()
+                    .await?
+                    .write_value(&json!({"data": summary}))?;
                 info!("created evaluator package: {}", output.display());
                 Ok(())
             }

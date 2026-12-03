@@ -20,6 +20,19 @@ export function archiveBase(version) {
   return `/releases/${version}`;
 }
 
+export function releaseBase(version, latest) {
+  return version === latest ? '' : archiveBase(version);
+}
+
+/** Docusaurus reads this override before painting a separate build. */
+export function withReleaseTheme(href, theme) {
+  if (theme !== 'light' && theme !== 'dark') return href;
+  const fragmentIndex = href.indexOf('#');
+  const path = fragmentIndex === -1 ? href : href.slice(0, fragmentIndex);
+  const fragment = fragmentIndex === -1 ? '' : href.slice(fragmentIndex);
+  return path + (path.includes('?') ? '&' : '?') + 'docusaurus-theme=' + theme + fragment;
+}
+
 export function compareVersions(left, right) {
   const a = left.split('.').map(BigInt);
   const b = right.split('.').map(BigInt);

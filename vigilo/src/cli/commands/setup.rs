@@ -12,6 +12,7 @@ use tracing::info;
 use super::{
     Executable,
     args::{
+        EvaluatorPackageOptions,
         PlacementOptions,
         parsers::parse_dir,
     },
@@ -29,6 +30,8 @@ use crate::{
 pub(crate) struct Command {
     #[command(flatten)]
     pub(crate) placement: PlacementOptions,
+    #[command(flatten)]
+    pub(crate) package_limits: EvaluatorPackageOptions,
 
     /// Override the embedded migrations with SQL files from this directory
     #[arg(long, value_parser = parse_dir)]
@@ -58,7 +61,7 @@ impl Executable for Command {
         if !self.skip_evaluators {
             use anyhow::Context as _;
             let github_token = std::env::var("VIGILO_GITHUB_TOKEN").ok();
-            crate::core_evaluators::install(&context, self.evaluators.as_deref(), None, github_token.as_deref())
+            crate::core_evaluators::install(&context, self.evaluators.as_deref(), None, github_token.as_deref(), self.package_limits.limits())
                 .await.context("database setup completed, but core evaluator installation failed; rerun setup to retry, or use --skip-evaluators for database-only setup")?;
         }
         Ok(())

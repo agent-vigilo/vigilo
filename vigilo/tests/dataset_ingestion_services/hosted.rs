@@ -19,9 +19,9 @@ use tokio_util::sync::CancellationToken;
 use vigilo::operations::{
     self,
     datasets::{
-        Batching,
         InputFormat,
         PreparedDataset,
+        Segmentation,
     },
     resources,
 };
@@ -85,10 +85,14 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
     for table in [
         "dataset_uploads",
         "dataset_upload_objects",
+        "dataset_segments",
         "dataset_catalog",
     ] {
         sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE ON {table} TO {role}; CREATE POLICY caller ON {table} TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='{}')",caller.actor_id())).execute(&db).await?;
     }
+    sqlx::raw_sql(&format!("GRANT DELETE ON dataset_segments TO {role}"))
+        .execute(&db)
+        .await?;
     use sqlx::ConnectOptions;
     let mut url = db
         .connect_options()
@@ -136,7 +140,7 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
         let prepared = PreparedDataset::prepare(
             source.as_slice(),
             InputFormat::Json,
-            Batching::new(1, 1024 * 1024)?,
+            Segmentation::new(1, 1024 * 1024)?,
             &cancel,
         )
         .await?;
@@ -164,7 +168,7 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
         let prepared = PreparedDataset::prepare(
             source.as_slice(),
             InputFormat::Json,
-            Batching::new(1, 1024 * 1024)?,
+            Segmentation::new(1, 1024 * 1024)?,
             &cancel,
         )
         .await?;
@@ -241,7 +245,7 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
         let prepared = PreparedDataset::prepare(
             source.as_slice(),
             InputFormat::Json,
-            Batching::default(),
+            Segmentation::default(),
             &cancel,
         )
         .await?;

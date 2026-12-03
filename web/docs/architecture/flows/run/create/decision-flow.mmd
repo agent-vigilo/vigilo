@@ -1,9 +1,10 @@
 flowchart TD
     Start([run create]) --> Source{Dataset already finalized?}
-    Source -- No --> Ingest[Bounded ingestion into immutable case files]
+    Source -- No --> Ingest[Bounded ingestion into immutable case segments]
     Source -- Yes --> Catalog[Verify catalog and physical storage binding]
     Ingest --> Catalog --> Freeze[Freeze profile, evaluator artifacts and initial placements]
-    Freeze --> Prepare[Verify cases and publish immutable configuration and plan]
+    Freeze --> Stage[Pin and verify Wasm in cell storage]
+    Stage --> Prepare[Verify cases and publish immutable configuration and plan]
     Prepare --> Hold{Prepare only?}
     Hold -- Yes --> Held([Creating run with held ready plan])
     Hold -- No --> Accept{Exact published plan accepted?}
@@ -15,6 +16,7 @@ flowchart TD
     Verify -- Incomplete --> Recover([Creating run for requested admission recovery])
     Source -. Invalid input .-> Error([Creation error with retained recovery identity])
     Catalog -. Binding or integrity failure .-> Error
+    Stage -. Unavailable or corrupt artifact .-> Error
     Prepare -. Invalid case, identity or lease .-> Error
     Seed -. Availability failure .-> Recover
     Seed -. Immutable conflict .-> Failed([Failed run, no dispatch])

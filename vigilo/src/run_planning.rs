@@ -70,7 +70,7 @@ impl Session<'_> {
         self.keep_alive().await?;
         read_bytes(self.store, reference, budget, self.cancel).await
     }
-    /// Read-only traversal does not acquire write authority per case file.
+    /// Read-only traversal does not acquire write authority per case segment.
     /// Renew periodically, well inside the 300-second lease; all writes still
     /// perform their own durable authority check before remote mutation.
     async fn keep_alive(&self) -> Result<()> {
@@ -168,7 +168,7 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
             && manifest.dataset_version_id == upload.identity.dataset_version_id
             && manifest.dataset_hash == upload.identity.dataset_hash
             && manifest.case_count == upload.identity.case_count
-            && manifest.batch_limits == session.limits.batch,
+            && manifest.segment_limits == session.limits.segment,
         "catalog and dataset manifest disagree"
     );
     let bytes = session.read(&manifest.source_fields).await?;
@@ -190,12 +190,12 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
     };
     while let Some((entry, bytes)) = cursor.next(session).await? {
         let proof = entry.object.verify(&bytes, session.limits)?;
-        let reader = decode_case_batch(&proof)?.validate(session.limits)?;
+        let reader = decode_case_segment(&proof)?.validate(session.limits)?;
         ensure!(
             reader.header().dataset_id == manifest.dataset_id
                 && reader.header().ordinal_start == entry.range_start
                 && reader.header().ordinal_end == entry.range_end,
-            "batch/index membership mismatch"
+            "segment/index membership mismatch"
         );
         for record in reader {
             ensure!(!session.cancel.is_cancelled(), "run planning cancelled");
@@ -255,6 +255,9 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
         .context("configuration must be an object")?;
     fields.remove("dataset_manifest");
     fields.remove("storage_binding_hash");
+    fields
+        .entry("staged_evaluators")
+        .or_insert_with(|| json!({}));
     let configuration = writer
         .document(
             "configuration",

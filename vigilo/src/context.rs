@@ -32,6 +32,8 @@ struct ContextInner {
     pub reg: registry::Context,
     pub wasm: wasm::Context,
     pub storage: storage::Context,
+    standalone_evaluator_storage:
+        Option<tokio::sync::OnceCell<crate::operations::evaluators::RegistryBinding>>,
 }
 
 #[derive(Clone)]
@@ -41,6 +43,7 @@ pub(crate) struct Context(
     Arc<crate::agent_client::credentials::Provider>,
     Arc<crate::evaluator_requests::Service>,
     resources::Configuration,
+    Option<crate::operations::evaluators::RegistryBinding>,
 );
 
 impl Context {
@@ -56,6 +59,7 @@ impl Context {
                 deferred_health: Default::default(),
                 http_policies: Default::default(),
                 storage: storage::Context::default(),
+                standalone_evaluator_storage: Some(Default::default()),
                 dbr: database::Context {
                     config: database_config,
                     cell: Default::default(),
@@ -83,6 +87,7 @@ impl Context {
             Arc::new(crate::agent_client::credentials::Provider::default()),
             Arc::new(crate::evaluator_requests::Service::default()),
             resources::Configuration::default(),
+            None,
         )
     }
 
@@ -96,10 +101,9 @@ impl Context {
             router.placement_config.clone(),
         );
         let mut context = Self::new(config, None, Default::default(), output::OutputFormat::Json);
-        Arc::get_mut(&mut context.0)
-            .expect("unshared context")
-            .dbr
-            .cell = tokio::sync::OnceCell::new_with(Some(router));
+        let inner = Arc::get_mut(&mut context.0).expect("unshared context");
+        inner.dbr.cell = tokio::sync::OnceCell::new_with(Some(router));
+        inner.standalone_evaluator_storage = None;
         context
     }
 
@@ -190,6 +194,40 @@ impl Context {
 
     pub(crate) fn deferred_health(&self) -> &crate::deferred_runtime::EndpointHealth {
         &self.0.deferred_health
+    }
+
+    pub(crate) fn with_evaluator_registry(
+        mut self,
+        registry: crate::operations::evaluators::RegistryBinding,
+    ) -> Self {
+        self.5 = Some(registry);
+        self
+    }
+
+    pub(crate) async fn evaluator_registry_storage(
+        &self,
+    ) -> anyhow::Result<&crate::operations::evaluators::RegistryBinding> {
+        use anyhow::Context as _;
+        if let Some(registry) = &self.5 {
+            return Ok(registry);
+        }
+        self.0
+            .standalone_evaluator_storage
+            .as_ref()
+            .context("evaluator registry storage must be configured by the host")?
+            .get_or_try_init(|| async {
+                let path = std::env::var_os("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG").context(
+                    "VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG is required for evaluator artifacts",
+                )?;
+                tokio::task::spawn_blocking(move || {
+                    let owner = crate::blob_storage::config::OwnerConfig::load(
+                        std::path::Path::new(&path),
+                    )?;
+                    crate::operations::evaluators::RegistryBinding::standalone(owner)
+                })
+                .await?
+            })
+            .await
     }
 
     pub(crate) fn with_callback_issuer(

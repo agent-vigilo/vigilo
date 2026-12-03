@@ -131,6 +131,12 @@ impl Fixture {
             "single-default".into(),
         );
         config.agent_credentials_allow_http_loopback = true;
+        let registry =
+            tokio::fs::read_to_string(std::env::var("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")?)
+                .await?;
+        config.evaluator_registry = Some(vigilo::operations::evaluators::RegistryBinding::new(
+            &registry,
+        )?);
         config.coordinator.tick_seconds = 1;
         config.worker_max_inflight_chunks = 2;
         config.callback_issuer = self.callback_issuer.clone().map(|value| value as _);
@@ -195,7 +201,7 @@ impl Fixture {
                     "jsonl",
                     "--storage-config",
                     owner.to_str().context("owner path")?,
-                    "--batch-cases",
+                    "--segment-cases",
                     "100",
                 ])
                 .output(),
@@ -285,7 +291,14 @@ impl Fixture {
         .context("hosted completion deadline")?
     }
     async fn exercise(&mut self) -> anyhow::Result<()> {
-        self.setup().await?;
+        self.setup_resources().await?;
+        let policy = Arc::new(resources::DestinationPolicy {
+            origin: self.host.origin.clone(),
+            tenants: self.owners.keys().copied().collect(),
+            approved: Default::default(),
+        });
+        Arc::get_mut(&mut self.host).unwrap().destination = Some(policy.clone());
+        self.construct_runtime().await?;
         let owners: Vec<_> = self.owners.keys().copied().collect();
         let mut runs = Vec::new();
         let mut uploads = BTreeMap::new();
@@ -358,7 +371,7 @@ impl Fixture {
         }
         self.start_worker();
         self.start_worker();
-        for (owner, run) in runs {
+        for &(owner, run) in &runs {
             let status = self.await_terminal(owner, run).await?;
             anyhow::ensure!(status.gate_passed, "hosted run failed: {status:?}");
             assert_eq!(status.details.terminal_execution_count, 101);
@@ -377,6 +390,10 @@ impl Fixture {
             assert_eq!(count, 101);
         }
         assert_eq!(self.agent.calls.load(Ordering::SeqCst), 202);
+        assert_eq!(
+            *policy.approved.lock().unwrap(),
+            runs.into_iter().map(|identity| (identity, 101)).collect()
+        );
         assert!(matches!(
             self.worker_handles[0].once().await,
             Err(vigilo::operations::Error::Conflict(_))

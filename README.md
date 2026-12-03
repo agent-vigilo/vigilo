@@ -121,12 +121,26 @@ This tier checks Ceph persistence and transport faults. Dataset ingestion also
 uses a disposable PostgreSQL database initialized through `setup`:
 
 ```bash
+cargo build -p sentiment-basic-en --target wasm32-wasip2 --release --locked
 cargo test -p vigilo --locked --features blob-storage-services --test dataset_ingestion_services -- --nocapture
 ```
 
+Set `VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG` to a registry owner TOML for
+tests that publish evaluators or stage Wasm, including dataset run planning,
+evaluator operations, and multi-database routing.
+
 The ingestion tier kills and resumes real upload and run-plan CLI processes,
 checks frozen inputs and finalized reuse, verifies the dispatch boundary, and
-checks exact cleanup. Both storage tiers contribute to the same aggregate
+checks exact cleanup. The evaluator registry tier uses the same services to
+verify versioned asset access, removed-release retention, signed uploads,
+exact archive retention, concurrent publication, and bounded cleanup.
+
+```bash
+cargo build -p response-resource-fixture --target wasm32-wasip2 --release --locked
+cargo test -p vigilo --locked --features blob-storage-services --test evaluator_registry_services -- --nocapture
+```
+
+These storage tiers contribute to the same aggregate
 coverage report and 80% gate.
 
 Agent and evaluator HTTP transport tests use disposable loopback servers and run separately
@@ -238,6 +252,7 @@ cargo llvm-cov run --no-report -p xtask --locked -- perf check
 cargo llvm-cov --no-report -p xtask --locked --features performance-services --test performance_services -- --nocapture
 cargo llvm-cov --no-report -p vigilo --locked --features blob-storage-services --test blob_storage_services -- --nocapture
 cargo llvm-cov --no-report -p vigilo --locked --features blob-storage-services --test dataset_ingestion_services -- --nocapture
+cargo llvm-cov --no-report -p vigilo --locked --features blob-storage-services --test evaluator_registry_services -- --nocapture
 cargo llvm-cov --no-report -p vigilo --locked --features agent-http-services --test agent_http_services
 cargo llvm-cov --no-report -p vigilo --locked --features evaluator-http-services --test evaluator_http_services
 cargo llvm-cov --no-report -p vigilo --locked --features evaluator-http-services --test evaluator_operations_services

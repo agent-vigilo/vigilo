@@ -1,0 +1,981 @@
+//! Object-backed evaluator publication and standalone registry maintenance.
+//!
+//! A private marker precedes all writes. PostgreSQL arbitrates publication and
+//! reclamation by attempt ID only after the storage work is verified. The same
+//! storage binding and registry identity scope publication and cleanup.
+
+mod cleanup;
+mod persistence;
+mod retention;
+
+use std::{
+    collections::BTreeMap,
+    str::FromStr,
+    time::Duration,
+};
+
+use chrono::Utc;
+pub use cleanup::{
+    CleanupLimits,
+    CleanupOutcome,
+    RegistryCleanup,
+};
+pub use retention::RetirementOutcome;
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use sqlx::types::Json;
+
+use super::*;
+use crate::{
+    blob_storage::{
+        ErrorKind,
+        StorageError,
+        config::OwnerConfig,
+        s3::S3Transport,
+    },
+    evaluator_package,
+};
+
+const UPLOAD_LIFETIME: Duration = Duration::from_secs(15 * 60);
+const PUBLISH_LIFETIME: Duration = Duration::from_secs(60 * 60);
+const PUBLISH_BUDGET: Duration = Duration::from_secs(5 * 60);
+const MARKER_LIMIT: u64 = 16 * 1024;
+
+/// Operator-owned registry storage binding shared by publication and admission.
+/// Opening the transport is lazy, so a run with warm cell artifacts can
+/// prepare even when the registry endpoint is unavailable.
+#[derive(Clone)]
+pub struct RegistryBinding(Arc<Binding>);
+
+struct Binding {
+    owner: OwnerConfig,
+    hash: String,
+    transport: tokio::sync::OnceCell<Arc<S3Transport>>,
+    staging: tokio::sync::Semaphore,
+    endpoint: Option<String>,
+}
+
+impl RegistryBinding {
+    pub fn new(storage_toml: &str) -> Result<Self, Error> {
+        Self::from_owner(owner(storage_toml)?).map_err(Error::Dependency)
+    }
+
+    pub(crate) fn from_owner(owner: OwnerConfig) -> anyhow::Result<Self> {
+        Self::at(owner, None)
+    }
+
+    pub(crate) fn standalone(owner: OwnerConfig) -> anyhow::Result<Self> {
+        let endpoint = match std::env::var("VIGILO_EVALUATOR_REGISTRY_ENDPOINT") {
+            Ok(value) => Some(value),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(error) => return Err(error.into()),
+        };
+        Self::at(owner, endpoint)
+    }
+
+    fn at(owner: OwnerConfig, endpoint: Option<String>) -> anyhow::Result<Self> {
+        owner.validate(&Default::default())?;
+        Ok(Self(Arc::new(Binding {
+            hash: owner.binding_hash()?,
+            owner,
+            transport: Default::default(),
+            staging: tokio::sync::Semaphore::new(4),
+            endpoint,
+        })))
+    }
+
+    pub(crate) async fn stage_permit(&self) -> anyhow::Result<tokio::sync::SemaphorePermit<'_>> {
+        Ok(self.0.staging.acquire().await?)
+    }
+
+    pub(super) fn storage_hash(&self) -> &str {
+        &self.0.hash
+    }
+
+    pub(super) async fn transport(&self) -> anyhow::Result<Arc<S3Transport>> {
+        Ok(self
+            .0
+            .transport
+            .get_or_try_init(|| async {
+                Ok::<_, anyhow::Error>(Arc::new(
+                    self.0
+                        .owner
+                        .evaluator_registry_at(self.0.endpoint.as_deref())
+                        .await?,
+                ))
+            })
+            .await?
+            .clone())
+    }
+
+    pub(crate) async fn read_wasm(
+        &self,
+        binding: &str,
+        object: &PackageObject,
+    ) -> anyhow::Result<Vec<u8>> {
+        anyhow::ensure!(
+            self.0.hash == binding
+                && object.media_type == "application/wasm"
+                && (1..=64 * 1024 * 1024).contains(&object.bytes),
+            "evaluator registry Wasm binding or metadata differs"
+        );
+        let bytes = self
+            .transport()
+            .await?
+            .registry_read(&object.key, object.bytes)
+            .await?;
+        anyhow::ensure!(
+            bytes.len() as u64 == object.bytes
+                && blake3::hash(&bytes).to_hex().as_str() == object.blake3,
+            "evaluator registry Wasm differs from its verified object reference"
+        );
+        Ok(bytes)
+    }
+}
+
+/// Publisher configuration supplied at the trusted host root. The storage
+/// endpoint must enforce a finite total lifetime for admitted writes, including
+/// writes that start immediately before a URL expires.
+#[derive(Clone)]
+pub struct UploadPolicy {
+    max_write_duration: Duration,
+}
+
+impl UploadPolicy {
+    /// Configure the endpoint's enforced upper bound on a write, including its
+    /// commit. Cleanup reserves this window and an additional clock-skew margin.
+    pub fn new(max_write_duration: Duration) -> Result<Self, Error> {
+        if !(Duration::from_secs(1)..=PUBLISH_LIFETIME).contains(&max_write_duration)
+            || max_write_duration.subsec_nanos() != 0
+        {
+            return Err(Error::InvalidConfiguration(
+                "evaluator storage write duration must be a whole number of seconds between 1 and 3600",
+            ));
+        }
+        Ok(Self { max_write_duration })
+    }
+}
+
+/// Preflight declaration. Hosts obtain the fingerprint from the portable package.
+#[derive(Clone)]
+pub struct PackageUploadRequest {
+    pub evaluator: EvaluatorId,
+    pub fingerprint: String,
+    pub archive_bytes: u64,
+}
+
+/// Opaque handle an uploader can retain across process restarts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UploadAttempt {
+    reclaim_after: i64,
+    registry: Uuid,
+    id: Uuid,
+}
+
+impl std::fmt::Display for UploadAttempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:012}/{}/{}",
+            self.reclaim_after, self.registry, self.id
+        )
+    }
+}
+
+impl FromStr for UploadAttempt {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self, Error> {
+        let invalid = || Error::InvalidInput("invalid evaluator upload attempt");
+        let (expiry, identity) = value.split_once('/').ok_or_else(invalid)?;
+        let (registry, id) = identity.split_once('/').ok_or_else(invalid)?;
+        if expiry.len() != 12
+            || registry.len() != 36
+            || id.len() != 36
+            || !expiry.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(invalid());
+        }
+        let attempt = Self {
+            reclaim_after: expiry.parse().map_err(|_| invalid())?,
+            registry: registry.parse().map_err(|_| invalid())?,
+            id: id.parse().map_err(|_| invalid())?,
+        };
+        if attempt.id.is_nil() || attempt.registry.is_nil() || attempt.to_string() != value {
+            return Err(invalid());
+        }
+        Ok(attempt)
+    }
+}
+
+/// A credential for one immutable PUT. Keep the URL private and send every
+/// returned header with the declared archive length.
+pub struct PackageUpload {
+    pub attempt: UploadAttempt,
+    pub expires_at: chrono::DateTime<Utc>,
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+}
+
+/// A matching release or a signed upload for a new attempt.
+pub enum PackagePreflight {
+    Published(Box<PackageRelease>),
+    Upload(PackageUpload),
+}
+
+/// Verified immutable object metadata. Keys are relative to the configured
+/// storage prefix. Digests are lowercase BLAKE3 hex.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PackageObject {
+    pub key: String,
+    pub bytes: u64,
+    pub blake3: String,
+    pub media_type: String,
+}
+
+/// A committed package. Archive identity is separate from logical fingerprint.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PackageRelease {
+    pub evaluator: Descriptor,
+    pub fingerprint: String,
+    pub storage_binding: String,
+    pub archive: PackageObject,
+    pub wasm: PackageObject,
+    pub files: BTreeMap<String, PackageObject>,
+}
+
+/// Results of one bounded eviction pass for a cell's storage binding.
+#[derive(Debug, serde::Serialize)]
+pub struct CellEviction {
+    pub deleted: usize,
+    pub pending_retry: usize,
+}
+
+impl crate::operations::Client {
+    /// Reclaim idle staged Wasm for a single operator-owned cell storage binding.
+    pub async fn evict_cell_evaluators(
+        &self,
+        storage_toml: &str,
+        limit: u16,
+        cancel: &CancellationToken,
+    ) -> Result<CellEviction, Error> {
+        evict_cell(
+            self.database.control().await.map_err(Error::Dependency)?,
+            &owner(storage_toml)?,
+            limit,
+            cancel,
+        )
+        .await
+        .map_err(Error::Dependency)
+    }
+}
+
+pub(crate) async fn evict_cell(
+    db: &sqlx::PgPool,
+    owner: &OwnerConfig,
+    limit: u16,
+    cancel: &CancellationToken,
+) -> anyhow::Result<CellEviction> {
+    let (deleted, pending_retry) =
+        crate::evaluator_artifacts::evict(db, owner, limit, cancel).await?;
+    Ok(CellEviction {
+        deleted,
+        pending_retry,
+    })
+}
+
+/// Trusted shared-registry publisher factory. Derive caller handles only after
+/// authenticating the caller and authorizing publication into the bound namespace.
+#[derive(Clone)]
+pub struct PackageRegistryService(PackageRegistry);
+
+impl PackageRegistryService {
+    /// Bind another authorized namespace while sharing the registry transport
+    /// and preparation budget.
+    pub fn for_namespace(&self, publication_namespace: &str) -> Result<Self, Error> {
+        namespace(publication_namespace)?;
+        let mut registry = self.0.clone();
+        registry.client.namespace = publication_namespace.into();
+        Ok(Self(registry))
+    }
+
+    pub fn user(&self, caller: UserContext) -> PackageRegistry {
+        let mut registry = self.0.clone();
+        registry.client.caller = Some(caller);
+        registry
+    }
+}
+
+/// Publisher scoped to a single namespace and registry storage binding.
+#[derive(Clone)]
+pub struct PackageRegistry {
+    client: EvaluatorClient,
+    registry: Uuid,
+    storage: Arc<RegistryStorage>,
+    policy: UploadPolicy,
+}
+
+struct RegistryStorage {
+    root: String,
+    binding: String,
+    s3: Arc<S3Transport>,
+}
+
+impl RegistryStorage {
+    async fn open(owner: OwnerConfig) -> Result<Arc<Self>, Error> {
+        let configured = RegistryBinding::from_owner(owner).map_err(Error::Dependency)?;
+        Self::configured(&configured).await
+    }
+
+    async fn configured(configured: &RegistryBinding) -> Result<Arc<Self>, Error> {
+        let binding = configured.0.hash.clone();
+        let s3 = tokio::time::timeout(Duration::from_secs(30), configured.transport())
+            .await
+            .map_err(|e| Error::Dependency(e.into()))?
+            .map_err(Error::Dependency)?;
+        Ok(Arc::new(Self {
+            root: format!("evaluators/v1/{binding}"),
+            binding,
+            s3,
+        }))
+    }
+
+    fn marker_prefix(&self) -> String {
+        format!("{}/pending/", self.root)
+    }
+
+    fn marker(&self, attempt: UploadAttempt) -> String {
+        format!("{}{attempt}", self.marker_prefix())
+    }
+
+    fn objects(&self, attempt: UploadAttempt) -> String {
+        self.objects_for(attempt.registry, attempt.id)
+    }
+
+    fn objects_for(&self, registry: Uuid, attempt: Uuid) -> String {
+        format!("{}/attempts/{registry}/{attempt}/", self.root)
+    }
+}
+
+fn owner(storage_toml: &str) -> Result<OwnerConfig, Error> {
+    if storage_toml.len() > 64 * 1024 {
+        return Err(Error::InvalidConfiguration("storage config exceeds 64 KiB"));
+    }
+    toml::from_str(storage_toml).map_err(|_| {
+        Error::InvalidConfiguration("invalid evaluator registry storage configuration")
+    })
+}
+
+impl EvaluatorClient {
+    /// Open an operator publisher and verify the endpoint's signed-upload behavior.
+    pub async fn package_registry(
+        &self,
+        storage_toml: &str,
+        policy: UploadPolicy,
+    ) -> Result<PackageRegistry, Error> {
+        if self.caller.is_some() {
+            return Err(Error::InvalidConfiguration(
+                "use the trusted evaluator service",
+            ));
+        }
+        PackageRegistry::open(self.clone(), owner(storage_toml)?, policy).await
+    }
+}
+
+impl EvaluatorService {
+    /// Open a hosted publisher. The user database role must have independent
+    /// row protection on both release metadata and publication claims.
+    pub async fn package_registry(
+        &self,
+        storage_toml: &str,
+        policy: UploadPolicy,
+    ) -> Result<PackageRegistryService, Error> {
+        self.client.validate_registry_permissions().await?;
+        Ok(PackageRegistryService(
+            PackageRegistry::open(self.client.clone(), owner(storage_toml)?, policy).await?,
+        ))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Marker {
+    evaluator: String,
+    fingerprint: String,
+    archive_bytes: u64,
+    tenant: Option<Uuid>,
+    actor: Option<Uuid>,
+    upload_expires: i64,
+    publish_before: i64,
+}
+
+impl Marker {
+    fn matches(&self, request: &PackageUploadRequest, caller: Option<UserContext>) -> bool {
+        self.evaluator == request.evaluator.to_string()
+            && self.fingerprint == request.fingerprint
+            && self.archive_bytes == request.archive_bytes
+            && self.tenant == caller.map(UserContext::tenant_id)
+            && self.actor == caller.map(UserContext::actor_id)
+    }
+}
+
+impl PackageRegistry {
+    async fn open(
+        client: EvaluatorClient,
+        owner: OwnerConfig,
+        policy: UploadPolicy,
+    ) -> Result<Self, Error> {
+        let binding = RegistryBinding::from_owner(owner).map_err(Error::Dependency)?;
+        let registry = Self::configured(client, &binding, policy).await?;
+        tokio::time::timeout(Duration::from_secs(60), registry.verify_upload_endpoint())
+            .await
+            .map_err(|e| Error::Dependency(e.into()))?
+            .map_err(Error::Dependency)?;
+        Ok(registry)
+    }
+
+    async fn configured(
+        client: EvaluatorClient,
+        binding: &RegistryBinding,
+        policy: UploadPolicy,
+    ) -> Result<Self, Error> {
+        let registry = *client
+            .runtime
+            .registry_id
+            .get_or_try_init(|| {
+                bounded(async {
+                    Ok(sqlx::query_scalar(
+                        "SELECT id FROM evaluator_package_registry WHERE singleton",
+                    )
+                    .fetch_one(client.database.pool().await?)
+                    .await?)
+                })
+            })
+            .await?;
+        let storage = RegistryStorage::configured(binding).await?;
+        Ok(Self {
+            client,
+            registry,
+            storage,
+            policy,
+        })
+    }
+
+    pub(super) async fn publish_local(
+        client: &EvaluatorClient,
+        prepared: PreparedPackage,
+    ) -> Result<Publication, Error> {
+        if client.caller.is_some() {
+            client.validate_registry_permissions().await?;
+        }
+        let binding = client
+            .runtime
+            .registry_storage()
+            .await
+            .map_err(Error::Dependency)?;
+        // Server-originated PUTs have a five-minute total publication budget.
+        let registry =
+            Self::configured(client.clone(), binding, UploadPolicy::new(PUBLISH_BUDGET)?).await?;
+        let request = PackageUploadRequest {
+            evaluator: EvaluatorId::parse(&format!(
+                "{}/{}:{}",
+                client.namespace,
+                prepared.name(),
+                prepared.version()
+            ))?,
+            fingerprint: prepared.package_fingerprint.clone(),
+            archive_bytes: prepared.archive_bytes,
+        };
+        registry.validate(&request)?;
+        if let Some(release) = registry.existing(&request).await? {
+            return Ok(Publication {
+                evaluator: release.evaluator,
+                reused: true,
+            });
+        }
+        tokio::time::timeout(PUBLISH_BUDGET, async {
+            let (attempt, marker) = registry
+                .record_attempt(&request)
+                .await
+                .map_err(Error::Dependency)?;
+            let key = format!("{}package.tar.gz", registry.storage.objects(attempt));
+            let PreparedPackage {
+                file,
+                component,
+                files,
+                _permit,
+                ..
+            } = prepared;
+            let (file, digest) = tokio::task::spawn_blocking(move || {
+                let mut hasher = blake3::Hasher::new();
+                let length = std::io::copy(&mut file.reopen()?, &mut hasher)?;
+                anyhow::ensure!(
+                    length == marker.archive_bytes,
+                    "prepared evaluator archive length changed"
+                );
+                Ok::<_, anyhow::Error>((file, hasher.finalize()))
+            })
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?
+            .map_err(Error::Dependency)?;
+            registry
+                .storage
+                .s3
+                .registry_put_file(&key, file.path(), request.archive_bytes, digest)
+                .await
+                .map_err(Error::Dependency)?;
+            let archive = PackageObject {
+                key,
+                bytes: request.archive_bytes,
+                blake3: digest.to_hex().to_string(),
+                media_type: "application/gzip".into(),
+            };
+            let release = registry
+                .store_release(
+                    &request,
+                    attempt,
+                    marker.publish_before,
+                    archive,
+                    component,
+                    files,
+                )
+                .await?;
+            let inserted = registry
+                .commit(attempt, marker.publish_before, &release)
+                .await?;
+            let evaluator = if inserted {
+                registry.clear_marker(attempt).await;
+                release.evaluator
+            } else {
+                registry.recover(&request).await?.evaluator
+            };
+            Ok(Publication {
+                evaluator,
+                reused: !inserted,
+            })
+        })
+        .await
+        .map_err(|error| Error::Dependency(error.into()))?
+    }
+
+    fn validate(&self, request: &PackageUploadRequest) -> Result<(), Error> {
+        if request.evaluator.namespace != self.client.namespace {
+            return Err(Error::InvalidInput(
+                "evaluator namespace is outside publication scope",
+            ));
+        }
+        evaluator_package::validate_identity(request.evaluator.name(), request.evaluator.version())
+            .map_err(|_| Error::InvalidInput("invalid evaluator package name or version"))?;
+        if request.fingerprint.len() != 64
+            || !request
+                .fingerprint
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || request.archive_bytes == 0
+            || request.archive_bytes > self.client.runtime.options.package_limits.archive_bytes
+        {
+            return Err(Error::InvalidInput(
+                "invalid evaluator package fingerprint or length",
+            ));
+        }
+        Ok(())
+    }
+
+    fn attempt(&self, publish_before: i64) -> UploadAttempt {
+        UploadAttempt {
+            reclaim_after: publish_before + self.policy.max_write_duration.as_secs() as i64 + 60,
+            registry: self.registry,
+            id: Uuid::now_v7(),
+        }
+    }
+
+    /// Return a matching release with one indexed version lookup, or record a
+    /// pending attempt and issue a finite presigned PUT for its archive.
+    pub async fn begin_upload(
+        &self,
+        request: &PackageUploadRequest,
+    ) -> Result<PackagePreflight, Error> {
+        self.validate(request)?;
+        if let Some(release) = self.existing(request).await? {
+            return Ok(PackagePreflight::Published(Box::new(release)));
+        }
+        tokio::time::timeout(Duration::from_secs(60), self.issue_upload(request))
+            .await
+            .map_err(|e| Error::Dependency(e.into()))?
+            .map(PackagePreflight::Upload)
+            .map_err(Error::Dependency)
+    }
+
+    async fn issue_upload(&self, request: &PackageUploadRequest) -> anyhow::Result<PackageUpload> {
+        let (attempt, marker) = self.record_attempt(request).await?;
+        let expires_at = chrono::DateTime::from_timestamp(marker.upload_expires, 0)
+            .ok_or_else(|| anyhow::anyhow!("invalid upload deadline"))?;
+        let signed = self
+            .storage
+            .s3
+            .registry_presign(
+                &format!("{}package.tar.gz", self.storage.objects(attempt)),
+                marker.archive_bytes,
+                (expires_at - Utc::now()).to_std()?,
+            )
+            .await?;
+        Ok(PackageUpload {
+            attempt,
+            expires_at,
+            url: signed.uri().into(),
+            headers: signed
+                .headers()
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
+        })
+    }
+
+    async fn record_attempt(
+        &self,
+        request: &PackageUploadRequest,
+    ) -> anyhow::Result<(UploadAttempt, Marker)> {
+        let now = Utc::now().timestamp();
+        let marker = Marker {
+            evaluator: request.evaluator.to_string(),
+            fingerprint: request.fingerprint.clone(),
+            archive_bytes: request.archive_bytes,
+            tenant: self.client.caller.map(UserContext::tenant_id),
+            actor: self.client.caller.map(UserContext::actor_id),
+            upload_expires: now + UPLOAD_LIFETIME.as_secs() as i64,
+            publish_before: now + PUBLISH_LIFETIME.as_secs() as i64,
+        };
+        let attempt = self.attempt(marker.publish_before);
+        self.storage
+            .s3
+            .registry_put(&self.storage.marker(attempt), serde_json::to_vec(&marker)?)
+            .await?;
+        Ok((attempt, marker))
+    }
+
+    /// Verify, store and commit an uploaded package. The durable release can be
+    /// recovered with the original preflight request after an uncertain response.
+    pub async fn finish_upload(
+        &self,
+        request: &PackageUploadRequest,
+        attempt: UploadAttempt,
+        cancel: &CancellationToken,
+    ) -> Result<PackageRelease, Error> {
+        self.validate(request)?;
+        if attempt.registry != self.registry {
+            return Err(Error::InvalidInput(
+                "evaluator upload belongs to another registry",
+            ));
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(Error::Cancelled),
+            result = tokio::time::timeout(PUBLISH_BUDGET, Box::pin(self.finish(request, attempt))) => {
+                result.map_err(|e| Error::Dependency(e.into()))?
+            }
+        }
+    }
+
+    async fn finish(
+        &self,
+        request: &PackageUploadRequest,
+        attempt: UploadAttempt,
+    ) -> Result<PackageRelease, Error> {
+        let marker_key = self.storage.marker(attempt);
+        let bytes = match self
+            .storage
+            .s3
+            .registry_read(&marker_key, MARKER_LIMIT)
+            .await
+        {
+            Ok(bytes) => bytes,
+            Err(error) if missing(&error) => return self.recover(request).await,
+            Err(error) => return Err(Error::Dependency(error)),
+        };
+        let marker: Marker =
+            serde_json::from_slice(&bytes).map_err(|e| Error::Dependency(e.into()))?;
+        if !marker.matches(request, self.client.caller) {
+            return Err(Error::InvalidInput(
+                "evaluator upload does not belong to this request",
+            ));
+        }
+        if Utc::now().timestamp() >= marker.publish_before {
+            return self.recover(request).await;
+        }
+        let release = self
+            .prepare_release(request, attempt, marker.publish_before)
+            .await?;
+        if !self
+            .commit(attempt, marker.publish_before, &release)
+            .await?
+        {
+            return self.recover(request).await;
+        }
+        self.clear_marker(attempt).await;
+        Ok(release)
+    }
+
+    async fn clear_marker(&self, attempt: UploadAttempt) {
+        if let Err(error) = self
+            .storage
+            .s3
+            .registry_delete(&[self.storage.marker(attempt)])
+            .await
+        {
+            tracing::warn!(attempt = %attempt.id, %error, "published evaluator marker retained for cleanup");
+        }
+    }
+
+    async fn recover(&self, request: &PackageUploadRequest) -> Result<PackageRelease, Error> {
+        self.existing(request).await?.ok_or(Error::Conflict(
+            "evaluator upload expired, was reclaimed, or is unavailable",
+        ))
+    }
+
+    async fn prepare_release(
+        &self,
+        request: &PackageUploadRequest,
+        attempt: UploadAttempt,
+        publish_before: i64,
+    ) -> Result<PackageRelease, Error> {
+        let runtime = &self.client.runtime;
+        let permit = runtime
+            .prepare
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| Error::Conflict("evaluator preparation closed"))?;
+        let prefix = self.storage.objects(attempt);
+        let archive_key = format!("{prefix}package.tar.gz");
+        let file = tempfile::tempfile().map_err(|e| Error::Dependency(e.into()))?;
+        let output =
+            tokio::fs::File::from_std(file.try_clone().map_err(|e| Error::Dependency(e.into()))?);
+        let digest = self
+            .storage
+            .s3
+            .registry_copy(&archive_key, request.archive_bytes, output)
+            .await
+            .map_err(|error| {
+                if missing(&error) {
+                    Error::Conflict("evaluator archive has not been uploaded")
+                } else {
+                    Error::Dependency(error)
+                }
+            })?;
+        let archive = PackageObject {
+            key: archive_key,
+            bytes: request.archive_bytes,
+            blake3: digest.to_hex().to_string(),
+            media_type: "application/gzip".into(),
+        };
+        let wasm = runtime.wasm().await.map_err(Error::Dependency)?;
+        let limits = runtime.options.package_limits;
+        let fingerprint = request.fingerprint.clone();
+        let evaluator = request.evaluator.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            use std::io::Seek;
+            let mut file = file;
+            file.rewind().map_err(|e| Error::Dependency(e.into()))?;
+            let mut verified = evaluator_package::load_archive(file, limits)
+                .map_err(|_| Error::InvalidInput("invalid uploaded evaluator archive"))?;
+            if verified.summary.fingerprint != fingerprint
+                || verified.input.name != evaluator.name
+                || verified.input.version != evaluator.version
+            {
+                return Err(Error::InvalidInput(
+                    "uploaded evaluator differs from preflight",
+                ));
+            }
+            let files = verified.take_served_files();
+            let component = wasm
+                .prepare_portable(verified.input)
+                .map_err(Error::Dependency)?;
+            Ok::<_, Error>((component, files, permit))
+        })
+        .await
+        .map_err(|e| Error::Dependency(e.into()))??;
+        let (component, files, _permit) = prepared;
+        self.store_release(request, attempt, publish_before, archive, component, files)
+            .await
+    }
+
+    async fn store_release(
+        &self,
+        request: &PackageUploadRequest,
+        attempt: UploadAttempt,
+        publish_before: i64,
+        archive: PackageObject,
+        component: Component,
+        files: evaluator_package::Files,
+    ) -> Result<PackageRelease, Error> {
+        if !(1..=64 * 1024 * 1024).contains(&component.wasm_bytes.len()) {
+            return Err(Error::InvalidInput(
+                "evaluator Wasm exceeds the cell artifact limit",
+            ));
+        }
+        let prefix = self.storage.objects(attempt);
+        let wasm = object(
+            format!("{prefix}evaluator.wasm"),
+            &component.wasm_bytes,
+            "application/wasm",
+        );
+        let (evaluator, bytes) = descriptor(attempt.id, &request.evaluator, component);
+        self.write_artifact(&wasm, bytes, publish_before).await?;
+        let mut references = BTreeMap::new();
+        for (index, (path, bytes)) in files.into_iter().enumerate() {
+            let media_type =
+                evaluator_package::assets::asset_media_type(&path).map_err(Error::Dependency)?;
+            let reference = object(format!("{prefix}files/{index:04}"), &bytes, media_type);
+            self.write_artifact(&reference, bytes, publish_before)
+                .await?;
+            references.insert(path, reference);
+        }
+        Ok(PackageRelease {
+            evaluator,
+            fingerprint: request.fingerprint.clone(),
+            storage_binding: self.storage.binding.clone(),
+            archive,
+            wasm,
+            files: references,
+        })
+    }
+
+    async fn write_artifact(
+        &self,
+        file: &PackageObject,
+        bytes: Vec<u8>,
+        publish_before: i64,
+    ) -> Result<(), Error> {
+        if Utc::now().timestamp() >= publish_before {
+            return Err(Error::Conflict(
+                "evaluator upload publication window expired",
+            ));
+        }
+        self.storage
+            .s3
+            .registry_put(&file.key, bytes)
+            .await
+            .map_err(Error::Dependency)
+    }
+
+    /// Prove exact length, conditional creation and rejection of extra S3 headers
+    /// against the configured endpoint before exposing any uploader credential.
+    async fn verify_upload_endpoint(&self) -> anyhow::Result<()> {
+        let s3 = &self.storage.s3;
+        let lifetime = Duration::from_secs(30);
+        let attempt = self.attempt(Utc::now().timestamp() + lifetime.as_secs() as i64);
+        let marker = self.storage.marker(attempt);
+        let key = format!("{}probe", self.storage.objects(attempt));
+        s3.registry_put(&marker, vec![b'1']).await?;
+        let signed = s3.registry_presign(&key, 1, lifetime).await?;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let send = |bytes: &'static [u8], acl: bool| {
+            let mut request = http.put(signed.uri());
+            for (name, value) in signed.headers() {
+                if !name.eq_ignore_ascii_case("content-length") {
+                    request = request.header(name, value);
+                }
+            }
+            if acl {
+                request = request.header("x-amz-acl", "private");
+            }
+            request
+                .header("content-length", bytes.len())
+                .body(bytes)
+                .send()
+        };
+        let oversized = send(b"xx", false)
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        anyhow::ensure!(
+            oversized.status().is_client_error(),
+            "registry accepted an oversized presigned upload"
+        );
+        let elevated = send(b"x", true)
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        anyhow::ensure!(
+            elevated.status().is_client_error(),
+            "registry accepted an unsigned access-control header"
+        );
+        let created = send(b"x", false)
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        anyhow::ensure!(
+            created.status().is_success(),
+            "registry rejected a valid presigned upload ({})",
+            created.status()
+        );
+        let overwritten = send(b"y", false)
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        anyhow::ensure!(
+            overwritten.status().as_u16() == 412,
+            "registry lacks conditional presigned writes"
+        );
+        anyhow::ensure!(
+            s3.registry_read(&key, 1).await? == b"x",
+            "registry modified a conditional upload"
+        );
+        let (keys, truncated) = s3
+            .registry_list(&self.storage.objects(attempt), None, 2)
+            .await?;
+        anyhow::ensure!(
+            keys == std::slice::from_ref(&key) && !truncated,
+            "registry failed to list a completed upload"
+        );
+        s3.registry_delete(&[key]).await?;
+        s3.registry_delete(&[marker]).await
+    }
+}
+
+fn missing(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<StorageError>()
+        .is_some_and(|error| error.kind == ErrorKind::Missing)
+}
+
+fn object(key: String, bytes: &[u8], media_type: &str) -> PackageObject {
+    PackageObject {
+        key,
+        bytes: bytes.len() as u64,
+        blake3: blake3::hash(bytes).to_hex().to_string(),
+        media_type: media_type.into(),
+    }
+}
+
+fn descriptor(id: Uuid, identity: &EvaluatorId, component: Component) -> (Descriptor, Vec<u8>) {
+    // Match the microsecond precision of the committed PostgreSQL descriptor.
+    let now = chrono::DateTime::from_timestamp_micros(Utc::now().timestamp_micros())
+        .expect("current UTC timestamp fits PostgreSQL precision");
+    (
+        Descriptor {
+            id,
+            namespace: identity.namespace.clone(),
+            name: component.name,
+            version: component.version,
+            content_hash: component.wasm_hash,
+            wasm_size_bytes: component.wasm_bytes.len() as i64,
+            interface_name: component.interface_name,
+            interface_version: component.interface_version,
+            wit_world: component.wit_world,
+            abi_contract_hash: component.abi.contract_hash,
+            abi_adapter: component.abi.adapter,
+            runtime: component.runtime,
+            runtime_version: component.runtime_version,
+            runtime_fingerprint: component.runtime_fingerprint,
+            description: component.description,
+            tags: component.tags,
+            metadata: component.metadata,
+            state: State::Active,
+            state_reason: None,
+            created_at: now,
+            updated_at: now,
+        },
+        component.wasm_bytes,
+    )
+}

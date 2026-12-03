@@ -3057,7 +3057,7 @@ fn seed_open_executions(
             );
         }
     }
-    reader.batches(control,run_id,|records|{
+    reader.segments(control,run_id,|records|{
         let mut batches=std::collections::BTreeMap::<usize,Vec<Value>>::new();
         for record in records {
             let ordinal=record["case_ordinal"].as_i64().context("missing fixture case ordinal")?;
@@ -3742,7 +3742,7 @@ fn oracle_ingestion(
     }
     let stored = service
         .storage_reader()?
-        .batches(database_url, run_id, |records| {
+        .segments(database_url, run_id, |records| {
             for record in records {
                 let payload = record["source"]["input"]["payload"]
                     .as_str()

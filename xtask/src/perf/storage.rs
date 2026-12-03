@@ -218,9 +218,9 @@ impl Reader {
             Ok(bytes)
         })
     }
-    /// Iterates the exact acknowledged batch ledger, validating immutable files
+    /// Iterates the exact acknowledged segment ledger, validating immutable files
     /// and original ordinal order independently of the application reader.
-    pub fn batches(
+    pub fn segments(
         &self,
         control_url: &str,
         run_id: &str,
@@ -234,7 +234,7 @@ impl Reader {
         let mut next = 0_i32;
         let mut after = -1_i32;
         loop {
-            let files=db.query("SELECT reference,range_start,range_end FROM dataset_upload_objects WHERE upload_id=$1::text::uuid AND kind='batch' AND acknowledged AND range_start>$2 ORDER BY range_start LIMIT 64",&[&upload,&after])?;
+            let files=db.query("SELECT reference,range_start,range_end FROM dataset_upload_objects WHERE upload_id=$1::text::uuid AND kind='segment' AND acknowledged AND range_start>$2 ORDER BY range_start LIMIT 64",&[&upload,&after])?;
             if files.is_empty() {
                 break;
             }
@@ -244,10 +244,10 @@ impl Reader {
                 let end: i32 = file.get(2);
                 ensure!(
                     start == next && end > start,
-                    "fixture batch ledger has a gap or overlap"
+                    "fixture segment ledger has a gap or overlap"
                 );
                 let bytes = self.read(&reference)?;
-                let records = parse_batch(&bytes, &dataset, start, end)?;
+                let records = parse_segment(&bytes, &dataset, start, end)?;
                 accept(records)?;
                 next = end;
                 after = start;
@@ -268,16 +268,16 @@ fn verify_bytes(reference: &Value, bytes: &[u8]) -> Result<()> {
     );
     Ok(())
 }
-fn parse_batch(bytes: &[u8], dataset: &str, start: i32, end: i32) -> Result<Vec<Value>> {
-    ensure!(bytes.last() == Some(&b'\n'), "fixture batch is truncated");
+fn parse_segment(bytes: &[u8], dataset: &str, start: i32, end: i32) -> Result<Vec<Value>> {
+    ensure!(bytes.last() == Some(&b'\n'), "fixture segment is truncated");
     let mut lines = bytes[..bytes.len() - 1].split(|c| *c == b'\n');
-    let header: Value = serde_json::from_slice(lines.next().context("missing batch header")?)?;
+    let header: Value = serde_json::from_slice(lines.next().context("missing segment header")?)?;
     ensure!(
-        header["schema"] == "vigilo/case-batch/v1"
+        header["schema"] == "vigilo/case-segment/v1"
             && header["dataset_id"] == dataset
             && header["ordinal_start"] == start
             && header["ordinal_end"] == end,
-        "fixture batch identity mismatch"
+        "fixture segment identity mismatch"
     );
     let mut records = Vec::new();
     for line in lines {
@@ -304,7 +304,7 @@ fn parse_batch(bytes: &[u8], dataset: &str, start: i32, end: i32) -> Result<Vec<
     }
     ensure!(
         records.len() == usize::try_from(end - start)?,
-        "fixture batch count mismatch"
+        "fixture segment count mismatch"
     );
     Ok(records)
 }
@@ -322,10 +322,10 @@ mod tests {
         let source = json!({"id":uuid::Uuid::nil(),"task_type":"classification","input":{},"expected":null,"tags":[],"metadata":{}});
         let normalized = json!({"task_type":"classification","case_group":null,"input":{},"expected_output":null,"context":null,"tags":[],"metadata":{}});
         let record = json!({"case_ordinal":0,"case_hash":blake3::hash(&serde_json::to_vec(&normalized).unwrap()).to_hex().to_string(),"source":source});
-        let encoded=format!("{}\n{}\n",json!({"schema":"vigilo/case-batch/v1","dataset_id":dataset,"ordinal_start":0,"ordinal_end":1}),record).into_bytes();
-        assert_eq!(parse_batch(&encoded, &dataset, 0, 1).unwrap().len(), 1);
-        assert!(parse_batch(&encoded[..encoded.len() - 1], &dataset, 0, 1).is_err());
-        assert!(parse_batch(&encoded, "other", 0, 1).is_err());
-        assert!(parse_batch(&encoded, &dataset, 0, 2).is_err());
+        let encoded=format!("{}\n{}\n",json!({"schema":"vigilo/case-segment/v1","dataset_id":dataset,"ordinal_start":0,"ordinal_end":1}),record).into_bytes();
+        assert_eq!(parse_segment(&encoded, &dataset, 0, 1).unwrap().len(), 1);
+        assert!(parse_segment(&encoded[..encoded.len() - 1], &dataset, 0, 1).is_err());
+        assert!(parse_segment(&encoded, "other", 0, 1).is_err());
+        assert!(parse_segment(&encoded, &dataset, 0, 2).is_err());
     }
 }

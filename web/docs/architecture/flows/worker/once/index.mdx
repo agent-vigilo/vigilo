@@ -19,7 +19,7 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 How `vigilo worker once` processes at most one chunk-ready broker message and exits.
 
-Workers read assigned case batches through a shared, bounded immutable-byte cache
+Workers read assigned case segments through a shared, bounded immutable-byte cache
 and fetch misses through the [storage adapter](/docs/architecture/case-storage/).
 Every use verifies complete files and exact membership before execution evidence
 is persisted in the routed database. [Run Preparation](/docs/architecture/case-storage/run-preparation)
@@ -60,6 +60,10 @@ sending requests. Response reads stop on byte-limit overflow, including HTTP err
 responses; typed invocation failures either settle immediately or schedule a durable retry
 with bounded backoff and accepted Retry-After advice. See
 [agent HTTP limits](../../../../configuration/runtime-limits.mdx#agent-http-bodies).
+
+When configured, the worker's host checks the connection candidates before
+credential lookup for inline and deferred requests. A failed check sends no
+agent traffic. See [agent destination policy](/docs/configuration/runtime-limits/#agent-http-destination-policy).
 
 Credential references resolve through the operator-configured local or service
 provider before the agent call. Resolved headers are transient; provider failures

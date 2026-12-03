@@ -34,12 +34,13 @@ use crate::{
         select_evaluator_runtime_metadata_by_identities,
     },
     evaluator_abi::resolve_declaration,
-    evaluator_package::Wit,
-    evaluators::PublishEvaluatorOutcome,
+    evaluator_package::{
+        PackageLimits,
+        Wit,
+    },
 };
 
 const API: &str = "https://api.github.com/repos/agent-vigilo/vigilo";
-const MAX_ARCHIVE: u64 = 66 * 1024 * 1024;
 const MAX_CATALOG: u64 = 4 * 1024 * 1024;
 const MAX_RELEASES: u32 = 10;
 
@@ -113,7 +114,7 @@ pub(crate) fn valid_hash(value: &str) -> bool {
 
 impl Catalog {
     /// Rejects malformed catalogs before deciding whether their ABI is supported.
-    fn validate(&self, collection: &str) -> anyhow::Result<()> {
+    fn validate(&self, collection: &str, archive_bytes: u64) -> anyhow::Result<()> {
         ensure!(
             self.format == "vigilo/core-evaluators/v1" && self.collection == collection,
             "catalog format or collection mismatch"
@@ -139,7 +140,7 @@ impl Catalog {
                 "unexpected evaluator asset name"
             );
             ensure!(
-                entry.size_bytes > 0 && entry.size_bytes <= MAX_ARCHIVE,
+                entry.size_bytes > 0 && entry.size_bytes <= archive_bytes,
                 "invalid evaluator archive size"
             );
             ensure!(
@@ -237,6 +238,7 @@ fn collection_releases(releases: Vec<Release>) -> anyhow::Result<Vec<Release>> {
 async fn discover<F, Fut>(
     pin: Option<&str>,
     catalog_sha256: Option<&str>,
+    archive_bytes: u64,
     mut fetch: F,
 ) -> anyhow::Result<Catalog>
 where
@@ -296,7 +298,7 @@ where
             );
         }
         let catalog: Catalog = serde_json::from_slice(&bytes)?;
-        catalog.validate(collection)?;
+        catalog.validate(collection, archive_bytes)?;
         for entry in &catalog.evaluators {
             ensure!(
                 release
@@ -338,14 +340,16 @@ pub(crate) async fn install(
     pin: Option<&str>,
     catalog_sha256: Option<&str>,
     github_token: Option<&str>,
+    limits: PackageLimits,
 ) -> anyhow::Result<EvaluatorInstallation> {
+    limits.validate()?;
     let client = reqwest::Client::builder()
         .https_only(true)
         .user_agent(concat!("vigilo/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
         .build()?;
-    install_from_source(context, pin, catalog_sha256, |url, api| {
+    install_from_source(context, pin, catalog_sha256, limits, |url, api| {
         response(&client, url, if api { github_token } else { None })
     })
     .await
@@ -356,13 +360,14 @@ async fn install_from_source<F, Fut>(
     context: &Context,
     pin: Option<&str>,
     catalog_sha256: Option<&str>,
+    limits: PackageLimits,
     mut fetch: F,
 ) -> anyhow::Result<EvaluatorInstallation>
 where
     F: FnMut(reqwest::Url, bool) -> Fut,
     Fut: Future<Output = anyhow::Result<reqwest::Response>>,
 {
-    let catalog = discover(pin, catalog_sha256, &mut fetch).await?;
+    let catalog = discover(pin, catalog_sha256, limits.archive_bytes, &mut fetch).await?;
     info!(collection = %catalog.collection, "installing official core evaluators");
     let db = context.dbr().await?.control().await?;
     let identities = catalog
@@ -388,6 +393,12 @@ where
         installed: 0,
         already_present: 0,
     };
+    let publisher = crate::operations::evaluators::EvaluatorClient::operator_with_limits(
+        context.clone(),
+        "vigilo",
+        limits,
+    )
+    .await?;
     for entry in catalog.evaluators {
         let installed = async {
             if let Some(row) = existing.remove(&entry.name) {
@@ -398,7 +409,7 @@ where
             let path = tempfile::Builder::new().suffix(".tar.gz").tempfile()?.into_temp_path();
             let response = fetch(asset_url(&outcome.collection, &entry.asset)?, false).await?;
             download(response, &path, &entry).await?;
-            publish_archive(context, path, &entry).await
+            publish_archive(&publisher, path, &entry).await
         }
         .await
         .with_context(|| format!("install vigilo/{}:{} from {}", entry.name, entry.version, outcome.collection))?;
@@ -435,23 +446,16 @@ fn verify_installed(existing: &EvaluatorRuntimeMetadata, entry: &Entry) -> anyho
 
 /// Validates downloaded package identity against its catalog before registry writes.
 async fn publish_archive(
-    context: &Context,
+    publisher: &crate::operations::evaluators::EvaluatorClient,
     path: impl AsRef<std::path::Path> + Send + 'static,
     entry: &Entry,
 ) -> anyhow::Result<bool> {
-    let wasm = context.wasm().await?.clone();
-    // The blocking preparation owns the scratch file even if the caller drops
-    // the future. A cancelled preparation cannot reach publication.
-    let component = tokio::task::spawn_blocking(move || {
-        wasm.prepare_evaluator(path.as_ref().to_path_buf(), "release".into())
-    })
-    .await
-    .context("join official evaluator preparation")??;
-    verify_component(&component, entry)?;
-    Ok(matches!(
-        crate::evaluators::publish_prepared(context, component).await?,
-        PublishEvaluatorOutcome::Inserted(_)
-    ))
+    let file = tokio::fs::File::open(path).await?;
+    let package = publisher
+        .prepare_package(file, &tokio_util::sync::CancellationToken::new())
+        .await?;
+    verify_component(&package.component, entry)?;
+    Ok(!publisher.publish(package).await?.reused)
 }
 
 /// Streams a bounded archive to an owned temporary path and verifies its checksum.

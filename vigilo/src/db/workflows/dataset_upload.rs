@@ -2,11 +2,12 @@
 //!
 //! Every mutation locks one upload and checks its live generation/owner fence.
 //! No transaction spans storage I/O. Objects are recorded before PUT and acknowledged
-//! afterward; batch acknowledgements advance only contiguous ordinal coverage.
+//! afterward; segment acknowledgements advance only contiguous ordinal coverage.
 //! Publication atomically inserts a catalog reference and closes the upload.
 //! Abort/expiry revoke authority and quarantine exact-key cleanup beyond the last
 //! possible 120-second request deadline. SQL tombstones remain for retention policy.
 use anyhow::{
+    Context,
     Result,
     ensure,
 };
@@ -19,8 +20,9 @@ use sqlx::{
 };
 use uuid::Uuid;
 pub(crate) mod access;
-pub(crate) mod batches;
+pub(crate) mod checkpoints;
 mod queries;
+pub(crate) mod segments;
 use access::Access;
 // Abort/expiry SQL quarantines writes for 120 seconds. Changing the shared
 // operation default requires updating and re-verifying that cleanup contract.
@@ -44,13 +46,41 @@ pub(crate) struct Upload {
     pub identity: Json<DatasetIdentity>,
     pub limits: Json<FormatLimits>,
     pub case_cursor: i32,
-    pub batch_count: i32,
+    pub segment_count: i32,
     pub generation: i64,
     pub lease_owner: Option<Uuid>,
     pub leased_until: Option<chrono::DateTime<chrono::Utc>>,
     pub expires_at: chrono::DateTime<chrono::Utc>,
     pub cleanup_after: Option<chrono::DateTime<chrono::Utc>>,
     pub cleaned_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+impl Upload {
+    fn dataset_prefix(&self) -> String {
+        format!(
+            "tenants/{}/storage/{}/datasets/{}",
+            self.tenant_id, self.binding_hash, self.identity.dataset_id
+        )
+    }
+
+    pub(crate) fn segment_key(&self, digest: &str) -> String {
+        format!("{}/segments/{digest}", self.dataset_prefix())
+    }
+
+    pub(crate) fn publication_key(
+        &self,
+        kind: &str,
+        level: i16,
+        start: i32,
+        end: i32,
+        digest: &str,
+    ) -> String {
+        format!(
+            "{}/versions/{}/publications/{}/{kind}/{level}/{start}-{end}/{digest}",
+            self.dataset_prefix(),
+            self.identity.dataset_version_id,
+            self.id
+        )
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Lease {
@@ -163,7 +193,7 @@ pub(crate) async fn begin<'a>(
                 && row.binding_hash == binding
                 && row.identity.0 == *identity
                 && row.limits.0 == *limits,
-            "upload replay changed identity, batching, or storage owner"
+            "upload replay changed identity, segmentation, or storage owner"
         );
         c.finish().await?;
         Ok(row)
@@ -248,10 +278,18 @@ pub(crate) async fn plan<'a>(
     cleanup: bool,
 ) -> Result<bool> {
     let db = db.into();
+    ensure!(
+        !cleanup || object.kind == "probe",
+        "cleanup cannot plan data"
+    );
+    if object.kind == "segment" {
+        let states = checkpoints::plan(db, lease, std::slice::from_ref(object)).await?;
+        return Ok(states[0] == checkpoints::WriteState::Acknowledged);
+    }
     bounded(async {
         let mut tx = db.begin().await?;
         let upload = guard(&mut tx, lease, cleanup).await?;
-        validate_object(&upload, lease, object, cleanup)?;
+        validate_object(&upload, object)?;
         sqlx::query(queries::REGISTER_OBJECT)
             .bind(lease.id)
             .bind(&object.object_key)
@@ -284,11 +322,11 @@ pub(crate) async fn plan<'a>(
     })
     .await
 }
-/// Validate the exact owned object independently of SQL batching.
-fn validate_object(upload: &Upload, lease: Lease, object: &Object, cleanup: bool) -> Result<()> {
+/// Validate the exact owned object independently of SQL segmentation.
+fn validate_object(upload: &Upload, object: &Object) -> Result<()> {
     object.reference.validate(&upload.limits)?;
     let expected_schema = match object.kind.as_str() {
-        "batch" => crate::contracts::case_storage::StorageFormat::CaseBatch,
+        "segment" => crate::contracts::case_storage::StorageFormat::CaseSegment,
         "index" => crate::contracts::case_storage::StorageFormat::OrdinalIndex,
         "source" => crate::contracts::case_storage::StorageFormat::DatasetSourceFields,
         "manifest" | "probe" => crate::contracts::case_storage::StorageFormat::DatasetManifest,
@@ -312,19 +350,23 @@ fn validate_object(upload: &Upload, lease: Lease, object: &Object, cleanup: bool
             && object.object_key == object.reference.key,
         "object owner mismatch"
     );
-    let prefix = if object.kind == "probe" {
-        format!("capability-probes/{}/", lease.id)
-    } else {
-        format!("uploads/{}/", lease.id)
+    let owned = match object.kind.as_str() {
+        "segment" => object.object_key == upload.segment_key(&object.reference.digest),
+        "probe" => object
+            .object_key
+            .starts_with(&format!("capability-probes/{}/", upload.id)),
+        kind => {
+            object.object_key
+                == upload.publication_key(
+                    kind,
+                    object.level,
+                    object.range_start.context("missing object range")?,
+                    object.range_end.context("missing object range")?,
+                    &object.reference.digest,
+                )
+        }
     };
-    ensure!(
-        object.object_key.starts_with(&prefix),
-        "object key is outside upload ownership"
-    );
-    ensure!(
-        !cleanup || object.kind == "probe",
-        "cleanup cannot plan data"
-    );
+    ensure!(owned, "object key is outside upload ownership");
     Ok(())
 }
 pub(crate) async fn acknowledge<'a>(
@@ -334,9 +376,13 @@ pub(crate) async fn acknowledge<'a>(
     cleanup: bool,
 ) -> Result<()> {
     let db = db.into();
+    if object.kind == "segment" {
+        ensure!(!cleanup, "cleanup cannot acknowledge a segment");
+        return checkpoints::acknowledge(db, lease, std::slice::from_ref(object)).await;
+    }
     bounded(async {
         let mut tx = db.begin().await?;
-        let upload = guard(&mut tx, lease, cleanup).await?;
+        guard(&mut tx, lease, cleanup).await?;
         let old: Object = sqlx::query_as(queries::LOCK_OBJECT)
             .bind(lease.id)
             .bind(&object.object_key)
@@ -346,20 +392,7 @@ pub(crate) async fn acknowledge<'a>(
             old.reference.0 == object.reference.0,
             "acknowledgement identity changed"
         );
-        if !old.acknowledged && old.kind == "batch" {
-            ensure!(
-                old.range_start == Some(upload.case_cursor)
-                    && old
-                        .range_end
-                        .is_some_and(|e| e <= upload.identity.case_count),
-                "batch acknowledgement gap, overlap or excess"
-            );
-            sqlx::query(queries::ADVANCE_PROGRESS)
-                .bind(lease.id)
-                .bind(old.range_end)
-                .execute(&mut *tx)
-                .await?;
-        }
+        ensure!(old.kind == object.kind, "acknowledgement kind changed");
         sqlx::query(queries::ACKNOWLEDGE_OBJECT)
             .bind(lease.id)
             .bind(&object.object_key)
@@ -469,7 +502,7 @@ pub(crate) async fn publish<'a>(
         let encoded = crate::contracts::case_storage::encode(manifest, &row.limits)?;
         reference.verify(&encoded, &row.limits)?;
         ensure!(
-            manifest.batch_limits == row.limits.batch
+            manifest.segment_limits == row.limits.segment
                 && manifest.dataset_version == row.identity.dataset_version
                 && manifest.source_fields.storage_alias == row.storage_alias
                 && reference.schema
@@ -491,7 +524,7 @@ pub(crate) async fn publish<'a>(
             .bind(lease.id)
             .bind(Json(reference))
             .bind(Json(&manifest.source_fields))
-            .bind(Json(&manifest.batches.object))
+            .bind(Json(&manifest.segments.object))
             .fetch_one(&mut *tx)
             .await?;
         ensure!(ready, "unverified upload objects remain");

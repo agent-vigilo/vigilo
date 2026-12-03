@@ -3,7 +3,7 @@
 //! Reference integrity precedes parsing. Strict JSON parsing rejects duplicate
 //! keys recursively, including user data, instead of silently discarding fields.
 //! Both decoders require a VerifiedObject byte-integrity proof. Metadata decoding
-//! parses field types; callers explicitly validate semantics before use. Batch
+//! parses field types; callers explicitly validate semantics before use. Segment
 //! decoding returns a header awaiting validation, then a reader parses and
 //! validates one source case at a time. Encoding uses a capped writer before
 //! canonicalization. Successful full consumption is required before
@@ -38,8 +38,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    CaseBatchHeader,
     CaseRecord,
+    CaseSegmentHeader,
     FormatLimits,
     StorageDocument,
     StorageFormat,
@@ -181,34 +181,34 @@ pub(crate) fn decode<T: StorageDocument>(object: &VerifiedObject<'_>) -> Result<
     parse(object.bytes())
 }
 
-/// Encodes an already bounded slice; ingestion uses CaseBatchBuilder for streaming splits.
-pub(crate) fn encode_batch(
-    header: &CaseBatchHeader,
+/// Encodes an already bounded slice; ingestion uses CaseSegmentBuilder for streaming splits.
+pub(crate) fn encode_segment(
+    header: &CaseSegmentHeader,
     records: &[CaseRecord],
     limits: &FormatLimits,
 ) -> Result<Vec<u8>> {
-    let mut builder = CaseBatchBuilder::new(header.dataset_id, header.ordinal_start, limits)?;
+    let mut builder = CaseSegmentBuilder::new(header.dataset_id, header.ordinal_start, limits)?;
     ensure!(
-        header.schema == StorageFormat::CaseBatch,
-        "invalid batch schema"
+        header.schema == StorageFormat::CaseSegment,
+        "invalid segment schema"
     );
     for record in records {
         ensure!(
             builder.try_push(record)?,
-            "batch exceeds configured case or byte limit"
+            "segment exceeds configured case or byte limit"
         );
     }
     ensure!(
         builder.end == header.ordinal_end,
-        "batch header/count mismatch"
+        "segment header/count mismatch"
     );
     builder.finish()
 }
 
-/// Bounded encoded staging for one case batch. A full batch returns false without
+/// Bounded encoded staging for one case segment. A full segment returns false without
 /// consuming the candidate; callers flush it and retry the same record next.
 #[derive(Debug)]
-pub(crate) struct CaseBatchBuilder {
+pub(crate) struct CaseSegmentBuilder {
     dataset_id: Uuid,
     start: i32,
     end: i32,
@@ -217,12 +217,12 @@ pub(crate) struct CaseBatchBuilder {
     ids: BTreeSet<Uuid>,
 }
 
-impl CaseBatchBuilder {
+impl CaseSegmentBuilder {
     pub(crate) fn new(dataset_id: Uuid, ordinal_start: i32, limits: &FormatLimits) -> Result<Self> {
         limits.validate()?;
         ensure!(
             (0..i32::MAX).contains(&ordinal_start),
-            "invalid batch start"
+            "invalid segment start"
         );
         Ok(Self {
             dataset_id,
@@ -234,9 +234,9 @@ impl CaseBatchBuilder {
         })
     }
 
-    fn header(&self, end: i32) -> CaseBatchHeader {
-        CaseBatchHeader {
-            schema: StorageFormat::CaseBatch,
+    fn header(&self, end: i32) -> CaseSegmentHeader {
+        CaseSegmentHeader {
+            schema: StorageFormat::CaseSegment,
             dataset_id: self.dataset_id,
             ordinal_start: self.start,
             ordinal_end: end,
@@ -248,28 +248,29 @@ impl CaseBatchBuilder {
     pub(crate) fn try_push(&mut self, record: &CaseRecord) -> Result<bool> {
         ensure!(
             record.case_ordinal == self.end,
-            "batch ordinal gap or overlap"
+            "segment ordinal gap or overlap"
         );
         let end = self
             .end
             .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("batch end exceeds i32"))?;
-        let encoded = compact(record, self.limits.batch.max_bytes)?;
+            .ok_or_else(|| anyhow::anyhow!("segment end exceeds i32"))?;
+        let encoded = compact(record, self.limits.segment.max_bytes)?;
         let case = record.validate()?;
-        ensure!(!self.ids.contains(&case.id), "duplicate case ID in batch");
-        let header = compact(&self.header(end), self.limits.batch.max_bytes)?;
+        ensure!(!self.ids.contains(&case.id), "duplicate case ID in segment");
+        let header = compact(&self.header(end), self.limits.segment.max_bytes)?;
         let new_bytes = header
             .len()
             .checked_add(1)
             .and_then(|n| n.checked_add(self.records.len()))
             .and_then(|n| n.checked_add(encoded.len()))
             .and_then(|n| n.checked_add(1))
-            .ok_or_else(|| anyhow::anyhow!("batch byte count overflow"))?;
-        if self.ids.len() == self.limits.batch.max_cases || new_bytes > self.limits.batch.max_bytes
+            .ok_or_else(|| anyhow::anyhow!("segment byte count overflow"))?;
+        if self.ids.len() == self.limits.segment.max_cases
+            || new_bytes > self.limits.segment.max_bytes
         {
             ensure!(
                 !self.ids.is_empty(),
-                "single case plus header exceeds batch byte limit"
+                "single case plus header exceeds segment byte limit"
             );
             return Ok(false);
         }
@@ -281,13 +282,13 @@ impl CaseBatchBuilder {
     }
 
     pub(crate) fn finish(self) -> Result<Vec<u8>> {
-        ensure!(!self.ids.is_empty(), "empty case batch");
-        let mut bytes = compact(&self.header(self.end), self.limits.batch.max_bytes)?;
+        ensure!(!self.ids.is_empty(), "empty case segment");
+        let mut bytes = compact(&self.header(self.end), self.limits.segment.max_bytes)?;
         bytes.push(b'\n');
         bytes.extend_from_slice(&self.records);
         ensure!(
-            bytes.len() <= self.limits.batch.max_bytes,
-            "batch exceeds byte limit"
+            bytes.len() <= self.limits.segment.max_bytes,
+            "segment exceeds byte limit"
         );
         Ok(bytes)
     }
@@ -296,8 +297,8 @@ impl CaseBatchBuilder {
 /// A verified byte slice decoded one case at a time. Dropping it early does not
 /// validate the suffix; full-file validation requires exhaustion or
 /// validate_remaining(), as used when validating ingestion or test inputs.
-pub(crate) struct CaseBatchReader<'a> {
-    header: CaseBatchHeader,
+pub(crate) struct CaseSegmentReader<'a> {
+    header: CaseSegmentHeader,
     lines: std::slice::Split<'a, u8, fn(&u8) -> bool>,
     ordinal: i32,
     ids: BTreeSet<Uuid>,
@@ -305,56 +306,58 @@ pub(crate) struct CaseBatchReader<'a> {
     failed: bool,
 }
 
-/// A decoded batch header and verified bytes awaiting semantic validation.
+/// A decoded segment header and verified bytes awaiting semantic validation.
 /// Records stay encoded until the validated reader consumes them, so decoding
 /// cannot materialize an entire dataset or silently authorize a valid prefix.
-pub(crate) struct DecodedCaseBatch<'a> {
-    header: CaseBatchHeader,
+pub(crate) struct DecodedCaseSegment<'a> {
+    header: CaseSegmentHeader,
     bytes: &'a [u8],
 }
 
-/// Parses the JSONL framing and header of an integrity-verified case batch.
+/// Parses the JSONL framing and header of an integrity-verified case segment.
 /// Performs no storage I/O; case records stay encoded until the reader uses them.
 /// Call validate() to check header semantics and obtain a streaming case reader.
-pub(crate) fn decode_case_batch<'a>(object: &VerifiedObject<'a>) -> Result<DecodedCaseBatch<'a>> {
+pub(crate) fn decode_case_segment<'a>(
+    object: &VerifiedObject<'a>,
+) -> Result<DecodedCaseSegment<'a>> {
     ensure!(
-        object.reference().schema == StorageFormat::CaseBatch,
-        "reference is not a case batch"
+        object.reference().schema == StorageFormat::CaseSegment,
+        "reference is not a case segment"
     );
     let bytes = object.bytes();
-    ensure!(bytes.last() == Some(&b'\n'), "batch must end with LF");
+    ensure!(bytes.last() == Some(&b'\n'), "segment must end with LF");
     let header_end = bytes
         .iter()
         .position(|byte| *byte == b'\n')
-        .ok_or_else(|| anyhow::anyhow!("missing batch header"))?;
+        .ok_or_else(|| anyhow::anyhow!("missing segment header"))?;
     let header = parse(&bytes[..header_end])?;
-    Ok(DecodedCaseBatch { header, bytes })
+    Ok(DecodedCaseSegment { header, bytes })
 }
 
-impl<'a> DecodedCaseBatch<'a> {
+impl<'a> DecodedCaseSegment<'a> {
     /// Validates header policy before yielding a reader that parses and validates
     /// one case at a time. Full-file validation requires successful exhaustion or
     /// validate_remaining() before initial publication.
-    pub(crate) fn validate(self, limits: &FormatLimits) -> Result<CaseBatchReader<'a>> {
+    pub(crate) fn validate(self, limits: &FormatLimits) -> Result<CaseSegmentReader<'a>> {
         limits.validate()?;
         ensure!(
-            self.bytes.len() <= limits.batch.max_bytes,
-            "batch exceeds byte limit"
+            self.bytes.len() <= limits.segment.max_bytes,
+            "segment exceeds byte limit"
         );
         ensure!(
-            self.header.schema == StorageFormat::CaseBatch,
-            "invalid batch schema"
+            self.header.schema == StorageFormat::CaseSegment,
+            "invalid segment schema"
         );
         range(self.header.ordinal_start, self.header.ordinal_end)?;
         ensure!(
             usize::try_from(self.header.ordinal_end - self.header.ordinal_start)?
-                <= limits.batch.max_cases,
-            "batch case count exceeds limit"
+                <= limits.segment.max_cases,
+            "segment case count exceeds limit"
         );
         let mut lines =
             self.bytes[..self.bytes.len() - 1].split((|b: &u8| *b == b'\n') as fn(&u8) -> bool);
         lines.next();
-        Ok(CaseBatchReader {
+        Ok(CaseSegmentReader {
             ordinal: self.header.ordinal_start,
             header: self.header,
             lines,
@@ -365,7 +368,7 @@ impl<'a> DecodedCaseBatch<'a> {
     }
 }
 
-impl Iterator for CaseBatchReader<'_> {
+impl Iterator for CaseSegmentReader<'_> {
     type Item = Result<CaseRecord>;
     fn next(&mut self) -> Option<Self::Item> {
         if self.terminal {
@@ -376,21 +379,21 @@ impl Iterator for CaseBatchReader<'_> {
                 self.terminal = true;
                 ensure!(
                     self.ordinal == self.header.ordinal_end,
-                    "truncated batch record count"
+                    "truncated segment record count"
                 );
                 return Ok(None);
             };
             ensure!(
                 self.ordinal < self.header.ordinal_end,
-                "too many batch records"
+                "too many segment records"
             );
             let record: CaseRecord = parse(line)?;
             ensure!(
                 record.case_ordinal == self.ordinal,
-                "batch ordinal gap or overlap"
+                "segment ordinal gap or overlap"
             );
             let case = record.validate()?;
-            ensure!(self.ids.insert(case.id), "duplicate case ID in batch");
+            ensure!(self.ids.insert(case.id), "duplicate case ID in segment");
             self.ordinal += 1;
             Ok(Some(record))
         })();
@@ -405,9 +408,9 @@ impl Iterator for CaseBatchReader<'_> {
     }
 }
 
-impl CaseBatchReader<'_> {
+impl CaseSegmentReader<'_> {
     /// Returns the immutable header used to validate record membership.
-    pub(crate) fn header(&self) -> &CaseBatchHeader {
+    pub(crate) fn header(&self) -> &CaseSegmentHeader {
         &self.header
     }
 
@@ -416,7 +419,7 @@ impl CaseBatchReader<'_> {
     /// validation errors remain failures. This does not execute cases or require
     /// workers to revalidate unassigned records in published immutable files.
     pub(crate) fn validate_remaining(self) -> Result<()> {
-        ensure!(!self.failed, "batch reader already failed");
+        ensure!(!self.failed, "segment reader already failed");
         for record in self {
             record?;
         }

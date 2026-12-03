@@ -9,37 +9,27 @@ config:
 sequenceDiagram
     actor User
     participant Vigilo
-    participant DB as Evaluators DB
+    participant DB as PostgreSQL registry
+    participant Objects as Private registry storage
 
     User->>Vigilo: vigilo evaluator publish
-    activate Vigilo
-
-    alt Source directory
-        Vigilo->>Vigilo: Resolve source profile, WIT file and package identity
-    else Portable directory or archive
-        Vigilo->>Vigilo: Read bounded manifest and Wasm without extraction
-        Vigilo->>Vigilo: Verify artifact hash and embedded package identity
+    opt Source or portable directory
+        Vigilo->>Vigilo: Package a canonical portable archive
     end
-    Vigilo->>Vigilo: Resolve exact supported WIT ABI and contract hash
-    Vigilo->>Vigilo: Compile Wasm and typed-link selected adapter
-    Vigilo->>DB: Check evaluator version uniqueness
-    alt Same identity and content hash already exist
-        DB-->>Vigilo: Existing evaluator
-        Vigilo-->>User: Idempotent success
+    Vigilo->>Vigilo: Verify package identity, files and exact Wasm ABI
+    Vigilo->>DB: Look up exact version and logical fingerprint
+    alt Matching release
+        DB-->>Vigilo: Current release metadata
+        Vigilo-->>User: Reused release
+    else Version conflict
+        Vigilo-->>User: Publication conflict
     else Version available
-        DB-->>Vigilo: Version available
-
-    Vigilo->>DB: Check evaluator hash uniqueness
-    DB-->>Vigilo: Hash available
-
-    Vigilo->>DB: Insert immutable artifact, never overwrite on conflict
-    alt Insert succeeded
-        DB-->>Vigilo: Saved
-    else Concurrent conflict
-        Vigilo->>DB: Re-read exact version and compare digest
-        DB-->>Vigilo: Exact replay or immutable conflict
+        Vigilo->>Objects: Record upload attempt
+        Vigilo->>Objects: Store and verify exact archive, Wasm and files
+        Vigilo->>DB: Atomically commit release, claim and catalog entry
+        opt Concurrent version publication
+            Vigilo->>DB: Recheck exact version and fingerprint
+        end
+        Vigilo->>Objects: Clear marker after confirmed own commit
+        Vigilo-->>User: Release or conflict
     end
-
-    Vigilo-->>User: Success response
-    end
-    deactivate Vigilo

@@ -7,52 +7,16 @@ config:
     edgeLabelBackground: 'transparent'
 ---
 flowchart TD
-    Start([vigilo evaluator publish])
-
-    Input{Source or portable package?}
-    Source[Resolve source profile and verify WIT file]
-    Portable[Check bounded package, hashes and embedded identity]
-    Contract{Declared WIT is the exact supported ABI?}
-    Compile{Wasm compiles and links to its adapter?}
-    Version{Evaluator version exists?}
-    Hash{Evaluator hash exists?}
-
-    Persist[Insert evaluator Wasm and metadata]
-
-    Success([Success response])
-
-    ContractFail([Unsupported or mismatched WIT error])
-    CompileFail([Compilation or typed-link error])
-    VersionFail([Evaluator version conflict])
-    HashFail([Duplicate evaluator code conflict])
-
-    Start --> Input
-    Input -- Source --> Source
-    Input -- Portable --> Portable
-    Source --> Contract
-    Portable --> Contract
-
-    Contract -- No --> ContractFail
-    Contract -- Yes --> Compile
-    Compile -- No --> CompileFail
-    Compile -- Yes --> Version
-
-    Replay{Same artifact hash?}
-    Version -- Yes --> Replay
-    Replay -- Yes --> Success
-    Replay -- No --> VersionFail
-    Version -- No --> Hash
-
-    Hash -- Yes --> HashFail
-    Hash -- No --> Persist
-
-    Persist --> Inserted{Insert succeeded?}
-    Inserted -- Yes --> Success
-    Inserted -- No --> Concurrent{Exact version now has same digest?}
-    Concurrent -- Yes --> Success
-    Concurrent -- No --> VersionFail
-
-    class Start command
-    class Success success
-    class Compile,Version,Hash,Persist system
-    class CompileFail,VersionFail,HashFail error
+    Start([vigilo evaluator publish]) --> Validate{Verified portable archive and supported ABI?}
+    Validate -- No --> Invalid([Invalid evaluator package])
+    Validate -- Yes --> Version{Version exists?}
+    Version -- Yes --> Match{Same logical fingerprint?}
+    Match -- Yes --> Success([Return committed release])
+    Match -- No --> Conflict([Publication conflict])
+    Version -- No --> Store[Record attempt and verify registry objects]
+    Store --> Ready{All objects verified?}
+    Ready -- No --> Pending([Return error and retain attempt marker])
+    Ready -- Yes --> Commit{Release and catalog committed?}
+    Commit -- Yes --> Clear[Clear marker] --> Success
+    Commit -- Version raced --> Match
+    Commit -- Uncertain --> Pending

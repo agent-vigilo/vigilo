@@ -65,7 +65,7 @@ impl Databases {
             self.admin.push(pool);
             migrate(&self.admin[i]).await?;
         }
-        seed_sentiment_evaluator(&self.admin[0]).await?;
+        seed_sentiment_evaluator(&self.urls[0]).await?;
         sqlx::query("UPDATE database_placements SET database_url_env='DATABASE_URL',role='control' WHERE alias='primary'").execute(&self.admin[0]).await?;
         sqlx::query("INSERT INTO database_placements(alias,database_url_env,role,status) VALUES('shard_001','VIGILO_TEST_SHARD_001_DATABASE_URL','shard','active')").execute(&self.admin[0]).await?;
         // Each installation knows its own physical alias.
@@ -137,6 +137,7 @@ impl Databases {
             sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY user_context ON {table} TO {user} USING ({scope} AND {actor}=tenant_id::text); CREATE POLICY system_context ON {table} TO {scheduler},{execution} USING ({actor}='' AND {exact}); CREATE POLICY discovery ON {table} TO {owner} USING(true); GRANT SELECT,INSERT,UPDATE,DELETE ON {table} TO {scheduler},{execution},{user}; GRANT SELECT,UPDATE ON {table} TO {owner};")).execute(pool).await?;
         }
         sqlx::raw_sql(&format!("GRANT SELECT ON database_placements TO {scheduler},{execution},{user}; GRANT SELECT,UPDATE ON database_placements TO {owner}; GRANT SELECT ON evaluators TO {execution},{user},{owner}")).execute(pool).await?;
+        sqlx::raw_sql(&format!("CREATE POLICY official_releases ON evaluator_package_releases TO {user} USING (tenant_id IS NULL)")).execute(pool).await?;
         let functions: Vec<(String,String)> = sqlx::query_as("SELECT p.proname,p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prosecdef AND p.prorettype<>'trigger'::regtype ORDER BY p.proname").fetch_all(pool).await?;
         anyhow::ensure!(functions.len() == 17, "unexpected function installation");
         for (name, signature) in functions {

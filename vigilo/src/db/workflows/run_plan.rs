@@ -283,7 +283,7 @@ pub(crate) async fn claim_as(access: preparation::Access<'_>, id: Uuid) -> Resul
     })
     .await
 }
-async fn guard(tx: &mut Transaction<'_, Postgres>, lease: Lease) -> Result<()> {
+pub(crate) async fn guard(tx: &mut Transaction<'_, Postgres>, lease: Lease) -> Result<()> {
     lease.lock(tx).await?;
     let n = sqlx::query(queries::RENEW_RUN)
         .bind(lease.run_id)

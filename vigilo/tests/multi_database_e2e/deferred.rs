@@ -531,11 +531,11 @@ async fn deferred_backlog_limits_polling_and_expires_work_independently() -> any
     };
     let started = Instant::now();
     let (control, execution, output) = observed_cycle(&fixture)?;
-    // Each cycle starts a fresh process. Compare its workload exchanges after
-    // accounting for the observed setup queries on each cold connection.
+    // Count executions so pool checks and statement preparation on each cold
+    // connection cannot obscure a change in control database work.
     assert!(
-        control.workload_exchanges() <= idle_control.workload_exchanges(),
-        "polling added control database protocol exchanges: idle={idle_control:?}, polling={control:?}"
+        control.workload_executions() <= idle_control.workload_executions(),
+        "polling added control database query executions: idle={idle_control:?}, polling={control:?}"
     );
     if let (Some(before), Some(idle_end)) = (sql_before, sql_idle_end) {
         let after = response_queries::counters(&fixture.primary).await?;

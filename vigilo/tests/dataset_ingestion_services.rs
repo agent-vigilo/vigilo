@@ -1,6 +1,8 @@
 //! Named PostgreSQL + Ceph CLI acceptance. Real child-process termination tests
 //! durable recovery; every storage deletion is restricted to recorded exact keys.
 //! Tests require explicit disposable service configuration and never silently skip.
+#[path = "support/evaluator_package.rs"]
+mod evaluator_package;
 #[path = "dataset_ingestion_services/hosted.rs"]
 mod hosted;
 mod run_plans;
@@ -57,7 +59,7 @@ fn args(op: &str, id: Option<Uuid>, source: &Path, owner: &Path) -> Vec<String> 
         if let Some(id) = id {
             a.extend(["--upload-id".into(), id.to_string()]);
         }
-        a.extend(["--batch-cases".into(), "10".into()]);
+        a.extend(["--segment-cases".into(), "10".into()]);
     } else {
         a.push(id.unwrap().to_string());
     }
@@ -131,6 +133,7 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
     drop(file);
     let id = Uuid::now_v7();
     let abandoned = Uuid::now_v7();
+    let revision = Uuid::now_v7();
     let client = aws_sdk_s3::Client::from_conf(
         aws_sdk_s3::config::Builder::new()
             .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
@@ -157,7 +160,7 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
         // The process is confirmed dead. Advance only its test lease rather than
         // waiting five minutes or weakening production lease/cancellation rules.
         sqlx::query("UPDATE dataset_uploads SET leased_until=clock_timestamp()-interval '1 second' WHERE id=$1").bind(id).execute(&db).await?;
-        let saved:i64=sqlx::query_scalar("SELECT count(*) FROM dataset_upload_objects WHERE upload_id=$1 AND kind='batch' AND acknowledged").bind(id).fetch_one(&db).await?;ensure!(saved>0,"no acknowledged batches before crash");
+        let saved:i64=sqlx::query_scalar("SELECT count(*) FROM dataset_upload_objects WHERE upload_id=$1 AND kind='segment' AND acknowledged").bind(id).fetch_one(&db).await?;ensure!(saved>0,"no acknowledged segments before crash");
         let resumed_at=std::time::Instant::now();
         let resumed=success(&args("resume",Some(id),&source,&config)).await?;
         let resume_elapsed_ms=resumed_at.elapsed().as_millis();
@@ -166,7 +169,7 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
         let reused_at=std::time::Instant::now();
         let reused=success(&args("upload",None,&source,&config)).await?;
         let reuse_elapsed_ms=reused_at.elapsed().as_millis();
-        eprintln!("recovery_observation={}",json!({"cases":count,"input_bytes":tokio::fs::metadata(&source).await?.len(),"acknowledged_batches_before_crash":saved,"resume_elapsed_ms":resume_elapsed_ms,"reuse_elapsed_ms":reuse_elapsed_ms,"timing":"local diagnostic; includes process startup and input validation; no pre-change resume baseline"}));
+        eprintln!("recovery_observation={}",json!({"cases":count,"input_bytes":tokio::fs::metadata(&source).await?.len(),"acknowledged_segments_before_crash":saved,"resume_elapsed_ms":resume_elapsed_ms,"reuse_elapsed_ms":reuse_elapsed_ms,"timing":"local diagnostic; includes process startup and input validation; no pre-change resume baseline"}));
         ensure!(reused["data"]["id"]==id.to_string() && reused["meta"]["reused"]==true,"unchanged dataset was uploaded again");
         ensure!(!output(&["dataset".into(),"abort".into(),id.to_string()]).await?.status.success(),"published dataset was abortable");
         let wrong=root.path().join("wrong.toml");tokio::fs::write(&wrong,tokio::fs::read_to_string(&config).await?.replace(&prefix,"redirected")).await?;
@@ -176,23 +179,52 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
         let cleanup=vec!["dataset".into(),"cleanup".into(),abandoned.to_string(),"--storage-config".into(),config.display().to_string(),"--limit".into(),"7".into()];
         ensure!(!output(&cleanup).await?.status.success(),"cleanup skipped the stale-write quarantine");
         sqlx::query("UPDATE dataset_uploads SET cleanup_after=clock_timestamp()-interval '1 second' WHERE id=$1").bind(abandoned).execute(&db).await?;
-        let mut done=false;for _ in 0..32 {if success(&cleanup).await?["data"]["cleanup_complete"]==true{done=true;break;}}ensure!(done,"bounded cleanup did not complete");
+        let appended=root.path().join("appended.jsonl");
+        let mut revised=tokio::fs::read_to_string(&source).await?.replacen("acceptance","acceptance-append",1);
+        revised.push_str(&format!("{}\n",json!({"id":Uuid::now_v7(),"task_type":"generation","input":{"prompt":"appended"}})));
+        tokio::fs::write(&appended,revised).await?;
+        let append_args=args("upload",Some(revision),&appended,&config);
+        let (published,())=tokio::try_join!(success(&append_args),async {
+            for _ in 0..32 {
+                if success(&cleanup).await?["data"]["cleanup_complete"]==true { return Ok(()) }
+            }
+            anyhow::bail!("bounded cleanup did not complete")
+        })?;
+        ensure!(published["data"]["id"]==revision.to_string(),"appended revision did not publish");
+        let (reused, fresh):(i64,i64)=sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE base.object_key IS NOT NULL),count(*) FILTER (WHERE base.object_key IS NULL)
+             FROM dataset_upload_objects appended LEFT JOIN dataset_upload_objects base
+               ON base.upload_id=$1 AND base.object_key=appended.object_key
+             WHERE appended.upload_id=$2 AND appended.kind='segment' AND appended.acknowledged"
+        ).bind(id).bind(revision).fetch_one(&db).await?;
+        ensure!((reused,fresh)==(i64::from(count/10),1),"append did not reuse every complete segment");
         let remaining:i64=sqlx::query_scalar("SELECT count(*) FROM dataset_upload_objects WHERE upload_id=$1 AND NOT cleaned").bind(abandoned).fetch_one(&db).await?;ensure!(remaining==0,"owned keys left uncleaned");
         let manifest_key=resumed["data"]["manifest"]["key"].as_str().context("missing manifest reference")?;
         client.head_object().bucket(env("VIGILO_BLOB_TEST_BUCKET")?).key(format!("{prefix}/{manifest_key}")).send().await.map_err(|_|anyhow::anyhow!("abandoned cleanup removed published content"))?;
+        let shared: Value=sqlx::query_scalar(
+            "SELECT published.reference FROM dataset_upload_objects published
+             JOIN dataset_upload_objects abandoned ON abandoned.upload_id=$2 AND abandoned.object_key=published.object_key
+             WHERE published.upload_id=$1 AND published.kind='segment' AND abandoned.cleaned
+             ORDER BY published.range_start LIMIT 1"
+        ).bind(id).bind(abandoned).fetch_one(&db).await?;
+        let key=shared["key"].as_str().context("missing shared segment key")?;
+        let body=client.get_object().bucket(env("VIGILO_BLOB_TEST_BUCKET")?).key(format!("{prefix}/{key}"))
+            .send().await?.body.collect().await?.into_bytes();
+        ensure!(shared["byte_count"]==body.len() && shared["digest"]==blake3::hash(&body).to_hex().as_str(),
+            "abandoned cleanup changed a shared published segment");
         // Changed source is rejected even for a finalized upload ID.
         let original=tokio::fs::read(&source).await?;let changed=String::from_utf8(original)?.replacen("acceptance","changed",1);tokio::fs::write(&source,changed).await?;ensure!(!output(&args("resume",Some(id),&source,&config)).await?.status.success(),"changed resume source accepted");Ok(())
     }.await;
     // Fixture authority is separate from application cleanup. Remove only these
-    // two invocation IDs' recorded keys, including the deliberately published one.
-    for upload in [id, abandoned] {
+    // invocation IDs' recorded keys, including deliberately published versions.
+    for upload in [id, abandoned, revision] {
         let mut after = String::new();
         loop {
             let keys:Vec<String>=sqlx::query_scalar("SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND object_key>$2 ORDER BY object_key LIMIT 128").bind(upload).bind(&after).fetch_all(&db).await?;
             if keys.is_empty() {
                 break;
             }
-            for key in keys {
+            for key in &keys {
                 client
                     .delete_object()
                     .bucket(env("VIGILO_BLOB_TEST_BUCKET")?)
@@ -200,8 +232,10 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
                     .send()
                     .await
                     .map_err(|_| anyhow::anyhow!("exact fixture deletion failed: {key}"))?;
-                after = key;
+                after.clone_from(key);
             }
+            sqlx::query("DELETE FROM dataset_segments s USING dataset_uploads u WHERE u.id=$1 AND s.tenant_id=u.tenant_id AND s.object_key=ANY($2)")
+                .bind(upload).bind(&keys).execute(&db).await?;
         }
         sqlx::query("DELETE FROM dataset_catalog WHERE id=$1")
             .bind(upload)

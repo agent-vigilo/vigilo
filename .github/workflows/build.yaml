@@ -56,7 +56,7 @@ jobs:
         with:
           components: clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy -p vigilo --locked --features blob-storage-services --test blob_storage_services --test dataset_ingestion_services -- -D warnings
+      - run: cargo clippy -p vigilo --locked --features blob-storage-services --test blob_storage_services --test dataset_ingestion_services --test evaluator_registry_services -- -D warnings
       - run: cargo clippy -p vigilo --locked --features agent-http-services --test agent_http_services -- -D warnings
       - run: cargo clippy -p vigilo --locked --features evaluator-http-services --test evaluator_http_services --test evaluator_operations_services -- -D warnings
 
@@ -317,6 +317,7 @@ jobs:
       DEV_S3_PORT: 13900
       COMPOSE_PROJECT_NAME: vigilo-runtime-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.group }}
       VIGILO_STORAGE_CONFIG: ${{ github.workspace }}/target/runtime-storage.toml
+      VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG: ${{ github.workspace }}/target/runtime-registry-storage.toml
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -326,7 +327,7 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Start isolated runtime object storage
-        if: matrix.group == 'routing'
+        if: matrix.group == 'routing' || matrix.group == 'registry'
         run: |
           docker compose -p "$COMPOSE_PROJECT_NAME" -f infra/dev/docker-compose.single.yml up -d --build --wait --wait-timeout 240 ceph
           mkdir -p target
@@ -343,13 +344,15 @@ jobs:
           access_key = 'DEV_S3_ACCESS_KEY_ID'
           secret_key = 'DEV_S3_SECRET_ACCESS_KEY'
           EOF
+          sed "s/alias = 'cases'/alias = 'registry'/; s/prefix = 'runtime-tests'/prefix = 'registry-tests'/" \
+            "$VIGILO_STORAGE_CONFIG" > "$VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG"
       - name: Reset coverage data
         run: cargo llvm-cov clean --workspace
       - name: Build HTTP request evaluator fixture
         if: matrix.group == 'http'
         run: cargo build -p http-request-fixture --target wasm32-wasip2 --release --locked
       - name: Build registry evaluator fixtures
-        if: matrix.group == 'registry'
+        if: matrix.group == 'registry' || matrix.group == 'routing'
         run: cargo build -p sentiment-basic-en -p http-request-fixture --target wasm32-wasip2 --release --locked
       - name: Run routing integration tests with coverage
         if: matrix.group == 'routing'
@@ -398,7 +401,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Remove isolated runtime object storage
-        if: always() && matrix.group == 'routing'
+        if: always() && (matrix.group == 'routing' || matrix.group == 'registry')
         run: >-
           docker compose -p "$COMPOSE_PROJECT_NAME"
           -f infra/dev/docker-compose.single.yml
@@ -432,6 +435,7 @@ jobs:
       VIGILO_BLOB_TEST_ACCESS_KEY_ID: vigilo-ci-storage
       VIGILO_BLOB_TEST_SECRET_ACCESS_KEY: vigilo-ci-storage-secret
       VIGILO_BLOB_TEST_INVALID_SECRET_ACCESS_KEY: deliberately-invalid
+      VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG: ${{ github.workspace }}/target/storage-registry.toml
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -439,12 +443,29 @@ jobs:
           components: llvm-tools-preview
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Start isolated Ceph gateway
-        run: >-
-          docker compose -p "$COMPOSE_PROJECT_NAME"
-          -f infra/dev/docker-compose.single.yml
-          up -d --build --wait --wait-timeout 240 ceph
+        run: |
+          docker compose -p "$COMPOSE_PROJECT_NAME" \
+            -f infra/dev/docker-compose.single.yml up -d --build --wait --wait-timeout 240 ceph
+          mkdir -p target
+          cat > "$VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG" <<'EOF'
+          provider = 's3'
+          alias = 'registry'
+          bucket = 'vigilo-ci-storage'
+          prefix = 'registry-tests'
+          region = 'us-east-1'
+          endpoint = 'http://127.0.0.1:13900'
+          allow_http = true
+          path_style = true
+          [credential_variables]
+          access_key = 'DEV_S3_ACCESS_KEY_ID'
+          secret_key = 'DEV_S3_SECRET_ACCESS_KEY'
+          EOF
       - name: Apply schema through setup to a fresh control database
         run: cargo llvm-cov run --no-report -p vigilo --locked -- setup --skip-evaluators
+      - name: Build the evaluator registry Wasm fixture
+        run: |
+          rustup target add wasm32-wasip2
+          cargo build -p response-resource-fixture -p sentiment-basic-en --target wasm32-wasip2 --release --locked
       - name: Verify signed storage and restart persistence with coverage
         run: >-
           VIGILO_BLOB_TEST_RESTART_CONTAINER="${COMPOSE_PROJECT_NAME}-ceph-1"
@@ -465,6 +486,10 @@ jobs:
         run: >-
           cargo llvm-cov --no-report -p vigilo --locked
           --features blob-storage-services --test dataset_ingestion_services -- --nocapture
+      - name: Verify evaluator package publication and cleanup with coverage
+        run: >-
+          cargo llvm-cov --no-report -p vigilo --locked
+          --features blob-storage-services --test evaluator_registry_services -- --nocapture
       - name: Generate storage coverage report
         run: >-
           cargo llvm-cov report

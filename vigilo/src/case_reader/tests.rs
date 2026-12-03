@@ -76,7 +76,7 @@ struct Fixture {
     chunks: Vec<ClaimedChunk>,
     memory: Memory,
     root: ObjectRef,
-    batch: ObjectRef,
+    segment: ObjectRef,
 }
 fn put(memory: &Memory, limits: &FormatLimits, kind: StorageFormat, bytes: Vec<u8>) -> ObjectRef {
     let key = format!("files/{}", blake3::hash(&bytes).to_hex());
@@ -91,10 +91,10 @@ impl Fixture {
     async fn new() -> Self {
         Self::with_shape(101, 128, 0).await
     }
-    async fn with_shape(count: usize, batch_cases: usize, padding: usize) -> Self {
+    async fn with_shape(count: usize, segment_cases: usize, padding: usize) -> Self {
         let limits = FormatLimits {
-            batch: BatchLimits {
-                max_cases: batch_cases,
+            segment: SegmentLimits {
+                max_cases: segment_cases,
                 ..Default::default()
             },
             ..Default::default()
@@ -102,7 +102,7 @@ impl Fixture {
         Self::with_limits(count, padding, limits).await
     }
     async fn with_limits(count: usize, padding: usize, limits: FormatLimits) -> Self {
-        let batch_cases = limits.batch.max_cases;
+        let segment_cases = limits.segment.max_cases;
         let memory = Memory::default();
         let cancel = CancellationToken::new();
         let store: Arc<dyn BlobStorage> = Arc::new(
@@ -127,16 +127,16 @@ impl Fixture {
             CaseRecord{case_ordinal:n as i32,case_hash:identity::case_hash(&typed).unwrap(),source}
         }).collect::<Vec<_>>();
         let mut entries = Vec::new();
-        for records in records.chunks(batch_cases) {
+        for records in records.chunks(segment_cases) {
             let start = records.first().unwrap().case_ordinal;
             let end = records.last().unwrap().case_ordinal + 1;
             let object = put(
                 &memory,
                 &limits,
-                StorageFormat::CaseBatch,
-                encode_batch(
-                    &CaseBatchHeader {
-                        schema: StorageFormat::CaseBatch,
+                StorageFormat::CaseSegment,
+                encode_segment(
+                    &CaseSegmentHeader {
+                        schema: StorageFormat::CaseSegment,
                         dataset_id,
                         ordinal_start: start,
                         ordinal_end: end,
@@ -152,13 +152,13 @@ impl Fixture {
                 object,
             });
         }
-        let batch = entries[0].object.clone();
-        let batches = metadata(
+        let segment = entries[0].object.clone();
+        let segments = metadata(
             &memory,
             &limits,
             &IndexPage {
                 schema: StorageFormat::OrdinalIndex,
-                kind: IndexKind::DatasetBatches,
+                kind: IndexKind::DatasetSegments,
                 level: 0,
                 range_start: 0,
                 range_end: count as i32,
@@ -182,13 +182,13 @@ impl Fixture {
             dataset_hash: "0".repeat(64),
             identity_scheme: IdentityScheme::DatasetJson,
             case_count: count as i32,
-            batch_limits: limits.batch,
+            segment_limits: limits.segment,
             source_fields: fields,
-            batches: IndexDescriptor {
+            segments: IndexDescriptor {
                 level: 0,
                 range_start: 0,
                 range_end: count as i32,
-                object: batches,
+                object: segments,
             },
         };
         let dataset_ref = metadata(&memory, &limits, &dataset);
@@ -275,7 +275,7 @@ impl Fixture {
             identity::hash_serialized_json(&identity::canonical_json(&profile)).unwrap();
         let configuration = RunConfiguration {
             schema: StorageFormat::RunConfiguration,
-            snapshot: json!({"profile":profile,"agent":profile["agent"],"dataset_ref":{"dataset_id":dataset_id,"dataset_version":null,"dataset_version_id":dataset_version_id,"dataset_hash":dataset.dataset_hash,"case_count":count},"dataset_version_id":dataset_version_id,"profile_version_id":"fixture/1","profile_hash":profile_hash,"dataset_hash":dataset.dataset_hash,"aggregation_policy_hash":execution.aggregation_policy_hash,"execution_plan_hash":execution.hash().unwrap(),"execution_plan":execution,"chunk_size":100,"executability":{"expected_execution_count":count,"expected_evaluator_execution_count":count,"unique_evaluator_ref_count":1,"runnable_evaluator_ref_count":1}}),
+            snapshot: json!({"profile":profile,"agent":profile["agent"],"dataset_ref":{"dataset_id":dataset_id,"dataset_version":null,"dataset_version_id":dataset_version_id,"dataset_hash":dataset.dataset_hash,"case_count":count},"dataset_version_id":dataset_version_id,"profile_version_id":"fixture/1","profile_hash":profile_hash,"dataset_hash":dataset.dataset_hash,"aggregation_policy_hash":execution.aggregation_policy_hash,"execution_plan_hash":execution.hash().unwrap(),"execution_plan":execution,"staged_evaluators":{},"chunk_size":100,"executability":{"expected_execution_count":count,"expected_evaluator_execution_count":count,"unique_evaluator_ref_count":1,"runnable_evaluator_ref_count":1}}),
         };
         let config = metadata(&memory, &limits, &configuration);
         let manifest = RunPlanManifest {
@@ -324,7 +324,7 @@ impl Fixture {
             chunks,
             memory,
             root,
-            batch,
+            segment,
         }
     }
 }
@@ -368,7 +368,7 @@ async fn changed_claim_missing_corrupt_and_cancelled_objects_fail_closed() {
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(f.reader.cases(&f.chunks[0], &cancelled).await.is_err());
-    let original = f.memory.0.lock().unwrap().remove(&f.batch.key).unwrap();
+    let original = f.memory.0.lock().unwrap().remove(&f.segment.key).unwrap();
     assert!(
         f.reader
             .cases(&f.chunks[0], &CancellationToken::new())
@@ -381,7 +381,7 @@ async fn changed_claim_missing_corrupt_and_cancelled_objects_fail_closed() {
         .0
         .lock()
         .unwrap()
-        .insert(f.batch.key.clone(), changed);
+        .insert(f.segment.key.clone(), changed);
     assert!(
         f.reader
             .cases(&f.chunks[0], &CancellationToken::new())
@@ -403,7 +403,7 @@ async fn changed_claim_missing_corrupt_and_cancelled_objects_fail_closed() {
 #[tokio::test]
 async fn an_unrequested_invalid_tail_rejects_the_whole_case_file() {
     let mut f = Fixture::new().await;
-    let original = f.memory.0.lock().unwrap().remove(&f.batch.key).unwrap();
+    let original = f.memory.0.lock().unwrap().remove(&f.segment.key).unwrap();
     let mut lines = String::from_utf8(original)
         .unwrap()
         .lines()
@@ -412,10 +412,10 @@ async fn an_unrequested_invalid_tail_rejects_the_whole_case_file() {
     let mut tail: serde_json::Value = serde_json::from_str(lines.last().unwrap()).unwrap();
     tail["case_ordinal"] = json!(999);
     *lines.last_mut().unwrap() = serde_json::to_string(&identity::canonical_json(&tail)).unwrap();
-    let batch = put(
+    let segment = put(
         &f.memory,
         &f.reader.limits,
-        StorageFormat::CaseBatch,
+        StorageFormat::CaseSegment,
         format!("{}\n", lines.join("\n")).into_bytes(),
     );
     let index = metadata(
@@ -423,18 +423,18 @@ async fn an_unrequested_invalid_tail_rejects_the_whole_case_file() {
         &f.reader.limits,
         &IndexPage {
             schema: StorageFormat::OrdinalIndex,
-            kind: IndexKind::DatasetBatches,
+            kind: IndexKind::DatasetSegments,
             level: 0,
             range_start: 0,
             range_end: 101,
             entries: vec![IndexEntry {
                 range_start: 0,
                 range_end: 101,
-                object: batch,
+                object: segment,
             }],
         },
     );
-    f.reader.dataset.batches.object = index;
+    f.reader.dataset.segments.object = index;
     let mut first_reads = None;
     for _ in 0..2 {
         assert!(
@@ -457,10 +457,10 @@ async fn an_unrequested_invalid_tail_rejects_the_whole_case_file() {
 }
 
 #[tokio::test]
-async fn memory_budget_falls_back_to_verified_batch_rereads_without_losing_cases() {
+async fn memory_budget_falls_back_to_verified_segment_rereads_without_losing_cases() {
     let mut f = Fixture::new().await;
-    f.reader.limits.resident_batches = 1;
-    f.reader.limits.resident_batch_bytes = f.reader.limits.batch.max_bytes;
+    f.reader.limits.resident_segments = 1;
+    f.reader.limits.resident_segment_bytes = f.reader.limits.segment.max_bytes;
     for chunk in &f.chunks {
         let mut prepared = f
             .reader
@@ -510,7 +510,7 @@ async fn incorrect_shard_distribution_is_rejected_before_admission() {
 /// including a retry. Each shard context opens its own reader, as workers do.
 #[tokio::test]
 async fn worker_input_traffic_observations() {
-    for (name, count, batch_cases, padding, batch_bytes) in [
+    for (name, count, segment_cases, padding, segment_bytes) in [
         ("aligned", 400, 100, 1024, 8 * 1024 * 1024),
         ("smaller_files", 400, 64, 1024, 8 * 1024 * 1024),
         ("larger_files", 400, 250, 1024, 8 * 1024 * 1024),
@@ -518,9 +518,9 @@ async fn worker_input_traffic_observations() {
         ("oversize_uncached", 200, 100, 12 * 1024, 8 * 1024 * 1024),
     ] {
         let mut limits = FormatLimits::default();
-        limits.batch.max_cases = batch_cases;
-        limits.batch.max_bytes = batch_bytes;
-        limits.resident_batch_bytes = batch_bytes * limits.resident_batches;
+        limits.segment.max_cases = segment_cases;
+        limits.segment.max_bytes = segment_bytes;
+        limits.resident_segment_bytes = segment_bytes * limits.resident_segments;
         let f = Fixture::with_limits(count, padding, limits).await;
         let cache = Arc::new(ReadCache::default());
         let mut observations = Vec::new();
@@ -558,7 +558,7 @@ async fn worker_input_traffic_observations() {
             let traffic = f.memory.1.lock().unwrap();
             let payload = traffic
                 .iter()
-                .filter(|(kind, _)| *kind == StorageFormat::CaseBatch)
+                .filter(|(kind, _)| *kind == StorageFormat::CaseSegment)
                 .collect::<Vec<_>>();
             let bytes = traffic.iter().map(|(_, n)| n).sum::<u64>();
             observations.push((traffic.len(), bytes));
@@ -573,7 +573,7 @@ async fn worker_input_traffic_observations() {
                 let expected_payload = if name == "oversize_uncached" {
                     3
                 } else {
-                    count.div_ceil(batch_cases)
+                    count.div_ceil(segment_cases)
                 };
                 assert_eq!(payload.len(), expected_payload);
                 assert_eq!(traffic.len(), expected_payload + 6);

@@ -5,16 +5,25 @@
 //! remains deployment-owned. Prepared packages prove bytes and ABI before insertion.
 //! Bounded metadata pages never load Wasm. Blocking compilation/execution hold
 //! shared admission, never SQL connections, and install no interface process state.
+mod assets;
 mod db;
 mod http;
+mod registry;
+#[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+pub(crate) mod test_storage;
 mod types;
 use std::sync::Arc;
 
+pub use assets::{
+    PackageAssetBody,
+    PackageAssets,
+};
 pub use http::{
     TestAuthority,
     TestRequest,
     TestResolver,
 };
+pub use registry::*;
 use tokio_util::sync::CancellationToken;
 pub use types::*;
 use uuid::Uuid;
@@ -24,24 +33,24 @@ use super::{
     UserClient,
     UserContext,
 };
-use crate::{
-    context::{
-        Context,
-        wasm::{
-            Component,
-            Wasm,
-        },
+use crate::context::{
+    Context,
+    wasm::{
+        Component,
+        Wasm,
     },
-    models::evaluator::EvaluatorDraft,
 };
+pub use crate::evaluator_package::PackageLimits;
 
 /// Operator limits and host callback are fixed at service construction, not in
 /// test JSON. Defaults deny HTTP; finite Wasm and transport limits apply.
 #[derive(Default, Clone)]
 pub struct Options {
     pub wasm: super::WasmOptions,
+    pub package_limits: PackageLimits,
     pub http: crate::evaluator_http::transport::Limits,
     pub test_authority: Option<Arc<dyn TestResolver>>,
+    pub registry_storage: Option<RegistryBinding>,
 }
 struct Runtime {
     options: Options,
@@ -49,8 +58,20 @@ struct Runtime {
     cli: Option<Context>,
     prepare: Arc<tokio::sync::Semaphore>,
     http_permits: Arc<tokio::sync::Semaphore>,
+    registry_id: tokio::sync::OnceCell<Uuid>,
+    registry_protected: tokio::sync::OnceCell<()>,
 }
 impl Runtime {
+    async fn registry_storage(&self) -> anyhow::Result<&RegistryBinding> {
+        if let Some(binding) = &self.options.registry_storage {
+            return Ok(binding);
+        }
+        if let Some(cli) = &self.cli {
+            return cli.evaluator_registry_storage().await;
+        }
+        anyhow::bail!("evaluator registry storage must be configured by the host")
+    }
+
     async fn wasm(&self) -> anyhow::Result<Wasm> {
         if let Some(c) = &self.cli {
             return Ok(c.wasm().await?.clone());
@@ -66,6 +87,7 @@ impl Runtime {
 enum Database {
     Router(Arc<crate::context::database::DatabaseRouter>),
     Pool(sqlx::PgPool),
+    Cli(Context),
 }
 /// Reuse this trusted factory across requests; it is not an authenticated caller.
 #[derive(Clone)]
@@ -99,7 +121,11 @@ pub struct EvaluatorClient {
 /// A verified package owns preparation admission until consumed or dropped.
 /// It is not permission to publish into a namespace.
 pub struct PreparedPackage {
-    component: Component,
+    pub(crate) component: Component,
+    file: tempfile::NamedTempFile,
+    files: crate::evaluator_package::Files,
+    archive_bytes: u64,
+    package_fingerprint: String,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl PreparedPackage {
@@ -111,6 +137,10 @@ impl PreparedPackage {
     }
     pub fn content_hash(&self) -> &str {
         &self.component.wasm_hash
+    }
+    /// Logical package identity calculated from the validated manifest and file digests.
+    pub fn package_fingerprint(&self) -> &str {
+        &self.package_fingerprint
     }
 }
 /// Decoded local fixture with host-generated response handles. It contains no
@@ -142,6 +172,10 @@ fn namespace(value: &str) -> Result<(), Error> {
 }
 fn runtime(options: Options, cli: Option<Context>) -> Result<Arc<Runtime>, Error> {
     options
+        .package_limits
+        .validate()
+        .map_err(|_| Error::InvalidConfiguration("invalid evaluator package limits"))?;
+    options
         .wasm
         .validate()
         .map_err(|_| Error::InvalidConfiguration("invalid evaluator Wasm limits"))?;
@@ -159,6 +193,8 @@ fn runtime(options: Options, cli: Option<Context>) -> Result<Arc<Runtime>, Error
         cli,
         prepare: Arc::new(tokio::sync::Semaphore::new(1)),
         http_permits: Arc::new(tokio::sync::Semaphore::new(64)),
+        registry_id: Default::default(),
+        registry_protected: Default::default(),
     }))
 }
 /// Bound the complete short SQL operation, including pool waits and rollback.
@@ -181,9 +217,12 @@ impl super::Client {
     pub fn evaluators(
         &self,
         publication_namespace: &str,
-        options: Options,
+        mut options: Options,
     ) -> Result<EvaluatorClient, Error> {
         namespace(publication_namespace)?;
+        if options.registry_storage.is_none() {
+            options.registry_storage = self.evaluator_registry.clone();
+        }
         Ok(EvaluatorClient {
             database: Database::Router(self.database.clone()),
             namespace: publication_namespace.into(),
@@ -218,23 +257,60 @@ impl EvaluatorClient {
         context: Context,
         publication_namespace: &str,
     ) -> anyhow::Result<Self> {
+        Self::operator_with_limits(context, publication_namespace, Default::default()).await
+    }
+
+    pub(crate) async fn operator_with_limits(
+        context: Context,
+        publication_namespace: &str,
+        package_limits: PackageLimits,
+    ) -> anyhow::Result<Self> {
         namespace(publication_namespace)?;
         let pool = context.dbr().await?.control().await?.clone();
         Ok(Self {
             database: Database::Pool(pool),
             namespace: publication_namespace.into(),
             caller: None,
-            runtime: runtime(Default::default(), Some(context))?,
+            runtime: runtime(
+                Options {
+                    package_limits,
+                    ..Default::default()
+                },
+                Some(context),
+            )?,
         })
     }
     async fn connection(&self) -> anyhow::Result<db::Connection> {
-        let pool = match &self.database {
+        db::Connection::open(self.database.pool().await?, self.caller).await
+    }
+
+    async fn validate_registry_permissions(&self) -> Result<(), Error> {
+        self.runtime
+            .registry_protected
+            .get_or_try_init(|| {
+                bounded(async {
+                    let pool = self.database.pool().await?;
+                    db::validate_table(pool, "evaluator_package_claims").await?;
+                    db::validate_table(pool, "evaluator_package_releases").await
+                })
+            })
+            .await?;
+        Ok(())
+    }
+}
+
+impl Database {
+    async fn pool(&self) -> anyhow::Result<&sqlx::PgPool> {
+        Ok(match self {
             Database::Pool(p) => p,
             Database::Router(r) => r.control().await?,
-        };
-        db::Connection::open(pool, self.caller).await
+            Database::Cli(context) => context.dbr().await?.control().await?,
+        })
     }
-    /// Streams at most 66 MiB into private scratch before verification/compilation.
+}
+
+impl EvaluatorClient {
+    /// Receives the bounded archive into private scratch before verification and compilation.
     /// No input-selected server path is opened; cancellation releases receipt work.
     pub async fn prepare_package<R: tokio::io::AsyncRead + Unpin + Send>(
         &self,
@@ -249,20 +325,27 @@ impl EvaluatorClient {
         let file = tempfile::NamedTempFile::new().map_err(|e| Error::Dependency(e.into()))?;
         let mut out =
             tokio::fs::File::from_std(file.reopen().map_err(|e| Error::Dependency(e.into()))?);
-        const CAP: u64 = 66 * 1024 * 1024;
-        let mut reader = reader.take(CAP + 1);
+        let limits = self.runtime.options.package_limits;
+        let mut reader = reader.take(limits.archive_bytes + 1);
         let length = tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Cancelled),r=tokio::io::copy(&mut reader,&mut out)=>r.map_err(|e|Error::Dependency(e.into()))?};
-        if length > CAP {
-            return Err(Error::InvalidInput("evaluator package exceeds 66 MiB"));
+        if length > limits.archive_bytes {
+            return Err(Error::InvalidInput(
+                "evaluator package exceeds compressed archive limit",
+            ));
         }
         out.flush().await.map_err(|e| Error::Dependency(e.into()))?;
         drop(out);
         let wasm = self.runtime.wasm().await.map_err(Error::Dependency)?;
         let work = tokio::task::spawn_blocking(move || {
-            let input = crate::evaluator_package::load_archive(file.reopen()?)?;
-            let component = wasm.prepare_portable(input)?;
+            let mut verified = crate::evaluator_package::load_archive(file.reopen()?, limits)?;
+            let files = verified.take_served_files();
+            let component = wasm.prepare_portable(verified.input)?;
             Ok::<_, anyhow::Error>(PreparedPackage {
                 component,
+                file,
+                files,
+                archive_bytes: length,
+                package_fingerprint: verified.summary.fingerprint,
                 _permit: permit,
             })
         });
@@ -271,48 +354,8 @@ impl EvaluatorClient {
     /// Publishes only this service's trusted namespace; a same-content replay leaves
     /// metadata/state unchanged. No transaction spans compilation or artifact receipt.
     pub async fn publish(&self, prepared: PreparedPackage) -> Result<Publication, Error> {
-        self.publish_component(prepared.component).await
-    }
-    pub(crate) async fn publish_component(
-        &self,
-        component: Component,
-    ) -> Result<Publication, Error> {
-        let draft = EvaluatorDraft {
-            namespace: self.namespace.clone(),
-            name: component.name,
-            version: component.version,
-            content_hash: component.wasm_hash,
-            wasm_bytes: component.wasm_bytes,
-            interface_name: component.interface_name,
-            interface_version: component.interface_version,
-            wit_world: component.wit_world,
-            abi_contract_hash: component.abi.contract_hash,
-            abi_adapter: component.abi.adapter,
-            runtime: component.runtime,
-            runtime_version: component.runtime_version,
-            runtime_fingerprint: component.runtime_fingerprint,
-            description: component.description,
-            tags: component.tags,
-            metadata: component.metadata,
-        };
-        bounded(async {
-            let mut c = self.connection().await?;
-            let outcome = crate::evaluators::publish_draft_on(&mut c, draft).await?;
-            let reused = matches!(
-                outcome,
-                crate::evaluators::PublishEvaluatorOutcome::Skipped(_)
-            );
-            let evaluator = match outcome {
-                crate::evaluators::PublishEvaluatorOutcome::Inserted(e)
-                | crate::evaluators::PublishEvaluatorOutcome::Skipped(e) => e,
-            };
-            c.finish().await?;
-            Ok(Publication {
-                evaluator: evaluator.into(),
-                reused,
-            })
-        })
-        .await
+        // Keep the SDK and scratch-file transfer states off request-task stacks.
+        Box::pin(PackageRegistry::publish_local(self, prepared)).await
     }
     /// Reads at most 8 MiB of current metadata without downloading Wasm bytes.
     pub async fn inspect(&self, id: &EvaluatorId) -> Result<Descriptor, Error> {
@@ -393,7 +436,7 @@ impl EvaluatorClient {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let (e, bytes) = bounded(async {
+        let (e, binding, artifact) = bounded(async {
             let mut c = self.connection().await?;
             let v = db::artifact(&mut c, id).await?;
             c.finish().await?;
@@ -405,9 +448,18 @@ impl EvaluatorClient {
                 "evaluator cannot be tested in its current state",
             ));
         }
-        if blake3::hash(&bytes).to_hex().as_str() != e.content_hash {
+        if artifact.blake3 != e.content_hash || artifact.bytes as i64 != e.wasm_size_bytes {
             return Err(Error::Conflict("evaluator artifact digest mismatch"));
         }
+        let registry = self
+            .runtime
+            .registry_storage()
+            .await
+            .map_err(Error::Dependency)?;
+        let bytes = tokio::select! { biased;
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            result = registry.read_wasm(&binding, &artifact) => result.map_err(Error::Dependency)?,
+        };
         let wasm = self.runtime.wasm().await.map_err(Error::Dependency)?;
         let permit = tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Cancelled),p=wasm.acquire_evaluation_permit()=>p.map_err(Error::Dependency)?};
         let token = cancel.child_token();

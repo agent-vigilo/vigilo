@@ -29,6 +29,7 @@ Each command page includes:
 - [Show](./show/) loads one evaluator record for inspection.
 - [Test](./test/) validates an evaluator against local input without publishing it.
 - [Set state](./set-state/) updates an evaluator version state used by run selection.
+- [Package registry](./package-registry/) publishes object-backed releases from embedding hosts and reclaims abandoned uploads.
 
 
 ## Library Operations
@@ -37,8 +38,9 @@ Each command page includes:
 publication namespace and shared runtime limits. `prepare_package` accepts an
 asynchronous archive reader, verifies the package and returns a sealed artifact;
 `publish` consumes it and returns metadata plus an explicit reuse flag. Input never
-selects a server filesystem path. Archives are bounded to 66 MiB, manifests to
-1 MiB and Wasm to 64 MiB. Preparation uses private scratch and one shared
+selects a server filesystem path. `Options::package_limits` sets receipt and
+expansion budgets. The prepared package exposes its verified logical
+fingerprint through `package_fingerprint()`. Preparation uses private scratch and one shared
 preparation slot, retained until publication or artifact drop. Compilation runs on
 a blocking thread; no database transaction spans input receipt or compilation.
 
@@ -62,11 +64,10 @@ explicitly. CLI search fills its requested result count through bounded pages;
 CLI list walks pages without downloading artifact bytes.
 
 `set_state` preserves artifact identity. Removed versions remain terminal;
-republication of identical bytes preserves their existing state and metadata.
-State reasons are bounded to 64 KiB. Ordinary publication performs the existing
-identity lookup, content lookup and insert; exact replay needs only the identity
-lookup. A concurrent insertion conflict is reconciled by reading the exact version,
-without overwriting bytes or adding queries to the ordinary successful path.
+republication of the same logical package preserves the version's current
+state and metadata. State reasons are bounded to 64 KiB. Publication checks the
+exact version and fingerprint before transferring the archive. A concurrent
+insertion conflict is reconciled against that same identity.
 
 ## Embedded Caller Boundary
 

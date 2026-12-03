@@ -46,7 +46,7 @@ cleanup() {
         fi
         "${compose[@]}" down --volumes --remove-orphans --rmi local --timeout 45 >>"$logs/cleanup.log" 2>&1 || status=1
     fi
-    rm -f -- "$scratch/storage.toml"
+    rm -f -- "$scratch/storage.toml" "$scratch/registry-storage.toml"
     rmdir -- "$scratch" || status=1
     if (( status )); then
         local failed_test=
@@ -139,6 +139,7 @@ export VIGILO_BLOB_TEST_ENDPOINT="http://$storage"
 export VIGILO_BLOB_TEST_BUCKET="$DEV_S3_BUCKET"
 export VIGILO_E2E_MULTI_DATABASE=1
 export VIGILO_STORAGE_CONFIG="$scratch/storage.toml"
+export VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG="$scratch/registry-storage.toml"
 unset PGHOSTADDR PGHOST PGPORT PGUSER PGDATABASE PGPASSWORD PGSSLROOTCERT
 unset PGSSLCERT PGSSLKEY PGSSLMODE PGAPPNAME PGOPTIONS
 cat > "$VIGILO_STORAGE_CONFIG" <<CONFIG
@@ -154,6 +155,8 @@ path_style = true
 access_key = 'DEV_S3_ACCESS_KEY_ID'
 secret_key = 'DEV_S3_SECRET_ACCESS_KEY'
 CONFIG
+sed "s/alias = 'cases'/alias = 'registry'/; s/prefix = 'runtime-tests'/prefix = 'registry-tests'/" \
+    "$VIGILO_STORAGE_CONFIG" > "$VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG"
 
 # Exercise the colored output that the GitHub runner emits.
 export NO_COLOR=

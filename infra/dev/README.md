@@ -87,6 +87,7 @@ Host-side commands use published ports:
 export DATABASE_URL=postgresql://postgres:password@localhost:5432/agent_vigilo
 export MESSAGING_URL=amqp://guest:guest@localhost:5672
 export VIGILO_STORAGE_CONFIG="$PWD/infra/dev/storage.toml"
+export VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG="$PWD/infra/dev/registry-storage.toml"
 ```
 
 ## Sharded Database
@@ -126,6 +127,7 @@ export VIGILO_TEST_SHARD_001_DATABASE_URL=postgresql://postgres:password@localho
 export VIGILO_SHARD_001_DATABASE_URL=postgresql://postgres:password@localhost:5433/agent_vigilo
 export MESSAGING_URL=amqp://guest:guest@localhost:5672
 export VIGILO_STORAGE_CONFIG="$PWD/infra/dev/storage.toml"
+export VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG="$PWD/infra/dev/registry-storage.toml"
 ```
 
 Run integration tests against infrastructure and bootstrap services only. Stop
@@ -273,7 +275,7 @@ to host clients. Data survives container recreation and ordinary `down`;
 `down -v` deletes it. Changing credentials for an initialized volume fails
 startup rather than silently rotating the existing user's keys.
 
-Ceph supplies local object storage for immutable case batches and manifests.
+Ceph supplies local object storage for immutable case segments and manifests.
 `DEV_S3_*` settings configure the development endpoint and its credentials.
 Each provider is validated through the same
 [storage contract](https://agentvigilo.com/docs/architecture/case-storage/);

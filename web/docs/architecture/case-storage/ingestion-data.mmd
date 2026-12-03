@@ -1,5 +1,6 @@
 erDiagram
-    dataset_uploads ||--o{ dataset_upload_objects : owns
+    dataset_uploads ||--o{ dataset_upload_objects : claims
+    dataset_segments o|..o{ dataset_upload_objects : tracks_live_segment_claims
     dataset_uploads ||--o| dataset_catalog : publishes
     dataset_uploads {
         uuid id PK
@@ -9,7 +10,7 @@ erDiagram
         jsonb identity
         jsonb limits
         integer case_cursor
-        integer batch_count
+        integer segment_count
         bigint generation
         uuid lease_owner
         timestamptz leased_until
@@ -27,6 +28,14 @@ erDiagram
         jsonb reference
         boolean acknowledged
         boolean cleaned
+    }
+    dataset_segments {
+        uuid tenant_id PK
+        text object_key PK
+        bigint claim_count
+        boolean verified
+        uuid retiring_upload_id
+        timestamptz delete_retry_after
     }
     dataset_catalog {
         uuid id PK,FK

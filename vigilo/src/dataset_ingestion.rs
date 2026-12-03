@@ -3,7 +3,7 @@
 //! Preparation validates bounded inputs and duplicate IDs before remote work.
 //! A foreground caller claims one upload, registers bounded groups of exact case
 //! files before PUT, and atomically checkpoints verified contiguous prefixes. Recovery rebuilds deterministic
-//! batches from the same logical input, skips acknowledged writes, and re-verifies
+//! segments from the same logical input, skips acknowledged writes, and re-verifies
 //! all membership before generation-fenced catalog publication. Explicit CLI
 //! resume/cleanup invocations own scheduling; no local file is delegated to a
 //! background coordinator. Cleanup never deletes finalized or shared objects.
@@ -39,7 +39,7 @@ use crate::{
     },
 };
 
-mod batches;
+mod checkpoints;
 pub(crate) mod input;
 use input::Prepared;
 
@@ -70,10 +70,11 @@ pub(crate) fn reference(
     bytes: &[u8],
 ) -> Result<Object> {
     let digest = blake3::hash(bytes).to_hex().to_string();
-    let key = format!(
-        "uploads/{}/{kind}/{level}/{start}-{end}/{digest}",
-        upload.id
-    );
+    let key = if kind == "segment" {
+        upload.segment_key(&digest)
+    } else {
+        upload.publication_key(kind, i16::from(level), start, end, &digest)
+    };
     Ok(object(
         ObjectRef::for_bytes(
             upload.storage_alias.clone(),
@@ -161,8 +162,7 @@ pub(crate) async fn read_bytes(
         result=read=>result,
     }
 }
-/// Register/replay one deterministic object. Acknowledged batch writes are skipped;
-/// metadata is verified on replay and all batches are read in finalization.
+/// Register one deterministic metadata object and verify its exact bytes on replay.
 async fn put(
     db: Access<'_>,
     store: &dyn BlobStorage,
@@ -183,7 +183,7 @@ async fn put(
             )
             .await?;
         ledger::acknowledge(db, lease, object, false).await?;
-    } else if object.kind != "batch" {
+    } else {
         read_bytes(store, &object.reference, budget, cancel).await?;
     }
     Ok(())
@@ -200,7 +200,7 @@ pub(crate) async fn ingest<'a>(
     let db = db.into();
     ensure!(
         prepared.identity == upload.identity.0 && prepared.limits == upload.limits.0,
-        "resume source or batching changed"
+        "resume source or segmentation changed"
     );
     let limits = &prepared.limits;
     let fields_bytes = encode(&prepared.fields, limits)?;
@@ -219,18 +219,18 @@ pub(crate) async fn ingest<'a>(
     let mut start = 0;
     let mut end = 0;
     let mut offset = 0_u64;
-    let mut batch_offset = 0_u64;
-    let mut groups = batches::Uploader::new(db, store, upload, lease, prepared, cancel);
-    let mut builder = CaseBatchBuilder::new(prepared.identity.dataset_id, 0, limits)?;
+    let mut segment_offset = 0_u64;
+    let mut groups = checkpoints::Uploader::new(db, store, upload, lease, prepared, cancel);
+    let mut builder = CaseSegmentBuilder::new(prepared.identity.dataset_id, 0, limits)?;
     loop {
         ensure!(!cancel.is_cancelled(), "dataset upload cancelled");
         let mut line = Vec::new();
         (&mut input)
-            .take(limits.batch.max_bytes as u64 + 1)
+            .take(limits.segment.max_bytes as u64 + 1)
             .read_until(b'\n', &mut line)
             .await?;
         ensure!(
-            line.len() <= limits.batch.max_bytes,
+            line.len() <= limits.segment.max_bytes,
             "prepared record exceeds byte limit"
         );
         if line.is_empty() {
@@ -239,22 +239,22 @@ pub(crate) async fn ingest<'a>(
         let record: CaseRecord = serde_json::from_slice(&line)?;
         if !builder.try_push(&record)? {
             let bytes = builder.finish()?;
-            let batch = reference(
+            let segment = reference(
                 upload,
-                "batch",
+                "segment",
                 0,
                 start,
                 end,
-                StorageFormat::CaseBatch,
+                StorageFormat::CaseSegment,
                 &bytes,
             )?;
-            groups.push(batch, batch_offset, bytes).await?;
-            batch_offset = offset;
+            groups.push(segment, segment_offset, bytes).await?;
+            segment_offset = offset;
             start = end;
-            builder = CaseBatchBuilder::new(prepared.identity.dataset_id, start, limits)?;
+            builder = CaseSegmentBuilder::new(prepared.identity.dataset_id, start, limits)?;
             ensure!(
                 builder.try_push(&record)?,
-                "single case cannot fit in a batch"
+                "single case cannot fit in a segment"
             );
         }
         offset = offset
@@ -266,57 +266,57 @@ pub(crate) async fn ingest<'a>(
             .context("case count overflow")?;
     }
     let bytes = builder.finish()?;
-    let batch = reference(
+    let segment = reference(
         upload,
-        "batch",
+        "segment",
         0,
         start,
         end,
-        StorageFormat::CaseBatch,
+        StorageFormat::CaseSegment,
         &bytes,
     )?;
-    groups.push(batch, batch_offset, bytes).await?;
+    groups.push(segment, segment_offset, bytes).await?;
     groups.flush().await?;
     ledger::finalizing(db, lease).await?;
     // Re-read actual remote membership, not just ledger counters or the local
     // source. Acknowledged corruption/missing objects cannot activate a dataset.
     let mut identity = DatasetIdentityBuilder::new(&prepared.fields, limits)?;
-    let mut read_lease = batches::ReadLease::new();
+    let mut read_lease = checkpoints::ReadLease::new();
     let mut after = -1;
     let mut next = 0;
     loop {
-        let page = ledger::objects(db, upload.id, "batch", 0, after).await?;
+        let page = ledger::objects(db, upload.id, "segment", 0, after).await?;
         if page.is_empty() {
             break;
         }
-        for batch in page {
+        for segment in page {
             ensure!(
-                batch.range_start == Some(next),
-                "stored batch membership gap or overlap"
+                segment.range_start == Some(next),
+                "stored segment membership gap or overlap"
             );
             let budget = read_lease.budget(db, lease).await?;
-            let bytes = read_bytes(store, &batch.reference, budget, cancel).await?;
-            let proof = batch.reference.verify(&bytes, limits)?;
-            let decoded = decode_case_batch(&proof)?;
+            let bytes = read_bytes(store, &segment.reference, budget, cancel).await?;
+            let proof = segment.reference.verify(&bytes, limits)?;
+            let decoded = decode_case_segment(&proof)?;
             let reader = decoded.validate(limits)?;
             ensure!(
                 reader.header().dataset_id == prepared.identity.dataset_id
                     && reader.header().ordinal_start == next
-                    && Some(reader.header().ordinal_end) == batch.range_end,
-                "batch header disagrees with acknowledged membership"
+                    && Some(reader.header().ordinal_end) == segment.range_end,
+                "segment header disagrees with acknowledged membership"
             );
             for record in reader {
                 identity.push(&record?)?;
             }
-            after = batch.range_start.context("missing batch range")?;
-            next = batch.range_end.context("missing batch range")?;
+            after = segment.range_start.context("missing segment range")?;
+            next = segment.range_end.context("missing segment range")?;
         }
     }
     ensure!(
         next == prepared.identity.case_count,
         "incomplete dataset membership"
     );
-    let batches = build_index(db, store, upload, lease, cancel).await?;
+    let segments = build_index(db, store, upload, lease, cancel).await?;
     let manifest = DatasetManifest {
         schema: StorageFormat::DatasetManifest,
         dataset_id: prepared.identity.dataset_id,
@@ -325,9 +325,9 @@ pub(crate) async fn ingest<'a>(
         dataset_hash: prepared.identity.dataset_hash.clone(),
         identity_scheme: IdentityScheme::DatasetJson,
         case_count: next,
-        batch_limits: limits.batch,
+        segment_limits: limits.segment,
         source_fields: source.reference.0,
-        batches,
+        segments,
     };
     identity.verify(&manifest, limits)?;
     let bytes = encode(&manifest, limits)?;
@@ -355,7 +355,7 @@ async fn build_index(
 ) -> Result<IndexDescriptor> {
     let limits = &upload.limits;
     for level in 0..limits.index_height {
-        let kind = if level == 0 { "batch" } else { "index" };
+        let kind = if level == 0 { "segment" } else { "index" };
         let child_level = if level == 0 { 0 } else { i16::from(level) - 1 };
         let mut after = -1;
         let mut entries = Vec::new();
@@ -426,7 +426,7 @@ async fn index_page(
     let end = entries.last().context("empty index")?.range_end;
     let page = IndexPage {
         schema: StorageFormat::OrdinalIndex,
-        kind: IndexKind::DatasetBatches,
+        kind: IndexKind::DatasetSegments,
         level,
         range_start: start,
         range_end: end,
@@ -462,12 +462,24 @@ pub(crate) async fn cleanup<'a>(
 ) -> Result<bool> {
     let db = db.into();
     for object in ledger::pending_cleanup(db, lease.id, false, limit).await? {
-        let budget = Budget::standard();
-        ledger::renew(db, lease, true).await?;
-        store
-            .remove_owned(&object.reference, budget, cancel)
-            .await?;
-        ledger::cleaned(db, lease, &object.object_key, true).await?;
+        let mut budget = Budget::standard();
+        if object.kind == "segment" {
+            // Admission records a quarantine before the only DELETE request.
+            // A timeout or cancellation may leave that request in flight.
+            budget.requests = 1;
+            if ledger::segments::retire(db, lease, &object).await? {
+                store
+                    .remove_owned(&object.reference, budget, cancel)
+                    .await?;
+                ledger::segments::retired(db, lease, &object).await?;
+            }
+        } else {
+            ledger::renew(db, lease, true).await?;
+            store
+                .remove_owned(&object.reference, budget, cancel)
+                .await?;
+            ledger::cleaned(db, lease, &object.object_key, true).await?;
+        }
     }
     ledger::finish_cleanup(db, lease).await
 }

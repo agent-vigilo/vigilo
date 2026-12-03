@@ -1,16 +1,15 @@
 //! Evaluator registry table access.
 //!
-//! Evaluator rows store published WASM artifacts, identity metadata, runtime
-//! compatibility fields, and lifecycle state. Runtime paths use the narrower
-//! metadata projection to avoid loading WASM bytes when only identity and state
-//! checks are needed.
+//! Evaluator rows contain identity, runtime compatibility and lifecycle
+//! metadata. Registry storage owns the Wasm bytes.
 
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[cfg(test)]
+use crate::models::evaluator::EvaluatorDraft;
 use crate::models::evaluator::{
     Evaluator,
-    EvaluatorDraft,
     EvaluatorPatch,
     EvaluatorState,
 };
@@ -27,6 +26,7 @@ pub(crate) struct EvaluatorRuntimeMetadata {
     pub(crate) interface_name: String,
     pub(crate) wit_world: String,
     pub(crate) content_hash: String,
+    pub(crate) wasm_size_bytes: i64,
     pub(crate) abi_contract_hash: String,
     pub(crate) abi_adapter: String,
     pub(crate) runtime: String,
@@ -69,6 +69,7 @@ pub(crate) async fn select_evaluator_runtime_metadata_by_identities<
             e.interface_version,
             e.wit_world,
             e.content_hash,
+            e.wasm_size_bytes,
             e.abi_contract_hash,
             e.abi_adapter,
             e.runtime,
@@ -91,6 +92,7 @@ pub(crate) async fn select_evaluator_runtime_metadata_by_identities<
 }
 
 /// Inserts a newly published evaluator artifact.
+#[cfg(test)]
 pub(crate) async fn insert_evaluator<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
     db: E,
     draft: &EvaluatorDraft,
@@ -100,16 +102,16 @@ pub(crate) async fn insert_evaluator<'e, E: sqlx::Executor<'e, Database = sqlx::
     let evaluator = sqlx::query_as::<_, Evaluator>(
         r#"
         INSERT INTO evaluators (
-            namespace, name, version, content_hash, wasm_bytes,
+            namespace, name, version, content_hash,
             wasm_size_bytes, interface_name, interface_version,
             wit_world, abi_contract_hash, abi_adapter,
             runtime, runtime_version, runtime_fingerprint,
             description, tags, metadata
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
         ON CONFLICT DO NOTHING
         RETURNING
-            id, namespace, name, version, content_hash, wasm_bytes,
+            id, namespace, name, version, content_hash,
             wasm_size_bytes, interface_name, interface_version,
             wit_world, abi_contract_hash, abi_adapter,
             runtime, runtime_version, runtime_fingerprint,
@@ -120,7 +122,6 @@ pub(crate) async fn insert_evaluator<'e, E: sqlx::Executor<'e, Database = sqlx::
     .bind(&draft.name)
     .bind(&draft.version)
     .bind(&draft.content_hash)
-    .bind(&draft.wasm_bytes)
     .bind(wasm_size_bytes)
     .bind(&draft.interface_name)
     .bind(&draft.interface_version)
@@ -139,30 +140,6 @@ pub(crate) async fn insert_evaluator<'e, E: sqlx::Executor<'e, Database = sqlx::
     Ok(evaluator)
 }
 
-/// Finds an evaluator by its database id.
-pub(crate) async fn select_evaluator_by_id(
-    db: &PgPool,
-    id: Uuid,
-) -> anyhow::Result<Option<Evaluator>> {
-    let evaluator = sqlx::query_as::<_, Evaluator>(
-        r#"
-        SELECT
-            id, namespace, name, version, content_hash, wasm_bytes,
-            wasm_size_bytes, interface_name, interface_version,
-            wit_world, abi_contract_hash, abi_adapter,
-            runtime, runtime_version, runtime_fingerprint,
-            description, tags, metadata, state, state_reason, created_at, updated_at
-        FROM evaluators
-        WHERE id = $1
-        "#,
-    )
-    .bind(id)
-    .fetch_optional(db)
-    .await?;
-
-    Ok(evaluator)
-}
-
 /// Finds the most recently created evaluator for a namespace/name pair.
 pub(crate) async fn select_latest_evaluator_by_name(
     db: &PgPool,
@@ -172,7 +149,7 @@ pub(crate) async fn select_latest_evaluator_by_name(
     let evaluator = sqlx::query_as::<_, Evaluator>(
         r#"
         SELECT
-            id, namespace, name, version, content_hash, wasm_bytes,
+            id, namespace, name, version, content_hash,
             wasm_size_bytes, interface_name, interface_version,
             wit_world, abi_contract_hash, abi_adapter,
             runtime, runtime_version, runtime_fingerprint,
@@ -201,7 +178,7 @@ pub(crate) async fn select_evaluator<'e, E: sqlx::Executor<'e, Database = sqlx::
     let evaluator = sqlx::query_as::<_, Evaluator>(
         r#"
         SELECT
-            id, namespace, name, version, content_hash, wasm_bytes,
+            id, namespace, name, version, content_hash,
             wasm_size_bytes, interface_name, interface_version,
             wit_world, abi_contract_hash, abi_adapter,
             runtime, runtime_version, runtime_fingerprint,
@@ -221,6 +198,7 @@ pub(crate) async fn select_evaluator<'e, E: sqlx::Executor<'e, Database = sqlx::
 }
 
 /// Finds an evaluator by namespace and content hash.
+#[cfg(test)]
 pub(crate) async fn select_evaluator_by_content_hash<
     'e,
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
@@ -232,7 +210,7 @@ pub(crate) async fn select_evaluator_by_content_hash<
     let evaluator = sqlx::query_as::<_, Evaluator>(
         r#"
         SELECT
-            id, namespace, name, version, content_hash, wasm_bytes,
+            id, namespace, name, version, content_hash,
             wasm_size_bytes, interface_name, interface_version,
             wit_world, abi_contract_hash, abi_adapter,
             runtime, runtime_version, runtime_fingerprint,

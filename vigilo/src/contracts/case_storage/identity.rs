@@ -3,7 +3,7 @@
 //! Source hashing preserves original fields, nulls, tags, and order. Case hashing
 //! normalizes optional fields and tags. Dataset-version hashing uses normalized
 //! membership. Hash preimages match the CLI's golden fixtures exactly; envelopes,
-//! batching settings, and provider locations never enter logical identity.
+//! segmentation settings, and provider locations never enter logical identity.
 
 use std::collections::BTreeMap;
 
@@ -26,7 +26,7 @@ use super::{
 use crate::contracts::run::DatasetCase;
 
 /// Logical identity binding a resumable upload to its complete ordered source.
-/// Physical batching, storage locations and lease generations do not enter it.
+/// Physical segmentation, storage locations and lease generations do not enter it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DatasetIdentity {
@@ -163,7 +163,7 @@ impl DatasetIdentityBuilder {
         }
         suffix.push(b'}');
         Ok(Self {
-            record_bytes: limits.batch.max_bytes,
+            record_bytes: limits.segment.max_bytes,
             dataset_id: dataset.dataset_id,
             dataset_version: dataset.dataset_version,
             source,

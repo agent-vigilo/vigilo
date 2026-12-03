@@ -16,9 +16,9 @@ use super::{
     *,
 };
 
-const BATCH: &[u8] = include_bytes!("../../../fixtures/examples/case-storage/cases.jsonl");
+const SEGMENT: &[u8] = include_bytes!("../../../fixtures/examples/case-storage/cases.jsonl");
 const SOURCE: &[u8] = include_bytes!("../../../fixtures/examples/case-storage/source-fields.json");
-const INDEX: &[u8] = include_bytes!("../../../fixtures/examples/case-storage/batch-index.json");
+const INDEX: &[u8] = include_bytes!("../../../fixtures/examples/case-storage/segment-index.json");
 const MANIFEST: &[u8] =
     include_bytes!("../../../fixtures/examples/case-storage/dataset-manifest.json");
 const REFERENCE: &[u8] =
@@ -47,19 +47,19 @@ fn read_document<T: StorageDocument>(
     Ok(document)
 }
 
-fn read_batch<'a>(
+fn read_segment<'a>(
     reference: &ObjectRef,
     bytes: &'a [u8],
     limits: &FormatLimits,
-) -> anyhow::Result<codec::CaseBatchReader<'a>> {
+) -> anyhow::Result<codec::CaseSegmentReader<'a>> {
     let verified = reference.verify(bytes, limits)?;
-    decode_case_batch(&verified)?.validate(limits)
+    decode_case_segment(&verified)?.validate(limits)
 }
 
 fn records() -> Vec<CaseRecord> {
-    read_batch(
-        &reference(StorageFormat::CaseBatch, BATCH),
-        BATCH,
+    read_segment(
+        &reference(StorageFormat::CaseSegment, SEGMENT),
+        SEGMENT,
         &FormatLimits::default(),
     )
     .unwrap()
@@ -115,12 +115,12 @@ fn downloadable_dataset_objects_and_identities_are_exact() {
     let manifest: DatasetManifest = read_document(&root, MANIFEST, &limits).unwrap();
     let fields: DatasetSourceFields =
         read_document(&manifest.source_fields, SOURCE, &limits).unwrap();
-    let page: IndexPage = read_document(&manifest.batches.object, INDEX, &limits).unwrap();
+    let page: IndexPage = read_document(&manifest.segments.object, INDEX, &limits).unwrap();
     manifest
-        .batches
-        .validate_page(&page, IndexKind::DatasetBatches, &limits)
+        .segments
+        .validate_page(&page, IndexKind::DatasetSegments, &limits)
         .unwrap();
-    let reader = read_batch(&page.entries[0].object, BATCH, &limits).unwrap();
+    let reader = read_segment(&page.entries[0].object, SEGMENT, &limits).unwrap();
     let header = reader.header().clone();
     assert_eq!(header.dataset_id, manifest.dataset_id);
     let mut identity = DatasetIdentityBuilder::new(&fields, &limits).unwrap();
@@ -137,7 +137,7 @@ fn downloadable_dataset_objects_and_identities_are_exact() {
     assert_eq!(encode(&manifest, &limits).unwrap(), MANIFEST);
     assert_eq!(encode(&fields, &limits).unwrap(), SOURCE);
     assert_eq!(encode(&page, &limits).unwrap(), INDEX);
-    assert_eq!(encode_batch(&header, &cases, &limits).unwrap(), BATCH);
+    assert_eq!(encode_segment(&header, &cases, &limits).unwrap(), SEGMENT);
     assert!(!cases[1].source.as_object().unwrap().contains_key("tags"));
     assert_eq!(cases[0].source["tags"], json!(["zeta", "alpha", "alpha"]));
     assert_eq!(cases[1].case_hash, cases[2].case_hash);
@@ -158,7 +158,7 @@ fn metadata_rejects_unknown_missing_duplicate_and_noncanonical_fields() {
     value["schema"] = json!("vigilo/dataset-source-fields/v99");
     rejects::<DatasetSourceFields>(value);
     let mut value = original.clone();
-    value["schema"] = json!("vigilo/case-batch/v1");
+    value["schema"] = json!("vigilo/case-segment/v1");
     rejects::<DatasetSourceFields>(value);
     let mut value = original.clone();
     value["fields"]["cases"] = json!([]);
@@ -177,7 +177,7 @@ fn metadata_rejects_unknown_missing_duplicate_and_noncanonical_fields() {
 
 #[test]
 fn references_require_explicit_nulls_and_fail_closed_on_location_and_identity() {
-    let original = reference(StorageFormat::CaseBatch, BATCH);
+    let original = reference(StorageFormat::CaseSegment, SEGMENT);
     for key in [
         "",
         "/absolute",
@@ -207,14 +207,14 @@ fn references_require_explicit_nulls_and_fail_closed_on_location_and_identity() 
     for digest in ["x".repeat(64), "A".repeat(64), "0".repeat(63)] {
         let mut value = original.clone();
         value.digest = digest;
-        assert!(value.verify(BATCH, &FormatLimits::default()).is_err());
+        assert!(value.verify(SEGMENT, &FormatLimits::default()).is_err());
     }
     let mut value = original.clone();
     value.byte_count += 1;
-    assert!(value.verify(BATCH, &FormatLimits::default()).is_err());
+    assert!(value.verify(SEGMENT, &FormatLimits::default()).is_err());
     let mut value = original.clone();
     value.digest = "0".repeat(64);
-    assert!(value.verify(BATCH, &FormatLimits::default()).is_err());
+    assert!(value.verify(SEGMENT, &FormatLimits::default()).is_err());
     let mut value = original.clone();
     value.revision = Some(String::new());
     assert!(value.validate(&FormatLimits::default()).is_err());
@@ -225,54 +225,54 @@ fn references_require_explicit_nulls_and_fail_closed_on_location_and_identity() 
     value["hash_scheme"] = json!("etag");
     assert!(serde_json::from_value::<ObjectRef>(value).is_err());
     assert!(
-        read_document::<DatasetSourceFields>(&original, BATCH, &FormatLimits::default()).is_err()
+        read_document::<DatasetSourceFields>(&original, SEGMENT, &FormatLimits::default()).is_err()
     );
 }
 
 #[test]
-fn batch_limits_count_header_lf_and_utf8_and_split_without_consuming() {
+fn segment_limits_count_header_lf_and_utf8_and_split_without_consuming() {
     let records = records();
     let dataset_id = manifest().dataset_id;
     let mut limits = FormatLimits::default();
-    limits.batch.max_cases = 1;
-    let mut builder = CaseBatchBuilder::new(dataset_id, 0, &limits).unwrap();
+    limits.segment.max_cases = 1;
+    let mut builder = CaseSegmentBuilder::new(dataset_id, 0, &limits).unwrap();
     assert!(builder.try_push(&records[0]).unwrap());
     assert!(!builder.try_push(&records[1]).unwrap());
     let first = builder.finish().unwrap();
-    let mut builder = CaseBatchBuilder::new(dataset_id, 1, &limits).unwrap();
+    let mut builder = CaseSegmentBuilder::new(dataset_id, 1, &limits).unwrap();
     assert!(builder.try_push(&records[1]).unwrap());
     let second = builder.finish().unwrap();
     assert!(first.ends_with(b"\n") && second.ends_with(b"\n"));
     let mut limits = FormatLimits::default();
-    limits.batch.max_bytes = first.len();
-    let mut builder = CaseBatchBuilder::new(dataset_id, 0, &limits).unwrap();
+    limits.segment.max_bytes = first.len();
+    let mut builder = CaseSegmentBuilder::new(dataset_id, 0, &limits).unwrap();
     assert!(builder.try_push(&records[0]).unwrap());
     assert!(!builder.try_push(&records[1]).unwrap());
     assert_eq!(builder.finish().unwrap(), first);
-    limits.batch.max_bytes -= 1;
-    let mut builder = CaseBatchBuilder::new(dataset_id, 0, &limits).unwrap();
+    limits.segment.max_bytes -= 1;
+    let mut builder = CaseSegmentBuilder::new(dataset_id, 0, &limits).unwrap();
     assert!(builder.try_push(&records[0]).is_err());
     assert!(builder.finish().is_err());
-    assert!(CaseBatchBuilder::new(dataset_id, i32::MAX, &limits).is_err());
+    assert!(CaseSegmentBuilder::new(dataset_id, i32::MAX, &limits).is_err());
 }
 
-fn batch_rejects(bytes: &[u8]) {
-    let result = read_batch(
-        &reference(StorageFormat::CaseBatch, bytes),
+fn segment_rejects(bytes: &[u8]) {
+    let result = read_segment(
+        &reference(StorageFormat::CaseSegment, bytes),
         bytes,
         &FormatLimits::default(),
     )
     .and_then(|reader| reader.validate_remaining());
-    assert!(result.is_err(), "accepted invalid batch");
+    assert!(result.is_err(), "accepted invalid segment");
 }
 
 #[test]
-fn batch_rejects_truncation_extra_lines_duplicates_corruption_and_bad_ranges() {
-    batch_rejects(&BATCH[..BATCH.len() - 1]);
-    batch_rejects(&[BATCH, b"\n"].concat());
-    batch_rejects(&[BATCH, b"{}\n"].concat());
-    batch_rejects(
-        &BATCH
+fn segment_rejects_truncation_extra_lines_duplicates_corruption_and_bad_ranges() {
+    segment_rejects(&SEGMENT[..SEGMENT.len() - 1]);
+    segment_rejects(&[SEGMENT, b"\n"].concat());
+    segment_rejects(&[SEGMENT, b"{}\n"].concat());
+    segment_rejects(
+        &SEGMENT
             .iter()
             .copied()
             .flat_map(|b| {
@@ -284,12 +284,12 @@ fn batch_rejects_truncation_extra_lines_duplicates_corruption_and_bad_ranges() {
             })
             .collect::<Vec<_>>(),
     );
-    let lines: Vec<_> = BATCH
+    let lines: Vec<_> = SEGMENT
         .split(|b| *b == b'\n')
         .filter(|line| !line.is_empty())
         .collect();
     let truncated = [lines[0], b"\n", lines[1], b"\n"].concat();
-    batch_rejects(&truncated);
+    segment_rejects(&truncated);
     for (line_index, field, value) in [
         (0, "ordinal_start", json!(-1)),
         (0, "ordinal_end", json!(0)),
@@ -306,44 +306,44 @@ fn batch_rejects_truncation_extra_lines_duplicates_corruption_and_bad_ranges() {
         changed[line_index] = bytes(&value_line);
         let mut encoded = changed.join(&b'\n');
         encoded.push(b'\n');
-        batch_rejects(&encoded);
+        segment_rejects(&encoded);
     }
     let mut duplicate = records();
     duplicate[2].source["id"] = duplicate[1].source["id"].clone();
-    let header = CaseBatchHeader {
-        schema: StorageFormat::CaseBatch,
+    let header = CaseSegmentHeader {
+        schema: StorageFormat::CaseSegment,
         dataset_id: manifest().dataset_id,
         ordinal_start: 0,
         ordinal_end: 3,
     };
-    assert!(encode_batch(&header, &duplicate, &FormatLimits::default()).is_err());
+    assert!(encode_segment(&header, &duplicate, &FormatLimits::default()).is_err());
     let mut encoded = bytes(&serde_json::to_value(header).unwrap());
     encoded.push(b'\n');
     for record in &duplicate {
         encoded.extend(bytes(&serde_json::to_value(record).unwrap()));
         encoded.push(b'\n');
     }
-    batch_rejects(&encoded);
-    let mutated = String::from_utf8(BATCH.to_vec()).unwrap().replace(
+    segment_rejects(&encoded);
+    let mutated = String::from_utf8(SEGMENT.to_vec()).unwrap().replace(
         "\"prompt\":\"line\\nbreak\"",
         "\"prompt\":\"line\\nbreak\",\"prompt\":\"other\"",
     );
-    batch_rejects(mutated.as_bytes());
+    segment_rejects(mutated.as_bytes());
 }
 
 #[test]
-fn batch_writer_failure_is_atomic_and_header_width_is_accounted() {
+fn segment_writer_failure_is_atomic_and_header_width_is_accounted() {
     let mut record = records()[0].clone();
     record.case_ordinal = 9;
     let mut builder =
-        CaseBatchBuilder::new(manifest().dataset_id, 9, &FormatLimits::default()).unwrap();
+        CaseSegmentBuilder::new(manifest().dataset_id, 9, &FormatLimits::default()).unwrap();
     let mut wrong = record.clone();
     wrong.case_hash = "0".repeat(64);
     assert!(builder.try_push(&wrong).is_err());
     assert!(builder.try_push(&record).unwrap());
     let encoded = builder.finish().unwrap();
-    let reader = read_batch(
-        &reference(StorageFormat::CaseBatch, &encoded),
+    let reader = read_segment(
+        &reference(StorageFormat::CaseSegment, &encoded),
         &encoded,
         &FormatLimits::default(),
     )
@@ -389,10 +389,10 @@ fn finite_limits_and_memory_spool_relationships_fail_before_work() {
     FormatLimits::default().validate().unwrap();
     let original = serde_json::to_value(FormatLimits::default()).unwrap();
     for (pointer, invalid) in [
-        ("/batch/max_cases", json!(0)),
-        ("/batch/max_cases", json!(65537)),
-        ("/batch/max_bytes", json!(0)),
-        ("/batch/max_bytes", json!(67108865)),
+        ("/segment/max_cases", json!(0)),
+        ("/segment/max_cases", json!(65537)),
+        ("/segment/max_bytes", json!(0)),
+        ("/segment/max_bytes", json!(67108865)),
         ("/page_bytes", json!(0)),
         ("/page_bytes", json!(8388609)),
         ("/page_entries", json!(0)),
@@ -403,10 +403,10 @@ fn finite_limits_and_memory_spool_relationships_fail_before_work() {
         ("/source_bytes", json!(67108865)),
         ("/index_height", json!(0)),
         ("/index_height", json!(9)),
-        ("/resident_batches", json!(0)),
-        ("/resident_batches", json!(17)),
-        ("/resident_batch_bytes", json!(0)),
-        ("/resident_batch_bytes", json!(1073741825_u64)),
+        ("/resident_segments", json!(0)),
+        ("/resident_segments", json!(17)),
+        ("/resident_segment_bytes", json!(0)),
+        ("/resident_segment_bytes", json!(1073741825_u64)),
         ("/staging_spool_bytes", json!(0)),
         ("/staging_spool_bytes", json!(4294967297_u64)),
     ] {
@@ -420,9 +420,9 @@ fn finite_limits_and_memory_spool_relationships_fail_before_work() {
         );
     }
     let mut limits = FormatLimits::default();
-    limits.batch.max_bytes = 64 * 1_048_576;
+    limits.segment.max_bytes = 64 * 1_048_576;
     assert!(limits.validate().is_err());
-    limits.resident_batch_bytes = 256 * 1_048_576;
+    limits.resident_segment_bytes = 256 * 1_048_576;
     limits.validate().unwrap();
 }
 
@@ -449,7 +449,7 @@ fn index_edges_reject_ranges_depth_schema_kind_and_level_disagreement() {
     let mut invalid = page.clone();
     invalid.kind = IndexKind::RunChunks;
     assert!(invalid.validate(&FormatLimits::default()).is_err());
-    let descriptor = manifest().batches;
+    let descriptor = manifest().segments;
     assert!(
         descriptor
             .validate_page(&page, IndexKind::RunChunks, &FormatLimits::default())
@@ -459,7 +459,7 @@ fn index_edges_reject_ranges_depth_schema_kind_and_level_disagreement() {
     child.entries[0].object.storage_alias = "other".into();
     assert!(
         descriptor
-            .validate_page(&child, IndexKind::DatasetBatches, &FormatLimits::default())
+            .validate_page(&child, IndexKind::DatasetSegments, &FormatLimits::default())
             .is_err()
     );
     let mut parent = page.clone();
@@ -493,10 +493,10 @@ fn dataset_manifest_records_admitted_policy_and_rejects_invalid_membership_roots
     for (pointer, invalid) in [
         ("/case_count", json!(0)),
         ("/case_count", json!(2147483648_u64)),
-        ("/batches/range_start", json!(1)),
-        ("/batches/range_end", json!(4)),
-        ("/batch_limits/max_cases", json!(0)),
-        ("/batch_limits/max_cases", json!(101)),
+        ("/segments/range_start", json!(1)),
+        ("/segments/range_end", json!(4)),
+        ("/segment_limits/max_cases", json!(0)),
+        ("/segment_limits/max_cases", json!(101)),
         ("/identity_scheme", json!("other")),
         ("/dataset_hash", json!("0")),
         ("/source_fields/storage_alias", json!("other")),
@@ -505,13 +505,13 @@ fn dataset_manifest_records_admitted_policy_and_rejects_invalid_membership_roots
         *value.pointer_mut(pointer).unwrap() = invalid;
         rejects::<DatasetManifest>(value);
     }
-    for field in ["batch_limits", "dataset_version"] {
+    for field in ["segment_limits", "dataset_version"] {
         let mut value = original.clone();
         value.as_object_mut().unwrap().remove(field);
         rejects::<DatasetManifest>(value);
     }
     let mut defaults = FormatLimits::default();
-    defaults.batch.max_cases = 200;
+    defaults.segment.max_cases = 200;
     assert_eq!(
         read_document::<DatasetManifest>(
             &reference(StorageFormat::DatasetManifest, MANIFEST),
@@ -519,7 +519,7 @@ fn dataset_manifest_records_admitted_policy_and_rejects_invalid_membership_roots
             &defaults
         )
         .unwrap()
-        .batch_limits
+        .segment_limits
         .max_cases,
         100
     );
@@ -793,7 +793,7 @@ fn run_configuration_is_bounded_and_keeps_cases_outside_snapshot() {
         schema: StorageFormat::RunConfiguration,
         snapshot: json!({
             "profile": profile, "agent": profile["agent"], "dataset_ref": {"dataset_id": manifest().dataset_id, "dataset_version": null, "dataset_version_id": manifest().dataset_version_id, "dataset_hash": manifest().dataset_hash, "case_count": 3}, "dataset_version_id": manifest().dataset_version_id, "profile_version_id": "example/1",
-            "profile_hash": identity::hash_serialized_json(&canonical_json(&profile)).unwrap(), "dataset_hash": manifest().dataset_hash, "aggregation_policy_hash": "0".repeat(64), "execution_plan_hash": plan.hash().unwrap(), "execution_plan": plan, "chunk_size": 100, "executability": {"expected_execution_count":3,"expected_evaluator_execution_count":3,"unique_evaluator_ref_count":1,"runnable_evaluator_ref_count":1},
+            "profile_hash": identity::hash_serialized_json(&canonical_json(&profile)).unwrap(), "dataset_hash": manifest().dataset_hash, "aggregation_policy_hash": "0".repeat(64), "execution_plan_hash": plan.hash().unwrap(), "execution_plan": plan,"staged_evaluators":{}, "chunk_size": 100, "executability": {"expected_execution_count":3,"expected_evaluator_execution_count":3,"unique_evaluator_ref_count":1,"runnable_evaluator_ref_count":1},
         }),
     };
     let encoded = encode(&configuration, &FormatLimits::default()).unwrap();
@@ -824,19 +824,23 @@ fn run_configuration_is_bounded_and_keeps_cases_outside_snapshot() {
 fn verified_leaf_links_bind_ranges_and_owning_dataset_or_run() {
     let limits = FormatLimits::default();
     let page = index();
-    let mut header = read_batch(&reference(StorageFormat::CaseBatch, BATCH), BATCH, &limits)
-        .unwrap()
-        .header()
-        .clone();
+    let mut header = read_segment(
+        &reference(StorageFormat::CaseSegment, SEGMENT),
+        SEGMENT,
+        &limits,
+    )
+    .unwrap()
+    .header()
+    .clone();
     let dataset = header.dataset_id;
-    page.validate_batch(0, &header, dataset, &limits).unwrap();
+    page.validate_segment(0, &header, dataset, &limits).unwrap();
     assert!(
-        page.validate_batch(0, &header, Uuid::nil(), &limits)
+        page.validate_segment(0, &header, Uuid::nil(), &limits)
             .is_err()
     );
     header.ordinal_end = 4;
-    assert!(page.validate_batch(0, &header, dataset, &limits).is_err());
-    assert!(page.validate_batch(1, &header, dataset, &limits).is_err());
+    assert!(page.validate_segment(0, &header, dataset, &limits).is_err());
+    assert!(page.validate_segment(1, &header, dataset, &limits).is_err());
     let chunks = chunk_page();
     let encoded = encode(&chunks, &limits).unwrap();
     let mut run_index = page;
@@ -888,15 +892,15 @@ fn manifest_identity_verification_rejects_forged_roots_and_preserves_user_fields
     record.source["custom"] = json!({"b": null, "a": "preserved"});
     // Unknown user fields affect submitted identity, not normalized case content.
     record.validate().unwrap();
-    let header = CaseBatchHeader {
-        schema: StorageFormat::CaseBatch,
+    let header = CaseSegmentHeader {
+        schema: StorageFormat::CaseSegment,
         dataset_id: manifest().dataset_id,
         ordinal_start: 0,
         ordinal_end: 1,
     };
-    let encoded = encode_batch(&header, &[record.clone()], &limits).unwrap();
-    let decoded = read_batch(
-        &reference(StorageFormat::CaseBatch, &encoded),
+    let encoded = encode_segment(&header, &[record.clone()], &limits).unwrap();
+    let decoded = read_segment(
+        &reference(StorageFormat::CaseSegment, &encoded),
         &encoded,
         &limits,
     )
@@ -908,10 +912,10 @@ fn manifest_identity_verification_rejects_forged_roots_and_preserves_user_fields
 }
 
 #[test]
-fn failed_batch_reader_cannot_validate_remaining_after_error_is_observed() {
-    let malformed = [BATCH, b"{}\n"].concat();
-    let object = reference(StorageFormat::CaseBatch, &malformed);
-    let mut reader = read_batch(&object, &malformed, &FormatLimits::default()).unwrap();
+fn failed_segment_reader_cannot_validate_remaining_after_error_is_observed() {
+    let malformed = [SEGMENT, b"{}\n"].concat();
+    let object = reference(StorageFormat::CaseSegment, &malformed);
+    let mut reader = read_segment(&object, &malformed, &FormatLimits::default()).unwrap();
     for _ in 0..3 {
         reader.next().unwrap().unwrap();
     }
@@ -951,7 +955,7 @@ fn strict_json_rejects_excessive_nesting_and_source_wrong_types() {
 fn index_ranges_use_kind_specific_units_and_round_trip_explicit_bounds() {
     let limits = FormatLimits::default();
     for (kind, child_schema) in [
-        (IndexKind::DatasetBatches, StorageFormat::CaseBatch),
+        (IndexKind::DatasetSegments, StorageFormat::CaseSegment),
         (IndexKind::RunChunks, StorageFormat::RunChunks),
     ] {
         let content = json!({
@@ -990,7 +994,7 @@ fn index_ranges_use_kind_specific_units_and_round_trip_explicit_bounds() {
         }
     }
     for (root, field, end) in [
-        (serde_json::to_value(manifest()).unwrap(), "batches", 3),
+        (serde_json::to_value(manifest()).unwrap(), "segments", 3),
         (serde_json::to_value(plan()).unwrap(), "chunks", 2),
     ] {
         assert_eq!(root[field]["range_start"], json!(0));
@@ -1037,7 +1041,7 @@ fn verification_checks_integrity_and_admission_without_parsing() {
     invalid.byte_count = 0;
     assert!(invalid.verify(malformed, &limits).is_err());
     let mut invalid = limits.clone();
-    invalid.batch.max_cases = 0;
+    invalid.segment.max_cases = 0;
     assert!(object.verify(malformed, &invalid).is_err());
     let oversized = vec![b' '; 257];
     let object = reference(StorageFormat::OrdinalIndex, &oversized);
@@ -1091,7 +1095,7 @@ fn verified_metadata_decoding_checks_shape_and_requested_format() {
         .verify(INDEX, &limits)
         .unwrap();
     assert!(decode::<DatasetSourceFields>(&verified).is_err());
-    assert!(decode_case_batch(&verified).is_err());
+    assert!(decode_case_segment(&verified).is_err());
     let page: IndexPage = decode(&verified).unwrap();
     page.validate(&limits).unwrap();
     assert_eq!(encode(&page, &limits).unwrap(), INDEX);
@@ -1104,7 +1108,7 @@ fn verified_object_keeps_reference_snapshot_borrows_bytes_and_redacts_payload() 
     let verified = original.verify(INDEX, &limits).unwrap();
     assert_eq!(verified.reference(), &original);
     assert!(std::ptr::eq(verified.bytes().as_ptr(), INDEX.as_ptr()));
-    original.schema = StorageFormat::CaseBatch;
+    original.schema = StorageFormat::CaseSegment;
     original.digest = "0".repeat(64);
     assert_eq!(verified.reference().schema, StorageFormat::OrdinalIndex);
     let page: IndexPage = decode(&verified).unwrap();
@@ -1119,34 +1123,34 @@ fn verified_object_keeps_reference_snapshot_borrows_bytes_and_redacts_payload() 
 }
 
 #[test]
-fn batch_decoding_defers_header_semantics_and_rechecks_validation_budgets() {
+fn segment_decoding_defers_header_semantics_and_rechecks_validation_budgets() {
     let limits = FormatLimits::default();
-    let header_end = BATCH.iter().position(|byte| *byte == b'\n').unwrap();
-    let mut header: Value = serde_json::from_slice(&BATCH[..header_end]).unwrap();
+    let header_end = SEGMENT.iter().position(|byte| *byte == b'\n').unwrap();
+    let mut header: Value = serde_json::from_slice(&SEGMENT[..header_end]).unwrap();
     header["ordinal_start"] = json!(-1);
     let mut encoded = bytes(&header);
-    encoded.extend_from_slice(&BATCH[header_end..]);
-    let verified = reference(StorageFormat::CaseBatch, &encoded)
+    encoded.extend_from_slice(&SEGMENT[header_end..]);
+    let verified = reference(StorageFormat::CaseSegment, &encoded)
         .verify(&encoded, &limits)
         .unwrap();
-    let decoded = decode_case_batch(&verified)
+    let decoded = decode_case_segment(&verified)
         .expect("valid header fields decode before semantic validation");
     assert!(decoded.validate(&limits).is_err());
-    let verified = reference(StorageFormat::CaseBatch, BATCH)
-        .verify(BATCH, &limits)
+    let verified = reference(StorageFormat::CaseSegment, SEGMENT)
+        .verify(SEGMENT, &limits)
         .unwrap();
     let mut narrow = limits.clone();
-    narrow.batch.max_cases = 2;
+    narrow.segment.max_cases = 2;
     assert!(
-        decode_case_batch(&verified)
+        decode_case_segment(&verified)
             .unwrap()
             .validate(&narrow)
             .is_err()
     );
     narrow = limits.clone();
-    narrow.batch.max_bytes = BATCH.len() - 1;
+    narrow.segment.max_bytes = SEGMENT.len() - 1;
     assert!(
-        decode_case_batch(&verified)
+        decode_case_segment(&verified)
             .unwrap()
             .validate(&narrow)
             .is_err()
@@ -1154,33 +1158,33 @@ fn batch_decoding_defers_header_semantics_and_rechecks_validation_budgets() {
     narrow = limits.clone();
     narrow.index_height = 0;
     assert!(
-        decode_case_batch(&verified)
+        decode_case_segment(&verified)
             .unwrap()
             .validate(&narrow)
             .is_err()
     );
-    decode_case_batch(&verified)
+    decode_case_segment(&verified)
         .unwrap()
         .validate(&limits)
         .unwrap()
         .validate_remaining()
         .unwrap();
-    let no_lf = &BATCH[..BATCH.len() - 1];
-    let verified = reference(StorageFormat::CaseBatch, no_lf)
+    let no_lf = &SEGMENT[..SEGMENT.len() - 1];
+    let verified = reference(StorageFormat::CaseSegment, no_lf)
         .verify(no_lf, &limits)
         .unwrap();
-    assert!(decode_case_batch(&verified).is_err());
+    assert!(decode_case_segment(&verified).is_err());
     let malformed = b"{broken-header}\n";
-    let verified = reference(StorageFormat::CaseBatch, malformed)
+    let verified = reference(StorageFormat::CaseSegment, malformed)
         .verify(malformed, &limits)
         .unwrap();
-    assert!(decode_case_batch(&verified).is_err());
+    assert!(decode_case_segment(&verified).is_err());
 }
 
 #[test]
 fn streaming_validation_rejects_bad_records_and_incomplete_suffixes() {
     let limits = FormatLimits::default();
-    let lines: Vec<_> = BATCH
+    let lines: Vec<_> = SEGMENT
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
         .collect();
@@ -1190,10 +1194,10 @@ fn streaming_validation_rejects_bad_records_and_incomplete_suffixes() {
     encoded.push(b'\n');
     encoded.extend(bytes(&first));
     encoded.push(b'\n');
-    let verified = reference(StorageFormat::CaseBatch, &encoded)
+    let verified = reference(StorageFormat::CaseSegment, &encoded)
         .verify(&encoded, &limits)
         .unwrap();
-    let mut reader = decode_case_batch(&verified)
+    let mut reader = decode_case_segment(&verified)
         .unwrap()
         .validate(&limits)
         .unwrap();
@@ -1207,10 +1211,10 @@ fn streaming_validation_rejects_bad_records_and_incomplete_suffixes() {
     );
     assert!(reader.validate_remaining().is_err());
     let truncated = [lines[0], b"\n", lines[1], b"\n"].concat();
-    let verified = reference(StorageFormat::CaseBatch, &truncated)
+    let verified = reference(StorageFormat::CaseSegment, &truncated)
         .verify(&truncated, &limits)
         .unwrap();
-    let mut reader = decode_case_batch(&verified)
+    let mut reader = decode_case_segment(&verified)
         .unwrap()
         .validate(&limits)
         .unwrap();

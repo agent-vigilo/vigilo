@@ -1,5 +1,6 @@
 //! Bounded loopback PostgreSQL proxy for whole-worker protocol observations.
-//! Counts frontend Query/Sync messages, not TCP packets or server statements.
+//! Counts frontend Query/Sync exchanges and Query/Execute requests. Statement
+//! preparation and SQLx pool health checks count only toward exchanges.
 //! Only the measured child uses this endpoint; setup and oracle connections bypass
 //! it. No SQL or credentials are retained. Shutdown closes and joins every socket.
 use std::{
@@ -49,6 +50,9 @@ pub struct Observation {
     #[serde(default)]
     pub connections: Option<u64>,
     pub query_sync_exchanges: u64,
+    /// Simple Query and extended Execute messages sent to the server.
+    #[serde(default)]
+    pub query_execute_messages: u64,
     /// Verified exchanges for the connection's initial timeout settings.
     #[serde(default)]
     pub connection_setup_exchanges: u64,
@@ -57,8 +61,9 @@ pub struct Observation {
 
 #[cfg(test)]
 impl Observation {
-    pub fn workload_exchanges(&self) -> u64 {
-        self.query_sync_exchanges - self.connection_setup_exchanges
+    pub fn workload_executions(&self) -> u64 {
+        // Each recognized timeout setting executes once over two exchanges.
+        self.query_execute_messages - self.connection_setup_exchanges / 2
     }
 }
 
@@ -69,6 +74,7 @@ pub struct Probe {
     sockets: Arc<Mutex<Vec<TcpStream>>>,
     task: Option<JoinHandle<Result<Observation>>>,
     rounds: Arc<AtomicU64>,
+    executions: Arc<AtomicU64>,
     bytes: Arc<AtomicU64>,
     setup: Arc<AtomicU64>,
 }
@@ -102,6 +108,8 @@ impl Probe {
         let bytes = Arc::new(AtomicU64::new(0));
         let setup = Arc::new(AtomicU64::new(0));
         let measured_setup = setup.clone();
+        let executions = Arc::new(AtomicU64::new(0));
+        let measured_executions = executions.clone();
         let (measured_rounds, measured_bytes) = (rounds.clone(), bytes.clone());
         let task = thread::spawn(move || {
             let (rounds, bytes) = (measured_rounds, measured_bytes);
@@ -144,6 +152,7 @@ impl Probe {
                         let r = rounds.clone();
                         let b = bytes.clone();
                         let setup = measured_setup.clone();
+                        let executions = measured_executions.clone();
                         workers.push(thread::spawn(move || -> Result<()> {
                             let mut sr = server;
                             let mut cw = client;
@@ -152,7 +161,7 @@ impl Probe {
                                 let _ = cw.shutdown(Shutdown::Both);
                                 result
                             });
-                            let result = forward(&mut cr, &mut sw, &r, &b, &setup);
+                            let result = forward(&mut cr, &mut sw, &r, &b, &setup, &executions);
                             let _ = sw.shutdown(Shutdown::Both);
                             let back = backend
                                 .join()
@@ -218,6 +227,7 @@ impl Probe {
             Ok(Observation {
                 connections: Some(connections),
                 query_sync_exchanges: rounds.load(Ordering::SeqCst),
+                query_execute_messages: measured_executions.load(Ordering::SeqCst),
                 connection_setup_exchanges: measured_setup.load(Ordering::SeqCst),
                 frontend_bytes: bytes.load(Ordering::SeqCst),
             })
@@ -228,6 +238,7 @@ impl Probe {
             sockets,
             task: Some(task),
             rounds,
+            executions,
             bytes,
             setup,
         })
@@ -239,6 +250,7 @@ impl Probe {
             connections: None,
             query_sync_exchanges: self.rounds.load(Ordering::SeqCst),
             connection_setup_exchanges: self.setup.load(Ordering::SeqCst),
+            query_execute_messages: self.executions.load(Ordering::SeqCst),
             frontend_bytes: self.bytes.load(Ordering::SeqCst),
         }
     }
@@ -255,7 +267,8 @@ impl Probe {
         ensure!(
             snapshot.query_sync_exchanges == joined.query_sync_exchanges
                 && snapshot.frontend_bytes == joined.frontend_bytes
-                && snapshot.connection_setup_exchanges == joined.connection_setup_exchanges,
+                && snapshot.connection_setup_exchanges == joined.connection_setup_exchanges
+                && snapshot.query_execute_messages == joined.query_execute_messages,
             "protocol counters changed after forwarding joined"
         );
         Ok(joined)
@@ -339,6 +352,7 @@ fn forward(
     rounds: &AtomicU64,
     bytes: &AtomicU64,
     setup: &AtomicU64,
+    executions: &AtomicU64,
 ) -> Result<()> {
     let mut length = [0; 4];
     reader.read_exact(&mut length)?;
@@ -367,6 +381,9 @@ fn forward(
         bytes.fetch_add(u64::from(size) + 1, Ordering::SeqCst);
         if matches!(tag[0], b'Q' | b'S') {
             rounds.fetch_add(1, Ordering::SeqCst);
+        }
+        if matches!(tag[0], b'Q' | b'E') {
+            executions.fetch_add(1, Ordering::SeqCst);
         }
         writer.write_all(&tag)?;
         writer.write_all(&length)?;
@@ -405,22 +422,24 @@ fn transfer(reader: &mut impl Read, writer: &mut impl Write, mut remaining: u32)
 mod tests {
     use super::*;
     #[test]
-    fn backlog_budget_compares_workload_across_connection_counts() {
+    fn backlog_budget_ignores_connection_churn_but_detects_extra_execution() {
         let idle = Observation {
             connections: Some(2),
             query_sync_exchanges: 97,
+            query_execute_messages: 38,
             connection_setup_exchanges: 8,
             ..Observation::default()
         };
         let mut polling = Observation {
             connections: Some(3),
-            query_sync_exchanges: 101,
+            query_sync_exchanges: 103,
+            query_execute_messages: 40,
             connection_setup_exchanges: 12,
             ..Observation::default()
         };
-        assert_eq!(idle.workload_exchanges(), polling.workload_exchanges());
-        polling.query_sync_exchanges += 1;
-        assert!(polling.workload_exchanges() > idle.workload_exchanges());
+        assert_eq!(idle.workload_executions(), polling.workload_executions());
+        polling.query_execute_messages += 1;
+        assert!(polling.workload_executions() > idle.workload_executions());
     }
 
     #[test]
@@ -462,6 +481,7 @@ mod tests {
             frame(&mut wire, b'X', b"");
             let setup = AtomicU64::new(0);
             let rounds = AtomicU64::new(0);
+            let executions = AtomicU64::new(0);
             let mut out = Vec::new();
             forward(
                 &mut wire.as_slice(),
@@ -469,11 +489,13 @@ mod tests {
                 &rounds,
                 &AtomicU64::new(0),
                 &setup,
+                &executions,
             )
             .unwrap();
             assert_eq!(out, wire);
             assert_eq!(rounds.load(Ordering::SeqCst), 6 + u64::from(prefix));
             assert_eq!(setup.load(Ordering::SeqCst), expected);
+            assert_eq!(executions.load(Ordering::SeqCst), 3 + u64::from(prefix));
         }
     }
 
@@ -488,6 +510,7 @@ mod tests {
         }
         let rounds = AtomicU64::new(0);
         let bytes = AtomicU64::new(0);
+        let executions = AtomicU64::new(0);
         let mut out = vec![];
         forward(
             &mut wire.as_slice(),
@@ -495,11 +518,13 @@ mod tests {
             &rounds,
             &bytes,
             &AtomicU64::new(0),
+            &executions,
         )
         .unwrap();
         assert_eq!(out, wire);
         assert_eq!(rounds.load(Ordering::SeqCst), 2);
         assert_eq!(bytes.load(Ordering::SeqCst), 30);
+        assert_eq!(executions.load(Ordering::SeqCst), 2);
         for cut in [3, 7, 10, wire.len() - 1] {
             assert!(
                 forward(
@@ -507,7 +532,8 @@ mod tests {
                     &mut vec![],
                     &AtomicU64::new(0),
                     &AtomicU64::new(0),
-                    &AtomicU64::new(0)
+                    &AtomicU64::new(0),
+                    &AtomicU64::new(0),
                 )
                 .is_err()
             );
@@ -534,6 +560,7 @@ mod tests {
             &rounds,
             &AtomicU64::new(0),
             &AtomicU64::new(0),
+            &AtomicU64::new(0),
         )
         .unwrap();
         assert_eq!(output, wire);
@@ -545,7 +572,8 @@ mod tests {
                 &mut vec![],
                 &AtomicU64::new(0),
                 &AtomicU64::new(0),
-                &AtomicU64::new(0)
+                &AtomicU64::new(0),
+                &AtomicU64::new(0),
             )
             .is_err()
         );

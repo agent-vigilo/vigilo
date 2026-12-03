@@ -132,10 +132,12 @@ impl EndpointHealth {
     }
 }
 
-fn connection_failure(result: &Result<Vec<u8>, Failure>) -> bool {
-    result
-        .as_ref()
-        .is_err_and(|error| matches!(error.kind, FailureKind::Timeout | FailureKind::Transport))
+fn observe_exchange(health: &EndpointHealth, endpoint: &str, result: &Result<Vec<u8>, Failure>) {
+    match result.as_ref().err().map(|error| error.kind) {
+        Some(FailureKind::DestinationDenied | FailureKind::DestinationUnavailable) => {}
+        Some(FailureKind::Timeout | FailureKind::Transport) => health.observe(endpoint, true),
+        _ => health.observe(endpoint, false),
+    }
 }
 
 fn endpoint_key(url: &str) -> Result<String> {
@@ -283,6 +285,8 @@ async fn submit(
     }
     let response = http::send(
         context.agent_credentials(),
+        context.agent_destination(),
+        key.tenant_id,
         scope(context, key, claim.execution_id),
         Message {
             method: http::submit_method(route)?,
@@ -296,9 +300,7 @@ async fn submit(
         },
     )
     .await;
-    context
-        .deferred_health()
-        .observe(&endpoint, connection_failure(&response));
+    observe_exchange(context.deferred_health(), &endpoint, &response);
     match response {
         Ok(body) => {
             if wire::Receipt::decode(&body, claim.invocation_id, claim.requires_reference).is_ok() {
@@ -308,10 +310,11 @@ async fn submit(
             // An invalid receipt leaves the send ambiguous, just like a lost receipt.
         }
         Err(error)
-            if error
-                .http_status
-                .is_some_and(|status| (400..500).contains(&status))
-                && !error.retryable =>
+            if error.kind == FailureKind::DestinationDenied
+                || (!error.retryable
+                    && error
+                        .http_status
+                        .is_some_and(|status| (400..500).contains(&status))) =>
         {
             db.query(deferred::accept(
                 db.pool,
@@ -368,6 +371,8 @@ async fn poll(context: &Context, db: Database<'_>, job: Job) -> Result<()> {
     }
     let response = http::send(
         context.agent_credentials(),
+        context.agent_destination(),
+        job.key.tenant_id,
         scope(context, job.key, claim.execution_id),
         Message {
             method: Method::GET,
@@ -381,9 +386,7 @@ async fn poll(context: &Context, db: Database<'_>, job: Job) -> Result<()> {
         },
     )
     .await;
-    context
-        .deferred_health()
-        .observe(&endpoint, connection_failure(&response));
+    observe_exchange(context.deferred_health(), &endpoint, &response);
     let proof = deferred::CompletionProof::RequestClaim(claim.token);
     match response {
         Ok(body) => {
@@ -473,6 +476,8 @@ async fn cancel(context: &Context, db: Database<'_>, job: Job) -> Result<()> {
     })?;
     let response = http::send(
         context.agent_credentials(),
+        context.agent_destination(),
+        job.key.tenant_id,
         scope(context, job.key, claim.execution_id),
         Message {
             method: Method::POST,

@@ -46,7 +46,7 @@ reports applied, quiescent and settled control progress separately. Unreachable 
 completion; there is no instantaneous global stop guarantee.
 
 Library execution control also supports `paused` and `enabled`. Paused chunks
-cannot acquire new leases. A worker drains its already allocated case batch under
+cannot acquire new leases. A worker drains its already allocated batch of cases under
 the existing concurrency and deadline limits, then stops before allocating another
 batch. Already allocated calls may start after pause is observed; their attempts
 are retained without an extra allocation or cleanup query. Revocation interrupts

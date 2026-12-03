@@ -42,7 +42,7 @@ flowchart TD
 
     DatasetIngestion["<b>Dataset Ingestion</b><br/>Bounded preparation, upload progress,<br/>explicit recovery and catalog publication"]:::component
     BlobAdapter["<b>Storage Adapter</b><br/>Verified immutable file I/O<br/>and exact owned cleanup"]:::component
-    ObjectStorage[("<b>Object Storage</b><br/>Case batches, run plans, indexes and manifests")]:::component
+    ObjectStorage[("<b>Object Storage</b><br/>Case segments, run plans, indexes and manifests")]:::component
 
     RunPlanner["fa:fa-list-check <br/> <b>Run Input Planner</b> <br/> <small>[Component: Rust]</small> <br/> <small>Validates profile and dataset inputs; streams finalized datasets into immutable run plans.</small>"]:::component
     RunValidator["fa:fa-shield-halved <br/> <b>Run Validation Service</b> <br/> <small>[Component: Rust]</small> <br/> <small>Checks policy, resolves exact evaluator artifacts and ABIs, and builds the immutable execution plan.</small>"]:::component

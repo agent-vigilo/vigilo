@@ -158,7 +158,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
     operation::<datasets::PreparedDataset>(datasets::PreparedDataset::prepare(
         &b"{}"[..],
         datasets::InputFormat::Json,
-        datasets::Batching::default(),
+        datasets::Segmentation::default(),
         &cancel,
     ));
     operation::<datasets::DatasetStatus>(client.dataset_status(id));

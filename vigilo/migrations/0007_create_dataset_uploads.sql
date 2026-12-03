@@ -9,7 +9,7 @@ CREATE TABLE dataset_uploads (
     identity JSONB NOT NULL CHECK (octet_length(identity::text) <= 4096),
     limits JSONB NOT NULL CHECK (octet_length(limits::text) <= 4096),
     case_cursor INTEGER NOT NULL DEFAULT 0 CHECK (case_cursor >= 0),
-    batch_count INTEGER NOT NULL DEFAULT 0 CHECK (batch_count >= 0),
+    segment_count INTEGER NOT NULL DEFAULT 0 CHECK (segment_count >= 0),
     generation BIGINT NOT NULL DEFAULT 0 CHECK (generation >= 0),
     lease_owner UUID,
     leased_until TIMESTAMPTZ,

@@ -49,7 +49,8 @@ impl std::str::FromStr for EvaluatorState {
     }
 }
 
-/// Insert payload for a published evaluator version.
+/// Metadata fixture input for a published evaluator version.
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct EvaluatorDraft {
     /// Registry namespace that owns the evaluator.
@@ -108,9 +109,7 @@ pub(crate) struct Evaluator {
     pub(crate) version: String,
     /// Hash of the evaluator content used for integrity and dedupe checks.
     pub(crate) content_hash: String,
-    /// Serialized WebAssembly component bytes.
-    pub(crate) wasm_bytes: Vec<u8>,
-    /// Size of `wasm_bytes` recorded for listing and audit queries.
+    /// Size of the immutable registry Wasm object.
     pub(crate) wasm_size_bytes: i64,
     /// Verified WIT interface name implemented by the component.
     pub(crate) interface_name: String,

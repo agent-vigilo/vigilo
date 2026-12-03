@@ -1,0 +1,11 @@
+flowchart TD
+    Removed["Permanently remove release"] --> Delay["Queue extraction for 30 days"]
+    Removed --> Archive["Retain exact archive and release identity"]
+    Delay --> Batch["Reserve an indexed page of due releases"]
+    Batch --> Pinned{"Preparing run still references release?"}
+    Pinned -->|Yes| Retry["Reschedule release"]
+    Pinned -->|No| Delete["Delete a bounded batch of extraction keys"]
+    Delete --> Complete{"All deletions confirmed?"}
+    Complete -->|No| Retry
+    Complete -->|Yes| Done["Acknowledge retirement"]
+    Retry --> Batch

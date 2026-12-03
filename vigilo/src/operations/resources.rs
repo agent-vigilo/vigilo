@@ -241,12 +241,13 @@ pub enum DatasetStoragePurpose {
     Cleanup,
 }
 
-/// Core-verified upload identity. No run ID or accepted-plan identity is invented
-/// for dataset operations. The host authorizes credentials for this exact request.
+/// Core-verified identity for authorizing dataset storage and publication keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DatasetRequest {
     caller: UserContext,
     upload_id: Uuid,
+    dataset_id: Uuid,
+    dataset_version_id: Uuid,
     binding_hash: String,
     purpose: DatasetStoragePurpose,
 }
@@ -254,12 +255,16 @@ impl DatasetRequest {
     pub(crate) fn new(
         caller: UserContext,
         upload_id: Uuid,
+        dataset_id: Uuid,
+        dataset_version_id: Uuid,
         binding_hash: String,
         purpose: DatasetStoragePurpose,
     ) -> Self {
         Self {
             caller,
             upload_id,
+            dataset_id,
+            dataset_version_id,
             binding_hash,
             purpose,
         }
@@ -269,6 +274,14 @@ impl DatasetRequest {
     }
     pub fn upload_id(&self) -> Uuid {
         self.upload_id
+    }
+    /// Dataset that owns the shared segment keys.
+    pub fn dataset_id(&self) -> Uuid {
+        self.dataset_id
+    }
+    /// Version that owns the publication metadata.
+    pub fn dataset_version_id(&self) -> Uuid {
+        self.dataset_version_id
     }
     pub fn binding_hash(&self) -> &str {
         &self.binding_hash
@@ -294,12 +307,36 @@ impl DatasetRequest {
     }
 }
 
+/// Exact socket candidate for an outbound agent request. The serialized origin
+/// omits path, query and credentials. The socket address includes the effective port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentDestination<'a> {
+    pub tenant_id: Uuid,
+    pub run_id: Uuid,
+    pub origin: &'a str,
+    pub address: std::net::SocketAddr,
+}
+
+/// Trusted host policy for agent HTTP connections. Approve the supplied origin
+/// and socket address for this run. Return `Denied` for a policy rejection or
+/// `Unavailable` for a transient failure. Vigilo bounds calls and cancels them
+/// on timeout.
+pub trait AgentDestinationPolicy: Send + Sync {
+    fn authorize<'a>(&'a self, destination: AgentDestination<'a>) -> Resolution<'a, ()>;
+}
+
 /// Host-owned dependency boundary, shared across workers. Implementations must
 /// authorize the exact supplied context and avoid returning another request's
 /// cached reply. Defaults deny credentials; no environment or local file fallback
 /// exists. Core bounds calls; implementations must release resources on cancellation.
 pub trait Resolver: Send + Sync {
     fn bindings(&self, request: Request) -> Resolution<'_, Bindings>;
+    /// Install an agent destination policy during runtime construction.
+    /// The default leaves agent HTTP routing to the deployment network.
+    fn agent_destination_policy(&self) -> Option<std::sync::Arc<dyn AgentDestinationPolicy>> {
+        None
+    }
+
     fn credential(&self, _request: CredentialRequest) -> Resolution<'_, Credential> {
         Box::pin(async { Err(Error::Denied) })
     }

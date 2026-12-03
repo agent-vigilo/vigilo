@@ -723,46 +723,35 @@ impl Resolver for DatasetHost {
             if mode == 8 {
                 return std::future::pending().await;
             }
-            let mut reply = request.clone();
+            let mut caller = request.caller();
+            let mut upload_id = request.upload_id();
+            let mut binding_hash = request.binding_hash().to_owned();
+            let mut purpose = request.purpose();
+            let mut dataset_id = request.dataset_id();
+            let mut dataset_version_id = request.dataset_version_id();
             match mode {
-                1 => {
-                    reply = DatasetRequest::new(
-                        request.caller(),
-                        Uuid::from_u128(99),
-                        request.binding_hash().into(),
-                        request.purpose(),
-                    )
-                }
+                1 => upload_id = Uuid::from_u128(99),
                 2 => {
-                    reply = DatasetRequest::new(
-                        crate::operations::UserContext::new(
-                            Uuid::from_u128(98),
-                            Uuid::from_u128(97),
-                        )
-                        .unwrap(),
-                        request.upload_id(),
-                        request.binding_hash().into(),
-                        request.purpose(),
+                    caller = crate::operations::UserContext::new(
+                        Uuid::from_u128(98),
+                        Uuid::from_u128(97),
                     )
+                    .unwrap();
                 }
-                3 => {
-                    reply = DatasetRequest::new(
-                        request.caller(),
-                        request.upload_id(),
-                        "f".repeat(64),
-                        request.purpose(),
-                    )
-                }
-                4 => {
-                    reply = DatasetRequest::new(
-                        request.caller(),
-                        request.upload_id(),
-                        request.binding_hash().into(),
-                        crate::operations::resources::DatasetStoragePurpose::Cleanup,
-                    )
-                }
+                3 => binding_hash = "f".repeat(64),
+                4 => purpose = crate::operations::resources::DatasetStoragePurpose::Cleanup,
+                9 => dataset_id = Uuid::from_u128(99),
+                10 => dataset_version_id = Uuid::from_u128(99),
                 _ => {}
             }
+            let reply = DatasetRequest::new(
+                caller,
+                upload_id,
+                dataset_id,
+                dataset_version_id,
+                binding_hash,
+                purpose,
+            );
             Ok(StorageCredentials {
                 request: reply,
                 authentication: StorageAuthentication::S3 {
@@ -789,6 +778,8 @@ async fn dataset_signing_is_upload_scoped_expiring_and_never_uses_run_resolution
     let request = DatasetRequest::new(
         crate::operations::UserContext::new(Uuid::from_u128(1), Uuid::from_u128(2)).unwrap(),
         Uuid::from_u128(3),
+        Uuid::from_u128(4),
+        Uuid::from_u128(5),
         owner.binding_hash().unwrap(),
         crate::operations::resources::DatasetStoragePurpose::Upload,
     );
@@ -809,14 +800,14 @@ async fn dataset_signing_is_upload_scoped_expiring_and_never_uses_run_resolution
     assert_eq!(format!("{provider:?}"), "HostStorageCredentials");
     assert!(provider.fallback_on_interrupt().is_none());
     assert!(provider.provide_credentials().await.is_ok());
-    for mode in 1..=7 {
+    for mode in (1..=7).chain([9, 10]) {
         host.mode.store(mode, Ordering::SeqCst);
         assert!(
             provider.provide_credentials().await.is_err(),
             "must reject mismatched/expired/invalid/denied reply {mode}"
         );
     }
-    assert_eq!(host.calls.load(Ordering::SeqCst), 8);
+    assert_eq!(host.calls.load(Ordering::SeqCst), 10);
     host.mode.store(8, Ordering::SeqCst);
     assert!(
         provider.provide_credentials().await.is_err(),

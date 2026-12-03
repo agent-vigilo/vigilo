@@ -1,12 +1,12 @@
 //! Portable evaluator release packages.
 //!
-//! A package contains only a strict, versioned Vigilo.toml and evaluator.wasm.
-//! Readers enforce byte limits, reject archive links and unexpected paths, and
-//! verify artifact and ABI identities before the host compiles anything. Archives
-//! are read without extraction; writers publish deterministic archives atomically
-//! without replacing existing releases. Source-package preparation stays in wasm.
+//! The versioned manifest fixes the Wasm identity and any README dependencies.
+//! Readers enforce independent compressed and expanded limits, verify digests,
+//! and never extract a tar archive onto disk. Writers produce deterministic
+//! archives and install them atomically. Source compilation stays in the Wasm host.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{
         Read,
@@ -35,12 +35,22 @@ use crate::{
     evaluator_abi::resolve_declaration,
 };
 
+#[path = "evaluator_package/assets.rs"]
+pub(crate) mod assets;
+#[path = "evaluator_package/limits.rs"]
+mod limits;
+
+pub(crate) use assets::{
+    Files,
+    read_source,
+};
+pub(crate) use limits::MAX_MANIFEST;
+pub use limits::PackageLimits;
+
 const FORMAT: &str = "vigilo/evaluator-package/v1";
-const MANIFEST: &str = "Vigilo.toml";
-const WASM: &str = "evaluator.wasm";
-const MAX_MANIFEST: u64 = 1024 * 1024;
-const MAX_WASM: u64 = 64 * 1024 * 1024;
-const MAX_ARCHIVE: u64 = MAX_MANIFEST + MAX_WASM + 1024 * 1024;
+const DOCUMENTED_FORMAT: &str = "vigilo/evaluator-package/v2";
+pub(crate) const MANIFEST: &str = "Vigilo.toml";
+pub(crate) const WASM: &str = "evaluator.wasm";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +59,8 @@ struct Manifest {
     package: Package,
     artifact: Artifact,
     wit: Wit,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    files: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -71,7 +83,7 @@ struct Artifact {
     blake3: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Wit {
     pub(crate) package: String,
@@ -92,19 +104,58 @@ pub(crate) struct PackageInput {
     pub wasm: Vec<u8>,
 }
 
-/// Returns None only for a source directory, never for an invalid portable package.
-pub(crate) fn load(path: &Path) -> anyhow::Result<Option<PackageInput>> {
-    let (manifest, wasm) = if path.is_dir() {
-        let manifest = read_file(&path.join(MANIFEST), MAX_MANIFEST)?;
-        let value: toml::Value = toml::from_str(std::str::from_utf8(&manifest)?)?;
-        if value.get("format").is_none() && value.get("artifact").is_none() {
-            return Ok(None);
+/// Verified package contents and their logical identity.
+pub(crate) struct VerifiedPackage {
+    pub(crate) input: PackageInput,
+    pub(crate) files: Files,
+    pub(crate) summary: PackageSummary,
+    linked_manifest: Option<Vec<u8>>,
+}
+
+impl VerifiedPackage {
+    /// The registry serves the exact manifest when the README links to it.
+    /// Keep it outside the optional member table used to verify the tarball.
+    pub(crate) fn take_served_files(&mut self) -> Files {
+        let mut files = std::mem::take(&mut self.files);
+        if let Some(manifest) = self.linked_manifest.take() {
+            files.insert(MANIFEST.into(), manifest);
         }
-        (manifest, read_file(&path.join(WASM), MAX_WASM)?)
-    } else {
-        return load_archive(open_archive(path)?).map(Some);
-    };
-    verify(&manifest, wasm).map(Some)
+        files
+    }
+}
+
+/// Package facts for preflight and collection indexing.
+#[derive(Serialize)]
+pub(crate) struct PackageSummary {
+    name: String,
+    version: String,
+    artifact_blake3: String,
+    wit: Wit,
+    files: BTreeMap<String, String>,
+    pub(crate) fingerprint: String,
+}
+
+/// Returns None only for a source directory.
+pub(crate) fn load(path: &Path, limits: PackageLimits) -> anyhow::Result<Option<VerifiedPackage>> {
+    limits.validate()?;
+    if !path.is_dir() {
+        let file = fs::File::open(path)?;
+        ensure!(
+            file.metadata()?.is_file() && file.metadata()?.len() <= limits.archive_bytes,
+            "archive exceeds byte limit or is not a regular file"
+        );
+        return load_archive(file, limits).map(Some);
+    }
+    let bytes = read_file(&path.join(MANIFEST), MAX_MANIFEST)?;
+    let text = std::str::from_utf8(&bytes)?;
+    let value: toml::Value = toml::from_str(text)?;
+    if value.get("format").is_none() && value.get("artifact").is_none() {
+        return Ok(None);
+    }
+    let manifest: Manifest = toml::from_str(text)?;
+    let files = assets::read_declared(path, manifest.files.keys(), limits)?;
+    let wasm = read_file(&path.join(WASM), limits.wasm_bytes)?;
+    verify(manifest, wasm, files, limits, Some(bytes)).map(Some)
 }
 
 fn read_file(path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
@@ -123,7 +174,7 @@ fn read_file(path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
     read_bounded(fs::File::open(path)?, limit)
 }
 
-fn read_bounded(reader: impl Read, limit: u64) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn read_bounded(reader: impl Read, limit: u64) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
@@ -133,49 +184,62 @@ fn read_bounded(reader: impl Read, limit: u64) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn open_archive(path: &Path) -> anyhow::Result<fs::File> {
-    let file = fs::File::open(path)?;
-    ensure!(
-        file.metadata()?.is_file() && file.metadata()?.len() <= MAX_ARCHIVE,
-        "archive exceeds byte limit or is not a regular file"
-    );
-    Ok(file)
+/// Verify a portable archive supplied by a host without opening any member path.
+pub(crate) fn load_archive(
+    reader: impl Read,
+    limits: PackageLimits,
+) -> anyhow::Result<VerifiedPackage> {
+    let mut members = archive_members(reader, limits)?;
+    let manifest = members.remove(MANIFEST).context("missing Vigilo.toml")?;
+    let wasm = members.remove(WASM).context("missing evaluator.wasm")?;
+    verify(
+        toml::from_str(std::str::from_utf8(&manifest)?)?,
+        wasm,
+        members,
+        limits,
+        Some(manifest),
+    )
 }
 
-#[cfg(test)]
-fn read_archive(path: &Path) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    archive_members(open_archive(path)?)
-}
-
-/// Verify a bounded portable archive supplied by a host, without opening paths.
-/// The compressed stream and expanded members have independent byte ceilings.
-pub(crate) fn load_archive(reader: impl Read) -> anyhow::Result<PackageInput> {
-    let (manifest, wasm) = archive_members(reader)?;
-    verify(&manifest, wasm)
-}
-
-fn archive_members(reader: impl Read) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
-    let decoder = MultiGzDecoder::new(reader.take(MAX_ARCHIVE + 1));
-    let mut archive = tar::Archive::new(decoder.take(MAX_ARCHIVE + 1));
-    let mut manifest = None;
-    let mut wasm = None;
+fn archive_members(reader: impl Read, limits: PackageLimits) -> anyhow::Result<Files> {
+    let expanded = limits.expanded_bytes()?;
+    let decoder = MultiGzDecoder::new(reader.take(limits.archive_bytes + 1));
+    let mut archive = tar::Archive::new(decoder.take(expanded + 1));
+    let mut members = Files::new();
+    let mut remaining = limits.documentation_bytes;
     for entry in archive.entries()?.raw(true) {
         let mut entry = entry?;
         ensure!(
             entry.header().entry_type().is_file(),
             "archive members must be regular files"
         );
-        let name = entry.path_bytes().into_owned();
-        let (slot, limit) = match name.as_slice() {
-            b"Vigilo.toml" => (&mut manifest, MAX_MANIFEST),
-            b"evaluator.wasm" => (&mut wasm, MAX_WASM),
-            _ => anyhow::bail!(
-                "unexpected archive member; expected Vigilo.toml and evaluator.wasm at archive root"
-            ),
+        ensure!(
+            (members.len() as u64) < limits.file_count,
+            "package exceeds file count limit"
+        );
+        let name = String::from_utf8(entry.path_bytes().into_owned())?;
+        ensure!(
+            !members.contains_key(&name),
+            "duplicate archive member: {name}"
+        );
+        let limit = match name.as_str() {
+            MANIFEST => MAX_MANIFEST,
+            WASM => limits.wasm_bytes,
+            _ => assets::limit(&name, limits)?.min(remaining),
         };
-        ensure!(slot.is_none(), "duplicate archive member");
-        ensure!(entry.size() <= limit, "archive member exceeds byte limit");
-        *slot = Some(read_bounded(&mut entry, limit)?);
+        ensure!(
+            entry.size() <= limit,
+            "archive member exceeds byte limit: {name}"
+        );
+        let bytes = read_bounded(&mut entry, limit)?;
+        ensure!(
+            bytes.len() as u64 == entry.size(),
+            "truncated archive member: {name}"
+        );
+        if !matches!(name.as_str(), MANIFEST | WASM) {
+            remaining -= bytes.len() as u64;
+        }
+        members.insert(name, bytes);
     }
     // Drain gzip to validate its checksum and reject trailing payloads or bombs.
     let mut reader = archive.into_inner();
@@ -195,29 +259,46 @@ fn archive_members(reader: impl Read) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
         reader.get_ref().get_ref().limit() > 0,
         "compressed archive exceeds byte limit"
     );
-    Ok((
-        manifest.context("missing Vigilo.toml")?,
-        wasm.context("missing evaluator.wasm")?,
-    ))
+    Ok(members)
 }
 
-fn verify(manifest: &[u8], wasm: Vec<u8>) -> anyhow::Result<PackageInput> {
-    let manifest: Manifest = toml::from_str(std::str::from_utf8(manifest)?)?;
+pub(crate) fn validate_identity(name: &str, version: &str) -> anyhow::Result<()> {
     ensure!(
-        manifest.format == FORMAT,
-        "unsupported evaluator package format"
-    );
-    ensure!(
-        !manifest.package.name.is_empty()
-            && manifest
-                .package
-                .name
+        !name.is_empty()
+            && name
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
         "invalid evaluator package name"
     );
-    cargo_metadata::semver::Version::parse(&manifest.package.version)
-        .context("invalid evaluator package version")?;
+    cargo_metadata::semver::Version::parse(version).context("invalid evaluator package version")?;
+    Ok(())
+}
+
+fn verify(
+    manifest: Manifest,
+    wasm: Vec<u8>,
+    files: Files,
+    limits: PackageLimits,
+    manifest_bytes: Option<Vec<u8>>,
+) -> anyhow::Result<VerifiedPackage> {
+    ensure!(
+        match manifest.format.as_str() {
+            FORMAT => manifest.files.is_empty() && files.is_empty(),
+            DOCUMENTED_FORMAT => !manifest.files.is_empty() && !files.is_empty(),
+            _ => false,
+        },
+        "unsupported evaluator package format or file layout"
+    );
+    let links_manifest = assets::validate(&files, limits)?;
+    ensure!(
+        manifest.files.len() == files.len()
+            && files.iter().all(|(path, bytes)| manifest
+                .files
+                .get(path)
+                .is_some_and(|digest| blake3::hash(bytes).to_hex().as_str() == digest)),
+        "evaluator package file manifest or digest mismatch"
+    );
+    validate_identity(&manifest.package.name, &manifest.package.version)?;
     ensure!(
         manifest.artifact.path == WASM,
         "artifact path must be evaluator.wasm"
@@ -226,7 +307,7 @@ fn verify(manifest: &[u8], wasm: Vec<u8>) -> anyhow::Result<PackageInput> {
         blake3::hash(&wasm).to_hex().as_str() == manifest.artifact.blake3,
         "evaluator artifact hash mismatch"
     );
-    let wit = manifest.wit;
+    let wit = &manifest.wit;
     let abi = resolve_declaration(&wit.package, &wit.world, &wit.interface, &wit.version)?
         .identity()
         .clone();
@@ -234,26 +315,55 @@ fn verify(manifest: &[u8], wasm: Vec<u8>) -> anyhow::Result<PackageInput> {
         abi.contract_hash == wit.contract_hash,
         "evaluator WIT contract hash mismatch"
     );
-    Ok(PackageInput {
-        name: manifest.package.name,
-        version: manifest.package.version,
-        description: manifest.package.description,
-        tags: serde_json::to_value(manifest.package.tags)?,
-        metadata: serde_json::to_value(manifest.package.metadata)?,
-        abi,
-        wasm,
+    // Canonical TOML comes from the typed manifest and ordered maps. Lengths,
+    // member order, timestamps, and other tar/gzip framing are not hashed.
+    let canonical = toml::to_string(&manifest)?;
+    let mut hash = blake3::Hasher::new_derive_key("vigilo evaluator package fingerprint v1");
+    hash.update(canonical.as_bytes());
+    let summary = PackageSummary {
+        name: manifest.package.name.clone(),
+        version: manifest.package.version.clone(),
+        artifact_blake3: manifest.artifact.blake3,
+        wit: manifest.wit,
+        files: manifest.files,
+        fingerprint: hash.finalize().to_hex().to_string(),
+    };
+    Ok(VerifiedPackage {
+        input: PackageInput {
+            name: manifest.package.name,
+            version: manifest.package.version,
+            description: manifest.package.description,
+            tags: serde_json::to_value(manifest.package.tags)?,
+            metadata: serde_json::to_value(manifest.package.metadata)?,
+            abi,
+            wasm,
+        },
+        files,
+        summary,
+        linked_manifest: manifest_bytes.filter(|_| links_manifest),
     })
 }
 
 /// Writes the already-prepared, canonical artifact without mutating its bytes.
 /// No existing output is replaced, including when validation or writing fails.
-pub(crate) fn write(path: &Path, input: PackageInput) -> anyhow::Result<()> {
+pub(crate) fn write(
+    path: &Path,
+    input: PackageInput,
+    files: Files,
+    limits: PackageLimits,
+) -> anyhow::Result<PackageSummary> {
+    limits.validate()?;
     ensure!(
-        input.wasm.len() as u64 <= MAX_WASM,
+        input.wasm.len() as u64 <= limits.wasm_bytes,
         "evaluator artifact exceeds byte limit"
     );
     let manifest = Manifest {
-        format: FORMAT.into(),
+        format: if files.is_empty() {
+            FORMAT
+        } else {
+            DOCUMENTED_FORMAT
+        }
+        .into(),
         package: Package {
             name: input.name,
             version: input.version,
@@ -272,14 +382,18 @@ pub(crate) fn write(path: &Path, input: PackageInput) -> anyhow::Result<()> {
             version: input.abi.version,
             contract_hash: input.abi.contract_hash,
         },
+        files: files
+            .iter()
+            .map(|(path, bytes)| (path.clone(), blake3::hash(bytes).to_hex().to_string()))
+            .collect(),
     };
-    let manifest = toml::to_string_pretty(&manifest)?;
+    let manifest_bytes = toml::to_string_pretty(&manifest)?;
     ensure!(
-        manifest.len() as u64 <= MAX_MANIFEST,
+        manifest_bytes.len() as u64 <= MAX_MANIFEST,
         "package manifest exceeds byte limit"
     );
     // Validate before creating an output file, including names and supported ABI.
-    let wasm = verify(manifest.as_bytes(), input.wasm)?.wasm;
+    let verified = verify(manifest, input.wasm, files, limits, None)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -290,18 +404,32 @@ pub(crate) fn write(path: &Path, input: PackageInput) -> anyhow::Result<()> {
             .mtime(0)
             .write(output.as_file_mut(), Compression::default());
         let mut archive = tar::Builder::new(encoder);
-        for (name, bytes) in [(MANIFEST, manifest.as_bytes()), (WASM, wasm.as_slice())] {
+        let required = [
+            (MANIFEST, manifest_bytes.as_bytes()),
+            (WASM, verified.input.wasm.as_slice()),
+        ];
+        for (name, bytes) in required.into_iter().chain(
+            verified
+                .files
+                .iter()
+                .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
+        ) {
             let mut header = tar::Header::new_ustar();
             header.set_size(bytes.len() as u64);
             header.set_mode(0o644);
+            header.set_path(name)?;
             header.set_cksum();
-            archive.append_data(&mut header, name, bytes)?;
+            archive.append(&header, bytes)?;
         }
         archive.into_inner()?.finish()?.flush()?;
     }
+    ensure!(
+        output.as_file().metadata()?.len() <= limits.archive_bytes,
+        "compressed archive exceeds byte limit"
+    );
     output.as_file().sync_all()?;
     output.persist_noclobber(path).map_err(|e| e.error)?;
-    Ok(())
+    Ok(verified.summary)
 }
 
 #[cfg(test)]

@@ -23,18 +23,18 @@ mod limits;
 
 #[allow(unused_imports)]
 pub(crate) use codec::{
-    CaseBatchBuilder,
-    DecodedCaseBatch,
+    CaseSegmentBuilder,
+    DecodedCaseSegment,
     decode,
-    decode_case_batch,
+    decode_case_segment,
     encode,
-    encode_batch,
+    encode_segment,
     strict_json,
 };
 pub(crate) use formats::*;
 pub(crate) use limits::{
-    BatchLimits,
     FormatLimits,
+    SegmentLimits,
 };
 
 #[cfg(test)]

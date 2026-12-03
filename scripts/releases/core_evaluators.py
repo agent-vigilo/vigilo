@@ -13,13 +13,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import tarfile
 import tempfile
 import tomllib
 
 REPO = "agent-vigilo/vigilo"
 FORMAT = "vigilo/core-evaluators/v1"
-MAX_ARCHIVE = 66 * 1024 * 1024
 
 
 def command(*args):
@@ -33,24 +31,11 @@ def collection_key(value):
     return datetime.datetime.strptime(match[1], "%Y.%m.%d").date(), int(match[2])
 
 
-def describe(path):
-    """Read only the bounded manifest; the Vigilo packager validates Wasm/ABI."""
+def describe(path, package):
+    """Index the exact archive using the packager's verified description."""
     size = path.stat().st_size
-    if not 0 < size <= MAX_ARCHIVE:
-        raise ValueError("archive size outside contract")
-    with tarfile.open(path, "r:gz") as archive:
-        members = archive.getmembers()
-        if {m.name for m in members} != {"Vigilo.toml", "evaluator.wasm"} or len(members) != 2:
-            raise ValueError("unexpected archive members")
-        if any(not m.isfile() for m in members):
-            raise ValueError("archive members must be regular files")
-        member = archive.getmember("Vigilo.toml")
-        if member.size > 1024 * 1024:
-            raise ValueError("manifest exceeds byte limit")
-        manifest = tomllib.loads(archive.extractfile(member).read().decode())
-    if manifest["format"] != "vigilo/evaluator-package/v1":
-        raise ValueError("unknown package format")
-    package = manifest["package"]
+    if size <= 0:
+        raise ValueError("empty evaluator archive")
     asset = f'{package["name"]}-{package["version"]}.tar.gz'
     if path.name != asset:
         raise ValueError("archive filename disagrees with manifest")
@@ -58,7 +43,7 @@ def describe(path):
         checksum = hashlib.file_digest(file, "sha256").hexdigest()
     return dict(name=package["name"], version=package["version"], asset=asset,
                 size_bytes=size, sha256=checksum,
-                artifact_blake3=manifest["artifact"]["blake3"], wit=manifest["wit"])
+                artifact_blake3=package["artifact_blake3"], wit=package["wit"])
 
 
 def compare(entries, previous):
@@ -100,8 +85,14 @@ def build(root, output, binary):
         command("cargo", "test", "--locked", "-p", package["name"], "--lib")
         command("cargo", "build", "--locked", "-p", package["name"], "--target", "wasm32-wasip2", "--release")
         archive = output / f'{package["name"]}-{package["version"]}.tar.gz'
-        command(str(binary), "evaluator", "package", str(source.parent), "--release", "--output", str(archive))
-        entries.append(describe(archive))
+        result = json.loads(command(
+            str(binary), "-q", "-f", "json", "evaluator", "package",
+            str(source.parent), "--release", "--output", str(archive),
+        ))["data"]
+        files = [str((source.parent / path).relative_to(root)) for path in result["files"]]
+        if files:
+            command("git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", *files)
+        entries.append(describe(archive, result))
     return entries
 
 
@@ -113,6 +104,8 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     os.chdir(root)
+    if not args.prepare_only and command("git", "status", "--porcelain", "--untracked-files=all"):
+        raise ValueError("official evaluator releases require a clean source checkout")
     args.output.mkdir(parents=True, exist_ok=False)
     entries = build(root, args.output, args.binary.resolve())
     (args.output / "LICENSE").write_bytes((root / "evaluators" / "LICENSE").read_bytes())

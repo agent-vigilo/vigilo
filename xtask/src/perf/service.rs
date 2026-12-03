@@ -423,6 +423,12 @@ impl ServiceHarness {
                     "provider='s3'\nalias='cases'\nbucket='vigilo-perf'\nprefix='{project}'\nregion='us-east-1'\nendpoint='{storage_endpoint}'\nallow_http=true\npath_style=true\n[credential_variables]\naccess_key='VIGILO_PERF_S3_ACCESS_KEY'\nsecret_key='VIGILO_PERF_S3_SECRET_KEY'\n"
                 ),
             )?;
+            atomic_text(
+                &run_dir.join("registry-storage.toml"),
+                &format!(
+                    "provider='s3'\nalias='registry'\nbucket='vigilo-perf'\nprefix='{project}/registry'\nregion='us-east-1'\nendpoint='{storage_endpoint}'\nallow_http=true\npath_style=true\n[credential_variables]\naccess_key='VIGILO_PERF_S3_ACCESS_KEY'\nsecret_key='VIGILO_PERF_S3_SECRET_KEY'\n"
+                ),
+            )?;
             let postgres_port = compose_port(root, &compose_args, "postgres", 5432)?;
             let rabbit_amqp_port = compose_port(root, &compose_args, "rabbitmq", 5672)?;
             let rabbit_management_port = compose_port(root, &compose_args, "rabbitmq", 15672)?;
@@ -516,6 +522,13 @@ impl ServiceHarness {
             (
                 "VIGILO_STORAGE_CONFIG".into(),
                 self.storage_config.display().to_string(),
+            ),
+            (
+                "VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG".into(),
+                self.run_dir
+                    .join("registry-storage.toml")
+                    .display()
+                    .to_string(),
             ),
             ("VIGILO_PERF_S3_ACCESS_KEY".into(), "vigilo_perf".into()),
             (

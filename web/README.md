@@ -75,8 +75,9 @@ npm --prefix web run serve
 rendered snapshot under `/releases/<version>/docs/` with its own navigation,
 diagrams, examples, and search index. The docs picker lists the latest patch
 of each visible major release line from v1 onward. During beta, the picker lists
-only the latest release. Release History links to exact snapshots, including
-earlier beta releases.
+only the latest release. Release History links the latest release to the normal
+docs and older releases to their exact snapshots. Links between builds carry
+the active light or dark theme.
 
 [Publish Vigilo Crate](../.github/workflows/publish-crate.yaml) calls
 [Deploy Web](../.github/workflows/deploy-web.yaml) after verifying the

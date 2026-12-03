@@ -50,7 +50,7 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
         .await
         .unwrap();
     let abi = crate::evaluator_abi::current_identity();
-    let evaluator: Uuid = sqlx::query_scalar("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_bytes,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint,state) VALUES('test','judge','1.0.0','hash','',0,$1,$2,$3,$4,$5,'wasmtime','test','test','active') RETURNING id")
+    let evaluator: Uuid = sqlx::query_scalar("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint,state) VALUES('test','judge','1.0.0','hash',0,$1,$2,$3,$4,$5,'wasmtime','test','test','active') RETURNING id")
         .bind(format!("{}/{}",abi.package,abi.interface)).bind(&abi.version).bind(&abi.world).bind(&abi.contract_hash).bind(&abi.adapter).fetch_one(&pool).await.unwrap();
     for (owner, uri) in [
         (tenant, "https://judge.example/own"),

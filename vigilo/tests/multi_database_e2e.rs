@@ -7,6 +7,9 @@
 //! Public-library acceptance also exercises restricted roles, injected resources,
 //! shared runtime services, controls and dropped-worker recovery.
 
+#[path = "support/evaluator_package.rs"]
+#[allow(dead_code)]
+mod evaluator_package;
 #[path = "support/postgres_probe.rs"]
 mod postgres_probe;
 mod support;
@@ -314,6 +317,11 @@ async fn cross_shard_run_completes_and_exports_results() -> anyhow::Result<()> {
         SHARD_ALIAS
     );
 
+    sqlx::query(
+        "ALTER TABLE evaluator_package_releases RENAME TO unavailable_evaluator_package_releases",
+    )
+    .execute(&fixture.primary)
+    .await?;
     let status = drive_run_to_status(
         &fixture,
         "cross-shard completion",
@@ -322,7 +330,13 @@ async fn cross_shard_run_completes_and_exports_results() -> anyhow::Result<()> {
         completed_run_id,
         "completed",
     )
+    .await;
+    sqlx::query(
+        "ALTER TABLE unavailable_evaluator_package_releases RENAME TO evaluator_package_releases",
+    )
+    .execute(&fixture.primary)
     .await?;
+    let status = status?;
     assert_eq!(status["data"]["status"].as_str(), Some("completed"));
     assert_eq!(status["data"]["gate_status"].as_str(), Some("pass"));
     assert_eq!(status["data"]["expected_execution_count"], 101);
@@ -1229,7 +1243,7 @@ impl E2eFixture {
         let shard = connect(&config.shard_url).await?;
         migrate(&primary).await?;
         migrate(&shard).await?;
-        seed_sentiment_evaluator(&primary).await?;
+        seed_sentiment_evaluator(&config.primary_url).await?;
         configure_shard_placement(&primary).await?;
 
         Ok(Some(Self {
@@ -1376,89 +1390,27 @@ async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn seed_sentiment_evaluator(primary: &PgPool) -> anyhow::Result<()> {
-    let wasm_path = sentiment_wasm_path()?;
-    let wasm_bytes = fs::read(&wasm_path).map_err(|err| {
-        anyhow::anyhow!(
-            "failed to read {}; build it first with `cargo build -p sentiment-basic-en --target wasm32-wasip2 --release --locked`: {}",
-            wasm_path.display(),
-            err
+async fn seed_sentiment_evaluator(database_url: &str) -> anyhow::Result<()> {
+    use vigilo::operations::{
+        Client,
+        Config,
+        evaluators::{
+            Options,
+            RegistryBinding,
+        },
+    };
+    let owner = fs::read_to_string(std::env::var("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")?)?;
+    let client = Client::new(Config::new(database_url.to_owned()))?
+        .with_evaluator_registry(RegistryBinding::new(&owner)?);
+    let publisher = client.evaluators("vigilo", Options::default())?;
+    let bytes = evaluator_package::archive("sentiment-basic-en", &sentiment_wasm_path()?, &[])?;
+    let prepared = publisher
+        .prepare_package(
+            bytes.as_slice(),
+            &tokio_util::sync::CancellationToken::new(),
         )
-    })?;
-    let wasm_size_bytes = wasm_bytes.len() as i64;
-    let content_hash = blake3::hash(&wasm_bytes).to_hex().to_string();
-    let abi_contract_hash = blake3::hash(include_bytes!("../wit/evaluator/v1.0.0/evaluator.wit"))
-        .to_hex()
-        .to_string();
-
-    sqlx::query(
-        r#"
-        INSERT INTO evaluators (
-            namespace,
-            name,
-            version,
-            content_hash,
-            wasm_bytes,
-            wasm_size_bytes,
-            interface_name,
-            interface_version,
-            wit_world,
-            abi_contract_hash,
-            abi_adapter,
-            runtime,
-            runtime_version,
-            runtime_fingerprint,
-            description,
-            tags,
-            metadata,
-            state
-        )
-        VALUES (
-            'vigilo',
-            'sentiment-basic-en',
-            '0.1.0',
-            $1,
-            $2,
-            $3,
-            'vigilo:evaluator/evaluator',
-            '1.0.0',
-            'evaluator-world',
-            $4,
-            'vigilo-evaluator-v1@1',
-            'wasmtime',
-            'integration',
-            'integration',
-            'Multi-database integration evaluator',
-            '["integration", "sentiment"]'::jsonb,
-            '{}'::jsonb,
-            'active'::evaluator_state
-        )
-        ON CONFLICT (namespace, name, version) DO UPDATE
-        SET content_hash = EXCLUDED.content_hash,
-            wasm_bytes = EXCLUDED.wasm_bytes,
-            wasm_size_bytes = EXCLUDED.wasm_size_bytes,
-            interface_name = EXCLUDED.interface_name,
-            interface_version = EXCLUDED.interface_version,
-            wit_world = EXCLUDED.wit_world,
-            abi_contract_hash = EXCLUDED.abi_contract_hash,
-            abi_adapter = EXCLUDED.abi_adapter,
-            runtime = EXCLUDED.runtime,
-            runtime_version = EXCLUDED.runtime_version,
-            runtime_fingerprint = EXCLUDED.runtime_fingerprint,
-            description = EXCLUDED.description,
-            tags = EXCLUDED.tags,
-            metadata = EXCLUDED.metadata,
-            state = EXCLUDED.state,
-            updated_at = now()
-        "#,
-    )
-    .bind(content_hash)
-    .bind(wasm_bytes)
-    .bind(wasm_size_bytes)
-    .bind(abi_contract_hash)
-    .execute(primary)
-    .await?;
-
+        .await?;
+    publisher.publish(prepared).await?;
     Ok(())
 }
 
@@ -2095,11 +2047,12 @@ fn run_vigilo_output<'a>(
     shard_assignment_policy: &str,
     args: impl IntoIterator<Item = &'a str>,
 ) -> anyhow::Result<Output> {
-    Ok(
-        vigilo_command(config, default_execution_alias, shard_assignment_policy)
-            .args(args)
-            .output()?,
-    )
+    let args: Vec<_> = args.into_iter().collect();
+    let mut command = vigilo_command(config, default_execution_alias, shard_assignment_policy);
+    if matches!(args.first().copied(), Some("worker" | "coordinator")) {
+        command.env_remove("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG");
+    }
+    Ok(command.args(args).output()?)
 }
 
 fn vigilo_command(

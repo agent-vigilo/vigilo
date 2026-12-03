@@ -296,6 +296,7 @@ async fn resolve_profile<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
             evaluator_ref,
             evaluator_id: evaluator_record.id,
             content_hash: evaluator_record.content_hash.clone(),
+            wasm_size_bytes: evaluator_record.wasm_size_bytes,
             abi,
             runtime: evaluator_record.runtime.clone(),
             runtime_version: evaluator_record.runtime_version.clone(),
@@ -847,7 +848,7 @@ mod tests {
     #[ignore = "requires PostgreSQL"]
     async fn resolved_run_grants_are_frozen_and_worker_catalog_enforces_them(db: sqlx::PgPool) {
         let abi = crate::evaluator_abi::current_identity();
-        let id: Uuid = sqlx::query_scalar("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_bytes,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint,state) VALUES('test','judge','1.0.0','hash','',0,$1,$2,$3,$4,$5,'wasmtime','test','test','active') RETURNING id")
+        let id: Uuid = sqlx::query_scalar("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint,state) VALUES('test','judge','1.0.0','hash',0,$1,$2,$3,$4,$5,'wasmtime','test','test','active') RETURNING id")
             .bind(format!("{}/{}", abi.package, abi.interface)).bind(&abi.version).bind(&abi.world)
             .bind(&abi.contract_hash).bind(&abi.adapter).fetch_one(&db).await.unwrap();
         let mut profile = profile();

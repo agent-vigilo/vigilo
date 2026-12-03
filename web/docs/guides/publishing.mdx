@@ -17,6 +17,9 @@ Publish a portable evaluator package or a prebuilt source package into a
 deployment's evaluator registry. Portable packages require no Rust toolchain,
 Cargo manifest, source checkout, or local WIT files.
 
+Set `VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG` to the registry owner TOML
+before publishing or installing evaluator packages, including in CI.
+
 Need a build-first walkthrough before publishing? See [Creating Evaluators](./creating-evaluators.mdx), including the dedicated "Using Codex" section.
 
 ---
@@ -54,7 +57,8 @@ before publishing. HTTPS access to the official repository establishes the sourc
 checksums detect corruption and do not replace publisher authentication.
 
 Downloads are sequential and streamed into temporary files. Catalogs are limited
-to 4 MiB and 1,000 evaluators; each archive is limited to 66 MiB. Discovery scans
+to 4 MiB and 1,000 evaluators. Setup enforces the same
+[package limits](#package-limits) as local publishing. Discovery scans
 at most 1,000 GitHub releases; pin a collection if that limit is reached. HTTP
 requests have a 10-second connection timeout and a 120-second total timeout.
 Set `VIGILO_GITHUB_TOKEN` when authenticated GitHub API requests are needed to
@@ -102,12 +106,20 @@ publication also requires GitHub CLI authentication and repository write access.
 
 ## Portable Packages
 
-A release archive contains two files at its root:
+For host-managed uploads and standalone cleanup, see the
+[object-backed package registry](../architecture/flows/evaluators/package-registry/).
+
+A release archive contains a manifest and Wasm at its root. If the evaluator
+source has a root README, the packager includes it and the local files it links
+to at their original relative paths.
 
 ```text
 sentiment-basic-en-0.1.0.tar.gz
 ├── Vigilo.toml
-└── evaluator.wasm
+├── evaluator.wasm
+├── README.md
+└── examples/
+    └── input.json
 ```
 
 The manifest declares package metadata, the Wasm BLAKE3 hash, and the exact
@@ -137,12 +149,41 @@ vigilo evaluator package evaluators/sentiment-basic-en --release \
 
 Packaging requires Cargo and the source manifest but no database connection or
 `DATABASE_URL`. It validates the component, embeds its package identity, and
-writes a deterministic archive. Existing output files are never overwritten;
-failed writes do not leave partial release files. Publishing the archive preserves
-the exact Wasm bytes and registry content hash produced by source publication.
+writes a deterministic archive. Output includes the package fingerprint and
+the bundled file digests. The archive is installed atomically at a new output
+path. Publishing the archive preserves the exact Wasm bytes and registry
+content hash produced by source publication.
+
+Use CommonMark links or images to reference supporting files. Relative paths
+resolve from the evaluator directory, with URL escapes decoded once. Heading
+anchors and HTTPS URLs stay external to package discovery. Supported supporting
+files include PNG, JPEG, WebP, GIF, SVG, Markdown, text, JSON, CSV, TSV, YAML,
+TOML, and PDF. Raw HTML, unsafe URL schemes, missing files, symlinks, and paths
+that escape the evaluator directory fail packaging. Rendered READMEs and their
+files are served at [versioned package URLs](../architecture/flows/evaluators/package-registry/index.mdx#versioned-package-assets).
+
+Official collection publication uses a clean Git checkout and verifies that
+the bundled documentation is tracked. Bump the evaluator version and rebuild
+its Wasm before publishing a README or supporting-file change.
 
 `--release` and `--profile` select source artifacts. Portable packages contain
 one artifact; source-profile selection does not change it.
+
+### Package Limits
+
+| Package budget | Default | CLI option |
+| --- | ---: | --- |
+| Compressed archive | 86 MiB | `--evaluator-package-max-archive-bytes` |
+| Wasm | 64 MiB | `--evaluator-package-max-wasm-bytes` |
+| README | 256 KiB | `--evaluator-package-max-readme-bytes` |
+| Each supporting file | 5 MiB | `--evaluator-package-max-asset-bytes` |
+| README and supporting files combined | 20 MiB | `--evaluator-package-max-documentation-bytes` |
+| Regular files in the archive | 128 | `--evaluator-package-max-files` |
+
+These options apply to `evaluator package`, `evaluator publish`, and `setup`.
+Each has a matching uppercase environment variable with a `VIGILO_` prefix
+and underscores in place of hyphens. Expanded content is checked against its
+own limits as it is read.
 
 ## Source Packages
 

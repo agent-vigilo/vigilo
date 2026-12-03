@@ -1,0 +1,12 @@
+flowchart TD
+    List["List a bounded page of expired markers"] --> Empty{"Any expired markers?"}
+    Empty -->|No| Done["Return outcome"]
+    Empty -->|Yes| Claim["Claim recyclable attempts in one database batch"]
+    Claim --> Published{"Attempt published?"}
+    Published -->|Yes| Marker["Remove marker"]
+    Published -->|No| Delete["Delete a bounded page of attempt objects"]
+    Delete --> Finish{"All objects deleted?"}
+    Finish -->|Yes| Marker
+    Finish -->|More to delete or failure| Retry["Retain marker for retry"]
+    Marker --> Done
+    Retry --> Done

@@ -76,13 +76,19 @@ impl Fixture {
         broker.namespace = Some(self.namespace.clone());
         let owner = *self.owners.keys().next().unwrap();
         let caller = UserContext::new(owner, owner).map_err(anyhow::Error::msg)?;
+        let registry =
+            tokio::fs::read_to_string(std::env::var("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")?)
+                .await?;
         let user = RunClient::new_for_user(
             self.role_bindings(2, &unavailable)?,
             self.host.clone(),
             caller,
             None,
         )
-        .await?;
+        .await?
+        .with_evaluator_registry(vigilo::operations::evaluators::RegistryBinding::new(
+            &registry,
+        )?);
         let coordinator = Coordinator::new(
             self.role_bindings(0, &unavailable)?,
             self.host.clone(),

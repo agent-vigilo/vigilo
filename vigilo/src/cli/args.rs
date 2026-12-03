@@ -24,9 +24,40 @@ use crate::{
     },
     db::workflows::run_creation,
     mq,
+    operations::evaluators::PackageLimits,
 };
 
 pub(crate) const DEFAULT_DATABASE_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Shared operator limits for packaging, publication, and collection setup.
+#[derive(Debug, Clone, Copy, Args)]
+pub(crate) struct EvaluatorPackageOptions {
+    #[arg(long = "evaluator-package-max-archive-bytes", env = "VIGILO_EVALUATOR_PACKAGE_MAX_ARCHIVE_BYTES", default_value_t = PackageLimits::DEFAULT.archive_bytes)]
+    archive_bytes: u64,
+    #[arg(long = "evaluator-package-max-wasm-bytes", env = "VIGILO_EVALUATOR_PACKAGE_MAX_WASM_BYTES", default_value_t = PackageLimits::DEFAULT.wasm_bytes)]
+    wasm_bytes: u64,
+    #[arg(long = "evaluator-package-max-readme-bytes", env = "VIGILO_EVALUATOR_PACKAGE_MAX_README_BYTES", default_value_t = PackageLimits::DEFAULT.readme_bytes)]
+    readme_bytes: u64,
+    #[arg(long = "evaluator-package-max-asset-bytes", env = "VIGILO_EVALUATOR_PACKAGE_MAX_ASSET_BYTES", default_value_t = PackageLimits::DEFAULT.asset_bytes)]
+    asset_bytes: u64,
+    #[arg(long = "evaluator-package-max-documentation-bytes", env = "VIGILO_EVALUATOR_PACKAGE_MAX_DOCUMENTATION_BYTES", default_value_t = PackageLimits::DEFAULT.documentation_bytes)]
+    documentation_bytes: u64,
+    #[arg(long = "evaluator-package-max-files", env = "VIGILO_EVALUATOR_PACKAGE_MAX_FILES", default_value_t = PackageLimits::DEFAULT.file_count)]
+    file_count: u64,
+}
+
+impl EvaluatorPackageOptions {
+    pub(crate) fn limits(self) -> PackageLimits {
+        PackageLimits {
+            archive_bytes: self.archive_bytes,
+            wasm_bytes: self.wasm_bytes,
+            readme_bytes: self.readme_bytes,
+            asset_bytes: self.asset_bytes,
+            documentation_bytes: self.documentation_bytes,
+            file_count: self.file_count,
+        }
+    }
+}
 
 /// Broker connection options shared by coordinator and worker processes.
 #[derive(Debug, Clone, Args)]

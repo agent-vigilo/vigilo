@@ -54,12 +54,12 @@ sequenceDiagram
                 Vigilo->>Vigilo: Bind verified work to storage and credential services, fail without fallback
                 Vigilo->>Vigilo: Look up exact binding and file references in bounded byte cache
                 opt Cache miss or file over 1 MiB
-                    Vigilo->>Objects: Read required configuration, plan and case files
+                    Vigilo->>Objects: Read required configuration, plan and case segments
                     Objects-->>Vigilo: Immutable complete file bytes
                 end
                 Vigilo->>Vigilo: Verify bytes and retain eligible files within shared cache bounds
                 Vigilo->>Vigilo: Verify complete files and exact assigned case membership
-                Vigilo->>ControlDB: Fetch pinned evaluator artifacts by database id
+                Vigilo->>Objects: Read and verify pinned cell Wasm on cache miss
                 ControlDB-->>Vigilo: Exact artifact and ABI records
                 Vigilo->>WASM: Warm evaluator components
                 WASM-->>Vigilo: Warmup result
