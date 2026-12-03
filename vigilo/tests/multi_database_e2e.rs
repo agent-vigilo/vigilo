@@ -1107,6 +1107,53 @@ async fn unpublished_evaluator_is_rejected() -> anyhow::Result<()> {
         return Ok(());
     };
 
+    let dataset = dataset_yaml(1, CaseMode::Passing);
+    let valid_profile = profile_yaml("e2e_validate", &fixture.agent.url, SENTIMENT_EVALUATOR_REF);
+    let validated = run_vigilo_json(
+        &fixture.config,
+        PRIMARY_ALIAS,
+        "single-default",
+        [
+            "run",
+            "validate",
+            "--profile",
+            &valid_profile,
+            "--dataset",
+            &dataset,
+        ],
+    )?;
+    assert_eq!(validated["data"]["profile"]["profile_id"], "e2e_validate");
+    assert_eq!(validated["meta"]["dataset_cases"], 1);
+    assert_eq!(
+        validated["meta"]["executability"]["expected_evaluator_execution_count"],
+        1
+    );
+
+    let missing_profile = profile_yaml("e2e_validate", &fixture.agent.url, "vigilo/missing:0.0.0");
+    let validation_failure = run_vigilo_output(
+        &fixture.config,
+        PRIMARY_ALIAS,
+        "single-default",
+        [
+            "run",
+            "validate",
+            "--profile",
+            &missing_profile,
+            "--dataset",
+            &dataset,
+        ],
+    )?;
+    assert!(!validation_failure.status.success());
+    let diagnostic = String::from_utf8_lossy(&validation_failure.stderr);
+    assert!(diagnostic.contains("unpublished evaluator"), "{diagnostic}");
+    assert!(diagnostic.contains("vigilo/missing:0.0.0"), "{diagnostic}");
+    for database in [&fixture.primary, &fixture.shard] {
+        let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM runs")
+            .fetch_one(database)
+            .await?;
+        assert_eq!(runs, 0, "validation must not persist runs");
+    }
+
     let invalid = create_run_output(
         &fixture.config,
         RunCreateInput {
