@@ -326,7 +326,20 @@ mod identity_postgres_tests {
             );
             tx.commit().await.unwrap();
         }
-        let mut tx = pool.begin().await.unwrap();
+        // Preload SQLx's per-connection enum metadata outside the claim and
+        // renewal query budgets. Both measurements use the same connection.
+        let lease_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let control: crate::operations::ExecutionControl =
+            sqlx::query_scalar("SELECT 'enabled'::execution_control")
+                .fetch_one(&lease_pool)
+                .await
+                .unwrap();
+        assert_eq!(control, crate::operations::ExecutionControl::Enabled);
+        let mut tx = lease_pool.begin().await.unwrap();
         let (result, queries) = record_queries(queries::claim_chunk_for_processing_in_transaction(
             &mut tx,
             run,
@@ -350,7 +363,7 @@ mod identity_postgres_tests {
         .execute(&pool)
         .await
         .unwrap();
-        let (result, queries) = record_queries(extend_chunk_lease(&pool, &leased, 60)).await;
+        let (result, queries) = record_queries(extend_chunk_lease(&lease_pool, &leased, 60)).await;
         let extended = result.unwrap().unwrap();
         assert_eq!(queries.len(), 2, "scope and guarded renewal: {queries:#?}");
         assert_eq!(
@@ -376,6 +389,7 @@ mod identity_postgres_tests {
             .is_none()
         );
         tx.rollback().await.unwrap();
+        lease_pool.close().await;
     }
 }
 
