@@ -10,7 +10,7 @@
 //!
 //! # Release compatibility
 //!
-//! Pin the exact `vigilo` crate version (for example, `vigilo = "=0.2.0"`)
+//! Pin the exact `vigilo` crate version (for example, `vigilo = "=0.3.0"`)
 //! and check in the host application's `Cargo.lock`. Deploy the host,
 //! coordinator and workers with the same tested Vigilo release when they
 //! share an installation. Pin each tested artifact by digest in your
