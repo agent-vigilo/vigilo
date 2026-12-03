@@ -294,7 +294,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       rabbitmq:
-        image: ${{ matrix.group == 'routing' && 'rabbitmq:3-management' || '' }}
+        image: ${{ matrix.group == 'routing' && 'rabbitmq:4.4.1-management' || '' }}
         env:
           RABBITMQ_DEFAULT_USER: guest
           RABBITMQ_DEFAULT_PASS: guest

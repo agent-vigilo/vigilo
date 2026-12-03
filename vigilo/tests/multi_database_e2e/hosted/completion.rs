@@ -26,7 +26,10 @@ use super::*;
 async fn next_delivery(channel: &lapin::Channel, queue: &str) -> anyhow::Result<BasicGetMessage> {
     tokio::time::timeout(Duration::from_secs(90), async {
         loop {
-            if let Some(message) = channel.basic_get(queue, BasicGetOptions::default()).await? {
+            if let Some(message) = channel
+                .basic_get(queue.into(), BasicGetOptions::default())
+                .await?
+            {
                 return Ok(message);
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -98,7 +101,7 @@ impl Fixture {
         let channel = first_connection.create_channel().await?;
         channel
             .exchange_declare(
-                &exchange,
+                exchange.as_str().into(),
                 ExchangeKind::Topic,
                 ExchangeDeclareOptions {
                     durable: true,
@@ -109,7 +112,7 @@ impl Fixture {
             .await?;
         channel
             .queue_declare(
-                &queue,
+                queue.as_str().into(),
                 QueueDeclareOptions {
                     durable: true,
                     ..Default::default()
@@ -119,9 +122,9 @@ impl Fixture {
             .await?;
         channel
             .queue_bind(
-                &queue,
-                &exchange,
-                RunCompletedEventV1::ROUTING_KEY,
+                queue.as_str().into(),
+                exchange.as_str().into(),
+                RunCompletedEventV1::ROUTING_KEY.into(),
                 QueueBindOptions::default(),
                 FieldTable::default(),
             )
@@ -208,7 +211,9 @@ impl Fixture {
             .await?;
 
         // Processing finished, but the consumer disconnected before its ack.
-        first_connection.close(200, "restart before ack").await?;
+        first_connection
+            .close(200, "restart before ack".into())
+            .await?;
         let restarted = Connection::connect(&broker, ConnectionProperties::default()).await?;
         let channel = restarted.create_channel().await?;
         let repeated = next_delivery(&channel, &queue).await?;
@@ -228,14 +233,16 @@ impl Fixture {
         );
         self.verify_independent_read(owner, &repeated.data, &committed)
             .await?;
-        repeated.ack(BasicAckOptions::default()).await?;
+        assert!(repeated.ack(BasicAckOptions::default()).await?);
         assert!(
             channel
-                .basic_get(&queue, BasicGetOptions::default())
+                .basic_get(queue.as_str().into(), BasicGetOptions::default())
                 .await?
                 .is_none()
         );
-        restarted.close(200, "completion acknowledged").await?;
+        restarted
+            .close(200, "completion acknowledged".into())
+            .await?;
         pools.close().await;
         if !mixed {
             self.sample_oracle(run, 101).await?;

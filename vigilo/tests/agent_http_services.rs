@@ -198,7 +198,7 @@ async fn pinned_https_verifies_the_original_hostname_and_does_not_redirect() {
         PrivateKeyDer::from_pem_slice(include_bytes!("fixtures/agent-http-tls/server-key.pem"))
             .unwrap();
     let config = ServerConfig::builder_with_provider(Arc::new(
-        tokio_rustls::rustls::crypto::ring::default_provider(),
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()

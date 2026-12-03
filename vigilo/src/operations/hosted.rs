@@ -6,6 +6,7 @@
 //! obtained separately by the trusted host. No CLI parsing, process signals,
 //! tracing subscriber, credential environment lookup or policy installation occurs.
 use std::{
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -33,6 +34,7 @@ pub use crate::{
         run_creation::Config as CreationOptions,
         run_shard_summary::AggregationConfig as AggregationOptions,
     },
+    mq::BrokerTlsProfile,
 };
 use crate::{
     cli::commands::{
@@ -57,12 +59,18 @@ pub use scheduled::{
 pub struct BrokerConfig {
     pub uri: String,
     pub namespace: Option<String>,
+    /// Algorithm policy for AMQPS.
+    pub tls_profile: BrokerTlsProfile,
+    /// PEM CA bundle to trust for AMQPS in place of platform roots.
+    pub tls_ca_file: Option<PathBuf>,
 }
 impl BrokerConfig {
     pub fn new(uri: String) -> Self {
         Self {
             uri,
             namespace: None,
+            tls_profile: BrokerTlsProfile::default(),
+            tls_ca_file: None,
         }
     }
     fn config(&self) -> Result<crate::mq::Config, Error> {
@@ -85,10 +93,9 @@ impl BrokerConfig {
         }) {
             return Err(invalid());
         }
-        Ok(crate::mq::Config::explicit(
-            self.uri.clone(),
-            self.namespace.as_deref(),
-        ))
+        crate::mq::Config::explicit(self.uri.clone(), self.namespace.as_deref())
+            .with_tls(self.tls_profile, self.tls_ca_file.clone())
+            .map_err(|_| invalid())
     }
 }
 

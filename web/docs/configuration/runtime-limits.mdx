@@ -79,6 +79,60 @@ existing deadline. A denial ends the current operation without connecting.
 DNS or policy unavailability follows the invocation's bounded retry rules and
 requires a new check on retry.
 
+## Post-Quantum Transport
+
+Post-quantum transport protection depends on the key exchange negotiated on
+each TLS connection. Vigilo's default AWS SDK connector supports hybrid
+`X25519MLKEM768`, as does the standard AMQPS profile. The standalone agent, evaluator, and credential-service
+HTTPS clients and the PostgreSQL client use classical key exchange by default.
+Vigilo has no deployment-wide requirement for hybrid TLS.
+
+For a deployment assessment, verify the negotiated TLS version and key
+exchange group on each connection carrying sensitive runs or credentials.
+Include broker and database connections, storage and presigned-upload
+clients, and both sides of any TLS terminator. Record how each peer is
+authenticated and how release artifacts are verified. Hybrid key exchange
+protects session confidentiality, while certificate authentication and
+artifact signing require their own evidence.
+
+See [RFC 10024](https://datatracker.ietf.org/doc/html/rfc10024) for hybrid
+TLS 1.3 groups and [NIST IR 8547](https://www.nist.gov/publications/transition-post-quantum-cryptography-standards)
+for the migration guidance.
+
+### RabbitMQ TLS
+
+Use an `amqps://` messaging URL to verify the broker certificate and hostname.
+The `standard` profile supports TLS 1.2 and TLS 1.3. It prefers
+`X25519MLKEM768` when negotiating TLS 1.3. The `cnsa2` profile requires
+TLS 1.3, standalone ML-KEM-1024, `TLS_AES_256_GCM_SHA384`, and an ML-DSA-87
+server certificate and certificate chain. Each new connection uses the
+configured policy and aborts if the broker cannot negotiate it.
+TCP, TLS, and AMQP connection setup share a 30-second deadline. A positive
+`connection_timeout` below 30000 in the broker URL shortens it. The URL value
+is in milliseconds.
+
+| Coordinator and worker flag | Environment | Default |
+| --- | --- | --- |
+| `--messaging-tls-profile` | `VIGILO_MESSAGING_TLS_PROFILE` | `standard` |
+| `--messaging-tls-ca-file` | `VIGILO_MESSAGING_TLS_CA_FILE` | Platform trust roots |
+
+A CA file replaces the platform roots with the PEM certificates in that file.
+In hosted library deployments, set `BrokerConfig::tls_profile` and
+`BrokerConfig::tls_ca_file`. A custom CA file and the `cnsa2` profile require
+an AMQPS URL.
+
+For a self-managed broker running RabbitMQ 4.4.1 with Erlang/OTP 29 and
+OpenSSL 3.5 or later, configure the TLS listener for standalone ML-KEM-1024
+and install an ML-DSA-87 certificate chain before selecting `cnsa2`. RabbitMQ
+4.4.1 accepts `{supported_groups, [mlkem1024]}` under `rabbit.ssl_options`
+in `advanced.config`. A
+successful handshake verifies the TLS algorithms. Assess the complete
+deployment against the [CNSA 2.0 TLS profile](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/),
+including certificate status handling.
+
+Amazon MQ for RabbitMQ uses the `standard` profile with AMQPS. Its managed
+listener supports TLS 1.2. [AWS documents the broker's TLS capabilities](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/data-protection.html).
+
 ## Command Scope
 
 ```mermaid
@@ -211,7 +265,12 @@ govern processing outcomes, not broker availability.
 flowchart LR
     op["publish or consume operation"] --> circuit{"messaging circuit admits?"}
     circuit -->|open| local["fail locally<br/>preserve durable or queued work"]
-    circuit -->|closed or probe| broker["RabbitMQ operation"]
+    circuit -->|closed or probe| session{"cached session?"}
+    session -->|yes| broker["RabbitMQ operation"]
+    session -->|no| connect["connect using configured broker TLS policy"]
+    connect -->|success| broker
+    connect -->|transport failure| failure
+    connect -->|configuration error| invalid["report configuration error"]
     broker -->|success or broker response| reset["reset failures or close probe"]
     broker -->|connection / channel / I/O / heartbeat failure| failure["record availability failure"]
     failure --> circuit

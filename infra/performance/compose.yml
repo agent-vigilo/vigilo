@@ -31,7 +31,7 @@ services:
       - postgres-data:/var/lib/postgresql/data
 
   rabbitmq:
-    image: rabbitmq:3-management-alpine
+    image: rabbitmq:4.4.1-management-alpine
     environment:
       RABBITMQ_DEFAULT_PASS: vigilo_perf
       RABBITMQ_DEFAULT_USER: vigilo_perf

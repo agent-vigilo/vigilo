@@ -4,7 +4,10 @@
 //! unrelated environment variables out of one-shot administration commands
 //! while preserving one validated mapping from CLI values to runtime config.
 
-use std::time::Duration;
+use std::{
+    path::PathBuf,
+    time::Duration,
+};
 
 use clap::Args;
 
@@ -66,6 +69,19 @@ pub(crate) struct MessagingOptions {
     #[arg(long, env = "MESSAGING_URL")]
     pub(crate) messaging_url: String,
 
+    /// Certificate and algorithm policy for AMQPS
+    #[arg(
+        long,
+        env = "VIGILO_MESSAGING_TLS_PROFILE",
+        value_enum,
+        default_value = "standard"
+    )]
+    messaging_tls_profile: mq::BrokerTlsProfile,
+
+    /// PEM CA bundle to trust for AMQPS in place of platform roots
+    #[arg(long, env = "VIGILO_MESSAGING_TLS_CA_FILE")]
+    messaging_tls_ca_file: Option<PathBuf>,
+
     #[command(flatten)]
     circuit_breaker: MessagingCircuitBreakerOptions,
 }
@@ -73,6 +89,10 @@ pub(crate) struct MessagingOptions {
 impl MessagingOptions {
     pub(crate) fn config(&self) -> anyhow::Result<mq::Config> {
         Ok(mq::Config::new(self.messaging_url.clone())
+            .with_tls(
+                self.messaging_tls_profile,
+                self.messaging_tls_ca_file.clone(),
+            )?
             .with_circuit_breaker(self.circuit_breaker.config()?))
     }
 }

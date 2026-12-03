@@ -34,14 +34,17 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6.1", features = ["cargo", "derive", "env"] }
 futures-util = "0.3"
 moka = { version = "0.12.15", features = ["future"] }
-lapin = { version = "2.5.5" }
+async-rs = { version = "0.8.14", default-features = false, features = ["tokio"] }
+lapin = { version = "4.13.0" }
 rand = "0.9.4"
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
+rustls = "0.23.48"
+rustls-native-certs = "0.8.4"
 serde = { version = "1.0.228", features = ["derive"] }
 sqlx = { version = "0.8.6", features = ["chrono", "macros", "migrate", "postgres", "runtime-tokio-rustls", "uuid"] }
 tempfile = "3.23.0"
 thiserror = "2.0.18"
-tokio = { version = "1.52.1", features = ["full"] }
+tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.18", features = ["io"] }
 toml = { version = "1.1.2"}
 tracing = { version = "0.1.44" }
@@ -65,7 +68,7 @@ cargo_metadata = "0.23.1"
 
 [dev-dependencies]
 anstream = { version = "1.0.0", default-features = false }
-tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
 url = "2.5.8"
 
 [features]

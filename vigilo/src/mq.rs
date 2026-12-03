@@ -7,7 +7,10 @@
 //! Long-lived worker consumers use their own channel while delivery
 //! acknowledgements use the message's channel-scoped acker.
 
+mod tls;
+
 use std::{
+    path::PathBuf,
     sync::Arc,
     time::{
         Duration,
@@ -17,13 +20,14 @@ use std::{
 
 use anyhow::Context as _;
 use lapin::{
+    Acker,
     BasicProperties,
     Channel,
+    Confirmation,
     Connection,
-    ConnectionProperties,
     Error as LapinError,
+    ErrorKind as LapinErrorKind,
     ExchangeKind,
-    acker::Acker,
     options::{
         BasicAckOptions,
         BasicConsumeOptions,
@@ -35,7 +39,6 @@ use lapin::{
         QueueBindOptions,
         QueueDeclareOptions,
     },
-    publisher_confirm::Confirmation,
     types::{
         AMQPValue,
         FieldTable,
@@ -45,6 +48,7 @@ use lapin::{
 };
 use serde_json::Value;
 use thiserror::Error;
+pub use tls::BrokerTlsProfile;
 use tokio::sync::Mutex;
 use tracing::{
     debug,
@@ -89,6 +93,8 @@ const HEADER_ORIGINAL_ROUTING_KEY: &str = "x-vigilo-original-routing-key";
 #[derive(Debug, Clone)]
 pub(crate) struct Config {
     pub(crate) uri: String,
+    tls_profile: BrokerTlsProfile,
+    tls_ca_file: Option<PathBuf>,
     pub(crate) circuit_breaker_config: CircuitBreakerConfig,
     pub(crate) exchange: String,
     pub(crate) event_queue: String,
@@ -119,6 +125,8 @@ impl Config {
             let prefix = format!("vigilo.{}", namespace);
             return Self {
                 uri,
+                tls_profile: BrokerTlsProfile::default(),
+                tls_ca_file: None,
                 circuit_breaker_config: CircuitBreakerConfig::default(),
                 exchange: format!("{prefix}.events"),
                 event_queue: format!("{prefix}.events.domain"),
@@ -131,6 +139,8 @@ impl Config {
 
         Self {
             uri,
+            tls_profile: BrokerTlsProfile::default(),
+            tls_ca_file: None,
             circuit_breaker_config: CircuitBreakerConfig::default(),
             exchange: "vigilo.events".to_string(),
             event_queue: "vigilo.events.domain".to_string(),
@@ -147,6 +157,24 @@ impl Config {
     ) -> Self {
         self.circuit_breaker_config = circuit_breaker_config;
         self
+    }
+
+    /// Applies explicit broker TLS settings and requires an AMQPS URI for them.
+    pub(crate) fn with_tls(
+        mut self,
+        profile: BrokerTlsProfile,
+        ca_file: Option<PathBuf>,
+    ) -> anyhow::Result<Self> {
+        if profile != BrokerTlsProfile::Standard || ca_file.is_some() {
+            let uri = tls::parse_uri(&self.uri)?;
+            anyhow::ensure!(
+                uri.scheme == lapin::uri::AMQPScheme::AMQPS,
+                "broker TLS settings require an amqps:// URL"
+            );
+        }
+        self.tls_profile = profile;
+        self.tls_ca_file = ca_file;
+        Ok(self)
     }
 }
 
@@ -228,12 +256,12 @@ impl Client {
 
     fn is_unavailable_lapin_error(err: &LapinError) -> bool {
         matches!(
-            err,
-            LapinError::InvalidChannel(_)
-                | LapinError::InvalidChannelState(_)
-                | LapinError::InvalidConnectionState(_)
-                | LapinError::IOError(_)
-                | LapinError::MissingHeartbeatError
+            err.kind(),
+            LapinErrorKind::InvalidChannel(_)
+                | LapinErrorKind::InvalidChannelState(..)
+                | LapinErrorKind::InvalidConnectionState(_)
+                | LapinErrorKind::IOError(_)
+                | LapinErrorKind::MissingHeartbeatError
         )
     }
 
@@ -320,7 +348,7 @@ impl Client {
 
     async fn connect_session(&self) -> anyhow::Result<BrokerSession> {
         debug!("initializing rabbitmq connection");
-        let connection = Connection::connect(&self.config.uri, ConnectionProperties::default())
+        let connection = tls::connect(&self.config)
             .await
             .context("rabbitmq connection failed")?;
         let publish_channel = connection
@@ -348,7 +376,7 @@ impl Client {
     async fn declare_topology(&self, channel: &Channel) -> anyhow::Result<()> {
         channel
             .exchange_declare(
-                &self.config.exchange,
+                ShortString::try_new(self.config.exchange.as_str())?,
                 ExchangeKind::Topic,
                 ExchangeDeclareOptions {
                     durable: true,
@@ -364,7 +392,7 @@ impl Client {
 
         channel
             .queue_declare(
-                &self.config.event_queue,
+                ShortString::try_new(self.config.event_queue.as_str())?,
                 QueueDeclareOptions {
                     passive: false,
                     durable: true,
@@ -379,9 +407,9 @@ impl Client {
 
         channel
             .queue_bind(
-                &self.config.event_queue,
-                &self.config.exchange,
-                "run.*",
+                ShortString::try_new(self.config.event_queue.as_str())?,
+                ShortString::try_new(self.config.exchange.as_str())?,
+                "run.*".into(),
                 QueueBindOptions::default(),
                 FieldTable::default(),
             )
@@ -390,7 +418,7 @@ impl Client {
 
         channel
             .queue_declare(
-                &self.config.worker_queue,
+                ShortString::try_new(self.config.worker_queue.as_str())?,
                 QueueDeclareOptions {
                     passive: false,
                     durable: true,
@@ -405,9 +433,9 @@ impl Client {
 
         channel
             .queue_bind(
-                &self.config.worker_queue,
-                &self.config.exchange,
-                WORKER_ROUTING_KEY,
+                ShortString::try_new(self.config.worker_queue.as_str())?,
+                ShortString::try_new(self.config.exchange.as_str())?,
+                WORKER_ROUTING_KEY.into(),
                 QueueBindOptions::default(),
                 FieldTable::default(),
             )
@@ -416,7 +444,7 @@ impl Client {
 
         channel
             .exchange_declare(
-                &self.config.worker_retry_exchange,
+                ShortString::try_new(self.config.worker_retry_exchange.as_str())?,
                 ExchangeKind::Direct,
                 ExchangeDeclareOptions {
                     durable: true,
@@ -432,9 +460,9 @@ impl Client {
 
         channel
             .queue_bind(
-                &self.config.worker_queue,
-                &self.config.worker_retry_exchange,
-                WORKER_ROUTING_KEY,
+                ShortString::try_new(self.config.worker_queue.as_str())?,
+                ShortString::try_new(self.config.worker_retry_exchange.as_str())?,
+                WORKER_ROUTING_KEY.into(),
                 QueueBindOptions::default(),
                 FieldTable::default(),
             )
@@ -456,7 +484,7 @@ impl Client {
 
             channel
                 .queue_declare(
-                    &queue_name,
+                    ShortString::try_new(queue_name.as_str())?,
                     QueueDeclareOptions {
                         passive: false,
                         durable: true,
@@ -476,9 +504,9 @@ impl Client {
 
             channel
                 .queue_bind(
-                    &queue_name,
-                    &self.config.worker_retry_exchange,
-                    &queue_name,
+                    ShortString::try_new(queue_name.as_str())?,
+                    ShortString::try_new(self.config.worker_retry_exchange.as_str())?,
+                    ShortString::try_new(queue_name.as_str())?,
                     QueueBindOptions::default(),
                     FieldTable::default(),
                 )
@@ -493,7 +521,7 @@ impl Client {
 
         channel
             .exchange_declare(
-                &self.config.worker_quarantine_exchange,
+                ShortString::try_new(self.config.worker_quarantine_exchange.as_str())?,
                 ExchangeKind::Direct,
                 ExchangeDeclareOptions {
                     durable: true,
@@ -509,7 +537,7 @@ impl Client {
 
         channel
             .queue_declare(
-                &self.config.worker_quarantine_queue,
+                ShortString::try_new(self.config.worker_quarantine_queue.as_str())?,
                 QueueDeclareOptions {
                     passive: false,
                     durable: true,
@@ -524,9 +552,9 @@ impl Client {
 
         channel
             .queue_bind(
-                &self.config.worker_quarantine_queue,
-                &self.config.worker_quarantine_exchange,
-                &self.config.worker_quarantine_queue,
+                ShortString::try_new(self.config.worker_quarantine_queue.as_str())?,
+                ShortString::try_new(self.config.worker_quarantine_exchange.as_str())?,
+                ShortString::try_new(self.config.worker_quarantine_queue.as_str())?,
                 QueueBindOptions::default(),
                 FieldTable::default(),
             )
@@ -576,8 +604,8 @@ impl Client {
             let channel = &session.publish_channel;
             let confirmation = channel
                 .basic_publish(
-                    exchange,
-                    routing_key,
+                    ShortString::try_new(exchange)?,
+                    ShortString::try_new(routing_key)?,
                     BasicPublishOptions {
                         mandatory: true,
                         ..BasicPublishOptions::default()
@@ -603,7 +631,7 @@ impl Client {
                 Confirmation::Nack(returned) => Err(PublishError::Nacked {
                     routing_key: routing_key.to_string(),
                     reason: returned
-                        .as_deref()
+                        .as_ref()
                         .and_then(|message| message.error())
                         .map(|error| error.to_string())
                         .unwrap_or_else(|| "broker negatively acknowledged publish".to_string()),
@@ -633,7 +661,7 @@ impl Client {
             BasicProperties::default()
                 .with_content_type("application/json".into())
                 .with_delivery_mode(2)
-                .with_message_id(message_id.to_string().into()),
+                .with_message_id(ShortString::try_new(message_id)?),
         )
         .await
     }
@@ -667,7 +695,10 @@ impl Client {
             let session = self.get_or_connect_session().await?;
             let channel = &session.publish_channel;
             let maybe_delivery = channel
-                .basic_get(&self.config.worker_queue, BasicGetOptions::default())
+                .basic_get(
+                    ShortString::try_new(self.config.worker_queue.as_str())?,
+                    BasicGetOptions::default(),
+                )
                 .await
                 .context("rabbitmq consume failed")?;
 
@@ -734,8 +765,8 @@ impl Client {
             let consumer_tag = format!("{}-{}", consumer_tag_prefix, Uuid::now_v7());
             channel
                 .basic_consume(
-                    &self.config.worker_queue,
-                    &consumer_tag,
+                    ShortString::try_new(self.config.worker_queue.as_str())?,
+                    ShortString::try_new(consumer_tag)?,
                     BasicConsumeOptions::default(),
                     FieldTable::default(),
                 )
@@ -750,7 +781,16 @@ impl Client {
     /// Acknowledges successful processing of one delivery.
     pub(crate) async fn ack(&self, message: &RawConsumedMessage) -> anyhow::Result<()> {
         match message.acker.ack(BasicAckOptions::default()).await {
-            Ok(()) => Ok(()),
+            Ok(true) => Ok(()),
+            Ok(false) if message.acker.poisoned() => {
+                warn!(
+                    delivery_tag = message.delivery_tag,
+                    "rabbitmq delivery channel closed before ack; message may redeliver"
+                );
+                self.invalidate_session().await;
+                Ok(())
+            }
+            Ok(false) => Err(anyhow::anyhow!("rabbitmq delivery already settled")),
             Err(err) if Self::is_unavailable_lapin_error(&err) => {
                 warn!(
                     delivery_tag = message.delivery_tag,
@@ -959,10 +999,7 @@ impl Client {
 mod tests {
     use std::{
         io,
-        sync::{
-            Arc,
-            Mutex,
-        },
+        sync::Mutex,
     };
 
     use super::*;
@@ -1006,19 +1043,16 @@ mod tests {
     #[test]
     fn lapin_availability_errors_are_strictly_classified() {
         for error in [
-            LapinError::InvalidChannel(7),
-            LapinError::IOError(Arc::new(io::Error::new(
-                io::ErrorKind::ConnectionReset,
-                "reset",
-            ))),
-            LapinError::MissingHeartbeatError,
+            LapinErrorKind::InvalidChannel(7).into(),
+            LapinError::from(io::Error::new(io::ErrorKind::ConnectionReset, "reset")),
+            LapinError::from(LapinErrorKind::MissingHeartbeatError),
         ] {
             assert!(Client::is_unavailable_lapin_error(&error));
         }
 
-        assert!(!Client::is_unavailable_lapin_error(
-            &LapinError::ChannelsLimitReached
-        ));
+        assert!(!Client::is_unavailable_lapin_error(&LapinError::from(
+            LapinErrorKind::ChannelsLimitReached
+        )));
     }
 
     #[test]
@@ -1037,7 +1071,7 @@ mod tests {
             assert!(!Client::is_broker_unavailable(&error), "{message}");
         }
 
-        let reachable = anyhow::Error::new(LapinError::ChannelsLimitReached)
+        let reachable = anyhow::Error::new(LapinError::from(LapinErrorKind::ChannelsLimitReached))
             .context("rabbitmq channel creation failed");
         assert!(!Client::is_broker_unavailable(&reachable));
     }
@@ -1136,8 +1170,10 @@ mod tests {
             "create_consumer",
             permit,
             opened_at,
-            Err(anyhow::Error::new(LapinError::MissingHeartbeatError)
-                .context("rabbitmq consumer creation failed")),
+            Err(
+                anyhow::Error::new(LapinError::from(LapinErrorKind::MissingHeartbeatError))
+                    .context("rabbitmq consumer creation failed"),
+            ),
         );
         let probe_at = opened_at + Duration::from_secs(10);
 
@@ -1302,10 +1338,10 @@ mod tests {
     }
 
     fn broker_unavailable_error() -> anyhow::Error {
-        anyhow::Error::new(LapinError::IOError(Arc::new(io::Error::new(
+        anyhow::Error::new(LapinError::from(io::Error::new(
             io::ErrorKind::ConnectionReset,
             "reset",
-        ))))
+        )))
         .context("rabbitmq operation failed")
     }
 
@@ -1322,6 +1358,8 @@ mod tests {
     fn client_with_circuit_breaker(circuit_breaker_config: CircuitBreakerConfig) -> Client {
         Client::new(Config {
             uri: "amqp://localhost".to_string(),
+            tls_profile: BrokerTlsProfile::default(),
+            tls_ca_file: None,
             circuit_breaker_config,
             exchange: "test.events".to_string(),
             event_queue: "test.events.domain".to_string(),
@@ -1341,7 +1379,7 @@ mod tests {
     fn raw_message(properties: BasicProperties) -> RawConsumedMessage {
         RawConsumedMessage {
             delivery_tag: 1,
-            acker: Acker::default(),
+            acker: lapin::message::Delivery::mock(1, "".into(), "".into(), false, Vec::new()).acker,
             body: br#"{"run_id":"run-1"}"#.to_vec(),
             properties,
             exchange: "events".to_string(),
