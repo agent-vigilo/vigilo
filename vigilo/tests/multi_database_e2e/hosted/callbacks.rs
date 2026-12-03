@@ -195,8 +195,24 @@ async fn exercise(fixture: &mut Fixture) -> anyhow::Result<()> {
             "outbox relay used the control DB"
         );
         assert_eq!(runtime.worker().once().await?, 1);
-        coordinator.once().await?;
-        let status = fixture.await_terminal(owner, run).await?;
+        // A bounded coordinator cycle can defer settlement or finalization.
+        // Keep driving it as a host would while waiting for the terminal row.
+        let status = tokio::time::timeout(Duration::from_secs(90), async {
+            loop {
+                coordinator.once().await?;
+                let status = user.run_status(run).await?;
+                if status.terminal {
+                    return Ok::<_, Error>(status);
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        })
+        .await
+        .with_context(|| {
+            format!(
+                "callback run {run} ({kind}, recovery={recover}, expiry={expire}) did not finalize"
+            )
+        })??;
         assert_eq!(status.gate_passed, !expire);
         assert_eq!(status.details.terminal_execution_count, 1);
         let actual: Vec<(Uuid, String)> =
