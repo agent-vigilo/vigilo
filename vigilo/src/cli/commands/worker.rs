@@ -622,6 +622,19 @@ pub(crate) struct Command {
     #[arg(long, env = "VIGILO_AGENT_CREDENTIALS")]
     pub(crate) agent_credentials: Option<std::path::PathBuf>,
 
+    /// Minimum TLS protection for outbound agent traffic
+    #[arg(
+        long,
+        env = "VIGILO_AGENT_TLS_MINIMUM",
+        value_enum,
+        default_value = "classical12"
+    )]
+    pub(crate) agent_tls_minimum: crate::tls::Minimum,
+
+    /// Operator PEM trust bundle for outbound agent HTTPS
+    #[arg(long, env = "VIGILO_AGENT_TLS_CA_FILE")]
+    pub(crate) agent_tls_ca_file: Option<std::path::PathBuf>,
+
     #[command(subcommand)]
     pub command: Option<SubCommand>,
 }

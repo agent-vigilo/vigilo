@@ -4,28 +4,35 @@
 //! configuration here; request shape, timeout semantics, and response
 //! normalization belong in `agent_client`.
 
-use tokio::sync::OnceCell;
-use tracing::debug;
+use std::path::PathBuf;
 
-pub struct Context {
-    pub(crate) cell: OnceCell<reqwest::Client>,
+use tokio::sync::OnceCell;
+
+use crate::{
+    agent_client::transport::Client,
+    tls::{
+        self,
+        Minimum,
+    },
+};
+
+#[derive(Default)]
+pub(crate) struct Context {
+    pub(crate) minimum: Minimum,
+    pub(crate) ca_file: Option<PathBuf>,
+    cell: OnceCell<Client>,
 }
 
 impl Context {
-    pub async fn get(&self) -> anyhow::Result<&reqwest::Client> {
+    pub(crate) async fn get(&self) -> anyhow::Result<&Client> {
         self.cell
             .get_or_try_init(|| async {
-                debug!("initializing shared http client");
-
-                reqwest::Client::builder()
-                    .no_gzip()
-                    .no_brotli()
-                    .no_deflate()
-                    .no_zstd()
-                    // The worker owns invocation retries, including HTTP/2 protocol failures.
-                    .retry(reqwest::retry::never())
-                    .build()
-                    .map_err(|e| anyhow::anyhow!("http client initialization failed: {}", e))
+                let roots = if let Some(ca_file) = self.ca_file.clone() {
+                    tokio::task::spawn_blocking(move || tls::agent_roots(Some(&ca_file))).await??
+                } else {
+                    tls::agent_roots(None)?
+                };
+                Client::new(self.minimum, roots)
             })
             .await
     }

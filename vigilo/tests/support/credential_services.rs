@@ -124,7 +124,11 @@ async fn invoke(
         agent_client::Services {
             destination: None,
             resources: None,
-            client: &reqwest::Client::new(),
+            client: &crate::agent_client::transport::Client::new(
+                crate::tls::Minimum::default(),
+                crate::tls::agent_roots(None).unwrap(),
+            )
+            .unwrap(),
             limits: Limits::default(),
             credentials: provider,
         },
@@ -438,7 +442,11 @@ async fn usage_is_adapter_specific_and_correlation_cannot_be_overridden() {
             agent_client::Services {
                 destination: None,
                 resources: None,
-                client: &reqwest::Client::new(),
+                client: &crate::agent_client::transport::Client::new(
+                    crate::tls::Minimum::default(),
+                    crate::tls::agent_roots(None).unwrap(),
+                )
+                .unwrap(),
                 limits: Limits::default(),
                 credentials: &Provider::default(),
             },

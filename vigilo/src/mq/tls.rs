@@ -24,14 +24,9 @@ use lapin::{
     },
 };
 use rustls::{
-    CipherSuite,
     ClientConfig,
     RootCertStore,
-    SignatureScheme,
-    crypto::{
-        CryptoProvider,
-        aws_lc_rs,
-    },
+    crypto::aws_lc_rs,
     pki_types::{
         CertificateDer,
         pem::PemObject,
@@ -143,7 +138,7 @@ fn client_config(profile: BrokerTlsProfile, roots: RootCertStore) -> anyhow::Res
     let versions = match profile {
         BrokerTlsProfile::Standard => rustls::DEFAULT_VERSIONS,
         BrokerTlsProfile::Cnsa2 => {
-            restrict_to_cnsa_algorithms(&mut provider)?;
+            crate::tls::restrict_to_cnsa_algorithms(&mut provider)?;
             &[&TLS13]
         }
     };
@@ -157,28 +152,12 @@ fn client_config(profile: BrokerTlsProfile, roots: RootCertStore) -> anyhow::Res
     Ok(config)
 }
 
-/// Constrains both handshake signatures and certificate chain signatures.
-fn restrict_to_cnsa_algorithms(provider: &mut CryptoProvider) -> anyhow::Result<()> {
-    provider.kx_groups = vec![aws_lc_rs::kx_group::MLKEM1024];
-    provider
-        .cipher_suites
-        .retain(|suite| suite.suite() == CipherSuite::TLS13_AES_256_GCM_SHA384);
-    let algorithms = &mut provider.signature_verification_algorithms;
-    let index = algorithms
-        .mapping
-        .iter()
-        .position(|(scheme, _)| *scheme == SignatureScheme::ML_DSA_87)
-        .context("RabbitMQ TLS provider does not support ML-DSA-87")?;
-    algorithms.mapping = &algorithms.mapping[index..=index];
-    algorithms.all = algorithms.mapping[0].1;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use rustls::{
+        CipherSuite,
         NamedGroup,
         ServerConfig,
         pki_types::{

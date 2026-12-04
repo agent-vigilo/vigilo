@@ -26,6 +26,7 @@ aws-config = { version = "1.13.0", default-features = false, features = ["rt-tok
 aws-sdk-s3 = { version = "1.155.0", default-features = false, features = ["rt-tokio", "rustls", "default-https-client"] }
 sha2 = "0.10"
 base64 = "0.22.1"
+bytes = "1"
 blake3 = "1.8.5"
 httpdate = "1.0.3"
 cargo_metadata = { version = "0.23.1" }
@@ -59,6 +60,13 @@ flate2 = "1"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 percent-encoding = "2.3.2"
 http = "1"
+http-body-util = "0.1"
+hyper = { version = "1.9.0", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1.20", features = ["client-legacy", "client-proxy", "http1", "http2", "tokio"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["follow-redirect"] }
+webpki-roots = "1"
+tokio-rustls = { version = "0.26.6", default-features = false }
 
 [build-dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -69,7 +77,6 @@ cargo_metadata = "0.23.1"
 [dev-dependencies]
 anstream = { version = "1.0.0", default-features = false }
 h2 = "0.4.20"
-tokio-rustls = { version = "0.26.6", default-features = false }
 url = "2.5.8"
 
 [features]

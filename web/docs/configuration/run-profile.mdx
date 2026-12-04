@@ -345,6 +345,7 @@ an evaluator fails after a successful agent call.
 | `elapsed_ms` | Total invocation time, including preparation and credential resolution |
 | `latency_ms` | End-to-end HTTP send and body-read time; `null` when HTTP was not started |
 | `http_status` | Response status when received, otherwise `null` |
+| `tls` | Negotiated policy level, protocol, key exchange, cipher suite, and verified server signature for the HTTPS response |
 | `failure_category` | Structured agent failure category, or `null` for a successful agent call |
 | `usage` | Supported returned token counters, otherwise `null` |
 

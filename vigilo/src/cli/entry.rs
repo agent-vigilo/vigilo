@@ -100,7 +100,11 @@ pub(super) async fn run() -> ExitCode {
                 command_context.wasm,
                 app.output_format,
             )
-            .with_agent_http_limits(command_context.agent_http);
+            .with_agent_http_limits(command_context.agent_http)
+            .with_agent_tls(
+                command_context.agent_tls_minimum,
+                command_context.agent_tls_ca_file,
+            );
 
             let context =
                 match context.with_http_policy_max_age(app.evaluator_http_policy_max_age_seconds) {

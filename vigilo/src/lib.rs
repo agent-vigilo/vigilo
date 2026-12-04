@@ -34,6 +34,7 @@ mod run_planning;
 mod runtime;
 
 pub mod operations;
+pub mod tls;
 
 /// Configuration and native message contracts for harness integrations.
 #[path = "contracts/invocation.rs"]

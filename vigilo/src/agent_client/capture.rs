@@ -11,6 +11,7 @@ use async_compression::tokio::bufread::{
     GzipDecoder,
     ZlibDecoder,
 };
+use http_body_util::BodyExt;
 use tokio::{
     io::{
         AsyncRead,
@@ -35,7 +36,7 @@ const MAX_CONTENT_TYPE_BYTES: usize = 1024;
 /// Capture under the original invocation deadline, including decompression work.
 /// Unsupported or stacked content encodings are rejected rather than guessed.
 pub(crate) async fn collect(
-    response: reqwest::Response,
+    response: http::Response<hyper::body::Incoming>,
     limit: u64,
     deadline: Instant,
 ) -> Result<CapturedBody, Failure> {
@@ -48,14 +49,17 @@ pub(crate) async fn collect(
         .with_status(status));
     }
     if Instant::now() >= deadline {
-        let mut failure = Failure::terminal(Kind::Timeout, "agent HTTP capture deadline exceeded")
-            .with_status(status);
+        let mut failure = Failure::terminal(
+            Kind::Timeout,
+            "deadline exceeded while attempting to read agent HTTP response body",
+        )
+        .with_status(status);
         failure.retryable = true;
         return Err(failure);
     }
     if response
         .headers()
-        .get_all(reqwest::header::CONTENT_TYPE)
+        .get_all(http::header::CONTENT_TYPE)
         .iter()
         .count()
         > 1
@@ -71,7 +75,7 @@ pub(crate) async fn collect(
         |message: &str| Failure::terminal(Kind::InvalidResponse, message).with_status(status);
     let content_type = response
         .headers()
-        .get(reqwest::header::CONTENT_TYPE)
+        .get(http::header::CONTENT_TYPE)
         .map(|value| {
             let value = value
                 .to_str()
@@ -82,9 +86,7 @@ pub(crate) async fn collect(
             Ok(value.to_owned())
         })
         .transpose()?;
-    let encodings = response
-        .headers()
-        .get_all(reqwest::header::CONTENT_ENCODING);
+    let encodings = response.headers().get_all(http::header::CONTENT_ENCODING);
     if encodings.iter().count() > 1 {
         return Err(invalid(
             "multiple response content encodings are unsupported",
@@ -105,30 +107,26 @@ pub(crate) async fn collect(
     // Allow bounded encoding headers/trailers even for tiny decoded-body limits.
     let encoded_limit = limit.saturating_add(ENCODING_OVERHEAD);
     let stream = futures_util::stream::try_unfold(
-        (response, 0_u64),
-        move |(mut response, consumed)| async move {
-            match response.chunk().await.map_err(|err| {
-                io::Error::other(Failure::transport(
-                    err,
+        (response.into_body().into_data_stream(), 0_u64),
+        move |(mut body, consumed)| async move {
+            use futures_util::StreamExt as _;
+            let Some(chunk) = body.next().await else {
+                return Ok(None);
+            };
+            let chunk = chunk.map_err(|_| {
+                io::Error::other(Failure::network(
                     "failed to read agent HTTP response body",
                     Some(status),
                 ))
-            })? {
-                None => Ok(None),
-                Some(chunk) => {
-                    if chunk.len() as u64 > encoded_limit.saturating_sub(consumed) {
-                        return Err(io::Error::other(
-                            Failure::terminal(
-                                Kind::BodyLimit,
-                                "encoded response body exceeds byte limit",
-                            )
-                            .with_status(status),
-                        ));
-                    }
-                    let consumed = consumed + chunk.len() as u64;
-                    Ok(Some((chunk, (response, consumed))))
-                }
+            })?;
+            if chunk.len() as u64 > encoded_limit.saturating_sub(consumed) {
+                return Err(io::Error::other(
+                    Failure::terminal(Kind::BodyLimit, "encoded response body exceeds byte limit")
+                        .with_status(status),
+                ));
             }
+            let consumed = consumed + chunk.len() as u64;
+            Ok(Some((chunk, (body, consumed))))
         },
     );
     let reader = StreamReader::new(Box::pin(stream));
@@ -165,9 +163,11 @@ pub(crate) async fn collect(
         .await
         .map_err(|_| {
             // Keep the same retry class as an HTTP read timeout without storing data.
-            let mut failure =
-                Failure::terminal(Kind::Timeout, "agent HTTP capture deadline exceeded")
-                    .with_status(status);
+            let mut failure = Failure::terminal(
+                Kind::Timeout,
+                "deadline exceeded while attempting to read agent HTTP response body",
+            )
+            .with_status(status);
             failure.retryable = true;
             failure
         })?

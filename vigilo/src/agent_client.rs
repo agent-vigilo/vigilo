@@ -47,7 +47,7 @@ pub(crate) struct Invocation {
 
 /// Process services used for one invocation; contains no resolved secrets.
 pub(crate) struct Services<'a> {
-    pub(crate) client: &'a reqwest::Client,
+    pub(crate) client: &'a transport::Client,
     pub(crate) destination: Option<&'a destination::Guard>,
     pub(crate) limits: limits::Limits,
     pub(crate) credentials: &'a credentials::Provider,
@@ -56,6 +56,9 @@ pub(crate) struct Services<'a> {
 
 #[path = "agent_client/deferred.rs"]
 pub(crate) mod deferred;
+
+#[path = "agent_client/transport.rs"]
+pub(crate) mod transport;
 
 #[path = "agent_client/capture.rs"]
 pub(crate) mod capture;
@@ -491,7 +494,7 @@ async fn invoke_inner(
         .into());
     }
 
-    let method = http.method.parse::<reqwest::Method>().map_err(|err| {
+    let method = http.method.parse::<http::Method>().map_err(|err| {
         Failure::terminal(
             Kind::Configuration,
             format!("invalid agent HTTP method: {err}"),
@@ -532,10 +535,11 @@ async fn invoke_inner(
     .map_err(|err| Failure::terminal(Kind::BodyLimit, err))?;
     let timeout = Duration::from_secs(u64::from(timeout_secs));
     let checked_deadline = tokio::time::Instant::now() + timeout;
-    let checked_client = if let Some(guard) = services.destination {
+    let mut request = services.client.request(method, &http.url)?;
+    let pinned = if let Some(guard) = services.destination {
         Some(
             guard
-                .client(
+                .authorize(
                     &http.url,
                     &http.headers,
                     services
@@ -569,15 +573,10 @@ async fn invoke_inner(
         ),
         None => None,
     };
-    let client = if let Some(client) = &checked_client {
-        client
-    } else if resolved.is_some() {
-        services.credentials.client().await?
-    } else {
-        services.client
-    };
+    let checked = pinned.is_some();
+    let client = services.client.exchange(pinned, resolved.is_some());
     let now = tokio::time::Instant::now();
-    let deadline = if checked_client.is_some() {
+    let deadline = if checked {
         if checked_deadline <= now {
             return Err(Failure::timeout("agent HTTP deadline exceeded").into());
         }
@@ -585,11 +584,7 @@ async fn invoke_inner(
     } else {
         now + timeout
     };
-    let mut request = client
-        .request(method, &http.url)
-        .timeout(deadline - now)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(request_body);
+    request = request.header(http::header::CONTENT_TYPE, "application/json");
     for (name, value) in &http.headers {
         request = request.header(name, value);
     }
@@ -607,21 +602,22 @@ async fn invoke_inner(
     }
     request = request.header(diagnostics::REQUEST_ID_HEADER, attempt_id.to_string());
     let request = request
-        .build()
-        .map_err(|err| Failure::transport(err, "invalid agent HTTP request", None))?;
+        .body(transport::Body::from(bytes::Bytes::from(request_body)))
+        .map_err(|_| Failure::terminal(Kind::Configuration, "invalid agent HTTP request"))?;
     observation.start_http();
-    let response = client
-        .execute(request)
-        .await
-        .map_err(|err| Failure::transport(err, "agent HTTP request failed", None))?;
+    let response = client.execute(request, deadline).await?;
     let status = response.status();
     observation.data.http_status = Some(status.as_u16());
+    observation.data.tls = response
+        .extensions()
+        .get::<crate::tls::Negotiation>()
+        .cloned();
     let http_failure = (!status.is_success()).then(|| {
         Failure::http(
             status.as_u16(),
             response
                 .headers()
-                .get(reqwest::header::RETRY_AFTER)
+                .get(http::header::RETRY_AFTER)
                 .and_then(|v| v.to_str().ok()),
             chrono::Utc::now(),
             max_retry_after,

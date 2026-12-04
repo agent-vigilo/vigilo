@@ -13,16 +13,7 @@ use std::{
     time::Duration,
 };
 
-use reqwest::{
-    Client,
-    Url,
-    dns::{
-        Addrs,
-        Name,
-        Resolve,
-        Resolving,
-    },
-};
+use reqwest::Url;
 use tokio::{
     sync::Semaphore,
     time::Instant,
@@ -47,8 +38,6 @@ pub(crate) struct Guard {
     permits: Arc<Semaphore>,
     #[cfg(test)]
     pub(crate) lookup: fn(&str, u16) -> std::io::Result<Vec<SocketAddr>>,
-    #[cfg(test)]
-    pub(crate) trusted_root: Option<reqwest::Certificate>,
 }
 
 impl Guard {
@@ -58,22 +47,19 @@ impl Guard {
             permits: Arc::new(Semaphore::new(64)),
             #[cfg(test)]
             lookup: resolve,
-            #[cfg(test)]
-            trusted_root: None,
         }
     }
 
-    /// Build an exchange-local client after every candidate is approved. A new
-    /// exchange performs its own lookup and cannot reuse an earlier socket or
-    /// DNS decision. Construct this client before looking up agent credentials.
-    pub(crate) async fn client(
+    /// Authorize every candidate before credential lookup. A new exchange checks
+    /// DNS again and cannot reuse an earlier socket or approval.
+    pub(crate) async fn authorize(
         &self,
         url: &str,
         headers: &BTreeMap<String, String>,
         tenant_id: Option<Uuid>,
         run_id: Uuid,
         deadline: Instant,
-    ) -> Result<Client, Failure> {
+    ) -> Result<super::transport::Pinned, Failure> {
         let tenant_id = tenant_id
             .filter(|id| !id.is_nil())
             .ok_or_else(|| configuration("agent destination policy requires a verified tenant"))?;
@@ -144,48 +130,14 @@ impl Guard {
             if Instant::now() >= deadline {
                 return Err(unavailable());
             }
-            let client = Client::builder()
-                .no_gzip()
-                .no_brotli()
-                .no_deflate()
-                .no_zstd()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .dns_resolver(Arc::new(PinnedAddresses {
-                    host: host.to_owned(),
-                    addresses,
-                }));
-            #[cfg(test)]
-            let client = match &self.trusted_root {
-                Some(root) => client.add_root_certificate(root.clone()),
-                None => client,
-            };
-            client
-                .build()
-                .map_err(|_| configuration("agent destination client initialization failed"))
+            Ok(super::transport::Pinned {
+                origin,
+                host: host.to_owned(),
+                addresses,
+            })
         })
         .await
         .unwrap_or_else(|_| Err(unavailable()))
-    }
-}
-
-/// Fail closed if the HTTP connector asks for a name other than the one
-/// authorized for this client. No secondary DNS lookup is possible.
-struct PinnedAddresses {
-    host: String,
-    addresses: Vec<SocketAddr>,
-}
-
-impl Resolve for PinnedAddresses {
-    fn resolve(&self, name: Name) -> Resolving {
-        if !self.host.eq_ignore_ascii_case(name.as_str()) {
-            return Box::pin(async {
-                Err(std::io::Error::other("agent DNS name was not authorized").into())
-            });
-        }
-        let addresses: Addrs = Box::new(self.addresses.clone().into_iter());
-        Box::pin(async { Ok(addresses) })
     }
 }
 
@@ -242,7 +194,7 @@ mod tests {
         guard.permits = Arc::new(Semaphore::new(1));
         let headers = BTreeMap::new();
         let client = |url, tenant, budget| {
-            guard.client(
+            guard.authorize(
                 url,
                 &headers,
                 tenant,
@@ -302,7 +254,7 @@ mod tests {
             ("https://agent.invalid", &override_host),
         ] {
             let failure = guard
-                .client(url, headers, tenant, run, deadline())
+                .authorize(url, headers, tenant, run, deadline())
                 .await
                 .unwrap_err();
             assert_eq!(failure.kind, Kind::Configuration, "{url}");
@@ -311,7 +263,7 @@ mod tests {
         assert!(policy.0.lock().unwrap().is_empty());
 
         guard
-            .client(
+            .authorize(
                 "https://[::1]:8443/request?token=private",
                 &empty,
                 tenant,
@@ -358,7 +310,7 @@ mod tests {
         };
         let headers = BTreeMap::new();
         let client = |url| {
-            guard.client(
+            guard.authorize(
                 url,
                 &headers,
                 Some(Uuid::from_u128(1)),

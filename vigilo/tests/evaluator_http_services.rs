@@ -24,6 +24,9 @@ mod evaluator_requests;
 #[path = "../src/manifest.rs"]
 #[allow(dead_code)]
 mod manifest;
+#[path = "../src/tls.rs"]
+#[allow(dead_code)]
+mod tls;
 
 use std::{
     sync::Arc,

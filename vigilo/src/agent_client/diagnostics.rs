@@ -24,6 +24,8 @@ pub(crate) struct Diagnostics {
     /// End-to-end HTTP send/body latency, absent when HTTP never started.
     pub(crate) latency_ms: Option<u64>,
     pub(crate) http_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tls: Option<crate::tls::Negotiation>,
     pub(crate) failure_category: Option<Kind>,
     pub(crate) usage: Option<Usage>,
 }
@@ -73,6 +75,7 @@ impl Observation {
                 elapsed_ms: 0,
                 latency_ms: None,
                 http_status: None,
+                tls: None,
                 failure_category: None,
                 usage: None,
             },

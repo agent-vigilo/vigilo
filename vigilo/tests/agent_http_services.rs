@@ -4,8 +4,17 @@
 mod agent_client;
 #[path = "support/agent_contracts.rs"]
 mod contracts;
+#[path = "../src/tls.rs"]
+mod tls;
 
-use agent_client::limits::Limits;
+use agent_client::{
+    limits::Limits,
+    transport,
+};
+
+fn client() -> transport::Client {
+    transport::Client::new(tls::Minimum::default(), tls::agent_roots(None).unwrap()).unwrap()
+}
 use contracts::{
     evaluator::TestCase,
     run::RunProfile,
@@ -89,9 +98,11 @@ async fn changed_dns_answer_is_checked_before_a_retry_or_credential_lookup() {
     };
 
     let provider = credentials::Provider::default();
+    let client = client();
     let headers = BTreeMap::new();
     let send = |credential| {
         deferred::send(
+            &client,
             &provider,
             Some(&guard),
             TENANT,
@@ -187,10 +198,13 @@ async fn pinned_https_prefers_http2_and_preserves_hostname_and_redirect_rules() 
     }
     let mut guard = Guard::new(Arc::new(AllowLoopback));
     guard.lookup = |_, port| Ok(vec![([127, 0, 0, 1], port).into()]);
-    guard.trusted_root = Some(
-        reqwest::Certificate::from_pem(include_bytes!("fixtures/agent-http-tls/test-root.pem"))
-            .unwrap(),
-    );
+    let trust = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/agent-http-tls/test-root.pem");
+    let client = transport::Client::new(
+        tls::Minimum::default(),
+        tls::agent_roots(Some(&trust)).unwrap(),
+    )
+    .unwrap();
 
     let certificate =
         CertificateDer::from_pem_slice(include_bytes!("fixtures/agent-http-tls/server.pem"))
@@ -224,8 +238,8 @@ async fn pinned_https_prefers_http2_and_preserves_hostname_and_redirect_rules() 
         server.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
         let url = format!("https://{host}:{port}/invoke");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        let client = guard
-            .client(
+        let pin = guard
+            .authorize(
                 &url,
                 &BTreeMap::new(),
                 Some(Uuid::from_u128(1)),
@@ -233,6 +247,12 @@ async fn pinned_https_prefers_http2_and_preserves_hostname_and_redirect_rules() 
                 deadline,
             )
             .await
+            .unwrap();
+        let exchange = client.exchange(Some(pin), true);
+        let request = client
+            .request(http::Method::GET, &url)
+            .unwrap()
+            .body(transport::Body::default())
             .unwrap();
         let serve = async {
             let (socket, _) = listener.accept().await.unwrap();
@@ -287,7 +307,7 @@ async fn pinned_https_prefers_http2_and_preserves_hostname_and_redirect_rules() 
             ).await.unwrap();
         };
         let (result, ()) = tokio::time::timeout_at(deadline, async {
-            tokio::join!(client.get(url).send(), serve)
+            tokio::join!(exchange.execute(request, deadline), serve)
         })
         .await
         .unwrap();
@@ -295,8 +315,12 @@ async fn pinned_https_prefers_http2_and_preserves_hostname_and_redirect_rules() 
             let response = result.unwrap();
             assert_eq!(response.version(), version);
             assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+            assert!(response.extensions().get::<tls::Negotiation>().is_some());
         } else {
-            assert!(result.unwrap_err().is_connect());
+            assert_eq!(
+                result.unwrap_err().kind,
+                agent_client::failure::Kind::Transport
+            );
         }
     }
 }
@@ -354,7 +378,7 @@ async fn invoke_bytes(response: &[u8], limit: u64) -> anyhow::Result<agent_clien
         agent_client::Services {
             destination: None,
             resources: None,
-            client: &reqwest::Client::new(),
+            client: &client(),
             credentials: &agent_client::credentials::Provider::default(),
             limits: Limits {
                 max_request_bytes: 4096,
@@ -428,7 +452,7 @@ async fn oversized_request_and_profile_fail_before_connection() {
         agent_client::Services {
             destination: None,
             resources: None,
-            client: &reqwest::Client::new(),
+            client: &client(),
             limits,
             credentials: &agent_client::credentials::Provider::default(),
         },
@@ -451,7 +475,7 @@ async fn oversized_request_and_profile_fail_before_connection() {
         agent_client::Services {
             destination: None,
             resources: None,
-            client: &reqwest::Client::new(),
+            client: &client(),
             limits,
             credentials: &agent_client::credentials::Provider::default(),
         },
@@ -490,7 +514,7 @@ async fn response_timeout_remains_enforced_during_body_read() {
         agent_client::Services {
             destination: None,
             resources: None,
-            client: &reqwest::Client::new(),
+            client: &client(),
             limits: Limits::default(),
             credentials: &agent_client::credentials::Provider::default(),
         },
@@ -571,7 +595,7 @@ async fn credential_reference_without_provider_fails_closed() {
         agent_client::Services {
             destination: None,
             resources: None,
-            client: &reqwest::Client::new(),
+            client: &client(),
             limits: Limits::default(),
             credentials: &agent_client::credentials::Provider::default(),
         },
@@ -704,12 +728,20 @@ async fn capture_bytes_with_timeout(
         let _ = stream.read(&mut request).await;
         let _ = stream.write_all(&response).await;
     });
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
+    let client = client();
+    let request = client
+        .request(http::Method::GET, &url)
+        .unwrap()
+        .body(transport::Body::default())
         .unwrap();
-    let response = client.get(url).send().await.unwrap();
+    let response = client
+        .exchange(None, true)
+        .execute(
+            request,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
     let result =
         agent_client::capture::collect(response, limit, tokio::time::Instant::now() + timeout)
             .await;
@@ -952,7 +984,7 @@ async fn timeout_after_remote_acceptance_can_repeat_effects_with_distinct_attemp
             let run = Uuid::from_u128(1);
             let execution = Uuid::from_u128(2);
             let attempts = [Uuid::from_u128(3), Uuid::from_u128(4)];
-            let client = reqwest::Client::new();
+            let client = client();
             let credentials = agent_client::credentials::Provider::default();
             for (index, attempt) in attempts.iter().enumerate() {
                 let result = agent_client::invoke(
@@ -997,4 +1029,334 @@ async fn timeout_after_remote_acceptance_can_repeat_effects_with_distinct_attemp
             }
         }).await.expect("bounded remote-acceptance fixture");
     }
+}
+
+#[tokio::test]
+async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http() {
+    use std::{
+        collections::BTreeMap,
+        path::Path,
+        sync::Arc,
+        time::Duration,
+    };
+
+    use rustls::{
+        CipherSuite,
+        ServerConfig,
+        crypto::aws_lc_rs,
+        pki_types::{
+            CertificateDer,
+            PrivateKeyDer,
+            pem::PemObject,
+        },
+        version::{
+            TLS12,
+            TLS13,
+        },
+    };
+    use tls::Minimum;
+    use tokio_rustls::TlsAcceptor;
+    use vigilo::operations::resources::{
+        AgentDestination,
+        AgentDestinationPolicy,
+        Resolution,
+    };
+
+    struct Loopback;
+    impl AgentDestinationPolicy for Loopback {
+        fn authorize<'a>(&'a self, address: AgentDestination<'a>) -> Resolution<'a, ()> {
+            Box::pin(async move {
+                assert!(address.address.ip().is_loopback());
+                Ok(())
+            })
+        }
+    }
+
+    let mut guard = agent_client::destination::Guard::new(Arc::new(Loopback));
+    guard.lookup = |_, port| Ok(vec![([127, 0, 0, 1], port).into()]);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mlkem = aws_lc_rs::kx_group::MLKEM1024;
+    let hybrid = aws_lc_rs::kx_group::X25519MLKEM768;
+    let x25519 = aws_lc_rs::kx_group::X25519;
+    for (minimum, group, version, pq_cert, trust, expected) in [
+        (
+            Minimum::Classical12,
+            mlkem,
+            &TLS13,
+            true,
+            true,
+            Some("cnsa2"),
+        ),
+        (
+            Minimum::PostQuantum,
+            hybrid,
+            &TLS13,
+            false,
+            true,
+            Some("post_quantum"),
+        ),
+        (
+            Minimum::PostQuantum,
+            mlkem,
+            &TLS13,
+            false,
+            true,
+            Some("post_quantum"),
+        ),
+        (
+            Minimum::Classical12,
+            x25519,
+            &TLS13,
+            false,
+            true,
+            Some("classical13"),
+        ),
+        (
+            Minimum::Classical12,
+            x25519,
+            &TLS12,
+            false,
+            true,
+            Some("classical12"),
+        ),
+        (Minimum::Cnsa2, mlkem, &TLS13, true, true, Some("cnsa2")),
+        (Minimum::Cnsa2, mlkem, &TLS13, false, true, None),
+        (Minimum::Cnsa2, hybrid, &TLS13, false, true, None),
+        (Minimum::PostQuantum, x25519, &TLS13, false, true, None),
+        (Minimum::Classical13, x25519, &TLS12, false, true, None),
+        (Minimum::PostQuantum, hybrid, &TLS13, false, false, None),
+    ] {
+        let (dir, name) = if pq_cert {
+            ("broker-tls", "broker.invalid")
+        } else {
+            ("agent-http-tls", "agent.invalid")
+        };
+        let dir = fixtures.join(dir);
+        let certificate = CertificateDer::from_pem_file(dir.join("server.pem")).unwrap();
+        let key = PrivateKeyDer::from_pem_file(dir.join("server-key.pem")).unwrap();
+        let mut provider = aws_lc_rs::default_provider();
+        provider.kx_groups = vec![group];
+        if pq_cert {
+            provider
+                .cipher_suites
+                .retain(|suite| suite.suite() == CipherSuite::TLS13_AES_256_GCM_SHA384);
+        }
+        let server = ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)
+            .unwrap();
+        let root = dir.join("test-root.pem");
+        let client =
+            transport::Client::new(minimum, tls::agent_roots(trust.then_some(&root)).unwrap())
+                .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "https://{name}:{}/invoke",
+            listener.local_addr().unwrap().port()
+        );
+        let serve = async {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let Ok(mut stream) = TlsAcceptor::from(Arc::new(server)).accept(tcp).await else {
+                return false;
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(request.len() < 4096);
+                match stream.read_u8().await {
+                    Ok(byte) => request.push(byte),
+                    Err(_) => return false,
+                }
+            }
+            assert!(request.starts_with(b"POST /invoke HTTP/1.1\r\n"));
+            assert!(
+                String::from_utf8_lossy(&request)
+                    .to_ascii_lowercase()
+                    .contains("\r\nauthorization: bearer canary\r\n")
+            );
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+            true
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        let pin = guard
+            .authorize(
+                &url,
+                &BTreeMap::new(),
+                Some(Uuid::from_u128(1)),
+                Uuid::from_u128(2),
+                deadline,
+            )
+            .await
+            .unwrap();
+        let exchange = client.exchange(Some(pin), true);
+        let request = client
+            .request(http::Method::POST, &url)
+            .unwrap()
+            .header(http::header::AUTHORIZATION, "Bearer canary")
+            .body(transport::Body::default())
+            .unwrap();
+        let (response, saw_http) = tokio::time::timeout_at(deadline, async {
+            tokio::join!(exchange.execute(request, deadline), serve)
+        })
+        .await
+        .unwrap();
+        if let Some(level) = expected {
+            let response = response.unwrap();
+            let evidence = response.extensions().get::<tls::Negotiation>().unwrap();
+            let metadata = serde_json::to_value(evidence).unwrap();
+            assert_eq!(metadata["level"], level);
+            assert_eq!(metadata["key_exchange"], group.name().as_str().unwrap());
+            for field in ["version", "cipher", "server_signature"] {
+                assert!(metadata[field].is_string(), "missing {field}");
+            }
+            assert!(saw_http);
+            assert!(!metadata.to_string().contains("canary"));
+        } else {
+            assert_eq!(
+                response.unwrap_err().kind,
+                agent_client::failure::Kind::Transport
+            );
+            assert!(!saw_http);
+        }
+    }
+    let strict =
+        transport::Client::new(Minimum::PostQuantum, tls::agent_roots(None).unwrap()).unwrap();
+    assert_eq!(
+        strict
+            .request(http::Method::POST, "http://agent.invalid/")
+            .unwrap_err()
+            .kind,
+        agent_client::failure::Kind::Configuration,
+    );
+}
+
+#[tokio::test]
+async fn pooled_agent_https_returns_the_same_tls_evidence_for_each_response() {
+    use std::{
+        path::Path,
+        sync::Arc,
+        time::Duration,
+    };
+
+    use http_body_util::BodyExt;
+    use hyper_util::client::proxy::matcher::Matcher;
+    use rustls::{
+        ServerConfig,
+        crypto::aws_lc_rs,
+        pki_types::{
+            CertificateDer,
+            PrivateKeyDer,
+            pem::PemObject,
+        },
+        version::TLS13,
+    };
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent-http-tls");
+    let certificate = CertificateDer::from_pem_file(fixtures.join("server.pem")).unwrap();
+    let key = PrivateKeyDer::from_pem_file(fixtures.join("server-key.pem")).unwrap();
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+    let server = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+        .unwrap();
+
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let matcher = Matcher::builder()
+        .https(format!("http://{}", proxy.local_addr().unwrap()))
+        .build();
+    let root = fixtures.join("test-root.pem");
+    let client = transport::Client::with_proxy(
+        tls::Minimum::PostQuantum,
+        tls::agent_roots(Some(&root)).unwrap(),
+        matcher,
+    )
+    .unwrap();
+    let exchange = client.exchange(None, false);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let serve = async {
+        let (mut proxy, _) = proxy.accept().await.unwrap();
+        let request = read_headers(&mut proxy).await;
+        assert!(request.starts_with(b"CONNECT agent.invalid:443 HTTP/1.1\r\n"));
+        proxy
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+        let mut stream = tokio_rustls::TlsAcceptor::from(Arc::new(server))
+            .accept(proxy)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let request = read_headers(&mut stream).await;
+            assert!(request.starts_with(b"GET /invoke HTTP/1.1\r\n"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+        }
+        let request = read_headers(&mut stream).await;
+        assert!(request.starts_with(b"GET /invoke HTTP/1.1\r\n"));
+        stream.write_all(
+            b"HTTP/1.1 302 Found\r\nLocation: http://agent.invalid/invoke\r\nContent-Length: 0\r\n\r\n",
+        ).await.unwrap();
+    };
+    let invoke = async {
+        let mut evidence = Vec::new();
+        for _ in 0..2 {
+            let request = client
+                .request(http::Method::GET, "https://agent.invalid/invoke")
+                .unwrap()
+                .body(transport::Body::default())
+                .unwrap();
+            let response = exchange.execute(request, deadline).await.unwrap();
+            evidence.push(
+                response
+                    .extensions()
+                    .get::<tls::Negotiation>()
+                    .unwrap()
+                    .clone(),
+            );
+            assert_eq!(
+                response
+                    .into_body()
+                    .collect()
+                    .await
+                    .unwrap()
+                    .to_bytes()
+                    .as_ref(),
+                b"ok"
+            );
+        }
+        assert_eq!(evidence[0], evidence[1]);
+        assert_eq!(
+            serde_json::to_value(&evidence[0]).unwrap()["level"],
+            "post_quantum"
+        );
+        let request = client
+            .request(http::Method::GET, "https://agent.invalid/invoke")
+            .unwrap()
+            .body(transport::Body::default())
+            .unwrap();
+        let failure = exchange.execute(request, deadline).await.unwrap_err();
+        assert_eq!(failure.kind, agent_client::failure::Kind::Configuration);
+        assert!(failure.to_string().contains("requires HTTPS"));
+    };
+    tokio::time::timeout_at(deadline, async { tokio::join!(serve, invoke) })
+        .await
+        .unwrap();
+}
+
+async fn read_headers(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Vec<u8> {
+    let mut headers = Vec::new();
+    while !headers.ends_with(b"\r\n\r\n") {
+        assert!(headers.len() < 4096);
+        headers.push(stream.read_u8().await.unwrap());
+    }
+    headers
 }

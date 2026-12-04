@@ -91,7 +91,8 @@ flowchart TD
     CommandFacade -->|"Creates shared access through"| RuntimeContext
     WorkerConsumer -->|"Uses messaging client from"| RuntimeContext
     MessageHandler -->|"Uses database and messaging clients from"| RuntimeContext
-    AgentClient -->|"Uses ordinary HTTP client from"| RuntimeContext
+    AgentClient -->|"Uses the pooled agent transport and TLS minimum from"| RuntimeContext
+    DeferredInvocation -->|"Uses the same agent transport policy from"| RuntimeContext
     EvaluatorLoader -->|"Uses registry cache and Wasm runtime from"| RuntimeContext
     EvaluatorExecutor -->|"Uses Wasm runtime from"| RuntimeContext
 

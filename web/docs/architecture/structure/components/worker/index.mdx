@@ -55,7 +55,7 @@ HTTP permissions; they are separate from the harness call to the target.
 - Workers fetch each evaluator from its pinned cell object on a cache miss,
   verify the exact bytes and compile for the plan's ABI. Registry lifecycle
   changes affect newly prepared runs.
-- Workers use a shared HTTP client and run chunk cases with bounded chunk-local parallelism before persisting results in batch.
+- Workers use pooled HTTP transport and a shared [agent TLS policy](/docs/configuration/runtime-limits#agent-https-tls-policy). They run chunk cases with bounded chunk-local parallelism before persisting results in batch.
 - For deferred completion, the worker stores submission intent on the execution
   shard before calling the harness. It can release the chunk while waiting and
   reclaim the same attempt when a saved outcome is ready. See
@@ -111,7 +111,7 @@ authorization and secret management remain outside the core worker. See
 Agent invocation returns bounded operational evidence separately from evaluator
 output. Execution processing carries it through both successful and failed
 evaluation paths into the existing batched attempt update. No diagnostic query or
-transaction is added. See [invocation diagnostics](/docs/configuration/run-profile#agent-invocation-diagnostics).
+transaction is added. TLS negotiation details follow the response through the same diagnostic path. See [invocation diagnostics](/docs/configuration/run-profile#agent-invocation-diagnostics).
 
 The evaluator ABI exposes declared evidence requirements. The host checks these
 before calling `evaluate`; unavailable required response evidence produces an

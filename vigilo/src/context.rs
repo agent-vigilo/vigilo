@@ -64,9 +64,7 @@ impl Context {
                     config: database_config,
                     cell: Default::default(),
                 },
-                http: http::Context {
-                    cell: Default::default(),
-                },
+                http: http::Context::default(),
                 mq: messaging::Context {
                     config: messaging_config,
                     cell: Default::default(),
@@ -130,6 +128,8 @@ impl Context {
         inner.mq.config = self.0.mq.config.clone();
         inner.wasm.config = self.0.wasm.config.clone();
         inner.callback_issuer = self.0.callback_issuer.clone();
+        inner.http.minimum = self.0.http.minimum;
+        inner.http.ca_file = self.0.http.ca_file.clone();
         view.1 = self.1;
         view.2 = self.2.clone();
         view.3 = self.3.clone();
@@ -180,6 +180,20 @@ impl Context {
         limits: crate::agent_client::limits::Limits,
     ) -> Self {
         self.1 = limits;
+        self
+    }
+
+    /// Set the operator-owned TLS minimum before sharing the runtime.
+    pub(crate) fn with_agent_tls(
+        mut self,
+        minimum: crate::tls::Minimum,
+        ca_file: Option<std::path::PathBuf>,
+    ) -> Self {
+        let http = &mut Arc::get_mut(&mut self.0)
+            .expect("unshared runtime construction")
+            .http;
+        http.minimum = minimum;
+        http.ca_file = ca_file;
         self
     }
 
@@ -258,7 +272,7 @@ impl Context {
         self.0.dbr.get().await
     }
 
-    pub async fn http(&self) -> anyhow::Result<&reqwest::Client> {
+    pub(crate) async fn http(&self) -> anyhow::Result<&crate::agent_client::transport::Client> {
         self.0.http.get().await
     }
 

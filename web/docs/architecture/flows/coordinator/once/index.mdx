@@ -51,7 +51,7 @@ The coordinator bounds execution connection waits and defers aliases that
 encounter connection failures from lease recovery through outbox publication
 for the rest of the cycle. Deferred invocation database operations share each
 placement's pool capacity across polling and expiry. HTTP requests run
-outside that limit. When configured, the
+outside that limit and use the [agent TLS policy](/docs/configuration/runtime-limits/#agent-https-tls-policy). When configured, the
 [agent destination policy](/docs/configuration/runtime-limits/#agent-http-destination-policy)
 checks addresses before each deferred resubmission, status poll, and cancellation.
 Dispatch excludes deferred aliases before claiming a

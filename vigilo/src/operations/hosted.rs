@@ -112,6 +112,10 @@ pub struct HostedConfig {
     pub coordinator: CoordinatorOptions,
     pub wasm: WasmOptions,
     pub agent_http: AgentHttpLimits,
+    /// Minimum TLS protection for outbound agent traffic.
+    pub agent_tls_minimum: crate::tls::Minimum,
+    /// Operator PEM bundle that defines trust for outbound agent HTTPS.
+    pub agent_tls_ca_file: Option<std::path::PathBuf>,
     /// Supplies HTTPS callback addresses and per-invocation completion credentials.
     pub callback_issuer: Option<Arc<dyn super::invocations::CallbackIssuer>>,
     /// Local development only; HTTPS remains required unless explicitly enabled.
@@ -141,6 +145,8 @@ impl HostedConfig {
             coordinator: Default::default(),
             wasm: Default::default(),
             agent_http: Default::default(),
+            agent_tls_minimum: Default::default(),
+            agent_tls_ca_file: None,
             callback_issuer: None,
             agent_credentials_allow_http_loopback: false,
             evaluator_http: Default::default(),
@@ -225,6 +231,7 @@ impl HostedRuntime {
             .with_runtime_dependencies(messaging, config.wasm)
             .with_callback_issuer(config.callback_issuer)
             .with_agent_http_limits(config.agent_http)
+            .with_agent_tls(config.agent_tls_minimum, config.agent_tls_ca_file)
             .with_evaluator_http(http)
             .with_http_policy_max_age(config.policy_max_age_seconds)
             .map_err(|_| Error::InvalidConfiguration("invalid policy freshness"))?;
@@ -476,6 +483,10 @@ pub struct WorkerConfig {
     pub broker: BrokerConfig,
     pub wasm: WasmOptions,
     pub agent_http: AgentHttpLimits,
+    /// Minimum TLS protection for outbound agent traffic.
+    pub agent_tls_minimum: crate::tls::Minimum,
+    /// Operator PEM bundle that defines trust for outbound agent HTTPS.
+    pub agent_tls_ca_file: Option<std::path::PathBuf>,
     /// Supplies callback addresses and per-invocation completion credentials.
     pub callback_issuer: Option<Arc<dyn super::invocations::CallbackIssuer>>,
     /// Allows HTTP credentials only on literal loopback origins for local use.
@@ -499,6 +510,8 @@ impl WorkerConfig {
             broker,
             wasm: Default::default(),
             agent_http: Default::default(),
+            agent_tls_minimum: Default::default(),
+            agent_tls_ca_file: None,
             callback_issuer: None,
             agent_credentials_allow_http_loopback: false,
             evaluator_http: Default::default(),
@@ -567,6 +580,7 @@ impl Worker {
             .with_runtime_dependencies(messaging, config.wasm)
             .with_callback_issuer(config.callback_issuer)
             .with_agent_http_limits(config.agent_http)
+            .with_agent_tls(config.agent_tls_minimum, config.agent_tls_ca_file)
             .with_evaluator_http(http)
             .with_http_policy_max_age(config.policy_max_age_seconds)
             .map_err(|_| Error::InvalidConfiguration("invalid policy freshness"))?;

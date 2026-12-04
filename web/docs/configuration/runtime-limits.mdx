@@ -57,6 +57,46 @@ consume additional memory. Select ceilings alongside worker concurrency. See
 Worker credential resolution has separate source, response, concurrency, and deadline
 limits. See [Agent Credentials](./agent-credentials.mdx).
 
+## Agent HTTPS TLS Policy
+
+Workers and coordinators use the same TLS policy for inline calls, deferred
+submissions, status polls, and cancellation requests. Set
+`--agent-tls-minimum` or `VIGILO_AGENT_TLS_MINIMUM`. Embedded deployments
+set `agent_tls_minimum` in `HostedConfig` or `WorkerConfig`.
+
+| Minimum | Accepted agent connections |
+| --- | --- |
+| `classical12` (default) | TLS 1.3 or TLS 1.2 with ECDHE and AES-GCM. Explicit HTTP endpoints are allowed. |
+| `classical13` | HTTPS with TLS 1.3. Classical key exchange is allowed. |
+| `post-quantum` | TLS 1.3 with X25519MLKEM768 or standalone ML-KEM-1024. Classical server authentication is allowed. |
+| `cnsa2` | TLS 1.3 with ML-KEM-1024, ML-DSA-87 server authentication and chain signatures, and TLS_AES_256_GCM_SHA384. |
+
+Vigilo offers ML-KEM-1024 first, followed by hybrid X25519MLKEM768 and the
+allowed classical groups. It offers AES-256-GCM with SHA-384 and ML-DSA-87
+first where applicable. The server selects from the allowed combinations.
+Vigilo verifies the certificate and hostname and completes the handshake
+before sending request headers or bodies. An incompatible peer fails the
+exchange under the configured minimum.
+
+Use `--agent-tls-ca-file` or `VIGILO_AGENT_TLS_CA_FILE` for an operator PEM
+trust bundle, or set `agent_tls_ca_file` in an embedded deployment. An
+explicit bundle supplies the trust anchors for these calls. The default
+uses public WebPKI roots. Use a bundle containing the appropriate issuing
+trust anchors for private agents, including agents using ML-DSA
+certificates.
+
+The client prefers HTTP/2, supports HTTP/1.1, and reuses authenticated
+connections when permitted by the destination policy. A new connection
+uses a full handshake. Inline invocation diagnostics record the negotiated
+TLS version, key exchange group, cipher suite, server signature, and
+policy level from the connection that returned the response. Deferred
+exchanges emit these values at debug level.
+
+A post-quantum minimum covers the connection to the TLS peer. When a
+gateway terminates TLS, qualify its onward connection independently.
+Deployment-wide claims require evidence for every hop in the deployment
+profile.
+
 ## Agent HTTP Destination Policy
 
 Outbound HTTPS for agents, evaluators, and credential services offers HTTP/2

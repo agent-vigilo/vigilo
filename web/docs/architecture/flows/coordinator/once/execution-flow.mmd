@@ -58,6 +58,7 @@ sequenceDiagram
         Vigilo->>ExecutionDB: Close due deadlines and claim bounded remote requests
         Vigilo->>Vigilo: Check connection candidates when host policy is configured
         opt Destination check succeeds or policy is absent
+            Vigilo->>Vigilo: Enforce agent TLS minimum before sending HTTPS request data
             Vigilo->>Harness: Poll status or safely resubmit under the request budget
         end
         Vigilo->>ExecutionDB: Save outcome or next check, queue ready chunk
@@ -155,6 +156,7 @@ sequenceDiagram
         Vigilo->>ExecutionDB: Claim bounded cancellation deliveries
         Vigilo->>Vigilo: Check connection candidates when host policy is configured
         opt Destination check succeeds or policy is absent
+            Vigilo->>Vigilo: Enforce agent TLS minimum before sending HTTPS request data
             Vigilo->>Harness: Send bounded cancellation request
         end
         Vigilo->>ExecutionDB: Record acknowledgement or retry

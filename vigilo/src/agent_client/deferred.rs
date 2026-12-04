@@ -10,7 +10,7 @@ use anyhow::{
     Result,
     ensure,
 };
-use reqwest::{
+use http::{
     Method,
     StatusCode,
 };
@@ -34,6 +34,7 @@ use super::{
         Failure,
         Kind,
     },
+    transport,
 };
 use crate::contracts::run::RunProfile;
 
@@ -117,6 +118,7 @@ pub(crate) struct Message<'a> {
 
 /// Executes one bounded exchange including credential lookup and body capture.
 pub(crate) async fn send(
+    transport: &transport::Client,
     provider: &credentials::Provider,
     destination: Option<&super::destination::Guard>,
     tenant_id: Uuid,
@@ -124,10 +126,11 @@ pub(crate) async fn send(
     message: Message<'_>,
 ) -> Result<Vec<u8>, Failure> {
     let deadline = tokio::time::Instant::now() + message.timeout;
-    let checked_client = if let Some(guard) = destination {
+    let mut request = transport.request(message.method, message.url)?;
+    let pinned = if let Some(guard) = destination {
         Some(
             guard
-                .client(
+                .authorize(
                     message.url,
                     message.headers,
                     Some(tenant_id),
@@ -140,11 +143,7 @@ pub(crate) async fn send(
         None
     };
     tokio::time::timeout_at(deadline, async {
-        let client = match &checked_client {
-            Some(client) => client,
-            None => provider.client().await?,
-        };
-        let mut request = client.request(message.method, message.url);
+        let client = transport.exchange(pinned, true);
         if message
             .headers
             .keys()
@@ -172,26 +171,29 @@ pub(crate) async fn send(
         for (name, value) in message.headers {
             request = request.header(name, value);
         }
-        if let Some(body) = message.body {
-            request = request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body);
+        if message.body.is_some() {
+            request = request.header(http::header::CONTENT_TYPE, "application/json");
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(Failure::timeout("deferred HTTP deadline exceeded"));
         }
-        let response = request
+        let request = request
             .header(diagnostics::REQUEST_ID_HEADER, attempt_id.to_string())
-            .send()
-            .await
-            .map_err(|error| Failure::transport(error, "deferred HTTP request failed", None))?;
+            .body(transport::Body::from(bytes::Bytes::from(
+                message.body.unwrap_or_default(),
+            )))
+            .map_err(|_| Failure::terminal(Kind::Configuration, "invalid deferred HTTP request"))?;
+        let response = client.execute(request, deadline).await?;
+        if let Some(tls) = response.extensions().get::<crate::tls::Negotiation>() {
+            tracing::debug!(%attempt_id, ?tls, "negotiated deferred agent TLS");
+        }
         let status = response.status();
         if status != message.expected_status {
             return Err(Failure::http(
                 status.as_u16(),
                 response
                     .headers()
-                    .get(reqwest::header::RETRY_AFTER)
+                    .get(http::header::RETRY_AFTER)
                     .and_then(|value| value.to_str().ok()),
                 chrono::Utc::now(),
                 super::failure::DEFAULT_MAX_RETRY_AFTER_SECS,

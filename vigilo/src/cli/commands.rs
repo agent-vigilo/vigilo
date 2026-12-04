@@ -39,6 +39,8 @@ pub(crate) struct CommandContextConfig {
     pub(crate) messaging: Option<crate::mq::Config>,
     pub(crate) wasm: wasm::Config,
     pub(crate) agent_http: crate::agent_client::limits::Limits,
+    pub(crate) agent_tls_minimum: crate::tls::Minimum,
+    pub(crate) agent_tls_ca_file: Option<std::path::PathBuf>,
     pub(crate) agent_credentials: Option<std::path::PathBuf>,
     pub(crate) circuit_breaker: CircuitBreakerConfig,
     pub(crate) database_operation_timeout:
@@ -103,6 +105,8 @@ impl Command {
     ) -> anyhow::Result<CommandContextConfig> {
         let mut messaging = None;
         let mut agent_credentials = None;
+        let mut agent_tls_minimum = crate::tls::Minimum::default();
+        let mut agent_tls_ca_file = None;
         let mut agent_http = crate::agent_client::limits::Limits::default();
         let mut wasm = WasmOptions::default();
         let mut circuit_breaker = CircuitBreakerOptions::default();
@@ -113,6 +117,8 @@ impl Command {
             Self::Coordinator(command) => {
                 messaging = Some(command.messaging.config()?);
                 agent_credentials = command.agent_credentials.clone();
+                agent_tls_minimum = command.agent_tls_minimum;
+                agent_tls_ca_file = command.agent_tls_ca_file.clone();
                 circuit_breaker = command.circuit_breaker;
                 database_operation_timeout = Some(command.database_operation_timeout.config()?);
             }
@@ -121,6 +127,8 @@ impl Command {
                 wasm = command.wasm;
                 agent_http = command.agent_http.config();
                 agent_credentials = command.agent_credentials.clone();
+                agent_tls_minimum = command.agent_tls_minimum;
+                agent_tls_ca_file = command.agent_tls_ca_file.clone();
                 circuit_breaker = command.circuit_breaker;
                 database_operation_timeout = Some(command.database_operation_timeout.config()?);
             }
@@ -167,6 +175,8 @@ impl Command {
             messaging,
             wasm: wasm.config(),
             agent_http,
+            agent_tls_minimum,
+            agent_tls_ca_file,
             agent_credentials,
             circuit_breaker: circuit_breaker.config()?,
             database_operation_timeout,
