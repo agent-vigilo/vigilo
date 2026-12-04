@@ -1,4 +1,4 @@
-//! Shared HTTP connection establishment for agent and evaluator transports.
+//! Shared HTTP connection establishment for agent, evaluator, and credential transports.
 //!
 //! The caller authorizes a destination and supplies approved addresses. Each
 //! pinned connector dials those addresses directly and verifies the original

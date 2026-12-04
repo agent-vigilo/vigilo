@@ -1,5 +1,5 @@
-//! Lazy outbound HTTP policy shared by agent and evaluator traffic. Each
-//! transport owns its request rules, deadlines, and response handling.
+//! Lazy outbound TLS policy shared by agents, evaluators, and standalone
+//! credential-service clients. Transports own request rules and I/O budgets.
 
 use std::{
     path::PathBuf,

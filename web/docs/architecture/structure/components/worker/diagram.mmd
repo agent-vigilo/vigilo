@@ -76,7 +76,7 @@ flowchart TD
     CredentialSources["<b>Operator Secret Sources</b><br/>Environment or mounted files"]:::external
     CredentialService["<b>Credential Service</b><br/>External authorization and secret management"]:::external
     Credentials -->|"Local provider"| CredentialSources
-    Credentials -->|"Service provider: authenticated versioned HTTP"| CredentialService
+    Credentials -->|"Service provider enforces shared TLS policy before authenticated POST"| CredentialService
 
     %% edges
     HostedWorker["Typed worker handle<br/>Explicit identity, retained caches and host cancellation"]:::component

@@ -116,7 +116,8 @@ pub(super) async fn run() -> ExitCode {
                 };
 
             let context = if let Some(path) = command_context.agent_credentials {
-                match agent_client::credentials::Provider::load(&path).await {
+                match agent_client::credentials::Provider::load(&path, context.outbound_tls()).await
+                {
                     Ok(provider) => context.with_agent_credentials(provider),
                     Err(error) => {
                         error!(%error, "invalid worker credential configuration");

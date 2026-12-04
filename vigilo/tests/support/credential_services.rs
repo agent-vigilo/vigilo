@@ -1,6 +1,7 @@
 //! Real loopback tests for the open credential protocol and standalone injection.
 use std::{
     collections::BTreeMap,
+    sync::Arc,
     time::Duration,
 };
 
@@ -14,6 +15,7 @@ use agent_client::credentials::{
 };
 
 use super::*;
+use crate::tls::ClientPolicy;
 
 #[derive(Clone)]
 struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
@@ -45,26 +47,9 @@ impl Server {
         let extra = extra.to_owned();
         let task = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            loop {
-                let mut block = [0; 4096];
-                let n = socket.read(&mut block).await.unwrap();
-                assert!(n > 0);
-                bytes.extend_from_slice(&block[..n]);
-                assert!(bytes.len() <= 65_536);
-                if let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
-                    let head = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
-                    let length = head
-                        .lines()
-                        .find_map(|l| l.strip_prefix("content-length: "))
-                        .unwrap()
-                        .parse::<usize>()
-                        .unwrap();
-                    if bytes.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-            }
+            let request = read_request(&mut socket)
+                .await
+                .expect("fixture read an HTTP request");
             if stall {
                 tokio::time::sleep(Duration::from_secs(30)).await;
             }
@@ -73,7 +58,7 @@ impl Server {
                 body.len()
             );
             let _ = socket.write_all(response.as_bytes()).await;
-            String::from_utf8(bytes).unwrap()
+            request
         });
         Self {
             url,
@@ -87,6 +72,32 @@ impl Server {
             .unwrap()
     }
 }
+async fn read_request(socket: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<String> {
+    let mut bytes = Vec::new();
+    loop {
+        let mut block = [0; 4096];
+        match socket.read(&mut block).await {
+            Ok(0) | Err(_) if bytes.is_empty() => return None,
+            Ok(0) => panic!("partial credential request"),
+            Err(error) => panic!("failed to read partial credential request: {error}"),
+            Ok(size) => bytes.extend_from_slice(&block[..size]),
+        }
+        assert!(bytes.len() <= 65_536);
+        if let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            if bytes.len() >= end + 4 + length {
+                return Some(String::from_utf8(bytes).unwrap());
+            }
+        }
+    }
+}
+
 fn execution() -> Execution {
     Execution {
         resources: None,
@@ -96,6 +107,16 @@ fn execution() -> Execution {
     }
 }
 async fn service_provider(dir: &std::path::Path, endpoint: &str) -> Provider {
+    load_service_provider(dir, endpoint, ClientPolicy::public_default().unwrap())
+        .await
+        .unwrap()
+}
+
+async fn load_service_provider(
+    dir: &std::path::Path,
+    endpoint: &str,
+    tls: Arc<ClientPolicy>,
+) -> Result<Provider, agent_client::failure::Failure> {
     tokio::fs::write(dir.join("token"), "workload-canary")
         .await
         .unwrap();
@@ -111,7 +132,7 @@ async fn service_provider(dir: &std::path::Path, endpoint: &str) -> Provider {
     tokio::fs::write(&path, serde_json::to_vec(&config).unwrap())
         .await
         .unwrap();
-    Provider::load(&path).await.unwrap()
+    Provider::load(&path, async { Ok(tls) }).await
 }
 fn response(origin: &str) -> serde_json::Value {
     serde_json::json!({"version":1, "authority":{"kind":"agent"}, "allowed_origin":origin, "header":"Authorization", "value":"Bearer agent-canary", "expires_at":chrono::Utc::now() + chrono::Duration::minutes(1)})
@@ -474,4 +495,177 @@ async fn usage_is_adapter_specific_and_correlation_cannot_be_overridden() {
         .unwrap();
     assert_eq!(failure.kind, agent_client::failure::Kind::Configuration);
     assert!(failure.invocation.as_ref().unwrap().latency_ms.is_none());
+}
+
+#[tokio::test]
+async fn credential_service_https_enforces_the_shared_minimum() {
+    use rustls::{
+        ServerConfig,
+        crypto::aws_lc_rs,
+        pki_types::{
+            CertificateDer,
+            PrivateKeyDer,
+            pem::PemObject,
+        },
+        server::Acceptor,
+    };
+    use tokio_rustls::LazyConfigAcceptor;
+    use tracing::instrument::WithSubscriber;
+
+    use crate::tls::Minimum;
+
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/evaluator-http-tls");
+    let root = fixtures.join("test-root.pem");
+    let hybrid = aws_lc_rs::kx_group::X25519MLKEM768;
+    let classical = aws_lc_rs::kx_group::X25519;
+    let destination = "https://agent.example.com";
+    for (minimum, group, trusted, accepted) in [
+        (Minimum::PostQuantum, hybrid, true, true),
+        (Minimum::Classical12, classical, true, true),
+        (Minimum::PostQuantum, classical, true, false),
+        (Minimum::PostQuantum, hybrid, false, false),
+    ] {
+        let mut provider = aws_lc_rs::default_provider();
+        provider.kx_groups = vec![group];
+        let cert = CertificateDer::from_pem_file(fixtures.join("server.pem")).unwrap();
+        let key = PrivateKeyDer::from_pem_file(fixtures.join("server-key.pem")).unwrap();
+        let mut server = ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        server.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("https://{}/resolve", listener.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let tls = Arc::new(ClientPolicy::new(minimum, trusted.then_some(&root)).unwrap());
+        let provider = load_service_provider(dir.path(), &endpoint, tls)
+            .await
+            .unwrap();
+        let capture = Capture(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish();
+        let serve = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let hello = LazyConfigAcceptor::new(Acceptor::default(), socket)
+                .await
+                .unwrap();
+            let client_hello = hello.client_hello();
+            let groups = client_hello.named_groups().unwrap();
+            assert!(groups.starts_with(&[
+                rustls::NamedGroup::MLKEM1024,
+                rustls::NamedGroup::X25519MLKEM768
+            ]));
+            assert!(
+                client_hello
+                    .alpn()
+                    .unwrap()
+                    .eq([b"h2".as_slice(), b"http/1.1"])
+            );
+            let Ok(mut socket) = hello.into_stream(Arc::new(server)).await else {
+                return None;
+            };
+            let request = read_request(&mut socket).await?;
+            let body = response(destination).to_string();
+            let response = format!(
+                "HTTP/1.1 200 Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            Some(request)
+        };
+        let headers = BTreeMap::new();
+        let resolve = provider
+            .resolve("agent-api", destination, &headers, execution())
+            .with_subscriber(subscriber);
+        let (result, request) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(resolve, serve)
+        })
+        .await
+        .unwrap();
+        let log = capture.0.lock().unwrap();
+        let log = String::from_utf8_lossy(&log);
+        for canary in ["agent-canary", "grant-canary", "workload-canary"] {
+            assert!(!log.contains(canary));
+        }
+        if accepted {
+            assert_eq!(result.unwrap().value, "Bearer agent-canary");
+            let request = request.unwrap();
+            assert!(request.starts_with("POST /resolve HTTP/1.1\r\n"));
+            assert!(request.contains("authorization: Bearer workload-canary"));
+            let body = request.split_once("\r\n\r\n").unwrap().1;
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(body).unwrap()["grant"],
+                "grant-canary"
+            );
+            assert!(log.contains("negotiated credential service TLS"));
+            assert!(log.contains(group.name().as_str().unwrap()));
+        } else {
+            let failure = result.err().expect("failed TLS negotiation");
+            assert_eq!(
+                failure.kind,
+                agent_client::failure::Kind::CredentialUnavailable
+            );
+            assert!(failure.retryable);
+            assert!(request.is_none());
+            assert!(!log.contains("negotiated credential service TLS"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn strict_tls_rejects_a_plaintext_credential_service_at_configuration() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/resolve", listener.local_addr().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let tls = Arc::new(ClientPolicy::new(crate::tls::Minimum::PostQuantum, None).unwrap());
+    let failure = load_service_provider(dir.path(), &endpoint, tls)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(failure.kind, agent_client::failure::Kind::Configuration);
+    assert_eq!(
+        failure.to_string(),
+        "credential service TLS minimum requires HTTPS"
+    );
+    for command in ["worker", "coordinator"] {
+        let config = dir.path().join("provider.json");
+        let mut cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_vigilo"));
+        cli.kill_on_drop(true)
+            .env_remove("RUST_LOG")
+            .args([
+                "--database-url",
+                "postgresql://127.0.0.1:9/fixture",
+                command,
+            ])
+            .args(["--messaging-url", "amqp://guest:guest@127.0.0.1:9/%2f"])
+            .arg("--agent-credentials")
+            .arg(config)
+            .args(["--agent-tls-minimum", "post-quantum", "once"]);
+        let output = tokio::time::timeout(Duration::from_secs(5), cli.output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!output.status.success());
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            log.contains("credential service TLS minimum requires HTTPS"),
+            "{command}: {log}"
+        );
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), listener.accept())
+            .await
+            .is_err()
+    );
 }

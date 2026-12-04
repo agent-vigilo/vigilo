@@ -104,7 +104,8 @@ summary. Terminal invocation failures are operational errors, not quality scores
 
 The agent client resolves credential references through a process-local provider.
 Local bindings use operator-supplied environment variables or secret files; the
-service provider uses a versioned HTTP contract and per-run grants. External
+service provider verifies the peer under the shared TLS policy before sending
+the versioned request and per-run grant. External
 authorization and secret management remain outside the core worker. See
 [Agent Credentials](/docs/configuration/agent-credentials) for the trust boundary.
 
