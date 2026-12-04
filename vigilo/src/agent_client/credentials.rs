@@ -336,19 +336,27 @@ impl Provider {
             let bytes = read_file(path, MAX_CONFIG_BYTES).await?;
             let config: Config = serde_json::from_slice(&bytes)
                 .map_err(|_| configuration("invalid credential provider configuration"))?;
-            let policy = if matches!(&config.provider, ProviderConfig::Service { .. }) {
-                Some(
-                    policy
-                        .await
-                        .map_err(|_| configuration("credential service TLS policy unavailable"))?,
-                )
-            } else {
-                None
-            };
-            Self::configured(config, policy)
+            Self::from_config(config, policy).await
         })
         .await
         .map_err(|_| unavailable())?
+    }
+
+    /// Apply the same authority validation to credentials embedded in System.toml.
+    pub(crate) async fn from_config(
+        config: Config,
+        policy: impl Future<Output = anyhow::Result<Arc<ClientPolicy>>>,
+    ) -> Result<Self, Failure> {
+        let policy = if matches!(&config.provider, ProviderConfig::Service { .. }) {
+            Some(
+                policy
+                    .await
+                    .map_err(|_| configuration("credential service TLS policy unavailable"))?,
+            )
+        } else {
+            None
+        };
+        Self::configured(config, policy)
     }
 
     #[cfg(test)]

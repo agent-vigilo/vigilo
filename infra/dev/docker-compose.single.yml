@@ -4,8 +4,7 @@ x-vigilo-env: &vigilo-env
   DATABASE_URL: ${VIGILO_CONTAINER_DATABASE_URL:-postgresql://postgres:password@postgres:5432/agent_vigilo}
   DATABASE_MAX_CONNECTIONS: ${DATABASE_MAX_CONNECTIONS:-5}
   VIGILO_CONTROL_DATABASE_ALIAS: ${VIGILO_CONTROL_DATABASE_ALIAS:-primary}
-  VIGILO_STORAGE_CONFIG: /workspace/infra/dev/storage.toml
-  VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG: /workspace/infra/dev/registry-storage.toml
+  VIGILO_SYSTEM_CONFIG: /workspace/System.toml
   VIGILO_EVALUATOR_REGISTRY_ENDPOINT: http://ceph:3900
   VIGILO_S3_READ_ENDPOINT: http://ceph:3900
   DEV_S3_ACCESS_KEY_ID: ${DEV_S3_ACCESS_KEY_ID:?Set DEV_S3_ACCESS_KEY_ID in the selected env file}

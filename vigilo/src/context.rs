@@ -10,7 +10,15 @@
 //! runtime, db, mq, or command modules. Message-queue configuration is present
 //! only for coordinator and worker commands.
 
-use std::sync::Arc;
+use std::{
+    path::{
+        Path,
+        PathBuf,
+    },
+    sync::Arc,
+};
+
+use crate::blob_storage::config::OwnerConfig;
 
 pub(crate) mod database;
 pub(crate) mod http;
@@ -32,6 +40,7 @@ struct ContextInner {
     pub reg: registry::Context,
     pub wasm: wasm::Context,
     pub storage: storage::Context,
+    registry_owner_path: Option<PathBuf>,
     standalone_evaluator_storage:
         Option<tokio::sync::OnceCell<crate::operations::evaluators::RegistryBinding>>,
 }
@@ -59,6 +68,7 @@ impl Context {
                 deferred_health: Default::default(),
                 http_policies: Default::default(),
                 storage: storage::Context::default(),
+                registry_owner_path: None,
                 standalone_evaluator_storage: Some(Default::default()),
                 dbr: database::Context {
                     config: database_config,
@@ -220,6 +230,43 @@ impl Context {
         self
     }
 
+    /// Install standalone storage bindings before the context is shared.
+    pub(crate) fn with_storage_bindings(
+        mut self,
+        runs: Option<PathBuf>,
+        registry: Option<PathBuf>,
+    ) -> Self {
+        let inner = Arc::get_mut(&mut self.0).expect("unshared runtime construction");
+        inner.storage = storage::Context::configured(runs);
+        inner.registry_owner_path = registry;
+        self
+    }
+
+    /// Use a command's explicit owner or the shared run storage binding.
+    pub(crate) async fn run_storage_owner(
+        &self,
+        path: Option<&Path>,
+    ) -> anyhow::Result<OwnerConfig> {
+        match path {
+            Some(path) => OwnerConfig::load(path),
+            None => Ok(self.0.storage.owner().await?.clone()),
+        }
+    }
+
+    /// Resolve registry storage for both registry reads and maintenance.
+    pub(crate) fn registry_storage_owner(
+        &self,
+        path: Option<&Path>,
+    ) -> anyhow::Result<OwnerConfig> {
+        use anyhow::Context as _;
+        if let Some(path) = path.or(self.0.registry_owner_path.as_deref()) {
+            return OwnerConfig::load(path);
+        }
+        let path = std::env::var_os("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")
+            .context("services.storage.registry or VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG is required for evaluator artifacts")?;
+        OwnerConfig::load(Path::new(&path))
+    }
+
     pub(crate) async fn evaluator_registry_storage(
         &self,
     ) -> anyhow::Result<&crate::operations::evaluators::RegistryBinding> {
@@ -232,13 +279,9 @@ impl Context {
             .as_ref()
             .context("evaluator registry storage must be configured by the host")?
             .get_or_try_init(|| async {
-                let path = std::env::var_os("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG").context(
-                    "VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG is required for evaluator artifacts",
-                )?;
+                let context = self.clone();
                 tokio::task::spawn_blocking(move || {
-                    let owner = crate::blob_storage::config::OwnerConfig::load(
-                        std::path::Path::new(&path),
-                    )?;
+                    let owner = context.registry_storage_owner(None)?;
                     crate::operations::evaluators::RegistryBinding::standalone(owner)
                 })
                 .await?

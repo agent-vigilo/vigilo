@@ -107,8 +107,8 @@ pub(crate) enum SubCommand {
     /// Reclaim one bounded page of idle Wasm from cell storage
     Evict {
         /// Operator-owned cell storage configuration file
-        #[arg(long)]
-        storage_config: PathBuf,
+        #[arg(long, required = true)]
+        storage_config: Option<PathBuf>,
         #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u16).range(1..=256))]
         limit: u16,
     },
@@ -189,7 +189,7 @@ impl Executable for SubCommand {
                 storage_config,
                 limit,
             } => {
-                let owner = crate::blob_storage::config::OwnerConfig::load(&storage_config)?;
+                let owner = context.run_storage_owner(storage_config.as_deref()).await?;
                 let outcome = crate::operations::evaluators::evict_cell(
                     context.dbr().await?.control().await?,
                     &owner,

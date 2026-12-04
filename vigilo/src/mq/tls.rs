@@ -44,6 +44,14 @@ pub enum BrokerTlsProfile {
     /// AMQPS supports TLS 1.2 and 1.3 and prefers hybrid exchange for TLS 1.3.
     #[default]
     Standard,
+    /// Require AMQPS while permitting classical TLS 1.2 and 1.3.
+    #[value(name = "classical12")]
+    Classical12,
+    /// Require TLS 1.3 while permitting classical key exchange.
+    #[value(name = "classical13")]
+    Classical13,
+    /// Require TLS 1.3 and an ML-KEM key exchange.
+    PostQuantum,
     /// Require TLS 1.3 with the CNSA 2.0 key exchange, cipher and signature.
     #[value(name = "cnsa2")]
     Cnsa2,
@@ -136,7 +144,15 @@ fn load_roots(ca_file: Option<&Path>) -> anyhow::Result<RootCertStore> {
 fn client_config(profile: BrokerTlsProfile, roots: RootCertStore) -> anyhow::Result<ClientConfig> {
     let mut provider = aws_lc_rs::default_provider();
     let versions = match profile {
-        BrokerTlsProfile::Standard => rustls::DEFAULT_VERSIONS,
+        BrokerTlsProfile::Standard | BrokerTlsProfile::Classical12 => rustls::DEFAULT_VERSIONS,
+        BrokerTlsProfile::Classical13 => &[&TLS13],
+        BrokerTlsProfile::PostQuantum => {
+            provider.kx_groups = vec![
+                aws_lc_rs::kx_group::MLKEM1024,
+                aws_lc_rs::kx_group::X25519MLKEM768,
+            ];
+            &[&TLS13]
+        }
         BrokerTlsProfile::Cnsa2 => {
             crate::tls::restrict_to_cnsa_algorithms(&mut provider)?;
             &[&TLS13]
@@ -146,7 +162,10 @@ fn client_config(profile: BrokerTlsProfile, roots: RootCertStore) -> anyhow::Res
         .with_protocol_versions(versions)?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    if profile == BrokerTlsProfile::Cnsa2 {
+    if matches!(
+        profile,
+        BrokerTlsProfile::PostQuantum | BrokerTlsProfile::Cnsa2
+    ) {
         config.resumption = rustls::client::Resumption::disabled();
     }
     Ok(config)
@@ -195,6 +214,27 @@ mod tests {
                 "broker.invalid",
                 trusted(),
                 Some(NamedGroup::X25519MLKEM768),
+            ),
+            (
+                aws_lc_rs::kx_group::X25519MLKEM768,
+                BrokerTlsProfile::PostQuantum,
+                "broker.invalid",
+                trusted(),
+                Some(NamedGroup::X25519MLKEM768),
+            ),
+            (
+                aws_lc_rs::kx_group::X25519,
+                BrokerTlsProfile::PostQuantum,
+                "broker.invalid",
+                trusted(),
+                None,
+            ),
+            (
+                aws_lc_rs::kx_group::X25519,
+                BrokerTlsProfile::Classical12,
+                "broker.invalid",
+                trusted(),
+                Some(NamedGroup::X25519),
             ),
             (
                 aws_lc_rs::kx_group::X25519MLKEM768,
@@ -248,7 +288,10 @@ mod tests {
                     connection.negotiated_key_exchange_group().unwrap().name(),
                     expected
                 );
-                if profile == BrokerTlsProfile::Cnsa2 {
+                if matches!(
+                    profile,
+                    BrokerTlsProfile::PostQuantum | BrokerTlsProfile::Cnsa2
+                ) {
                     assert_eq!(
                         connection.negotiated_cipher_suite().unwrap().suite(),
                         CipherSuite::TLS13_AES_256_GCM_SHA384

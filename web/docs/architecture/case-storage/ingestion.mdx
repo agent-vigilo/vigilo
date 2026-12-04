@@ -164,11 +164,10 @@ also bound the work that may need replay after a failed checkpoint.
 
 ## Storage Owner Configuration
 
-`storage.toml` selects a provider and physical namespace separately from case or
-evaluator policy:
+`storage.toml` selects an adapter and a physical namespace for case storage.
 
 ```toml
-provider = "s3"
+adapter = "s3"
 alias = "case-storage"
 bucket = "vigilo-cases"
 prefix = "vigilo"
@@ -183,8 +182,8 @@ secret_key = "AWS_SECRET_ACCESS_KEY"
 # session_token = "AWS_SESSION_TOKEN"
 ```
 
-This S3 API configuration applies to Ceph RGW and S3-compatible services. AWS uses
-its regional endpoint when `endpoint` is omitted. Omitting `credential_variables`
+The `s3` adapter uses the S3 API with Ceph RGW, Amazon S3, and other compatible
+services. It uses the regional Amazon S3 endpoint when `endpoint` is omitted. Omitting `credential_variables`
 selects the AWS workload credential chain. HTTP needs an explicit opt-in for
 local development. The configuration file is bounded to 64 KiB; namespace prefixes
 are bounded to 256 UTF-8 bytes. Credentials and signed URLs are not persisted.

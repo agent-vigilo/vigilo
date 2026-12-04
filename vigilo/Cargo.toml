@@ -32,7 +32,7 @@ httpdate = "1.0.3"
 cargo_metadata = { version = "0.23.1" }
 cargo_toml = { version = "0.22.3" }
 chrono = { version = "0.4", features = ["serde"] }
-clap = { version = "4.6.1", features = ["cargo", "derive", "env"] }
+clap = { version = "4.6.1", features = ["cargo", "derive", "env", "string"] }
 futures-util = "0.3"
 moka = { version = "0.12.15", features = ["future"] }
 async-rs = { version = "0.8.14", default-features = false, features = ["tokio"] }

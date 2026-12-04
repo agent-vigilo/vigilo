@@ -22,7 +22,7 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
     let profile_file = root.path().join("profile.json");
     let prefix = format!("plan-acceptance/{}", Uuid::now_v7());
     let owner = format!(
-        "provider='s3'\nalias='cases'\nbucket='{}'\nprefix='{prefix}'\nregion='us-east-1'\nendpoint='{}'\nread_endpoint_variable='VIGILO_PLAN_READ_ENDPOINT'\nallow_http=true\npath_style=true\n[credential_variables]\naccess_key='VIGILO_BLOB_TEST_ACCESS_KEY_ID'\nsecret_key='VIGILO_BLOB_TEST_SECRET_ACCESS_KEY'\n",
+        "adapter='s3'\nalias='cases'\nbucket='{}'\nprefix='{prefix}'\nregion='us-east-1'\nendpoint='{}'\nread_endpoint_variable='VIGILO_PLAN_READ_ENDPOINT'\nallow_http=true\npath_style=true\n[credential_variables]\naccess_key='VIGILO_BLOB_TEST_ACCESS_KEY_ID'\nsecret_key='VIGILO_BLOB_TEST_SECRET_ACCESS_KEY'\n",
         env("VIGILO_BLOB_TEST_BUCKET")?,
         env("VIGILO_BLOB_TEST_ENDPOINT")?
     );

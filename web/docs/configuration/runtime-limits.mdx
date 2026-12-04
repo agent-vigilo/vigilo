@@ -10,19 +10,101 @@ keywords:
 
 # Runtime Limits
 
-These settings bound agent HTTP bodies, database, messaging, and evaluator resource use. They can be supplied
-as CLI flags or environment variables. Vigilo parses subsystem settings only
-for commands that consume that subsystem; unrelated configuration cannot block
-a database-only command.
+These settings bound agent HTTP bodies, database, messaging, and evaluator resource use.
+Set deployment values in `System.toml` or supply the corresponding CLI flags
+and environment variables.
 
 `setup --skip-evaluators` does not download or compile evaluators. Default setup
 uses the host's default Wasm limits when validating downloaded packages. See
 [core evaluator installation](../guides/publishing.mdx#core-evaluators) for download
 limits, collection pins, and GitHub authentication.
 
+## System.toml
+
+Select the operator-owned file with `vigilo --config /etc/vigilo/System.toml …`
+or `VIGILO_SYSTEM_CONFIG`. Use the same file for setup, workers, and
+coordinators in the deployment.
+
+| Section | Settings |
+| --- | --- |
+| `stack` | `tls_minimum` for outbound HTTPS and messaging. |
+| `services.database` | Connection URL environment reference, pool limits, placement, and circuit breaker. |
+| `services.messaging` | Connection URL environment reference, namespace, circuit breaker, and binding-specific TLS policy. |
+| `services.storage.runs`, `services.storage.registry` | Paths to the independent run and registry storage binding files. |
+| `runtime.worker`, `runtime.coordinator`, `runtime.run_creation` | Worker and coordinator limits, worker Wasm settings, and run creation budgets. |
+| `runtime.agent.http`, `runtime.agent.credentials` | Agent HTTP limits, trust bundle, and agent credential provider settings. |
+| `runtime.evaluator.http` | Evaluator HTTP limits and credential bindings. |
+
+```toml
+[stack]
+tls_minimum = "post-quantum"
+
+[services.database]
+url_env = "DATABASE_URL"
+max_connections = 5
+
+[services.messaging]
+url_env = "MESSAGING_URL"
+
+[services.messaging.tls]
+minimum = "classical12"
+reason = "The configured Amazon MQ for RabbitMQ broker requires TLS 1.2"
+
+[services.storage.runs]
+binding_file = "storage.toml"
+
+[services.storage.registry]
+binding_file = "registry-storage.toml"
+
+[runtime.worker]
+max_inflight_chunks = 1
+
+[runtime.coordinator]
+tick_seconds = 5
+
+[runtime.agent.http]
+max_request_bytes = 4194304
+max_response_bytes = 4194304
+
+[runtime.agent.credentials]
+version = 1
+
+[runtime.agent.credentials.provider]
+type = "local"
+
+[runtime.agent.credentials.provider.bindings.agent-api]
+source = { type = "env", name = "AGENT_API_TOKEN" }
+allowed_origin = "https://agent.example.com"
+header = "Authorization"
+prefix = "Bearer "
+
+[runtime.evaluator.http]
+requests = 8
+concurrency = 64
+```
+
+Resolve relative `binding_file` paths from the directory containing
+`System.toml`. The binding files hold adapter-specific settings. The
+repository’s root `System.toml` points to the local Ceph gateway.
+Connection URL variables and credential sources supply
+secret values at runtime. Run profiles still select agent endpoints and
+declare run-specific evaluator authorization.
+
+An explicit CLI scalar option takes precedence over its file setting. A
+file setting takes precedence over its legacy environment variable. An
+explicit `--storage-config` selects an owner for that command. Otherwise
+the command uses its role's binding in `System.toml`. Embedded agent
+credentials and evaluator HTTP tables take precedence over the standalone
+JSON file selectors.
+
+The messaging binding can set its own minimum. A weaker minimum than the
+stack requires a reason and an `amqps://` connection. PostgreSQL and S3
+transport enforcement depends on their configured TLS endpoints.
+
 ## Agent HTTP Bodies
 
-Worker commands accept these process-local ceilings:
+Workers and coordinators use the ceilings in `runtime.agent.http`. The worker
+also accepts these process-local options:
 
 | Flag | Environment variable | Default |
 | --- | --- | --- |
@@ -61,8 +143,9 @@ limits. See [Agent Credentials](./agent-credentials.mdx).
 
 The runtime uses one outbound TLS policy for agent, evaluator, and standalone
 credential-service HTTP. Agent exchanges include inline calls, deferred submissions, polls, and
-cancellation requests. On the worker and coordinator, set
-`--agent-tls-minimum` or `VIGILO_AGENT_TLS_MINIMUM`. Embedded deployments
+cancellation requests. Set `stack.tls_minimum` in `System.toml`, or set
+`--agent-tls-minimum` or `VIGILO_AGENT_TLS_MINIMUM` on the worker and coordinator.
+Embedded deployments
 set `agent_tls_minimum` in `HostedConfig` or `WorkerConfig`.
 
 | Minimum | Accepted connections |
@@ -429,8 +512,10 @@ If an evaluator exceeds its sandbox budget, the invocation is recorded as an eva
 ## Evaluator HTTP
 
 Workers execute evaluator HTTP only under an authorized attempt snapshot. Set
-`--evaluator-http-config` or `VIGILO_EVALUATOR_HTTP_CONFIG` to a worker-local JSON
-file for operator ceilings and credential bindings. Omitted fields use these defaults:
+operator ceilings and credential bindings in `[runtime.evaluator.http]` in
+`System.toml`. The `--evaluator-http-config` flag and
+`VIGILO_EVALUATOR_HTTP_CONFIG` also accept a worker-local JSON file. Omitted fields
+use these defaults:
 
 ```json
 {

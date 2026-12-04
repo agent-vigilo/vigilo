@@ -29,7 +29,7 @@ use vigilo::operations::{
 };
 
 const STORAGE: &str =
-    "provider='s3'\nalias='cases'\nbucket='cases'\nprefix='consumer'\nregion='us-east-1'\n";
+    "adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='consumer'\nregion='us-east-1'\n";
 
 /// Drop unpolled I/O while checking the exact output and executor compatibility.
 fn operation<T>(future: impl Future<Output = Result<T, Error>> + Send) {

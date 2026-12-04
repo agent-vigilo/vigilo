@@ -88,9 +88,11 @@ for input formats, storage configuration, batching, leases, and scheduler owners
 `run create` accepts inline/file YAML/JSON datasets or `--dataset-upload-id <id>`
 for finalized uploads. Both paths publish immutable plans and admit compact
 execution metadata. Complete admission returns `pending`; interrupted admission
-returns `creating` with recovery progress. Supply `--storage-config
-storage.toml` or set `VIGILO_STORAGE_CONFIG`; coordinators and workers use the
-same environment setting to resolve stored references.
+returns `creating` with recovery progress. Use the same
+`[services.storage.runs]` binding in
+[System.toml](../configuration/runtime-limits.mdx#systemtoml) for run
+creation, coordinators, and workers. Standalone deployments can also supply
+a separate owner TOML through `--storage-config` or `VIGILO_STORAGE_CONFIG`.
 
 `--prepare-only` holds a ready run in `creating`. Repeat the same inputs and
 `--run-id`, omitting that flag, to request execution. See

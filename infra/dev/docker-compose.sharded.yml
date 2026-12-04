@@ -24,6 +24,7 @@ services:
     command:
       ["cargo", "run", "-p", "vigilo", "--", "setup", "--skip-evaluators"]
     environment:
+      VIGILO_SYSTEM_CONFIG: /workspace/System.toml
       DATABASE_URL: ${VIGILO_CONTAINER_SHARD_001_DATABASE_URL:-postgresql://postgres:password@postgres-shard-001:5432/agent_vigilo}
       DATABASE_MAX_CONNECTIONS: ${DATABASE_MAX_CONNECTIONS:-5}
       VIGILO_CONTROL_DATABASE_ALIAS: primary

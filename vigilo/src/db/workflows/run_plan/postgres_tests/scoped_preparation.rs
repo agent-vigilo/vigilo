@@ -129,7 +129,7 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
         // The same operation methods use only the supplied restricted pool.
         let context = runtime_context(&restricted);
         context.dbr().await.unwrap().control_pool.set(restricted.clone()).unwrap();
-        let owner: crate::blob_storage::config::OwnerConfig = toml::from_str("provider='s3'\nalias='cases'\nbucket='cases'\nprefix='tests'\nregion='us-east-1'\n[credential_variables]\naccess_key='UNUSED_TEST_ACCESS'\nsecret_key='UNUSED_TEST_SECRET'").unwrap();
+        let owner: crate::blob_storage::config::OwnerConfig = toml::from_str("adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='tests'\nregion='us-east-1'\n[credential_variables]\naccess_key='UNUSED_TEST_ACCESS'\nsecret_key='UNUSED_TEST_SECRET'").unwrap();
         let client = crate::operations::RunClient::from_context(context, owner, Default::default(), Some(caller));
         let (input_result, input_calls) = record_queries(client.prepare_run(
             crate::operations::PrepareRun { run_id: Uuid::now_v7(), dataset_upload_id: f.upload.id, profile: f.payload.clone() }, &f.cancel

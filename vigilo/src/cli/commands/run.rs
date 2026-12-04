@@ -485,12 +485,12 @@ pub(crate) enum SubCommand {
         )]
         dataset_file: Option<PathBuf>,
         /// Finalized dataset catalog/upload ID; stores a non-dispatchable run plan
-        #[arg(long, conflicts_with_all=["dataset","dataset_file"], requires="storage_config")]
+        #[arg(long, conflicts_with_all=["dataset","dataset_file"])]
         dataset_upload_id: Option<Uuid>,
 
         /// Storage owner TOML used to resolve the finalized dataset and plan files
-        #[arg(long, env = "VIGILO_STORAGE_CONFIG")]
-        storage_config: PathBuf,
+        #[arg(long, env = "VIGILO_STORAGE_CONFIG", required = true)]
+        storage_config: Option<PathBuf>,
 
         /// Retain this ID when retrying interrupted plan preparation
         #[arg(long)]

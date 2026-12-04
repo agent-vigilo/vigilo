@@ -112,9 +112,34 @@ async fn run_creation_recovers_after_submitter_dies_before_admission_checkpoint(
         SHARD_ALIAS,
         "single-default",
     ));
+    let system_config = tempfile::NamedTempFile::new()?;
+    let mut services = toml::Table::new();
+    let mut storage = toml::Table::new();
+    for (role, variable) in [
+        ("runs", "VIGILO_STORAGE_CONFIG"),
+        ("registry", "VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG"),
+    ] {
+        let binding = toml::Table::from_iter([(
+            "binding_file".into(),
+            toml::Value::String(std::env::var(variable)?),
+        )]);
+        storage.insert(role.into(), toml::Value::Table(binding));
+    }
+    services.insert("storage".into(), toml::Value::Table(storage));
+    fs::write(
+        system_config.path(),
+        toml::to_string(&toml::Table::from_iter([(
+            "services".into(),
+            toml::Value::Table(services),
+        )]))?,
+    )?;
     let mut child = create
         .kill_on_drop(true)
+        .env_remove("VIGILO_STORAGE_CONFIG")
+        .env_remove("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")
         .args([
+            "--config",
+            path_arg(system_config.path())?,
             "run",
             "create",
             "--profile-file",

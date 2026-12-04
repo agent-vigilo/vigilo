@@ -12,8 +12,11 @@ use anyhow::{
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::db::workflows::dataset_upload;
 pub(crate) use crate::operations::creation::Preparation;
+use crate::{
+    blob_storage::config::OwnerConfig,
+    db::workflows::dataset_upload,
+};
 
 /// A bounded profile source; input configuration cannot become a dataset-sized
 /// allocation merely because a wrong file was supplied to plan preparation.
@@ -48,7 +51,7 @@ pub(super) async fn exec(
     profile: Option<String>,
     profile_file: Option<PathBuf>,
     upload_id: Uuid,
-    storage_config: PathBuf,
+    storage_config: Option<PathBuf>,
     run_id: Option<Uuid>,
     prepare_only: bool,
 ) -> anyhow::Result<()> {
@@ -61,6 +64,7 @@ pub(super) async fn exec(
         }
     });
     let result = async {
+        let owner = context.run_storage_owner(storage_config.as_deref()).await?;
         let payload = profile_input(profile, profile_file)?;
         let _: RunProfile = serde_json::from_value(payload.clone())?;
         let db = context.dbr().await?.control().await?;
@@ -69,16 +73,7 @@ pub(super) async fn exec(
             .await?
             .context("dataset is not finalized")?;
         let inputs = Preparation::new(payload, upload, catalog, None)?;
-        prepare(
-            context,
-            config,
-            inputs,
-            storage_config,
-            id,
-            prepare_only,
-            &cancel,
-        )
-        .await
+        prepare(context, config, inputs, owner, id, prepare_only, &cancel).await
     }
     .await
     .with_context(|| format!("run plan {id}; retry with --run-id {id} and the same inputs"));
@@ -90,12 +85,11 @@ pub(super) async fn prepare(
     context: Context,
     config: crate::db::workflows::run_creation::Config,
     inputs: Preparation,
-    storage_config: PathBuf,
+    owner: OwnerConfig,
     id: Uuid,
     prepare_only: bool,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
-    let owner = super::super::dataset::owner(&storage_config)?;
     let client = crate::operations::RunClient::from_context(context.clone(), owner, config, None);
     let prepared = client.prepare_inputs(inputs, id, cancel).await?;
     let result = if prepare_only {

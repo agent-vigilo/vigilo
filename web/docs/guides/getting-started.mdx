@@ -140,11 +140,10 @@ Set the local connection strings:
 ```bash
 export DATABASE_URL='postgresql://postgres:password@localhost:5432/agent_vigilo'
 export MESSAGING_URL='amqp://guest:guest@localhost:5672'
-export VIGILO_STORAGE_CONFIG="$PWD/infra/dev/storage.toml"
-export VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG="$PWD/infra/dev/registry-storage.toml"
+export VIGILO_SYSTEM_CONFIG="$PWD/System.toml"
 ```
 
-Use the bundled development owner configuration and export `DEV_S3_ACCESS_KEY_ID`
+Use the bundled development `System.toml` and export `DEV_S3_ACCESS_KEY_ID`
 and `DEV_S3_SECRET_ACCESS_KEY` from the selected dev env file as described
 in [Case Storage](/docs/architecture/case-storage/ingestion/#storage-owner-configuration).
 Creation, coordinator, and worker processes use the same storage binding.
@@ -154,8 +153,7 @@ On PowerShell:
 ```powershell
 $env:DATABASE_URL='postgresql://postgres:password@localhost:5432/agent_vigilo'
 $env:MESSAGING_URL='amqp://guest:guest@localhost:5672'
-$env:VIGILO_STORAGE_CONFIG="$PWD/infra/dev/storage.toml"
-$env:VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG="$PWD/infra/dev/registry-storage.toml"
+$env:VIGILO_SYSTEM_CONFIG="$PWD/System.toml"
 ```
 
 For sharding tests, start the overlay instead:

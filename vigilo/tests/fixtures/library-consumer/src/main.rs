@@ -77,7 +77,7 @@ fn main() {
     drop(client.control_run(run_id, vigilo::operations::ExecutionControl::Paused));
     let _runs = client
         .runs(
-            "provider='s3'\nalias='cases'\nbucket='cases'\nprefix='consumer'\nregion='us-east-1'\n",
+            "adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='consumer'\nregion='us-east-1'\n",
         )
         .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();

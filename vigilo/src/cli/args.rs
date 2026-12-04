@@ -66,8 +66,8 @@ impl EvaluatorPackageOptions {
 #[derive(Debug, Clone, Args)]
 pub(crate) struct MessagingOptions {
     /// Messaging URL (connection string)
-    #[arg(long, env = "MESSAGING_URL")]
-    pub(crate) messaging_url: String,
+    #[arg(long, env = "MESSAGING_URL", hide_env_values = true, required = true)]
+    pub(crate) messaging_url: Option<String>,
 
     /// Certificate and algorithm policy for AMQPS
     #[arg(
@@ -87,8 +87,17 @@ pub(crate) struct MessagingOptions {
 }
 
 impl MessagingOptions {
-    pub(crate) fn config(&self) -> anyhow::Result<mq::Config> {
-        Ok(mq::Config::new(self.messaging_url.clone())
+    pub(crate) fn config(&self, namespace: Option<&str>) -> anyhow::Result<mq::Config> {
+        let url = self.messaging_url.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "services.messaging.url_env, --messaging-url or MESSAGING_URL is required"
+            )
+        })?;
+        let config = match namespace {
+            Some(namespace) => mq::Config::explicit(url.clone(), Some(namespace)),
+            None => mq::Config::new(url.clone()),
+        };
+        Ok(config
             .with_tls(
                 self.messaging_tls_profile,
                 self.messaging_tls_ca_file.clone(),
@@ -374,10 +383,10 @@ pub mod parsers {
 #[derive(Debug, Clone, Copy, Args)]
 pub(crate) struct AgentHttpOptions {
     /// Maximum serialized agent request body in bytes
-    #[arg(long, env = "VIGILO_AGENT_MAX_REQUEST_BYTES", default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES, value_parser = clap::value_parser!(u64).range(1..=1_073_741_824))]
+    #[arg(long, env = "VIGILO_AGENT_MAX_REQUEST_BYTES", default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES, value_parser = clap::value_parser!(u64).range(1..=crate::agent_client::limits::MAX_BODY_BYTES))]
     agent_max_request_bytes: u64,
     /// Maximum agent response body in bytes, including error responses
-    #[arg(long, env = "VIGILO_AGENT_MAX_RESPONSE_BYTES", default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES, value_parser = clap::value_parser!(u64).range(1..=1_073_741_824))]
+    #[arg(long, env = "VIGILO_AGENT_MAX_RESPONSE_BYTES", default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES, value_parser = clap::value_parser!(u64).range(1..=crate::agent_client::limits::MAX_BODY_BYTES))]
     agent_max_response_bytes: u64,
 }
 

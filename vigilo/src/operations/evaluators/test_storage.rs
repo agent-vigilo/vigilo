@@ -32,7 +32,7 @@ impl Storage {
     pub(crate) async fn start() -> Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let owner = toml::from_str::<crate::blob_storage::config::OwnerConfig>(&format!(
-            "provider='s3'\nalias='test-registry'\nbucket='reg-fixture'\nprefix='objects'\nregion='us-east-1'\nendpoint='http://{}'\nallow_http=true\npath_style=true\n",
+            "adapter='s3'\nalias='test-registry'\nbucket='reg-fixture'\nprefix='objects'\nregion='us-east-1'\nendpoint='http://{}'\nallow_http=true\npath_style=true\n",
             listener.local_addr()?
         ))?.with_credentials(aws_sdk_s3::config::SharedCredentialsProvider::new(
             aws_sdk_s3::config::Credentials::new("fixture", "fixture", None, None, "fixture"),

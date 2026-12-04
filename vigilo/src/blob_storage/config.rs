@@ -37,7 +37,7 @@ pub(crate) struct CredentialVariables {
     pub session_token: Option<String>,
 }
 #[derive(Clone, Deserialize)]
-#[serde(tag = "provider", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(tag = "adapter", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum OwnerConfig {
     S3 {
         alias: String,
@@ -122,6 +122,7 @@ impl OwnerConfig {
     pub fn binding_hash(&self) -> Result<String> {
         #[derive(Serialize)]
         struct Binding<'a> {
+            // This serialized key is part of existing storage identities.
             provider: &'a str,
             alias: &'a str,
             bucket: &'a str,
@@ -361,8 +362,20 @@ fn validate_endpoint(endpoint: &str, allow_http: bool) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn adapter_key_preserves_storage_binding_identity() {
+        let owner: OwnerConfig = toml::from_str(
+            "adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='vigilo'\nregion='us-east-1'\nendpoint='http://127.0.0.1:3900'\nallow_http=true\npath_style=true\n",
+        )
+        .unwrap();
+        // Recorded from the original binding hash for these storage settings.
+        assert_eq!(
+            owner.binding_hash().unwrap(),
+            "415ddb69090b5f55bb30ef88c7eda4f6f67b8d8a7784ac9c0b0df9cdf9d4e4e5"
+        );
+    }
+    #[test]
     fn binding_pins_namespace_but_allows_credential_rotation() {
-        let text = "provider='s3'\nalias='cases'\nbucket='cases'\nprefix='vigilo'\nregion='us-east-1'\nendpoint='http://127.0.0.1:3900'\nallow_http=true\npath_style=true\n";
+        let text = "adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='vigilo'\nregion='us-east-1'\nendpoint='http://127.0.0.1:3900'\nallow_http=true\npath_style=true\n";
         let a: OwnerConfig = toml::from_str(text).unwrap();
         a.validate(&FormatLimits::default()).unwrap();
         let b: OwnerConfig = toml::from_str(&format!(
@@ -374,7 +387,7 @@ mod tests {
             toml::from_str(&text.replace("prefix='vigilo'", "prefix='elsewhere'")).unwrap();
         assert_ne!(a.binding_hash().unwrap(), moved.binding_hash().unwrap());
         assert!(
-            toml::from_str::<OwnerConfig>(&text.replace("provider='s3'", "provider='unknown'"))
+            toml::from_str::<OwnerConfig>(&text.replace("adapter='s3'", "adapter='unknown'"))
                 .is_err()
         );
     }
@@ -387,7 +400,7 @@ mod tests {
             "http://example.com",
         ] {
             let text = format!(
-                "provider='s3'\nalias='cases'\nbucket='cases'\nprefix='vigilo'\nregion='us-east-1'\nendpoint='{endpoint}'\n"
+                "adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='vigilo'\nregion='us-east-1'\nendpoint='{endpoint}'\n"
             );
             let owner: OwnerConfig = toml::from_str(&text).unwrap();
             assert!(owner.validate(&FormatLimits::default()).is_err());

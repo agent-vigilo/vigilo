@@ -476,7 +476,7 @@ mod tests {
 
     fn client() -> RunClient {
         super::super::Client::new(super::super::Config::new("postgresql://localhost:1/vigilo".into())).unwrap()
-            .runs("provider='s3'\nalias='cases'\nbucket='cases'\nprefix='tests'\nregion='us-east-1'\n[credential_variables]\naccess_key='TEST_ACCESS'\nsecret_key='TEST_SECRET'\n").unwrap()
+            .runs("adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='tests'\nregion='us-east-1'\n[credential_variables]\naccess_key='TEST_ACCESS'\nsecret_key='TEST_SECRET'\n").unwrap()
     }
     #[tokio::test]
     async fn invalid_input_and_precancelled_work_never_require_services() {

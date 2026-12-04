@@ -41,8 +41,8 @@ struct Source {
     input_file: PathBuf,
     #[arg(long, value_enum)]
     input_format: InputFormat,
-    #[arg(long)]
-    storage_config: PathBuf,
+    #[arg(long, required = true)]
+    storage_config: Option<PathBuf>,
 }
 #[derive(Debug, Subcommand)]
 enum Operation {
@@ -72,14 +72,11 @@ enum Operation {
     /// Remove one bounded page of an aborted/expired upload's exact owned keys
     Cleanup {
         upload_id: Uuid,
-        #[arg(long)]
-        storage_config: PathBuf,
+        #[arg(long, required = true)]
+        storage_config: Option<PathBuf>,
         #[arg(long,default_value_t=100,value_parser=clap::value_parser!(u32).range(1..=256))]
         limit: u32,
     },
-}
-pub(super) fn owner(path: &std::path::Path) -> Result<OwnerConfig> {
-    OwnerConfig::load(path)
 }
 #[async_trait]
 impl Executable for Command {
@@ -117,7 +114,7 @@ async fn exec(operation: Operation, context: Context, cancel: &CancellationToken
             storage_config,
             limit,
         } => {
-            let owner = owner(&storage_config)?;
+            let owner = context.run_storage_owner(storage_config.as_deref()).await?;
             let client = DatasetClient::operator(db.clone(), owner);
             let result = client.cleanup(upload_id, limit, cancel).await?;
             output.write_value(&json!({"data":result}))?;
@@ -132,10 +129,16 @@ async fn exec(operation: Operation, context: Context, cancel: &CancellationToken
             limits.segment.max_cases = segment_cases as usize;
             limits.segment.max_bytes = segment_bytes as usize;
             limits.resident_segment_bytes = limits.segment.max_bytes * limits.resident_segments;
-            upload(db, output, source, upload_id, limits, cancel).await?;
+            let owner = context
+                .run_storage_owner(source.storage_config.as_deref())
+                .await?;
+            upload(db, output, source, owner, upload_id, limits, cancel).await?;
         }
         Operation::Resume { upload_id, source } => {
-            let client = DatasetClient::operator(db.clone(), owner(&source.storage_config)?);
+            let owner = context
+                .run_storage_owner(source.storage_config.as_deref())
+                .await?;
+            let client = DatasetClient::operator(db.clone(), owner);
             let result = client
                 .resume_file(upload_id, source.input_file, source.input_format, cancel)
                 .await?;
@@ -148,11 +151,11 @@ async fn upload(
     db: &sqlx::PgPool,
     output: &crate::context::output::Buffer,
     source: Source,
+    owner: OwnerConfig,
     upload_id: Option<Uuid>,
     limits: FormatLimits,
     cancel: &CancellationToken,
 ) -> Result<()> {
-    let owner = owner(&source.storage_config)?;
     owner.validate(&limits)?;
     let prepared =
         PreparedDataset::file(source.input_file, source.input_format, limits, cancel).await?;

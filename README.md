@@ -51,6 +51,7 @@ A run completes after exact chunk settlement, including when retained results ar
 ## Start Here
 
 - [Getting started](https://agentvigilo.com/docs/guides/getting-started): run your first evaluation.
+- [System.toml](System.toml) selects the standalone development services.
 - [CLI reference](https://agentvigilo.com/docs/guides/cli-reference): canonical commands for evaluators, runs, databases, and rebalancing.
 - [Architecture overview](https://agentvigilo.com/docs/architecture/structure/): containers, components, flows, and state diagrams.
 - [Scale-out and shard migration](https://agentvigilo.com/docs/architecture/scaling): 128 logical run shards and expansion guidance.

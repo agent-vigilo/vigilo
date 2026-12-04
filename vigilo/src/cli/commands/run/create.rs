@@ -8,7 +8,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::{
-    blob_storage::config::OwnerConfig,
     contracts::case_storage::FormatLimits,
     dataset_ingestion::{
         self,
@@ -28,7 +27,7 @@ pub(super) async fn exec(
     profile_file: Option<PathBuf>,
     dataset: Option<String>,
     dataset_file: Option<PathBuf>,
-    storage_config: PathBuf,
+    storage_config: Option<PathBuf>,
     run_id: Option<Uuid>,
     prepare_only: bool,
 ) -> anyhow::Result<()> {
@@ -41,7 +40,7 @@ pub(super) async fn exec(
         }
     });
     let result = async {
-        let owner = OwnerConfig::load(&storage_config)?;
+        let owner = context.run_storage_owner(storage_config.as_deref()).await?;
         let limits = FormatLimits::default();
         owner.validate(&limits)?;
         let db = context.dbr().await?.control().await?;
@@ -115,16 +114,7 @@ pub(super) async fn exec(
             "dataset changed while resuming run"
         );
         let inputs = create_blob::Preparation::new(payload, upload, catalog, existing)?;
-        create_blob::prepare(
-            context,
-            config,
-            inputs,
-            storage_config,
-            id,
-            prepare_only,
-            &cancel,
-        )
-        .await
+        create_blob::prepare(context, config, inputs, owner, id, prepare_only, &cancel).await
     }
     .await
     .with_context(|| format!("run {id}; retry with --run-id {id} and the same inputs"));

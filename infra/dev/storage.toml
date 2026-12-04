@@ -1,5 +1,5 @@
 # Shared host/container identity for the bundled development bucket.
-provider = "s3"
+adapter = "s3"
 alias = "case-storage"
 bucket = "vigilo-dev"
 prefix = "vigilo"

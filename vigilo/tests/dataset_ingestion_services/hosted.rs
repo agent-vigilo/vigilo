@@ -120,7 +120,7 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
         "requires disposable local Ceph"
     );
     let owner = format!(
-        "provider='s3'\nalias='cases'\nbucket='{}'\nprefix='hosted-dataset/{}'\nregion='us-east-1'\nendpoint='{endpoint}'\nallow_http=true\npath_style=true\n",
+        "adapter='s3'\nalias='cases'\nbucket='{}'\nprefix='hosted-dataset/{}'\nregion='us-east-1'\nendpoint='{endpoint}'\nallow_http=true\npath_style=true\n",
         env("VIGILO_BLOB_TEST_BUCKET")?,
         Uuid::now_v7()
     );

@@ -33,6 +33,7 @@ use super::{
         PlacementOptions,
         WasmOptions,
     },
+    system_config::SystemConfig,
 };
 
 pub(crate) struct CommandContextConfig {
@@ -99,15 +100,15 @@ impl Command {
         )
     }
 
-    pub(crate) fn context_config(
+    pub(super) fn context_config(
         &self,
         control_database_alias: &str,
+        system: &SystemConfig,
     ) -> anyhow::Result<CommandContextConfig> {
         let mut messaging = None;
         let mut agent_credentials = None;
-        let mut agent_tls_minimum = crate::tls::Minimum::default();
-        let mut agent_tls_ca_file = None;
-        let mut agent_http = crate::agent_client::limits::Limits::default();
+        let (mut agent_tls_minimum, mut agent_tls_ca_file) = system.agent_tls();
+        let mut agent_http = system.agent_http_limits();
         let mut wasm = WasmOptions::default();
         let mut circuit_breaker = CircuitBreakerOptions::default();
         let mut database_operation_timeout = None;
@@ -115,7 +116,7 @@ impl Command {
 
         match self {
             Self::Coordinator(command) => {
-                messaging = Some(command.messaging.config()?);
+                messaging = Some(command.messaging.config(system.messaging_namespace())?);
                 agent_credentials = command.agent_credentials.clone();
                 agent_tls_minimum = command.agent_tls_minimum;
                 agent_tls_ca_file = command.agent_tls_ca_file.clone();
@@ -123,7 +124,7 @@ impl Command {
                 database_operation_timeout = Some(command.database_operation_timeout.config()?);
             }
             Self::Worker(command) => {
-                messaging = Some(command.messaging.config()?);
+                messaging = Some(command.messaging.config(system.messaging_namespace())?);
                 wasm = command.wasm;
                 agent_http = command.agent_http.config();
                 agent_credentials = command.agent_credentials.clone();

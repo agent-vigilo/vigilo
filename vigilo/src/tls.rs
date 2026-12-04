@@ -53,7 +53,10 @@ use serde::Serialize;
 
 /// Minimum security for outbound HTTP traffic. Each HTTPS policy offers
 /// stronger allowed algorithms first. Peers select the final combination.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum Minimum {
     /// Accept modern classical TLS 1.2 and allow explicitly configured HTTP.
     #[default]

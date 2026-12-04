@@ -81,7 +81,7 @@ impl Storage {
             ))
             .force_path_style(true);
         let mut toml = format!(
-            "provider = 's3'\nalias = 'registry'\nbucket = '{bucket}'\nprefix = '{prefix}'\nregion = '{region}'\nallow_http = true\npath_style = true\n",
+            "adapter = 's3'\nalias = 'registry'\nbucket = '{bucket}'\nprefix = '{prefix}'\nregion = '{region}'\nallow_http = true\npath_style = true\n",
         );
         if endpoint != "aws" {
             toml.push_str(&format!("endpoint = '{endpoint}'\n"));

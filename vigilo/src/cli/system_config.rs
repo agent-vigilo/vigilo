@@ -1,0 +1,650 @@
+//! Operator-owned standalone runtime configuration.
+//!
+//! Read the deployment file once, reuse the CLI parsers for scalar limits,
+//! and hand structured bindings to the existing runtime validators. Values
+//! supplied in the file take precedence over legacy environment settings.
+//! Credentials and storage identity remain owned by their existing adapters.
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    path::{
+        Path,
+        PathBuf,
+    },
+};
+
+use anyhow::{
+    Context as _,
+    ensure,
+};
+use clap::{
+    Command,
+    ValueEnum,
+};
+use serde::Deserialize;
+
+use crate::{
+    agent_client::{
+        credentials,
+        limits::{
+            Limits,
+            MAX_BODY_BYTES,
+        },
+    },
+    evaluator_requests,
+    mq::BrokerTlsProfile,
+    tls::Minimum,
+};
+
+const MAX_BYTES: u64 = 1024 * 1024;
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct SystemConfig {
+    stack: Stack,
+    pub(super) services: Services,
+    pub(super) runtime: Runtime,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Stack {
+    tls_minimum: Option<Minimum>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Services {
+    database: Database,
+    messaging: Messaging,
+    pub(super) storage: Storage,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Storage {
+    pub(super) runs: Option<StorageBinding>,
+    pub(super) registry: Option<StorageBinding>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StorageBinding {
+    pub(super) binding_file: PathBuf,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Database {
+    url_env: Option<String>,
+    max_connections: Option<u32>,
+    acquire_timeout_seconds: Option<u64>,
+    operation_timeout_seconds: Option<u64>,
+    control_alias: Option<String>,
+    default_shard_alias: Option<String>,
+    shard_assignment_policy: Option<String>,
+    circuit_breaker: CircuitBreaker,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Messaging {
+    url_env: Option<String>,
+    namespace: Option<String>,
+    tls: MessagingTls,
+    circuit_breaker: CircuitBreaker,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct MessagingTls {
+    minimum: Option<Minimum>,
+    reason: Option<String>,
+    ca_file: Option<PathBuf>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct CircuitBreaker {
+    enabled: Option<bool>,
+    failure_threshold: Option<u32>,
+    initial_open_seconds: Option<u64>,
+    max_open_seconds: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Runtime {
+    worker: Worker,
+    coordinator: Coordinator,
+    run_creation: RunCreation,
+    pub(super) agent: Agent,
+    pub(super) evaluator: Evaluator,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Worker {
+    max_inflight_chunks: Option<u16>,
+    wasm: Wasm,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Agent {
+    http: AgentHttp,
+    pub(super) credentials: Option<credentials::Config>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AgentHttp {
+    max_request_bytes: Option<u64>,
+    max_response_bytes: Option<u64>,
+    ca_file: Option<PathBuf>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Evaluator {
+    pub(super) http: Option<evaluator_requests::Config>,
+    http_policy_max_age_seconds: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RunCreation {
+    case_batch_size: Option<u64>,
+    case_page_budget: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Coordinator {
+    tick_seconds: Option<u64>,
+    lease_seconds: Option<u64>,
+    max_create_recovery_per_cycle: Option<u64>,
+    max_dispatch_per_cycle: Option<u64>,
+    max_finalize_per_cycle: Option<u64>,
+    max_aggregation_pages_per_cycle: Option<u64>,
+    aggregation_time_budget_ms: Option<u64>,
+    aggregation_parallelism: Option<u64>,
+    aggregation_database_parallelism: Option<u64>,
+    run_chunk_dispatch_window_size: Option<u64>,
+    chunk_lease_recovery_batch_size: Option<u64>,
+    chunk_lease_max_recoveries: Option<u64>,
+    outbox_batch_size: Option<u64>,
+    outbox_publish_parallelism: Option<u64>,
+    outbox_lease_seconds: Option<u64>,
+    outbox_retry_delay_seconds: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Wasm {
+    max_memory_bytes: Option<u64>,
+    max_table_elements: Option<u64>,
+    max_instances: Option<u64>,
+    max_memories: Option<u64>,
+    max_tables: Option<u64>,
+    fuel_per_evaluation: Option<u64>,
+    timeout_ms: Option<u64>,
+    epoch_tick_interval_ms: Option<u64>,
+    max_concurrent_evaluations: Option<u64>,
+    max_log_message_bytes: Option<u64>,
+    max_log_messages: Option<u64>,
+}
+
+impl SystemConfig {
+    /// Bound the deployment input and report parser locations without quoting values.
+    pub(super) fn load(path: &Path) -> anyhow::Result<Self> {
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .with_context(|| format!("open system configuration {}", path.display()))?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .context("read system configuration")?;
+        ensure!(
+            bytes.len() as u64 <= MAX_BYTES,
+            "system configuration exceeds 1 MiB"
+        );
+        let text = std::str::from_utf8(&bytes).context("system configuration must be UTF-8")?;
+        let mut config: Self = toml::from_str(text).map_err(|error| {
+            let line = error.span().map_or(1, |span| {
+                text.as_bytes()
+                    .iter()
+                    .take(span.start)
+                    .filter(|&&b| b == b'\n')
+                    .count()
+                    + 1
+            });
+            anyhow::anyhow!("invalid system configuration at line {line}")
+        })?;
+        if let Some(namespace) = &config.services.messaging.namespace {
+            ensure!(
+                !namespace.is_empty()
+                    && namespace.len() <= 128
+                    && namespace
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+                "invalid services.messaging.namespace"
+            );
+        }
+        let agent_http = config.agent_http_limits();
+        ensure!(
+            (1..=MAX_BODY_BYTES).contains(&agent_http.max_request_bytes)
+                && (1..=MAX_BODY_BYTES).contains(&agent_http.max_response_bytes),
+            "runtime.agent.http byte limits must be between 1 and {MAX_BODY_BYTES}"
+        );
+        let directory = path
+            .parent()
+            .context("System.toml directory is unavailable")?;
+        for binding in [
+            &mut config.services.storage.runs,
+            &mut config.services.storage.registry,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ensure!(
+                !binding.binding_file.as_os_str().is_empty(),
+                "storage binding_file is empty"
+            );
+            binding.binding_file = directory.join(&binding.binding_file);
+        }
+        let tls = &config.services.messaging.tls;
+        if let (Some(stack), Some(override_minimum)) = (config.stack.tls_minimum, tls.minimum) {
+            ensure!(
+                override_minimum >= stack
+                    || tls
+                        .reason
+                        .as_ref()
+                        .is_some_and(|reason| !reason.trim().is_empty()),
+                "a weaker services.messaging.tls.minimum requires a reason"
+            );
+        }
+        Ok(config)
+    }
+
+    pub(super) fn messaging_namespace(&self) -> Option<&str> {
+        self.services.messaging.namespace.as_deref()
+    }
+
+    pub(super) fn agent_http_limits(&self) -> Limits {
+        let defaults = Limits::default();
+        let http = &self.runtime.agent.http;
+        Limits {
+            max_request_bytes: http.max_request_bytes.unwrap_or(defaults.max_request_bytes),
+            max_response_bytes: http
+                .max_response_bytes
+                .unwrap_or(defaults.max_response_bytes),
+        }
+    }
+
+    pub(super) fn agent_tls(&self) -> (Minimum, Option<PathBuf>) {
+        (
+            self.stack.tls_minimum.unwrap_or_default(),
+            self.runtime.agent.http.ca_file.clone(),
+        )
+    }
+
+    /// Share CLI range and enum validation with the deployment file.
+    pub(super) fn configure(&self, command: Command) -> Command {
+        let database = &self.services.database;
+        let messaging = &self.services.messaging;
+        let runtime = &self.runtime;
+        let mut defaults = BTreeMap::new();
+        macro_rules! default {
+            ($id:literal, $value:expr) => {
+                if let Some(value) = &$value {
+                    defaults.insert($id, value.to_string());
+                }
+            };
+        }
+        default!(
+            "database_pool_max_connections_per_target",
+            database.max_connections
+        );
+        default!(
+            "database_acquire_timeout_seconds",
+            database.acquire_timeout_seconds
+        );
+        default!(
+            "operation_timeout_seconds",
+            database.operation_timeout_seconds
+        );
+        default!("control_database_alias", database.control_alias);
+        default!("default_shard_database_alias", database.default_shard_alias);
+        default!("shard_assignment_policy", database.shard_assignment_policy);
+        default!("enabled", database.circuit_breaker.enabled);
+        default!(
+            "failure_threshold",
+            database.circuit_breaker.failure_threshold
+        );
+        default!(
+            "initial_open_seconds",
+            database.circuit_breaker.initial_open_seconds
+        );
+        default!(
+            "max_open_seconds",
+            database.circuit_breaker.max_open_seconds
+        );
+        default!(
+            "messaging_circuit_breaker_enabled",
+            messaging.circuit_breaker.enabled
+        );
+        default!(
+            "messaging_circuit_failure_threshold",
+            messaging.circuit_breaker.failure_threshold
+        );
+        default!(
+            "messaging_circuit_initial_open_seconds",
+            messaging.circuit_breaker.initial_open_seconds
+        );
+        default!(
+            "messaging_circuit_max_open_seconds",
+            messaging.circuit_breaker.max_open_seconds
+        );
+        default!("max_inflight_chunks", runtime.worker.max_inflight_chunks);
+        default!("case_batch_size", runtime.run_creation.case_batch_size);
+        default!("case_page_budget", runtime.run_creation.case_page_budget);
+        default!(
+            "agent_max_request_bytes",
+            runtime.agent.http.max_request_bytes
+        );
+        default!(
+            "agent_max_response_bytes",
+            runtime.agent.http.max_response_bytes
+        );
+        default!(
+            "evaluator_http_policy_max_age_seconds",
+            runtime.evaluator.http_policy_max_age_seconds
+        );
+        default!("tick_seconds", runtime.coordinator.tick_seconds);
+        default!("lease_seconds", runtime.coordinator.lease_seconds);
+        default!(
+            "max_create_recovery_per_cycle",
+            runtime.coordinator.max_create_recovery_per_cycle
+        );
+        default!(
+            "max_dispatch_per_cycle",
+            runtime.coordinator.max_dispatch_per_cycle
+        );
+        default!(
+            "max_finalize_per_cycle",
+            runtime.coordinator.max_finalize_per_cycle
+        );
+        default!(
+            "max_aggregation_pages_per_cycle",
+            runtime.coordinator.max_aggregation_pages_per_cycle
+        );
+        default!(
+            "aggregation_time_budget_ms",
+            runtime.coordinator.aggregation_time_budget_ms
+        );
+        default!(
+            "aggregation_parallelism",
+            runtime.coordinator.aggregation_parallelism
+        );
+        default!(
+            "aggregation_database_parallelism",
+            runtime.coordinator.aggregation_database_parallelism
+        );
+        default!(
+            "run_chunk_dispatch_window_size",
+            runtime.coordinator.run_chunk_dispatch_window_size
+        );
+        default!(
+            "chunk_lease_recovery_batch_size",
+            runtime.coordinator.chunk_lease_recovery_batch_size
+        );
+        default!(
+            "chunk_lease_max_recoveries",
+            runtime.coordinator.chunk_lease_max_recoveries
+        );
+        default!("outbox_batch_size", runtime.coordinator.outbox_batch_size);
+        default!(
+            "outbox_publish_parallelism",
+            runtime.coordinator.outbox_publish_parallelism
+        );
+        default!(
+            "outbox_lease_seconds",
+            runtime.coordinator.outbox_lease_seconds
+        );
+        default!(
+            "outbox_retry_delay_seconds",
+            runtime.coordinator.outbox_retry_delay_seconds
+        );
+        default!("max_memory_bytes", runtime.worker.wasm.max_memory_bytes);
+        default!("max_table_elements", runtime.worker.wasm.max_table_elements);
+        default!("max_instances", runtime.worker.wasm.max_instances);
+        default!("max_memories", runtime.worker.wasm.max_memories);
+        default!("max_tables", runtime.worker.wasm.max_tables);
+        default!(
+            "fuel_per_evaluation",
+            runtime.worker.wasm.fuel_per_evaluation
+        );
+        default!("timeout_ms", runtime.worker.wasm.timeout_ms);
+        default!(
+            "epoch_tick_interval_ms",
+            runtime.worker.wasm.epoch_tick_interval_ms
+        );
+        default!(
+            "max_concurrent_evaluations",
+            runtime.worker.wasm.max_concurrent_evaluations
+        );
+        default!(
+            "max_log_message_bytes",
+            runtime.worker.wasm.max_log_message_bytes
+        );
+        default!("max_log_messages", runtime.worker.wasm.max_log_messages);
+
+        if let Some(minimum) = self.stack.tls_minimum {
+            defaults.insert("agent_tls_minimum", cli_name(minimum));
+        }
+        if let Some(minimum) = messaging.tls.minimum.or(self.stack.tls_minimum) {
+            let profile = match minimum {
+                Minimum::Classical12 => BrokerTlsProfile::Classical12,
+                Minimum::Classical13 => BrokerTlsProfile::Classical13,
+                Minimum::PostQuantum => BrokerTlsProfile::PostQuantum,
+                Minimum::Cnsa2 => BrokerTlsProfile::Cnsa2,
+            };
+            defaults.insert("messaging_tls_profile", cli_name(profile));
+        }
+        self.configure_command(command, &defaults)
+    }
+
+    fn configure_command(&self, command: Command, defaults: &BTreeMap<&str, String>) -> Command {
+        // Local evaluator operations keep their own Wasm settings.
+        let evaluator = matches!(
+            command.get_name(),
+            "evaluator" | "evaluators" | "test" | "package" | "publish"
+        );
+        command
+            .mut_args(|arg| {
+                let id = arg.get_id().as_str();
+                let env = match id {
+                    "database_url" => self.services.database.url_env.as_ref(),
+                    "messaging_url" => self.services.messaging.url_env.as_ref(),
+                    _ => None,
+                };
+                if let Some(env) = env {
+                    return arg.env(env.clone()).hide_env_values(true);
+                }
+                let path = match id {
+                    "agent_tls_ca_file" => self.runtime.agent.http.ca_file.as_ref(),
+                    "messaging_tls_ca_file" => self.services.messaging.tls.ca_file.as_ref(),
+                    _ => None,
+                };
+                if let Some(path) = path {
+                    return arg
+                        .env(None::<&str>)
+                        .default_value(path.clone().into_os_string());
+                }
+                if (id == "storage_config" && self.services.storage.runs.is_some())
+                    || (id == "registry_storage_config" && self.services.storage.registry.is_some())
+                {
+                    return arg.required(false).env(None::<&str>);
+                }
+                match defaults.get(id) {
+                    Some(value) if !evaluator => arg.env(None::<&str>).default_value(value.clone()),
+                    _ => arg,
+                }
+            })
+            .mut_subcommands(|child| self.configure_command(child, defaults))
+    }
+}
+
+fn cli_name(value: impl ValueEnum) -> String {
+    value
+        .to_possible_value()
+        .expect("runtime value has a CLI spelling")
+        .get_name()
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use clap::{
+        CommandFactory,
+        FromArgMatches,
+    };
+
+    use super::*;
+    use crate::cli::App;
+
+    fn load(text: &str) -> anyhow::Result<SystemConfig> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(text.as_bytes())?;
+        SystemConfig::load(file.path())
+    }
+
+    #[test]
+    fn separate_storage_owners_and_worker_settings_use_existing_validators() -> anyhow::Result<()> {
+        let config = load(
+            r#"
+[stack]
+tls_minimum = "post-quantum"
+[services.database]
+max_connections = 7
+[services.messaging.tls]
+minimum = "classical12"
+reason = "fixture has a classical broker"
+[runtime.worker]
+max_inflight_chunks = 8
+[runtime.worker.wasm]
+max_instances = 12
+[runtime.agent.http]
+max_request_bytes = 12345
+[runtime.evaluator.http]
+requests = 3
+[services.storage.runs]
+binding_file = "runs.toml"
+[services.storage.registry]
+binding_file = "registry.toml"
+"#,
+        )?;
+        let matches = config.configure(App::command()).try_get_matches_from([
+            "vigilo",
+            "worker",
+            "--messaging-url",
+            "amqps://broker.example",
+            "start",
+        ])?;
+        let worker = matches.subcommand_matches("worker").unwrap();
+        assert_eq!(worker.get_one::<u64>("max_instances"), Some(&12));
+        assert_eq!(
+            worker
+                .subcommand_matches("start")
+                .unwrap()
+                .get_one::<u16>("max_inflight_chunks"),
+            Some(&8)
+        );
+        assert_eq!(
+            worker.get_one::<BrokerTlsProfile>("messaging_tls_profile"),
+            Some(&BrokerTlsProfile::Classical12)
+        );
+        let app = App::from_arg_matches(&matches)?;
+        assert_eq!(app.database_pool_max_connections_per_target, 7);
+        let runtime = app.command.context_config("primary", &config)?;
+        assert_eq!(runtime.agent_tls_minimum, Minimum::PostQuantum);
+        assert_eq!(runtime.agent_http.max_request_bytes, 12345);
+        let coordinator = config.configure(App::command()).try_get_matches_from([
+            "vigilo",
+            "coordinator",
+            "--messaging-url",
+            "amqps://broker.example",
+            "once",
+        ])?;
+        let coordinator = App::from_arg_matches(&coordinator)?;
+        assert_eq!(
+            coordinator
+                .command
+                .context_config("primary", &config)?
+                .agent_http
+                .max_request_bytes,
+            12345
+        );
+        assert_eq!(
+            config.services.storage.runs.unwrap().binding_file,
+            std::env::temp_dir().join("runs.toml")
+        );
+        assert_eq!(
+            config.services.storage.registry.unwrap().binding_file,
+            std::env::temp_dir().join("registry.toml")
+        );
+        evaluator_requests::Service::configured(config.runtime.evaluator.http.unwrap())?;
+        Ok(())
+    }
+
+    #[test]
+    fn stack_minimum_applies_to_messaging_without_an_exception() -> anyhow::Result<()> {
+        let config = load("[stack]\ntls_minimum = 'post-quantum'")?;
+        let matches = config.configure(App::command()).try_get_matches_from([
+            "vigilo",
+            "coordinator",
+            "--messaging-url",
+            "amqp://broker.example",
+            "once",
+        ])?;
+        let app = App::from_arg_matches(&matches)?;
+        assert!(app.command.context_config("primary", &config).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unknown_settings_and_weaker_tls_without_a_reason() {
+        assert!(load("[stack]\ntls_minium = 'post-quantum'").is_err());
+        assert!(load("[services.storage.runs]\nadapter = 's3'").is_err());
+        assert!(load("[stack]\ntls_minimum = 'post-quantum'\n[services.messaging.tls]\nminimum = 'classical12'").is_err());
+        let config = load("[runtime.worker]\nmax_inflight_chunks = 0").unwrap();
+        assert!(
+            config
+                .configure(App::command())
+                .try_get_matches_from([
+                    "vigilo",
+                    "worker",
+                    "--messaging-url",
+                    "amqp://broker.example",
+                    "start"
+                ])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn shipped_development_config_selects_distinct_storage_bindings() -> anyhow::Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let config = SystemConfig::load(&root.join("System.toml"))?;
+        let runs = config.services.storage.runs.unwrap().binding_file;
+        let registry = config.services.storage.registry.unwrap().binding_file;
+        assert_eq!(runs, root.join("infra/dev/storage.toml"));
+        assert_eq!(registry, root.join("infra/dev/registry-storage.toml"));
+        let runs = crate::blob_storage::config::OwnerConfig::load(&runs)?;
+        let registry = crate::blob_storage::config::OwnerConfig::load(&registry)?;
+        assert_ne!(runs.binding_hash()?, registry.binding_hash()?);
+        Ok(())
+    }
+}

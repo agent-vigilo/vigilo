@@ -25,7 +25,7 @@ The dataset comes from the
 Every reference contains the actual object's byte count and independently
 calculated BLAKE3 digest. JSON objects have no trailing newline; JSONL does.
 The `development` alias and example keys are illustrative, without credentials
-or provider URLs. Storage configuration resolves the alias to a provider and bucket or container.
+or provider URLs. A storage binding resolves the alias to an adapter and a bucket or container.
 
 Source cases preserve omitted fields and original tag ordering. Workers normalize
 and validate them before execution. The manifest records the dataset hash and dataset-version UUID separately
