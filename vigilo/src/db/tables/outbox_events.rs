@@ -88,13 +88,13 @@ pub(crate) async fn select_outbox_event_by_id(
     db: &PgPool,
     id: Uuid,
 ) -> anyhow::Result<Option<OutboxEvent>> {
-    let event = sqlx::query_as::<_, OutboxEvent>(&format!(
+    let event = sqlx::query_as::<_, OutboxEvent>(sqlx::AssertSqlSafe(format!(
         r#"
         {}
         WHERE e.id = $1::uuid
         "#,
         OUTBOX_EVENT_SELECT
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?;
@@ -108,7 +108,7 @@ pub(crate) async fn list_outbox_events_by_status(
     status: &str,
     limit: i64,
 ) -> anyhow::Result<Vec<OutboxEvent>> {
-    let events = sqlx::query_as::<_, OutboxEvent>(&format!(
+    let events = sqlx::query_as::<_, OutboxEvent>(sqlx::AssertSqlSafe(format!(
         r#"
         {}
         WHERE e.status = $1::outbox_status
@@ -116,7 +116,7 @@ pub(crate) async fn list_outbox_events_by_status(
         LIMIT $2
         "#,
         OUTBOX_EVENT_SELECT
-    ))
+    )))
     .bind(status)
     .bind(limit)
     .fetch_all(db)
@@ -336,11 +336,11 @@ mod tests {
         let role = format!("outbox_caller_{}", Uuid::new_v4().simple());
         let owner = format!("outbox_owner_{}", Uuid::new_v4().simple());
         let mut tx = pool.begin().await.unwrap();
-        sqlx::raw_sql(&format!("CREATE ROLE {role} NOLOGIN; GRANT USAGE ON SCHEMA public TO {role}; SET LOCAL ROLE {role};"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} NOLOGIN; GRANT USAGE ON SCHEMA public TO {role}; SET LOCAL ROLE {role};")))
             .execute(&mut *tx).await.unwrap();
         sqlx::raw_sql("DO $$ BEGIN BEGIN PERFORM * FROM public.vigilo_claim_outbox(1,60); RAISE EXCEPTION 'unexpected access'; EXCEPTION WHEN insufficient_privilege THEN NULL; END; END $$;")
             .execute(&mut *tx).await.unwrap();
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "RESET ROLE; CREATE ROLE {owner} NOLOGIN;
             GRANT USAGE ON SCHEMA public TO {owner};
             GRANT SELECT ON public.outbox_events, public.outbox_delivery_queue TO {owner};
@@ -348,7 +348,7 @@ mod tests {
             ALTER FUNCTION public.vigilo_claim_outbox(bigint,integer) OWNER TO {owner};
             GRANT EXECUTE ON FUNCTION public.vigilo_claim_outbox(bigint,integer) TO {role};
             SET LOCAL ROLE {role};"
-        ))
+        )))
         .execute(&mut *tx)
         .await
         .unwrap();

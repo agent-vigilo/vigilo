@@ -98,7 +98,7 @@ async fn receipt_execution_reads_stay_within_the_chunk_as_run_history_grows(pool
             "execution_attempts",
             "execution_aggregates",
         ] {
-            sqlx::query(&format!("ANALYZE {table}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("ANALYZE {table}")))
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -135,10 +135,10 @@ async fn receipt_execution_reads_stay_within_the_chunk_as_run_history_grows(pool
                     "failed_chunk_count": 0, "cancelled_chunk_count": 0, "status": "completed"
                 })
             );
-            let explained: Value = sqlx::query_scalar(&format!(
+            let explained: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "EXPLAIN (ANALYZE, BUFFERS, TIMING FALSE, FORMAT JSON) {}",
                 include_str!("receipt.sql")
-            ))
+            )))
             .bind(run)
             .bind(4_i16)
             .bind(chunk)

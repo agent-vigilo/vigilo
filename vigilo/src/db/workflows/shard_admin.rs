@@ -674,7 +674,9 @@ where
     }
     require_provisioning_shard_placement(&snapshot)?;
     let limit = max_peers.map(|max| max + 1);
-    let peers = database_placements::list_activation_peers(control_db, limit).await?;
+    // A concurrent activation can make this alias serviceable after the
+    // registration snapshot. Only other aliases participate in duplicate checks.
+    let peers = database_placements::list_activation_peers(control_db, Some(alias), limit).await?;
     if max_peers.is_some_and(|max| peers.len() as i64 > max) {
         return Err(PlacementConflict("activation exceeds the serviceable peer limit").into());
     }
@@ -713,7 +715,7 @@ where
     }
     require_provisioning_shard_placement(&current)?;
     if current != snapshot
-        || database_placements::list_activation_peers(&mut *tx, limit).await? != peers
+        || database_placements::list_activation_peers(&mut *tx, Some(alias), limit).await? != peers
     {
         return Err(PlacementConflict("placement catalog changed during readiness checks").into());
     }
@@ -3368,12 +3370,16 @@ fn move_table_key_columns(table: &str) -> anyhow::Result<&'static [&'static str]
     match table {
         "dataset_versions" => Ok(&["tenant_id", "dataset_version_id"]),
         "runs" => Ok(&["id"]),
-        _ => SHARD_TABLES
-            .iter()
-            .find(|candidate| candidate.name == table)
-            .map(|candidate| candidate.key_columns)
-            .ok_or_else(|| anyhow::anyhow!("unsupported shard move table {}", table)),
+        _ => Ok(move_shard_table(table)?.key_columns),
     }
+}
+
+fn move_shard_table(name: &str) -> anyhow::Result<ShardTable> {
+    SHARD_TABLES
+        .iter()
+        .find(|table| table.name == name)
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("unsupported shard move table {}", name))
 }
 
 fn move_table_names() -> impl Iterator<Item = &'static str> {
@@ -3503,14 +3509,13 @@ async fn copy_target_move_rows(
 async fn upsert_target_move_rows(
     target_db: &PgPool,
     fence: &TargetMoveWriteFence,
-    table: &str,
-    key_columns: &[&str],
+    table: ShardTable,
     rows: Vec<Value>,
 ) -> anyhow::Result<u64> {
     let mut tx = target_db.begin().await?;
     crate::db::shard_write_fence::lock_shared(&mut tx, fence.run_id, fence.run_shard).await?;
     validate_target_move_write(&mut tx, fence).await?;
-    let copied = upsert_json_rows(&mut tx, table, key_columns, rows).await?;
+    let copied = upsert_json_rows(&mut tx, table, rows).await?;
     tx.commit().await?;
     Ok(copied)
 }
@@ -3518,14 +3523,13 @@ async fn upsert_target_move_rows(
 async fn delete_target_move_rows(
     target_db: &PgPool,
     fence: &TargetMoveWriteFence,
-    table: &str,
-    key_columns: &[&str],
+    table: ShardTable,
     keys: &[Value],
 ) -> anyhow::Result<()> {
     let mut tx = target_db.begin().await?;
     crate::db::shard_write_fence::lock_shared(&mut tx, fence.run_id, fence.run_shard).await?;
     validate_target_move_write(&mut tx, fence).await?;
-    delete_target_rows_for_dirty_keys(&mut tx, table, key_columns, keys).await?;
+    delete_target_rows_for_dirty_keys(&mut tx, table, keys).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -3544,8 +3548,7 @@ async fn copy_and_checkpoint_move_page(
         upsert_target_move_rows(
             context.target_db,
             context.target_fence,
-            table,
-            move_table_key_columns(table)?,
+            move_shard_table(table)?,
             payload,
         )
         .await?;
@@ -3663,16 +3666,9 @@ async fn replay_dirty_shard_keys(
             if keys.is_empty() {
                 break;
             }
-            let current = select_current_rows_for_dirty_keys(
-                &mut *source,
-                table.name,
-                table.key_columns,
-                &keys,
-            )
-            .await?;
+            let current = select_current_rows_for_dirty_keys(&mut *source, *table, &keys).await?;
             let rows = current.values().cloned().collect::<Vec<_>>();
-            upsert_target_move_rows(target_db, target_fence, table.name, table.key_columns, rows)
-                .await?;
+            upsert_target_move_rows(target_db, target_fence, *table, rows).await?;
             let replayed = keys
                 .into_iter()
                 .filter(|key| current.contains_key(&key.row_key.to_string()))
@@ -3699,14 +3695,7 @@ async fn replay_dirty_shard_keys(
                 .iter()
                 .map(|key| key.row_key.clone())
                 .collect::<Vec<_>>();
-            delete_target_move_rows(
-                target_db,
-                target_fence,
-                table.name,
-                table.key_columns,
-                &missing,
-            )
-            .await?;
+            delete_target_move_rows(target_db, target_fence, *table, &missing).await?;
             settle_replayed_dirty_keys(&mut *source, move_id, &keys).await?;
             completed_batches += 1;
         }
@@ -4154,9 +4143,8 @@ async fn verify_move_tables_with_source(
     }
 
     for table in SHARD_TABLES {
-        let source =
-            table_fingerprint_with(&mut **source_tx, table.name, run_id, run_shard).await?;
-        let target = table_fingerprint(target_db, table.name, run_id, run_shard).await?;
+        let source = table_fingerprint_with(&mut **source_tx, *table, run_id, run_shard).await?;
+        let target = table_fingerprint_with(target_db, *table, run_id, run_shard).await?;
         let verified = source.row_count == target.row_count && source.checksum == target.checksum;
         reports.push(ShardMoveTableReport {
             table: table.name,
@@ -4183,15 +4171,6 @@ async fn prerequisite_table_fingerprint(
     run_shard: i16,
 ) -> anyhow::Result<TableFingerprint> {
     prerequisite_table_fingerprint_with(db, table, run_id, run_shard).await
-}
-
-async fn table_fingerprint(
-    db: &PgPool,
-    table: &str,
-    run_id: Uuid,
-    run_shard: i16,
-) -> anyhow::Result<TableFingerprint> {
-    table_fingerprint_with(db, table, run_id, run_shard).await
 }
 
 async fn fingerprint_ordered_rows<'a>(

@@ -50,14 +50,11 @@ pub(crate) async fn begin(
     lease: super::Lease,
 ) -> Result<Transaction<'static, Postgres>> {
     let mut tx = db.begin().await?;
-    sqlx::Executor::execute(
-        &mut *tx,
-        format!(
-            "{}SET LOCAL statement_timeout='30s'",
-            crate::db::scope::system_settings(lease.tenant_id, lease.run_id)
-        )
-        .as_str(),
-    )
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "{}SET LOCAL statement_timeout='30s'",
+        crate::db::scope::system_settings(lease.tenant_id, lease.run_id)
+    )))
+    .execute(&mut *tx)
     .await?;
     Ok(tx)
 }
@@ -197,7 +194,7 @@ impl Seed<'_> {
         let insert = format!(
             "INSERT INTO run_snapshots(run_id,run_shard,run_key,dataset_id,dataset_version_id,dataset_version,evaluation_profile_id,evaluation_profile_version,profile_version_id,profile_hash,aggregation_policy_id,aggregation_policy_version,aggregation_policy_hash,agent_provider,agent_name,agent_version,prompt_config_id,prompt_config_version,config_snapshot,expected_execution_count) SELECT r.id,s.run_shard,r.run_key,r.dataset_id,r.dataset_version_id,r.dataset_version,r.evaluation_profile_id,r.evaluation_profile_version,r.profile_version_id,r.profile_hash,r.aggregation_policy_id,r.aggregation_policy_version,r.aggregation_policy_hash,r.agent_provider,r.agent_name,r.agent_version,r.prompt_config_id,r.prompt_config_version,{SNAPSHOT},s.case_count FROM runs r CROSS JOIN jsonb_to_recordset($2) AS s({FIELDS}) WHERE r.id=$1 ON CONFLICT DO NOTHING"
         );
-        sqlx::query(&insert)
+        sqlx::query(sqlx::AssertSqlSafe(insert))
             .bind(self.run_id)
             .bind(Json(&argument))
             .bind(self.snapshot)
@@ -206,7 +203,7 @@ impl Seed<'_> {
         let replay = format!(
             "SELECT count(*)=jsonb_array_length($2) AND coalesce(bool_and(r.config_snapshot={SNAPSHOT} AND r.expected_execution_count=s.case_count),false) FROM jsonb_to_recordset($2) AS s({FIELDS}) JOIN run_snapshots r ON r.run_id=$1 AND r.run_shard=s.run_shard"
         );
-        let matches: bool = sqlx::query_scalar(&replay)
+        let matches: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(replay))
             .bind(self.run_id)
             .bind(Json(&argument))
             .bind(self.snapshot)
@@ -238,11 +235,7 @@ pub(crate) async fn read_chunks(
         "invalid placement verification shard count"
     );
     let mut tx = db.begin().await?;
-    sqlx::Executor::execute(
-        &mut *tx,
-        crate::db::scope::system_settings(lease.tenant_id, lease.run_id).as_str(),
-    )
-    .await?;
+    crate::db::scope::set_system(&mut tx, lease.tenant_id, lease.run_id).await?;
     let rows = sqlx::query_as("SELECT c.id,c.run_shard,c.ordinal_start,c.ordinal_end,c.dataset_version_id=$6 AND c.profile_group_id='default' AND c.status='pending' AND c.dispatched_at IS NULL AND EXISTS(SELECT 1 FROM local_shard_admissions a WHERE a.run_id=c.run_id AND a.run_shard=c.run_shard AND a.database_alias=$7 AND a.write_epoch=1 AND a.state='open') FROM run_chunks c WHERE c.run_id=$1 AND c.run_shard=ANY($2) AND (c.run_shard,c.ordinal_start,c.id)>($3,$4,$5) ORDER BY c.run_shard,c.ordinal_start,c.id LIMIT $8")
         .bind(lease.run_id).bind(shards).bind(after.0).bind(after.1).bind(after.2).bind(dataset_version_id).bind(alias).bind(MAX_CHUNKS as i64).fetch_all(&mut *tx).await?;
     tx.commit().await?;

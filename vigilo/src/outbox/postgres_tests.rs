@@ -57,9 +57,9 @@ async fn publication_preserves_claimed_ownership_and_retry_fencing(pool: PgPool)
         ids.push(id);
     }
     let role = format!("publication_scope_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT EXECUTE ON FUNCTION vigilo_claim_outbox(bigint,integer),vigilo_outbox_backlog() TO {role}; GRANT SELECT,UPDATE ON outbox_events TO {role}; GRANT SELECT,UPDATE,DELETE ON outbox_delivery_queue TO {role}; ALTER TABLE outbox_events ENABLE ROW LEVEL SECURITY; ALTER TABLE outbox_delivery_queue ENABLE ROW LEVEL SECURITY;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT EXECUTE ON FUNCTION vigilo_claim_outbox(bigint,integer),vigilo_outbox_backlog() TO {role}; GRANT SELECT,UPDATE ON outbox_events TO {role}; GRANT SELECT,UPDATE,DELETE ON outbox_delivery_queue TO {role}; ALTER TABLE outbox_events ENABLE ROW LEVEL SECURITY; ALTER TABLE outbox_delivery_queue ENABLE ROW LEVEL SECURITY;
     CREATE POLICY scope ON outbox_events TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND aggregate_id=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='' AND COALESCE(current_setting('vigilo.run_batch',true),'')='');
-    CREATE POLICY scope ON outbox_delivery_queue TO {role} USING(EXISTS(SELECT 1 FROM outbox_events e WHERE e.id=event_id AND e.tenant_id=outbox_delivery_queue.tenant_id));"))
+    CREATE POLICY scope ON outbox_delivery_queue TO {role} USING(EXISTS(SELECT 1 FROM outbox_events e WHERE e.id=event_id AND e.tenant_id=outbox_delivery_queue.tenant_id));")))
         .execute(&pool).await.unwrap();
     let restricted = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
@@ -196,10 +196,12 @@ async fn publication_preserves_claimed_ownership_and_retry_fencing(pool: PgPool)
     .catch_unwind()
     .await;
     restricted.close().await;
-    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role};"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }

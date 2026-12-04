@@ -44,7 +44,7 @@ async fn admission_followups_use_claimed_scope_and_preserve_fences(db: PgPool) {
     tenant_db.close().await;
     let role = format!("admission_scope_{}", Uuid::now_v7().simple());
     let owner = format!("admission_scope_owner_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {role},{owner}; GRANT SELECT ON database_placements TO {role}; GRANT SELECT,UPDATE ON runs,run_plans,database_placements TO {owner}; ALTER FUNCTION vigilo_lock_database_placement(text) OWNER TO {owner}; ALTER FUNCTION vigilo_claim_admission(uuid,uuid) OWNER TO {owner}; GRANT EXECUTE ON FUNCTION vigilo_claim_admission(uuid,uuid) TO {role};")).execute(&db).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {role},{owner}; GRANT SELECT ON database_placements TO {role}; GRANT SELECT,UPDATE ON runs,run_plans,database_placements TO {owner}; ALTER FUNCTION vigilo_lock_database_placement(text) OWNER TO {owner}; ALTER FUNCTION vigilo_claim_admission(uuid,uuid) OWNER TO {owner}; GRANT EXECUTE ON FUNCTION vigilo_claim_admission(uuid,uuid) TO {role};"))).execute(&db).await.unwrap();
     for (table, key) in [
         ("runs", "id"),
         ("run_plans", "run_id"),
@@ -56,10 +56,10 @@ async fn admission_followups_use_claimed_scope_and_preserve_fences(db: PgPool) {
         ("local_shard_admissions", "run_id"),
         ("shard_move_captures", "run_id"),
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)=''); CREATE POLICY owner_scope ON {table} TO {owner} USING(true); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};")).execute(&db).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)=''); CREATE POLICY owner_scope ON {table} TO {owner} USING(true); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};"))).execute(&db).await.unwrap();
     }
-    sqlx::raw_sql(&format!("ALTER TABLE dataset_versions ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON dataset_versions TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid); GRANT SELECT,INSERT,UPDATE ON dataset_versions TO {role};")).execute(&db).await.unwrap();
-    sqlx::raw_sql(&format!("ALTER TABLE shard_move_dirty_keys ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON shard_move_dirty_keys TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND EXISTS(SELECT 1 FROM shard_move_captures c WHERE c.move_id=shard_move_dirty_keys.move_id)); GRANT SELECT,INSERT,UPDATE ON shard_move_dirty_keys TO {role};")).execute(&db).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE dataset_versions ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON dataset_versions TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid); GRANT SELECT,INSERT,UPDATE ON dataset_versions TO {role};"))).execute(&db).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE shard_move_dirty_keys ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON shard_move_dirty_keys TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND EXISTS(SELECT 1 FROM shard_move_captures c WHERE c.move_id=shard_move_dirty_keys.move_id)); GRANT SELECT,INSERT,UPDATE ON shard_move_dirty_keys TO {role};"))).execute(&db).await.unwrap();
     let restricted=sqlx::postgres::PgPoolOptions::new().max_connections(1).after_connect(|c,_|Box::pin(async move {
         sqlx::query("SELECT set_config('vigilo.tenant_id','',false),set_config('vigilo.run_id','',false),set_config('vigilo.actor_id','',false)").execute(c).await?; Ok(())
     })).connect_with(db.connect_options().as_ref().clone().username(&role).password("fixture")).await.unwrap();
@@ -263,9 +263,9 @@ async fn admission_followups_use_claimed_scope_and_preserve_fences(db: PgPool) {
                 .is_err(),
             "runtime must not edit the catalog"
         );
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "GRANT EXECUTE ON FUNCTION vigilo_lock_database_placement(text) TO {role}"
-        ))
+        )))
         .execute(&db)
         .await
         .unwrap();
@@ -323,7 +323,7 @@ async fn admission_followups_use_claimed_scope_and_preserve_fences(db: PgPool) {
     .catch_unwind()
     .await;
     restricted.close().await;
-    sqlx::raw_sql(&format!("ALTER FUNCTION vigilo_claim_admission(uuid,uuid) OWNER TO CURRENT_USER; ALTER FUNCTION vigilo_lock_database_placement(text) OWNER TO CURRENT_USER; DROP OWNED BY {role}; DROP ROLE {role}; DROP OWNED BY {owner}; DROP ROLE {owner};")).execute(&db).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER FUNCTION vigilo_claim_admission(uuid,uuid) OWNER TO CURRENT_USER; ALTER FUNCTION vigilo_lock_database_placement(text) OWNER TO CURRENT_USER; DROP OWNED BY {role}; DROP ROLE {role}; DROP OWNED BY {owner}; DROP ROLE {owner};"))).execute(&db).await.unwrap();
     if let Err(error) = result {
         std::panic::resume_unwind(error);
     }

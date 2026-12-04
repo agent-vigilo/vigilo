@@ -338,7 +338,7 @@ async fn publication_success_survives_later_write_failure(
     arguments: &[String],
     id: Uuid,
 ) -> Result<()> {
-    sqlx::raw_sql(&format!("CREATE FUNCTION reject_post_publication_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS(SELECT 1 FROM runs r JOIN run_plans p ON p.run_id=r.id WHERE r.id='{id}' AND p.status='ready' AND r.coordinator_id IS NULL) THEN RAISE EXCEPTION 'post-publication write unavailable'; END IF; RETURN NULL; END $$; CREATE TRIGGER reject_post_publication_write BEFORE UPDATE ON runs FOR EACH STATEMENT EXECUTE FUNCTION reject_post_publication_write();"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE FUNCTION reject_post_publication_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS(SELECT 1 FROM runs r JOIN run_plans p ON p.run_id=r.id WHERE r.id='{id}' AND p.status='ready' AND r.coordinator_id IS NULL) THEN RAISE EXCEPTION 'post-publication write unavailable'; END IF; RETURN NULL; END $$; CREATE TRIGGER reject_post_publication_write BEFORE UPDATE ON runs FOR EACH STATEMENT EXECUTE FUNCTION reject_post_publication_write();")))
         .execute(db).await?;
     let result = success(arguments).await;
     sqlx::raw_sql("DROP TRIGGER reject_post_publication_write ON runs; DROP FUNCTION reject_post_publication_write();").execute(db).await?;
@@ -364,7 +364,7 @@ async fn publication_commit_failure_releases_owner(
     arguments: &[String],
     id: Uuid,
 ) -> Result<()> {
-    sqlx::raw_sql(&format!("CREATE FUNCTION reject_publication_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.run_id='{id}' AND NEW.status='ready' THEN RAISE EXCEPTION 'publication commit interrupted'; END IF; RETURN NULL; END $$; CREATE CONSTRAINT TRIGGER reject_publication_commit AFTER UPDATE ON run_plans DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_publication_commit();"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE FUNCTION reject_publication_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.run_id='{id}' AND NEW.status='ready' THEN RAISE EXCEPTION 'publication commit interrupted'; END IF; RETURN NULL; END $$; CREATE CONSTRAINT TRIGGER reject_publication_commit AFTER UPDATE ON run_plans DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_publication_commit();")))
         .execute(db).await?;
     let result = output(arguments).await;
     sqlx::raw_sql("DROP TRIGGER reject_publication_commit ON run_plans; DROP FUNCTION reject_publication_commit();").execute(db).await?;

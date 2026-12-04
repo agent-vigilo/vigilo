@@ -431,7 +431,7 @@ async fn hosted_isolation(pool: &PgPool, storage: &Storage) -> Result<()> {
     let role = format!("evaluator_package_{}", Uuid::now_v7().simple());
     let actor = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
     let other = UserContext::new(actor.tenant_id(), Uuid::now_v7()).unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture';
          GRANT USAGE ON SCHEMA public TO {role};
          ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
@@ -444,16 +444,18 @@ async fn hosted_isolation(pool: &PgPool, storage: &Storage) -> Result<()> {
             AND actor_id = current_setting('vigilo.actor_id', true)::uuid);
          CREATE POLICY fixture_releases ON evaluator_package_releases TO {role} USING
            (tenant_id = current_setting('vigilo.tenant_id', true)::uuid);"
-    ))
+    )))
     .execute(pool)
     .await?;
     let result = std::panic::AssertUnwindSafe(hosted_publish(pool, &role, storage, actor, other))
         .catch_unwind()
         .await;
-    let cleaned = sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
-        .execute(pool)
-        .await
-        .context("drop registry fixture role");
+    let cleaned = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role};"
+    )))
+    .execute(pool)
+    .await
+    .context("drop registry fixture role");
     match result {
         Ok(result) => result.and(cleaned.map(drop)),
         Err(panic) => std::panic::resume_unwind(panic),

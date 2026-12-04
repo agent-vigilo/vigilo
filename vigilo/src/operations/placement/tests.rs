@@ -202,9 +202,9 @@ async fn run_shards_are_exact_and_keep_route_and_write_fences(pool: PgPool) {
 #[ignore = "requires PostgreSQL"]
 async fn activation_uses_verified_setup_and_fences_duplicate_targets(pool: PgPool) {
     let database_name = format!("vigilo_placement_{}", Uuid::now_v7().simple());
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE DATABASE {database_name} TEMPLATE template0"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();

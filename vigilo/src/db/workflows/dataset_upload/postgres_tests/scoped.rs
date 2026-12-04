@@ -11,9 +11,9 @@ async fn scoped_replay_publication_and_abort_keep_authority_and_query_budgets(db
     let role = format!("dataset_{}", Uuid::now_v7().simple());
     let a = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
     let b = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}"
-    ))
+    )))
     .execute(&db)
     .await
     .unwrap();
@@ -23,13 +23,15 @@ async fn scoped_replay_publication_and_abort_keep_authority_and_query_budgets(db
         "dataset_segments",
         "dataset_catalog",
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE ON {table} TO {role}; CREATE POLICY caller ON {table} TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND ((tenant_id='{}' AND current_setting('vigilo.actor_id',true)='{}') OR (tenant_id='{}' AND current_setting('vigilo.actor_id',true)='{}')))", a.tenant_id(),a.actor_id(),b.tenant_id(),b.actor_id()))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE ON {table} TO {role}; CREATE POLICY caller ON {table} TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND ((tenant_id='{}' AND current_setting('vigilo.actor_id',true)='{}') OR (tenant_id='{}' AND current_setting('vigilo.actor_id',true)='{}')))", a.tenant_id(),a.actor_id(),b.tenant_id(),b.actor_id())))
             .execute(&db).await.unwrap();
     }
-    sqlx::raw_sql(&format!("GRANT DELETE ON dataset_segments TO {role}"))
-        .execute(&db)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT DELETE ON dataset_segments TO {role}"
+    )))
+    .execute(&db)
+    .await
+    .unwrap();
     let options = db
         .connect_options()
         .as_ref()
@@ -107,10 +109,12 @@ async fn scoped_replay_publication_and_abort_keep_authority_and_query_budgets(db
         let (r,q)=record_queries(access::Access::from(&db).inspect(row.id)).await; r.unwrap(); assert_eq!(q.len(),2);
     }).catch_unwind().await;
     user.close().await;
-    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role}"))
-        .execute(&db)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role}"
+    )))
+    .execute(&db)
+    .await
+    .unwrap();
     if let Err(panic) = outcome {
         std::panic::resume_unwind(panic);
     }

@@ -249,9 +249,9 @@ impl Fixture {
         ] {
             for object in &mut row {
                 object["tenant_id"] = json!(tenant);
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "INSERT INTO {table} SELECT (jsonb_populate_record(NULL::{table},$1)).*"
-                ))
+                )))
                 .bind(&*object)
                 .execute(&mut *tx)
                 .await?;

@@ -205,7 +205,7 @@ pub(super) async fn page<T: DeserializeOwned>(
     let data = data_branch(kind, 0);
     let statement =
         crate::db::bounded_read::statement(&admission, &candidates, &data, route.shards.len() == 1);
-    let records = sqlx::query_as::<_, crate::db::bounded_read::Row>(&statement)
+    let records = sqlx::query_as::<_, crate::db::bounded_read::Row>(statement)
         .bind(run_id)
         .bind(&route.shards)
         .bind(sqlx::types::Json(ids))
@@ -303,7 +303,7 @@ pub(crate) async fn load_children(
         .join(" UNION ALL ");
     let statement =
         crate::db::bounded_read::statement(admission, &candidates, &data, route.shards.len() == 1);
-    let records = sqlx::query_as::<_, crate::db::bounded_read::Row>(&statement)
+    let records = sqlx::query_as::<_, crate::db::bounded_read::Row>(statement)
         .bind(run_id)
         .bind(&route.shards)
         .bind(sqlx::types::Json(ids))

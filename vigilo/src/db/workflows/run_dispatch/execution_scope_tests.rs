@@ -27,9 +27,9 @@ async fn execution_dispatch_uses_claimed_scope(pool: PgPool) {
     let third = seed_pending_run(&tenant_pool, &[(0, 1)]).await;
     tenant_pool.close().await;
     let role = format!("dispatch_exec_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role};"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();
@@ -41,9 +41,9 @@ async fn execution_dispatch_uses_claimed_scope(pool: PgPool) {
         ("shard_move_captures", "run_id"),
         ("outbox_events", "aggregate_id"),
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};")).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};"))).execute(&pool).await.unwrap();
     }
-    sqlx::raw_sql(&format!("GRANT SELECT,INSERT,UPDATE ON outbox_delivery_queue,shard_move_dirty_keys TO {role}; ALTER TABLE outbox_delivery_queue ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON outbox_delivery_queue TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND EXISTS(SELECT 1 FROM outbox_events e WHERE e.id=event_id AND e.tenant_id=outbox_delivery_queue.tenant_id)); ALTER TABLE shard_move_dirty_keys ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON shard_move_dirty_keys TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND EXISTS(SELECT 1 FROM shard_move_captures c WHERE c.move_id=shard_move_dirty_keys.move_id));")).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT SELECT,INSERT,UPDATE ON outbox_delivery_queue,shard_move_dirty_keys TO {role}; ALTER TABLE outbox_delivery_queue ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON outbox_delivery_queue TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND EXISTS(SELECT 1 FROM outbox_events e WHERE e.id=event_id AND e.tenant_id=outbox_delivery_queue.tenant_id)); ALTER TABLE shard_move_dirty_keys ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON shard_move_dirty_keys TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND EXISTS(SELECT 1 FROM shard_move_captures c WHERE c.move_id=shard_move_dirty_keys.move_id));"))).execute(&pool).await.unwrap();
     let restricted = PgPoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -241,10 +241,12 @@ async fn execution_dispatch_uses_claimed_scope(pool: PgPool) {
     .catch_unwind()
     .await;
     restricted.close().await;
-    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role};"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }

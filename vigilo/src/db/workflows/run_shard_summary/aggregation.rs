@@ -595,7 +595,9 @@ async fn rotate_candidate(
         "{}UPDATE run_shard_summaries SET updated_at=now() WHERE run_id='{run_id}'::uuid AND run_shard={shard} AND NOT sealed",
         crate::db::scope::system_settings(tenant_id, run_id)
     );
-    sqlx::Executor::execute(&mut *tx, rotation_sql.as_str()).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(rotation_sql))
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }

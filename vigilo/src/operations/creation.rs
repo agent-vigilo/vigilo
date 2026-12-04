@@ -258,7 +258,8 @@ pub(crate) async fn prepare(
     } else {
         let lease = run_plan::claim_as(access, id).await?;
         let result = async {
-            let store = run_planning::connect(db, &plan, lease, owner, cancel).await?;
+            // Keep SDK and planner futures out of the preparation frame.
+            let store = Box::pin(run_planning::connect(db, &plan, lease, owner, cancel)).await?;
             let staged = crate::evaluator_artifacts::stage(
                 context,
                 db,
@@ -272,7 +273,7 @@ pub(crate) async fn prepare(
             )
             .await?;
             snapshot["staged_evaluators"] = serde_json::to_value(staged)?;
-            run_planning::prepare(
+            Box::pin(run_planning::prepare(
                 &Session {
                     db,
                     store: store.as_ref(),
@@ -291,7 +292,7 @@ pub(crate) async fn prepare(
                     assignments: &plan.assignments,
                     snapshot,
                 },
-            )
+            ))
             .await
         }
         .await;

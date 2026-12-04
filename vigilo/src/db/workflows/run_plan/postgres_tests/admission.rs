@@ -434,9 +434,9 @@ async fn activation_rechecks_published_shard_totals_before_installing_exact_rout
     let expected = serde_json::from_value(fresh.admission_state.0).unwrap();
     let lease = admission::claim(&db, plan.run_id).await.unwrap();
     for field in ["case_count", "chunk_count"] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE run_plan_shards SET {field}={field}+1 WHERE run_id=$1 AND run_shard=0"
-        ))
+        )))
         .bind(plan.run_id)
         .execute(&db)
         .await
@@ -446,9 +446,9 @@ async fn activation_rechecks_published_shard_totals_before_installing_exact_rout
             .unwrap_err();
         assert!(format!("{error:#}").contains("admission differs from published plan"));
         assert_eq!(progress(&db, plan.run_id).await, (3, 3, 0));
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE run_plan_shards SET {field}={field}-1 WHERE run_id=$1 AND run_shard=0"
-        ))
+        )))
         .bind(plan.run_id)
         .execute(&db)
         .await

@@ -1000,15 +1000,15 @@ async fn restricted_dispatch_claim_preserves_locks_without_table_access(pool: Pg
     let owner = format!("claim_owner_{}", Uuid::new_v4().simple());
     // Role creation and grants roll back with the test transaction, even on panic.
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} NOLOGIN; GRANT USAGE ON SCHEMA public TO {role}; SET LOCAL ROLE {role};"
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
     sqlx::raw_sql("DO $$ BEGIN BEGIN PERFORM * FROM public.vigilo_claim_dispatch(ARRAY[]::text[]); RAISE EXCEPTION 'unexpected function access'; EXCEPTION WHEN insufficient_privilege THEN NULL; END; END $$;")
         .execute(&mut *tx).await.unwrap();
-    sqlx::raw_sql(&format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT ON public.runs, public.shard_placements, public.database_placements, public.run_shard_dispatch_cursors TO {owner}; GRANT UPDATE ON public.run_shard_dispatch_cursors TO {owner}; ALTER FUNCTION public.vigilo_claim_dispatch(text[]) OWNER TO {owner}; GRANT EXECUTE ON FUNCTION public.vigilo_claim_dispatch(text[]) TO {role}; SET LOCAL ROLE {role};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT ON public.runs, public.shard_placements, public.database_placements, public.run_shard_dispatch_cursors TO {owner}; GRANT UPDATE ON public.run_shard_dispatch_cursors TO {owner}; ALTER FUNCTION public.vigilo_claim_dispatch(text[]) OWNER TO {owner}; GRANT EXECUTE ON FUNCTION public.vigilo_claim_dispatch(text[]) TO {role}; SET LOCAL ROLE {role};")))
         .execute(&mut *tx).await.unwrap();
     sqlx::raw_sql("DO $$ BEGIN BEGIN PERFORM * FROM public.vigilo_claim_dispatch(NULL::text[]); RAISE EXCEPTION 'accepted missing exclusions'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END; BEGIN PERFORM * FROM public.vigilo_claim_dispatch(array_fill('x'::text,ARRAY[129])); RAISE EXCEPTION 'accepted oversized exclusions'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END; END $$;")
         .execute(&mut *tx).await.unwrap();
@@ -1058,15 +1058,15 @@ async fn restricted_chunk_recovery_discovery_retains_movement_locks(pool: PgPool
     let role = format!("recovery_caller_{}", Uuid::new_v4().simple());
     let owner = format!("recovery_owner_{}", Uuid::new_v4().simple());
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} NOLOGIN; GRANT USAGE ON SCHEMA public TO {role}; SET LOCAL ROLE {role};"
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
     sqlx::raw_sql("DO $$ BEGIN BEGIN PERFORM * FROM public.vigilo_claim_chunk_recovery(3,100); RAISE EXCEPTION 'unexpected access'; EXCEPTION WHEN insufficient_privilege THEN NULL; END; END $$;")
         .execute(&mut *tx).await.unwrap();
-    sqlx::raw_sql(&format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT ON public.run_chunks TO {owner}; ALTER FUNCTION public.vigilo_claim_chunk_recovery(integer,bigint) OWNER TO {owner}; GRANT EXECUTE ON FUNCTION public.vigilo_claim_chunk_recovery(integer,bigint) TO {role}; SET LOCAL ROLE {role};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT ON public.run_chunks TO {owner}; ALTER FUNCTION public.vigilo_claim_chunk_recovery(integer,bigint) OWNER TO {owner}; GRANT EXECUTE ON FUNCTION public.vigilo_claim_chunk_recovery(integer,bigint) TO {role}; SET LOCAL ROLE {role};")))
         .execute(&mut *tx).await.unwrap();
     let access: bool =
         sqlx::query_scalar("SELECT has_table_privilege(current_user,'public.run_chunks','SELECT')")

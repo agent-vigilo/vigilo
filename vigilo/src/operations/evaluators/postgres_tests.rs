@@ -227,7 +227,7 @@ async fn caller_registry_pages_and_mutations_recheck_policy_without_pool_leakage
     let role = format!("registry_{}", Uuid::now_v7().simple());
     let a = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
     let b = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE ON evaluators TO {role}; CREATE POLICY caller ON evaluators TO {role} USING ((namespace='alpha' AND current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}') OR (namespace='beta' AND current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}'))",a.actor_id(),a.tenant_id(),b.actor_id(),b.tenant_id())).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE ON evaluators TO {role}; CREATE POLICY caller ON evaluators TO {role} USING ((namespace='alpha' AND current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}') OR (namespace='beta' AND current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}'))",a.actor_id(),a.tenant_id(),b.actor_id(),b.tenant_id()))).execute(&pool).await.unwrap();
     let login = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(std::time::Duration::from_secs(2))
@@ -256,17 +256,19 @@ async fn caller_registry_pages_and_mutations_recheck_policy_without_pool_leakage
   let page=ca.search("alpha",None,PageLimits::new(1,8388608).unwrap(),None).await.unwrap();assert_eq!(page.items.len(),1);
   assert!(cb.search("alpha",None,PageLimits::default(),None).await.unwrap().items.is_empty());
   let page=cb.search("beta",None,PageLimits::default(),None).await.unwrap();assert_eq!(page.items.len(),1);
-  sqlx::raw_sql(&format!("DROP POLICY caller ON evaluators; CREATE POLICY caller ON evaluators TO {role} USING(false)")).execute(&pool).await.unwrap();
+  sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP POLICY caller ON evaluators; CREATE POLICY caller ON evaluators TO {role} USING(false)"))).execute(&pool).await.unwrap();
   assert!(ca.inspect(&id).await.is_err());assert!(ca.set_state(&id,State::Active,None).await.is_err());
   let actor:Option<String>=sqlx::query_scalar("SELECT current_setting('vigilo.actor_id',true)").fetch_one(&login).await.unwrap();assert!(actor.is_none_or(|s|s.is_empty()));
   sqlx::raw_sql("ALTER TABLE evaluators DISABLE ROW LEVEL SECURITY").execute(&pool).await.unwrap();
   assert!(root.evaluators("alpha",Options::default()).await.is_err());
  }).catch_unwind().await;
     login.close().await;
-    sqlx::raw_sql(&format!("DROP OWNED BY {role};DROP ROLE {role}"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role};DROP ROLE {role}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     if let Err(panic) = outcome {
         std::panic::resume_unwind(panic);
     }

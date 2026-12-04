@@ -134,8 +134,9 @@ requires a new check on retry.
 
 Post-quantum transport protection depends on the key exchange negotiated on
 each TLS connection. Vigilo's default AWS SDK connector supports hybrid
-`X25519MLKEM768`, as does the standard AMQPS profile. The standalone agent, evaluator, and credential-service
-HTTPS clients and the PostgreSQL client use classical key exchange by default.
+`X25519MLKEM768`, as do the standard AMQPS profile and the PostgreSQL
+client. The standalone agent, evaluator, and credential-service HTTPS
+clients use classical key exchange by default.
 Vigilo has no deployment-wide requirement for hybrid TLS.
 
 For a deployment assessment, verify the negotiated TLS version and key
@@ -149,6 +150,13 @@ artifact signing require their own evidence.
 See [RFC 10024](https://datatracker.ietf.org/doc/html/rfc10024) for hybrid
 TLS 1.3 groups and [NIST IR 8547](https://www.nist.gov/publications/transition-post-quantum-cryptography-standards)
 for the migration guidance.
+
+### PostgreSQL TLS
+
+The PostgreSQL client offers `X25519MLKEM768` and classical key exchange.
+Use `sslmode=verify-full` in the connection URL to verify the database
+certificate and hostname. Configure the PostgreSQL listener to require
+`X25519MLKEM768` when the connection must use hybrid key exchange.
 
 ### RabbitMQ TLS
 

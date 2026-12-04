@@ -208,7 +208,9 @@ async fn sources(
 ) -> Result<BTreeMap<Uuid, (String, PackageObject)>> {
     let mut tx = db.begin().await?;
     if let Some(caller) = lease.caller {
-        sqlx::Executor::execute(&mut *tx, caller.settings(lease.run_id).as_str()).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(caller.settings(lease.run_id)))
+            .execute(&mut *tx)
+            .await?;
     }
     let rows: Vec<(Uuid, String, Json<PackageObject>)> = sqlx::query_as(
         "SELECT attempt_id, descriptor->>'storage_binding', descriptor->'wasm'

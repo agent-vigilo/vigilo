@@ -345,12 +345,12 @@ async fn interrupt_cli_commit(
         .bind(blocker)
         .execute(&mut *barrier)
         .await?;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE FUNCTION hold_cli_commit() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN PERFORM pg_advisory_xact_lock(42188,{blocker}); RETURN NEW; END $$;
          CREATE TRIGGER hold_cli_commit AFTER {event} ON {table}
          FOR EACH ROW WHEN ({condition}) EXECUTE FUNCTION hold_cli_commit();",
-    ))
+    )))
     .execute(db)
     .await?;
     let mut command = tokio::process::Command::from(vigilo_command(
@@ -398,9 +398,9 @@ async fn interrupt_cli_commit(
         );
     }
     barrier.rollback().await?;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP TRIGGER hold_cli_commit ON {table}; DROP FUNCTION hold_cli_commit();",
-    ))
+    )))
     .execute(db)
     .await?;
     Ok(())
@@ -466,7 +466,7 @@ async fn shard_move_replays_committed_target_page_and_fences_old_route() -> anyh
             let query =
                 format!("SELECT to_jsonb(r) FROM {table} r WHERE run_id=$1 AND run_shard=0");
             async move {
-                sqlx::query_scalar::<_, Value>(&query)
+                sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(query))
                     .bind(run)
                     .fetch_all(&db)
                     .await

@@ -116,7 +116,7 @@ async fn restricted_status_and_pooled_context_fail_closed(pool: PgPool) {
     let run = Uuid::now_v7();
     seed(&pool, a, run, Uuid::now_v7()).await;
     let role = format!("read_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT ON database_placements TO {role};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT ON database_placements TO {role};")))
         .execute(&pool).await.unwrap();
     for table in [
         "runs",
@@ -127,7 +127,7 @@ async fn restricted_status_and_pooled_context_fail_closed(pool: PgPool) {
         "run_scorecards",
     ] {
         // This fixture provides only an identity fence, not an application RBAC model.
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY bounded_read ON {table} FOR SELECT TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid); GRANT SELECT ON {table} TO {role};"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY bounded_read ON {table} FOR SELECT TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid); GRANT SELECT ON {table} TO {role};")))
             .execute(&pool).await.unwrap();
     }
     let options = pool
@@ -245,10 +245,12 @@ async fn restricted_status_and_pooled_context_fail_closed(pool: PgPool) {
             .is_err()
     );
     drop(owner);
-    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role};"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -259,10 +261,12 @@ async fn routed_status_requires_explicit_protected_execution_binding(pool: PgPoo
     let dataset = Uuid::now_v7();
     let role = format!("route_{}", Uuid::now_v7().simple());
     let database = format!("route_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!("CREATE DATABASE {database} TEMPLATE template1"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE {database} TEMPLATE template1"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     let execution = PgPoolOptions::new()
         .max_connections(2)
         .connect_with(pool.connect_options().as_ref().clone().database(&database))
@@ -272,10 +276,12 @@ async fn routed_status_requires_explicit_protected_execution_binding(pool: PgPoo
     crate::db::migrations::migrate(&execution, None)
         .await
         .unwrap();
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {role} LOGIN PASSWORD 'fixture'"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     for db in [&pool, &execution] {
         seed(db, tenant, run, dataset).await;
         sqlx::query("UPDATE runs SET status='running' WHERE id=$1")
@@ -283,9 +289,9 @@ async fn routed_status_requires_explicit_protected_execution_binding(pool: PgPoo
             .execute(db)
             .await
             .unwrap();
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT ON database_placements TO {role}"
-        ))
+        )))
         .execute(db)
         .await
         .unwrap();
@@ -295,7 +301,7 @@ async fn routed_status_requires_explicit_protected_execution_binding(pool: PgPoo
             ("run_shard_summaries", "run_id"),
             ("run_scorecards", "run_id"),
         ] {
-            sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY bounded_read ON {table} FOR SELECT TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid); GRANT SELECT ON {table} TO {role}"))
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY bounded_read ON {table} FOR SELECT TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid); GRANT SELECT ON {table} TO {role}")))
                 .execute(db).await.unwrap();
         }
     }
@@ -423,7 +429,7 @@ async fn routed_status_requires_explicit_protected_execution_binding(pool: PgPoo
         Err(Error::NotFound(_))
     ));
     // Permission changes on this actor are rechecked, including a previous cache hit.
-    sqlx::raw_sql(&format!("CREATE POLICY revoked_actor ON runs AS RESTRICTIVE FOR SELECT TO {role} USING(current_setting('vigilo.actor_id',true)<>'{}')", context.actor_id())).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE POLICY revoked_actor ON runs AS RESTRICTIVE FOR SELECT TO {role} USING(current_setting('vigilo.actor_id',true)<>'{}')", context.actor_id()))).execute(&pool).await.unwrap();
     assert!(matches!(
         client.run_results(context, run).await,
         Err(Error::NotFound(_))
@@ -528,17 +534,17 @@ async fn routed_status_requires_explicit_protected_execution_binding(pool: PgPoo
     ));
     client.control.close().await;
     for db in [&pool, &execution] {
-        sqlx::raw_sql(&format!("DROP OWNED BY {role}"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP OWNED BY {role}")))
             .execute(db)
             .await
             .unwrap();
     }
     execution.close().await;
-    sqlx::raw_sql(&format!("DROP DATABASE {database}"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP DATABASE {database}")))
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::raw_sql(&format!("DROP ROLE {role}"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP ROLE {role}")))
         .execute(&pool)
         .await
         .unwrap();

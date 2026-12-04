@@ -56,7 +56,7 @@ async fn finalization_carries_ownership_through_reads_and_commit(pool: PgPool) {
         owned.close().await;
     }
     let role = format!("finalization_scope_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT ON database_placements TO {role}; GRANT EXECUTE ON FUNCTION vigilo_finalization_backlog(),vigilo_next_finalization_candidate(uuid[]),vigilo_claim_finalization(uuid,uuid,integer) TO {role};")).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT ON database_placements TO {role}; GRANT EXECUTE ON FUNCTION vigilo_finalization_backlog(),vigilo_next_finalization_candidate(uuid[]),vigilo_claim_finalization(uuid,uuid,integer) TO {role};"))).execute(&pool).await.unwrap();
     for (table, key) in [
         ("runs", "id"),
         ("shard_placements", "run_id"),
@@ -66,9 +66,9 @@ async fn finalization_carries_ownership_through_reads_and_commit(pool: PgPool) {
         ("outbox_events", "aggregate_id"),
         ("shard_move_captures", "run_id"),
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='' AND COALESCE(current_setting('vigilo.run_batch',true),'')=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};")).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='' AND COALESCE(current_setting('vigilo.run_batch',true),'')=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};"))).execute(&pool).await.unwrap();
     }
-    sqlx::raw_sql(&format!("GRANT SELECT,INSERT,UPDATE ON shard_move_dirty_keys,outbox_delivery_queue TO {role}; ALTER TABLE shard_move_dirty_keys ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON shard_move_dirty_keys TO {role} USING(EXISTS(SELECT 1 FROM shard_move_captures c WHERE c.move_id=shard_move_dirty_keys.move_id AND c.tenant_id=shard_move_dirty_keys.tenant_id)); ALTER TABLE outbox_delivery_queue ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON outbox_delivery_queue TO {role} USING(EXISTS(SELECT 1 FROM outbox_events e WHERE e.id=event_id AND e.tenant_id=outbox_delivery_queue.tenant_id));")).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT SELECT,INSERT,UPDATE ON shard_move_dirty_keys,outbox_delivery_queue TO {role}; ALTER TABLE shard_move_dirty_keys ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON shard_move_dirty_keys TO {role} USING(EXISTS(SELECT 1 FROM shard_move_captures c WHERE c.move_id=shard_move_dirty_keys.move_id AND c.tenant_id=shard_move_dirty_keys.tenant_id)); ALTER TABLE outbox_delivery_queue ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON outbox_delivery_queue TO {role} USING(EXISTS(SELECT 1 FROM outbox_events e WHERE e.id=event_id AND e.tenant_id=outbox_delivery_queue.tenant_id));"))).execute(&pool).await.unwrap();
     let restricted = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -237,10 +237,12 @@ async fn finalization_carries_ownership_through_reads_and_commit(pool: PgPool) {
     };
     let result = std::panic::AssertUnwindSafe(work).catch_unwind().await;
     restricted.close().await;
-    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role}"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }

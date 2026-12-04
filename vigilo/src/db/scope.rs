@@ -186,7 +186,9 @@ pub(crate) async fn lock_system_shard(
         "{} SELECT pg_advisory_xact_lock_shared(hashtextextended('{run_id}'::uuid::text,{shard}::bigint))",
         system_settings(tenant_id, run_id)
     );
-    sqlx::Executor::execute(&mut **tx, sql.as_str()).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -226,7 +228,9 @@ pub(crate) async fn set_system(
     tenant_id: Uuid,
     run_id: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::Executor::execute(&mut **tx, system_settings(tenant_id, run_id).as_str()).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(system_settings(tenant_id, run_id)))
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 

@@ -282,7 +282,8 @@ impl Fixture {
         }
     }
     async fn prepare(&self, db: &PgPool, lease: Lease) -> Result<ObjectRef> {
-        run_planning::prepare(
+        // Keep the planner frame separate from the enclosing PostgreSQL fixture.
+        Box::pin(run_planning::prepare(
             &Session {
                 db,
                 store: &self.store,
@@ -301,7 +302,7 @@ impl Fixture {
                 assignments: &self.plan.assignments,
                 snapshot: self.draft.config_snapshot.clone(),
             },
-        )
+        ))
         .await
     }
 }
@@ -1073,15 +1074,15 @@ async fn restricted_admission_claim_requires_grant_and_rolls_back_ownership(db: 
     let role = format!("admission_test_{}", Uuid::new_v4().simple());
     let function_owner = format!("admission_owner_{}", Uuid::new_v4().simple());
     let mut tx = db.begin().await.unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} NOLOGIN; GRANT USAGE ON SCHEMA public TO {role}; SET LOCAL ROLE {role};"
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
     sqlx::raw_sql("DO $$ BEGIN BEGIN PERFORM * FROM public.vigilo_claim_admission(gen_random_uuid(),gen_random_uuid()); RAISE EXCEPTION 'unexpected permission'; EXCEPTION WHEN insufficient_privilege THEN NULL; END; END $$;")
         .execute(&mut *tx).await.unwrap();
-    sqlx::raw_sql(&format!("RESET ROLE; CREATE ROLE {function_owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {function_owner}; GRANT SELECT,UPDATE ON public.runs,public.run_plans TO {function_owner}; ALTER FUNCTION public.vigilo_claim_admission(uuid,uuid) OWNER TO {function_owner}; ALTER FUNCTION public.vigilo_ready_admissions(integer) OWNER TO {function_owner}; GRANT EXECUTE ON FUNCTION public.vigilo_claim_admission(uuid,uuid),public.vigilo_ready_admissions(integer) TO {role}; SET LOCAL ROLE {role};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("RESET ROLE; CREATE ROLE {function_owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {function_owner}; GRANT SELECT,UPDATE ON public.runs,public.run_plans TO {function_owner}; ALTER FUNCTION public.vigilo_claim_admission(uuid,uuid) OWNER TO {function_owner}; ALTER FUNCTION public.vigilo_ready_admissions(integer) OWNER TO {function_owner}; GRANT EXECUTE ON FUNCTION public.vigilo_claim_admission(uuid,uuid),public.vigilo_ready_admissions(integer) TO {role}; SET LOCAL ROLE {role};")))
         .execute(&mut *tx).await.unwrap();
     let ready: Vec<Uuid> = sqlx::query_scalar("SELECT run_id FROM vigilo_ready_admissions(1)")
         .fetch_all(&mut *tx)

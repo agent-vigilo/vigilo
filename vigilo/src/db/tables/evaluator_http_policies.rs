@@ -82,7 +82,7 @@ mod tests {
             sqlx::query("INSERT INTO evaluator_http_policies(tenant_id,evaluator_id,uri,method,action) VALUES($1,$2,'https://judge.example/v1','POST',$3::evaluator_http_policy_action)")
                 .bind(tenant).bind(id).bind(action).execute(&pool).await.unwrap();
         }
-        sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT ON evaluator_http_policies TO {role}; ALTER TABLE evaluator_http_policies ENABLE ROW LEVEL SECURITY; CREATE POLICY refresh_scope ON evaluator_http_policies TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND current_setting('vigilo.run_id',true)='{run}' AND current_setting('vigilo.actor_id',true)='');"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT ON evaluator_http_policies TO {role}; ALTER TABLE evaluator_http_policies ENABLE ROW LEVEL SECURITY; CREATE POLICY refresh_scope ON evaluator_http_policies TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND current_setting('vigilo.run_id',true)='{run}' AND current_setting('vigilo.actor_id',true)='');")))
             .execute(&pool).await.unwrap();
         let options = std::env::var("DATABASE_URL")
             .unwrap()
@@ -98,7 +98,7 @@ mod tests {
             .unwrap();
         let result: anyhow::Result<()> = async {
             // A stale session identity must neither authorize nor poison a refresh.
-            sqlx::raw_sql(&format!("SET vigilo.tenant_id='{other}'; SET vigilo.actor_id='{other}'; SET vigilo.run_id='{other}'; SET vigilo.run_batch='stale';"))
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET vigilo.tenant_id='{other}'; SET vigilo.actor_id='{other}'; SET vigilo.run_id='{other}'; SET vigilo.run_batch='stale';")))
                 .execute(&restricted).await?;
             let cache = vigilo::evaluator_http::cache::Cache::default();
             let calls = std::sync::atomic::AtomicUsize::new(0);
@@ -119,7 +119,7 @@ mod tests {
             let state: (String,String,String,String) = sqlx::query_as("SELECT current_setting('vigilo.tenant_id'),current_setting('vigilo.actor_id'),current_setting('vigilo.run_id'),current_setting('vigilo.run_batch')").fetch_one(&restricted).await?;
             ensure!(state == (other.to_string(),other.to_string(),other.to_string(),"stale".into()),"transaction scope leaked into pooled session");
             // No scope fallback on a role/query failure, including after a warm grant.
-            sqlx::raw_sql(&format!("REVOKE SELECT ON evaluator_http_policies FROM {role}"))
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("REVOKE SELECT ON evaluator_http_policies FROM {role}")))
                 .execute(&pool).await?;
             ensure!(load_for_run(&restricted,owner,run,&[id]).await.is_err());
             ensure!(load_for_run(&restricted,owner,run,&[]).await?.is_empty());
@@ -129,7 +129,7 @@ mod tests {
             Ok(())
         }.await;
         restricted.close().await;
-        sqlx::raw_sql(&format!("DROP POLICY refresh_scope ON evaluator_http_policies; DROP OWNED BY {role}; DROP ROLE {role};"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP POLICY refresh_scope ON evaluator_http_policies; DROP OWNED BY {role}; DROP ROLE {role};")))
             .execute(&pool).await.unwrap();
         result.unwrap();
     }

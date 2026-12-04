@@ -36,7 +36,7 @@ async fn seed(pool: &PgPool, tenant: Uuid, first: i32, last: i32) {
 
 async fn client(pool: &PgPool, owner: Uuid, sparse: Uuid) -> UserClient {
     let role = format!("listing_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture';
          GRANT SELECT ON runs TO {role};
          ALTER TABLE runs ENABLE ROW LEVEL SECURITY;
@@ -48,7 +48,7 @@ async fn client(pool: &PgPool, owner: Uuid, sparse: Uuid) -> UserClient {
                  OR (current_setting('vigilo.run_id',true) = ''
                      AND current_setting('vigilo.actor_id',true) = '{sparse}'
                      AND length(run_key) <= 2)));"
-    ))
+    )))
     .execute(pool)
     .await
     .unwrap();
@@ -225,7 +225,7 @@ async fn explain(
     position: &RunListItem,
 ) -> serde_json::Value {
     let statement = format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {NEXT_PAGE}");
-    sqlx::query_scalar(&statement)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(statement))
         .bind(tenant)
         .bind(position.created_at)
         .bind(position.run_id)
@@ -258,9 +258,9 @@ async fn measures_run_list_index_work_as_history_grows(pool: PgPool) {
         sqlx::query("ANALYZE runs").execute(&pool).await.unwrap();
 
         let tenant_policy = "tenant_id = NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid";
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "ALTER POLICY scoped_list ON runs USING ({tenant_policy})"
-        ))
+        )))
         .execute(&pool)
         .await
         .unwrap();
@@ -279,9 +279,9 @@ async fn measures_run_list_index_work_as_history_grows(pool: PgPool) {
             ),
         ] {
             if name == "sparse" {
-                sqlx::raw_sql(&format!(
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                     "ALTER POLICY scoped_list ON runs USING ({tenant_policy} AND length(run_key) <= 2)"
-                )).execute(&pool).await.unwrap();
+                ))).execute(&pool).await.unwrap();
             }
             if name == "indexed_sparse" {
                 sqlx::query("CREATE INDEX idx_fixture_sparse_listing ON runs (tenant_id, created_at DESC, id DESC) WHERE length(run_key) <= 2")

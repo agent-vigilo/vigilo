@@ -14,7 +14,7 @@ async fn fetch(
     let candidates = "SELECT 0 AS kind,a.valid,jsonb_build_array(0,g) AS key,100::bigint AS bytes,g::bigint AS ordinal FROM admission a CROSS JOIN generate_series(1,4) g ORDER BY g LIMIT $5";
     let data = format!("SELECT b.kind,b.key,{expression} AS body FROM selected b");
     let query = statement(admission, candidates, &data, true);
-    sqlx::query_as(&query)
+    sqlx::query_as(query)
         .bind(Uuid::nil())
         .bind(vec![0i16])
         .bind(sqlx::types::Json(serde_json::json!([])))

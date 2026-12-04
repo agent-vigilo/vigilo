@@ -17,9 +17,11 @@ async fn create_schema_url(database_url: &str, schema: &str) -> anyhow::Result<S
         .max_connections(1)
         .connect(database_url)
         .await?;
-    sqlx::query(&format!("CREATE SCHEMA IF NOT EXISTS {schema}"))
-        .execute(&pool)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE SCHEMA IF NOT EXISTS {schema}"
+    )))
+    .execute(&pool)
+    .await?;
     pool.close().await;
 
     let mut url = Url::parse(database_url)?;

@@ -16,10 +16,10 @@ async fn fixed_roles_validate_and_reject_unsafe_deployments(pool: PgPool) {
         .map(|suffix| format!("{prefix}_{suffix}"))
         .into();
     for (i, role) in roles.iter().enumerate() {
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {role} {} PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role};",
             if i == 3 { "NOLOGIN" } else { "LOGIN" }
-        ))
+        )))
         .execute(&pool)
         .await
         .unwrap();
@@ -49,7 +49,7 @@ async fn fixed_roles_validate_and_reject_unsafe_deployments(pool: PgPool) {
         credential.database_url = url.to_string();
     }
     for contract in contracts::CONTRACTS {
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "ALTER FUNCTION public.{} OWNER TO {}; GRANT EXECUTE ON FUNCTION public.{} TO {};",
             contract.signature,
             roles[3],
@@ -59,12 +59,12 @@ async fn fixed_roles_validate_and_reject_unsafe_deployments(pool: PgPool) {
             } else {
                 &roles[0]
             }
-        ))
+        )))
         .execute(&pool)
         .await
         .unwrap();
     }
-    sqlx::raw_sql(&format!("GRANT SELECT ON run_snapshots,runs,run_plans,run_control_deliveries,run_shard_dispatch_cursors,shard_placements,database_placements,run_chunks,run_shard_summaries,local_shard_admissions,run_chunk_settlement_consumptions,outbox_delivery_queue,outbox_events TO {}; GRANT UPDATE ON database_placements,runs,run_plans,run_control_deliveries,run_shard_dispatch_cursors,outbox_delivery_queue TO {};",roles[3],roles[3])).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT SELECT ON run_snapshots,runs,run_plans,run_control_deliveries,run_shard_dispatch_cursors,shard_placements,database_placements,run_chunks,run_shard_summaries,local_shard_admissions,run_chunk_settlement_consumptions,outbox_delivery_queue,outbox_events TO {}; GRANT UPDATE ON database_placements,runs,run_plans,run_control_deliveries,run_shard_dispatch_cursors,outbox_delivery_queue TO {};",roles[3],roles[3]))).execute(&pool).await.unwrap();
     let pools = DatabasePools::new(config.clone()).unwrap();
     let result=std::panic::AssertUnwindSafe(async {
         for bound in [&pools.0.placements["primary"].scheduler,&pools.0.placements["primary"].execution,&pools.0.placements["primary"].user] {
@@ -80,7 +80,7 @@ async fn fixed_roles_validate_and_reject_unsafe_deployments(pool: PgPool) {
         // Role routing reuses the same guarded pools through actual Context access.
         // Runtime metadata cannot provide alternate credentials or expand bindings.
         for role in &roles[..3] {
-            sqlx::query(&format!("GRANT SELECT ON database_placements TO {role}")).execute(&pool).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("GRANT SELECT ON database_placements TO {role}"))).execute(&pool).await.unwrap();
         }
         for (authority,role) in [Authority::Scheduler,Authority::Execution,Authority::User].into_iter().zip(&roles) {
             let router=pools.router(authority,"primary".into(),"single-default".into()).unwrap();
@@ -122,9 +122,9 @@ async fn fixed_roles_validate_and_reject_unsafe_deployments(pool: PgPool) {
             ("ALTER FUNCTION vigilo_dispatch_backlog() SET search_path=public".into(),"ALTER FUNCTION vigilo_dispatch_backlog() SET search_path=pg_catalog,pg_temp".into()),
         ];
         for (change,restore) in changes {
-            sqlx::raw_sql(&change).execute(&pool).await.unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(change.as_str())).execute(&pool).await.unwrap();
             assert!(pools.validate().await.is_err(),"accepted {change}");
-            sqlx::raw_sql(&restore).execute(&pool).await.unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(restore)).execute(&pool).await.unwrap();
             pools.validate().await.unwrap();
         }
         let definition:String=sqlx::query_scalar("SELECT pg_get_functiondef('vigilo_dispatch_backlog()'::regprocedure)").fetch_one(&pool).await.unwrap();
@@ -133,17 +133,17 @@ async fn fixed_roles_validate_and_reject_unsafe_deployments(pool: PgPool) {
         let fresh=DatabasePools::new(config.clone()).unwrap();
         assert!(fresh.validate().await.is_err(),"new connections must fail closed too");
         fresh.close().await;
-        sqlx::raw_sql(&definition).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(definition)).execute(&pool).await.unwrap();
         pools.validate().await.unwrap();
         // Limited user access is valid only once a deployment supplies a row policy.
-        sqlx::raw_sql(&format!("ALTER TABLE runs ENABLE ROW LEVEL SECURITY; CREATE POLICY binding_read ON runs FOR SELECT TO {} USING (tenant_id = NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid); GRANT SELECT ON runs TO {};",roles[2],roles[2])).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE runs ENABLE ROW LEVEL SECURITY; CREATE POLICY binding_read ON runs FOR SELECT TO {} USING (tenant_id = NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid); GRANT SELECT ON runs TO {};",roles[2],roles[2]))).execute(&pool).await.unwrap();
         pools.validate().await.unwrap();
         let tenant=uuid::Uuid::now_v7();
         let run=uuid::Uuid::now_v7();
         sqlx::query("INSERT INTO dataset_versions(tenant_id,dataset_version_id,dataset_id,dataset_version) VALUES($1,$2,$2,'1')").bind(tenant).bind(run).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO runs(tenant_id,id,run_key,dataset_id,dataset_version_id,dataset_version,evaluation_profile_id,evaluation_profile_version,profile_version_id,profile_hash,aggregation_policy_id,aggregation_policy_version,aggregation_policy_hash,agent_provider,agent_name,prompt_config_id,prompt_config_version,status) VALUES($1,$2,'binding-run',$2,$2,'1','profile','1','profile:1','hash','policy','1','hash','test','agent','prompt','1','creating')").bind(tenant).bind(run).execute(&pool).await.unwrap();
         for table in ["run_plans","run_plan_shards"] {
-            sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY binding_read ON {table} FOR SELECT TO {} USING (tenant_id = NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid); GRANT SELECT ON {table} TO {};",roles[2],roles[2])).execute(&pool).await.unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY binding_read ON {table} FOR SELECT TO {} USING (tenant_id = NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid); GRANT SELECT ON {table} TO {};",roles[2],roles[2]))).execute(&pool).await.unwrap();
         }
         let client=pools.user_client();
         let context=super::super::UserContext::new(tenant,uuid::Uuid::now_v7()).unwrap();
@@ -165,19 +165,21 @@ async fn fixed_roles_validate_and_reject_unsafe_deployments(pool: PgPool) {
     pools.close().await;
     // Restore function ownership before dropping the exact fixture roles.
     for contract in contracts::CONTRACTS {
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "ALTER FUNCTION public.{} OWNER TO CURRENT_USER",
             contract.signature
-        ))
+        )))
         .execute(&pool)
         .await
         .unwrap();
     }
     for role in &roles {
-        sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP OWNED BY {role}; DROP ROLE {role};"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
     }
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
@@ -204,9 +206,9 @@ async fn scoped_dispatch(
         ("run_shard_dispatch_cursors", "run_id"),
         ("outbox_events", "aggregate_id"),
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY scheduler_work ON {table} TO {} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)=''); CREATE POLICY claim_owner ON {table} TO {} USING(true); GRANT SELECT,UPDATE ON {table} TO {};",roles[0],roles[3],roles[0])).execute(admin).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY scheduler_work ON {table} TO {} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)=''); CREATE POLICY claim_owner ON {table} TO {} USING(true); GRANT SELECT,UPDATE ON {table} TO {};",roles[0],roles[3],roles[0]))).execute(admin).await.unwrap();
     }
-    sqlx::raw_sql(&format!("GRANT INSERT ON outbox_events,outbox_delivery_queue TO {}; ALTER TABLE outbox_delivery_queue ENABLE ROW LEVEL SECURITY; CREATE POLICY scheduler_delivery ON outbox_delivery_queue TO {} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND EXISTS(SELECT 1 FROM outbox_events e WHERE e.id=event_id AND e.tenant_id=outbox_delivery_queue.tenant_id)); CREATE POLICY claim_owner ON outbox_delivery_queue TO {} USING(true);",roles[0],roles[0],roles[3])).execute(admin).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT INSERT ON outbox_events,outbox_delivery_queue TO {}; ALTER TABLE outbox_delivery_queue ENABLE ROW LEVEL SECURITY; CREATE POLICY scheduler_delivery ON outbox_delivery_queue TO {} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND EXISTS(SELECT 1 FROM outbox_events e WHERE e.id=event_id AND e.tenant_id=outbox_delivery_queue.tenant_id)); CREATE POLICY claim_owner ON outbox_delivery_queue TO {} USING(true);",roles[0],roles[0],roles[3]))).execute(admin).await.unwrap();
     sqlx::query("UPDATE runs SET status='pending' WHERE id=$1")
         .bind(run)
         .execute(admin)
@@ -460,18 +462,18 @@ async fn hosted_operations(
     let predicate = format!(
         "tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='{actor}'"
     );
-    sqlx::raw_sql(&format!("DROP POLICY binding_read ON runs; CREATE POLICY hosted_access ON runs TO {} USING ({predicate}); GRANT UPDATE ON runs TO {};", roles[2], roles[2])).execute(admin).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP POLICY binding_read ON runs; CREATE POLICY hosted_access ON runs TO {} USING ({predicate}); GRANT UPDATE ON runs TO {};", roles[2], roles[2]))).execute(admin).await.unwrap();
     for table in [
         "run_control_deliveries",
         "shard_placements",
         "shard_move_operations",
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY hosted_access ON {table} TO {} USING ({predicate}); CREATE POLICY hosted_owner ON {table} TO {} USING(true); GRANT SELECT ON {table} TO {};", roles[2], roles[3], roles[2])).execute(admin).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY hosted_access ON {table} TO {} USING ({predicate}); CREATE POLICY hosted_owner ON {table} TO {} USING(true); GRANT SELECT ON {table} TO {};", roles[2], roles[3], roles[2]))).execute(admin).await.unwrap();
     }
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT INSERT,UPDATE ON run_control_deliveries TO {};",
         roles[2]
-    ))
+    )))
     .execute(admin)
     .await
     .unwrap();
@@ -488,15 +490,21 @@ async fn hosted_operations(
     };
     let runtime = HostedRuntime::new(configuration()).await.unwrap();
     // Explicit startup revalidation must reject changed privileges on warm pools.
-    sqlx::raw_sql(&format!("ALTER ROLE {} BYPASSRLS", roles[2]))
-        .execute(admin)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "ALTER ROLE {} BYPASSRLS",
+        roles[2]
+    )))
+    .execute(admin)
+    .await
+    .unwrap();
     let rejected = HostedRuntime::new(configuration()).await;
-    sqlx::raw_sql(&format!("ALTER ROLE {} NOBYPASSRLS", roles[2]))
-        .execute(admin)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "ALTER ROLE {} NOBYPASSRLS",
+        roles[2]
+    )))
+    .execute(admin)
+    .await
+    .unwrap();
     assert!(
         rejected.is_err(),
         "hosting must reject an unsafe login before yielding a runtime"

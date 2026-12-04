@@ -215,7 +215,7 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     *host.role.lock().unwrap() = Some(role.clone());
     let actor = operations::UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
     let other = operations::UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture';GRANT USAGE ON SCHEMA public TO {role};ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;GRANT SELECT,INSERT,UPDATE ON evaluators TO {role};GRANT SELECT ON evaluator_package_registry, evaluator_package_claims, evaluator_package_releases TO {role}; CREATE POLICY replay_claims ON evaluator_package_claims TO {role} USING (false); CREATE POLICY local_release ON evaluator_package_releases TO {role} USING (tenant_id IS NULL); CREATE POLICY caller ON evaluators TO {role} USING(current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}')",actor.actor_id(),actor.tenant_id())).execute(&pool).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture';GRANT USAGE ON SCHEMA public TO {role};ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;GRANT SELECT,INSERT,UPDATE ON evaluators TO {role};GRANT SELECT ON evaluator_package_registry, evaluator_package_claims, evaluator_package_releases TO {role}; CREATE POLICY replay_claims ON evaluator_package_claims TO {role} USING (false); CREATE POLICY local_release ON evaluator_package_releases TO {role} USING (tenant_id IS NULL); CREATE POLICY caller ON evaluators TO {role} USING(current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}')",actor.actor_id(),actor.tenant_id()))).execute(&pool).await?;
     let mut url = pool
         .connect_options()
         .as_ref()
@@ -261,13 +261,13 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
             host.seen.lock().unwrap().is_empty(),
             "unauthorized caller reached host"
         );
-        sqlx::raw_sql(&format!("ALTER POLICY caller ON evaluators USING ((current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}') OR (current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}'))",actor.actor_id(),actor.tenant_id(),other.actor_id(),other.tenant_id())).execute(&pool).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY caller ON evaluators USING ((current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}') OR (current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}'))",actor.actor_id(),actor.tenant_id(),other.actor_id(),other.tenant_id()))).execute(&pool).await?;
         let shared=service.user(other).inspect(&id).await?;
         ensure!(shared.id==publication.evaluator.id && shared.content_hash==hash,"shared reference copied or relabelled artifact");
         ensure!(service.user(other).test(&id,input(json!([])),&cancel).await.is_err(),"shared artifact inherited another caller's HTTP grant");
         // Reset observed denied callback before asserting only granted caller work.
         host.seen.lock().unwrap().clear();
-        sqlx::raw_sql(&format!("ALTER POLICY caller ON evaluators USING (current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}')",actor.actor_id(),actor.tenant_id())).execute(&pool).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY caller ON evaluators USING (current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}')",actor.actor_id(),actor.tenant_id()))).execute(&pool).await?;
         let before=host.seen.lock().unwrap().len();
         sqlx::query("UPDATE evaluators SET content_hash=$2 WHERE id=$1").bind(publication.evaluator.id).bind("f".repeat(64)).execute(&pool).await?;
         ensure!(client.test(&id,input(json!([])),&cancel).await.is_err(),"corrupt stored artifact was executed");
@@ -377,9 +377,11 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     drop(client);
     drop(service);
     drop(users);
-    sqlx::raw_sql(&format!("DROP OWNED BY {role};DROP ROLE {role}"))
-        .execute(&pool)
-        .await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role};DROP ROLE {role}"
+    )))
+    .execute(&pool)
+    .await?;
     if result.as_ref().is_err() || result.as_ref().is_ok_and(|r| r.is_err()) {
         server.abort();
         let _ = server.await;

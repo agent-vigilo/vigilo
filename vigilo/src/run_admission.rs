@@ -547,7 +547,8 @@ pub(crate) async fn recover(
         stats.claimed_runs += 1;
         let cancel = CancellationToken::new();
         let result = with_claim(context, id, |lease| {
-            resume_claimed(context, db, config, &cancel, lease)
+            // Keep the storage and admission future out of the coordinator's frame.
+            Box::pin(resume_claimed(context, db, config, &cancel, lease))
         })
         .await;
         match result {

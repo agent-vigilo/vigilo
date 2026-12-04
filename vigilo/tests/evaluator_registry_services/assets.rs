@@ -16,7 +16,7 @@ async fn versioned_assets_obey_access_and_retention(pool: PgPool) -> Result<()> 
     let role = format!("evaluator_assets_{}", Uuid::now_v7().simple());
     let owner = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
     let anonymous = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture';
          GRANT USAGE ON SCHEMA public TO {role};
          ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
@@ -30,15 +30,17 @@ async fn versioned_assets_obey_access_and_retention(pool: PgPool) -> Result<()> 
             AND current_setting('vigilo.tenant_id', true) = '{}'
             AND current_setting('vigilo.actor_id', true) = '{}'));",
         owner.tenant_id(), owner.actor_id(), owner.tenant_id(), owner.actor_id()
-    )).execute(&pool).await?;
+    ))).execute(&pool).await?;
     let result =
         std::panic::AssertUnwindSafe(exercise_assets(&pool, &storage, &role, owner, anonymous))
             .catch_unwind()
             .await;
     let cleared = storage.clear().await;
-    let dropped = sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
-        .execute(&pool)
-        .await;
+    let dropped = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role};"
+    )))
+    .execute(&pool)
+    .await;
     match result {
         Ok(result) => result
             .and(cleared)
