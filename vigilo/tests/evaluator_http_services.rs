@@ -21,6 +21,9 @@ mod evaluator_package;
 #[path = "../src/evaluator_requests.rs"]
 #[allow(dead_code)]
 mod evaluator_requests;
+#[path = "../src/http_transport.rs"]
+#[allow(dead_code)]
+mod http_transport;
 #[path = "../src/manifest.rs"]
 #[allow(dead_code)]
 mod manifest;
@@ -55,6 +58,15 @@ use vigilo::evaluator_http::{
         Session,
     },
 };
+
+struct UnexpectedCredentials;
+
+#[async_trait::async_trait]
+impl vigilo::evaluator_http::transport::Credentials for UnexpectedCredentials {
+    async fn headers(&self, _: &str, _: &str) -> Result<HeaderMap, &'static str> {
+        panic!("the destination must fail before credential resolution");
+    }
+}
 
 fn request(uri: &str) -> Request {
     Request {
@@ -304,7 +316,7 @@ async fn resolved_private_addresses_need_explicit_approval() {
     let session = Session::new(Arc::new(policy), id, Limits::default()).unwrap();
     assert_eq!(
         session
-            .send(request("https://localhost/judge"), HeaderMap::new())
+            .send_resolving(request("https://localhost/judge"), &UnexpectedCredentials)
             .await
             .err(),
         Some("evaluator HTTP address denied")
@@ -343,6 +355,171 @@ async fn invalid_and_oversized_requests_fail_before_connecting() {
     );
     assert!(
         tokio::time::timeout(Duration::from_millis(30), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn https_uses_the_shared_tls_minimum_and_records_the_negotiation() {
+    use std::{
+        io,
+        path::Path,
+        sync::Mutex,
+    };
+
+    use rustls::{
+        ServerConfig,
+        crypto::aws_lc_rs,
+        pki_types::{
+            CertificateDer,
+            PrivateKeyDer,
+            pem::PemObject,
+        },
+        server::Acceptor,
+    };
+    use tokio_rustls::LazyConfigAcceptor;
+    use vigilo::tls::{
+        ClientPolicy,
+        Minimum,
+    };
+
+    struct LogWriter(Arc<Mutex<Vec<u8>>>);
+    impl io::Write for LogWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let writer = output.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || LogWriter(writer.clone()))
+        .finish();
+    let _trace = tracing::subscriber::set_default(subscriber);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/evaluator-http-tls");
+    let root = fixtures.join("test-root.pem");
+    let hybrid = aws_lc_rs::kx_group::X25519MLKEM768;
+    let classical = aws_lc_rs::kx_group::X25519;
+    for (minimum, group, trusted, accepted) in [
+        (Minimum::PostQuantum, hybrid, true, true),
+        (Minimum::Classical12, classical, true, true),
+        (Minimum::PostQuantum, classical, true, false),
+        (Minimum::PostQuantum, hybrid, false, false),
+    ] {
+        output.lock().unwrap().clear();
+        let mut provider = aws_lc_rs::default_provider();
+        provider.kx_groups = vec![group];
+        let cert = CertificateDer::from_pem_file(fixtures.join("server.pem")).unwrap();
+        let key = PrivateKeyDer::from_pem_file(fixtures.join("server-key.pem")).unwrap();
+        let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("https://{}/judge", listener.local_addr().unwrap());
+        let session = session(&uri, Limits::default(), Action::Allow).with_tls(Arc::new(
+            ClientPolicy::new(minimum, trusted.then_some(&root)).unwrap(),
+        ));
+        let serve = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let hello = LazyConfigAcceptor::new(Acceptor::default(), socket)
+                .await
+                .unwrap();
+            let client_hello = hello.client_hello();
+            let groups = client_hello.named_groups().unwrap();
+            assert!(groups.starts_with(&[
+                rustls::NamedGroup::MLKEM1024,
+                rustls::NamedGroup::X25519MLKEM768
+            ]));
+            assert!(
+                client_hello
+                    .alpn()
+                    .unwrap()
+                    .eq([b"h2".as_slice(), b"http/1.1"])
+            );
+            let Ok(mut socket) = hello.into_stream(Arc::new(config)).await else {
+                return false;
+            };
+            let mut received = Vec::new();
+            while !received.ends_with(b"\r\n\r\n") {
+                assert!(received.len() < 4096);
+                match socket.read_u8().await {
+                    Ok(byte) => received.push(byte),
+                    Err(_) if received.is_empty() => return false,
+                    Err(error) => panic!("partial evaluator request: {error}"),
+                }
+            }
+            assert!(received.starts_with(b"POST /judge HTTP/1.1\r\n"));
+            let headers = String::from_utf8_lossy(&received).to_ascii_lowercase();
+            assert!(headers.contains("\r\nauthorization: bearer fixture\r\n"));
+            let mut body = [0; 5];
+            socket.read_exact(&mut body).await.unwrap();
+            assert_eq!(&body, b"input");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+            true
+        };
+        let mut headers = HeaderMap::new();
+        let mut token = HeaderValue::from_static("Bearer fixture");
+        token.set_sensitive(true);
+        headers.insert(http::header::AUTHORIZATION, token);
+        let (response, received) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(session.send(request(&uri), headers), serve)
+        })
+        .await
+        .unwrap();
+        let log = output.lock().unwrap();
+        let log = String::from_utf8_lossy(&log);
+        if accepted {
+            assert!(received);
+            assert_eq!(response.unwrap().body, b"ok");
+            assert!(log.contains("negotiated evaluator TLS"));
+            assert!(log.contains(group.name().as_str().unwrap()));
+            assert!(log.contains("TLSv1_3"));
+            assert!(log.contains("ECDSA_NISTP256_SHA256"));
+            assert!(!log.contains("Bearer fixture"));
+        } else {
+            assert!(!received);
+            assert_eq!(response.err().unwrap(), "evaluator HTTP transport failed");
+            assert!(!log.contains("negotiated evaluator TLS"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn strict_tls_rejects_authorized_plaintext_before_credentials_or_network() {
+    use vigilo::tls::{
+        ClientPolicy,
+        Minimum,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("http://{}/judge", listener.local_addr().unwrap());
+    let session = session(&uri, Limits::default(), Action::Allow).with_tls(Arc::new(
+        ClientPolicy::new(Minimum::PostQuantum, None).unwrap(),
+    ));
+    assert_eq!(
+        session
+            .send_resolving(request(&uri), &UnexpectedCredentials)
+            .await
+            .err()
+            .unwrap(),
+        "evaluator TLS minimum requires HTTPS"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), listener.accept())
             .await
             .is_err()
     );

@@ -62,7 +62,7 @@ Agent calls enforce worker byte ceilings and optional lower profile limits befor
 sending requests. Response reads stop on byte-limit overflow, including HTTP error
 responses; typed invocation failures either settle immediately or schedule a durable retry
 with bounded backoff and accepted Retry-After advice. See
-[agent HTTP limits](../../../../configuration/runtime-limits.mdx#agent-http-bodies). The [agent TLS policy](/docs/configuration/runtime-limits#agent-https-tls-policy) applies before the HTTP request is sent.
+[agent HTTP limits](../../../../configuration/runtime-limits.mdx#agent-http-bodies). The [shared TLS policy](/docs/configuration/runtime-limits#agent-https-tls-policy) applies before the HTTP request is sent.
 
 Credential references resolve through the operator-configured local or service
 provider before the agent call. Resolved headers are transient; provider failures

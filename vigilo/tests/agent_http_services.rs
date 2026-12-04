@@ -4,6 +4,9 @@
 mod agent_client;
 #[path = "support/agent_contracts.rs"]
 mod contracts;
+#[path = "../src/http_transport.rs"]
+#[allow(dead_code)]
+mod http_transport;
 #[path = "../src/tls.rs"]
 mod tls;
 
@@ -13,7 +16,7 @@ use agent_client::{
 };
 
 fn client() -> transport::Client {
-    transport::Client::new(tls::Minimum::default(), tls::agent_roots(None).unwrap()).unwrap()
+    transport::Client::new(tls::ClientPolicy::public_default().unwrap())
 }
 use contracts::{
     evaluator::TestCase,
@@ -200,11 +203,9 @@ async fn pinned_https_prefers_http2_and_preserves_hostname_and_redirect_rules() 
     guard.lookup = |_, port| Ok(vec![([127, 0, 0, 1], port).into()]);
     let trust = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/agent-http-tls/test-root.pem");
-    let client = transport::Client::new(
-        tls::Minimum::default(),
-        tls::agent_roots(Some(&trust)).unwrap(),
-    )
-    .unwrap();
+    let client = transport::Client::new(Arc::new(
+        tls::ClientPolicy::new(tls::Minimum::default(), Some(&trust)).unwrap(),
+    ));
 
     let certificate =
         CertificateDer::from_pem_slice(include_bytes!("fixtures/agent-http-tls/server.pem"))
@@ -1148,9 +1149,9 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             .with_single_cert(vec![certificate], key)
             .unwrap();
         let root = dir.join("test-root.pem");
-        let client =
-            transport::Client::new(minimum, tls::agent_roots(trust.then_some(&root)).unwrap())
-                .unwrap();
+        let client = transport::Client::new(Arc::new(
+            tls::ClientPolicy::new(minimum, trust.then_some(&root)).unwrap(),
+        ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!(
             "https://{name}:{}/invoke",
@@ -1223,8 +1224,9 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             assert!(!saw_http);
         }
     }
-    let strict =
-        transport::Client::new(Minimum::PostQuantum, tls::agent_roots(None).unwrap()).unwrap();
+    let strict = transport::Client::new(Arc::new(
+        tls::ClientPolicy::new(Minimum::PostQuantum, None).unwrap(),
+    ));
     assert_eq!(
         strict
             .request(http::Method::POST, "http://agent.invalid/")
@@ -1273,11 +1275,9 @@ async fn pooled_agent_https_returns_the_same_tls_evidence_for_each_response() {
         .build();
     let root = fixtures.join("test-root.pem");
     let client = transport::Client::with_proxy(
-        tls::Minimum::PostQuantum,
-        tls::agent_roots(Some(&root)).unwrap(),
+        Arc::new(tls::ClientPolicy::new(tls::Minimum::PostQuantum, Some(&root)).unwrap()),
         matcher,
-    )
-    .unwrap();
+    );
     let exchange = client.exchange(None, false);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
     let serve = async {

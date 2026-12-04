@@ -147,8 +147,10 @@ transaction scope is cleared before the connection returns to the pool.
 Newly allocated attempts retain immutable evaluator-specific snapshots;
 revision IDs accompany the existing terminal update. Cache expiry requires a
 successful refresh before new authorization. No policy database call occurs inside
-Wasm HTTP imports. The import checks permission, resolves host-owned credentials and sends a bounded
-request through the async transport while Wasm executes on a blocking thread.
+Wasm HTTP imports. The import checks permission and pins approved DNS addresses
+before resolving host-owned credentials. The async transport enforces the
+[shared TLS minimum](/docs/configuration/runtime-limits#agent-https-tls-policy)
+and logs the actual negotiation while Wasm executes on a blocking thread.
 The invocation owns credential caching and cancellation; a worker-wide semaphore
 bounds concurrent requests. Warm cache hits add no SQL. A refresh adds transaction
 and scope setup around its single batched read; policy and credential checks add

@@ -59,7 +59,7 @@ impl Guard {
         tenant_id: Option<Uuid>,
         run_id: Uuid,
         deadline: Instant,
-    ) -> Result<super::transport::Pinned, Failure> {
+    ) -> Result<crate::http_transport::Pinned, Failure> {
         let tenant_id = tenant_id
             .filter(|id| !id.is_nil())
             .ok_or_else(|| configuration("agent destination policy requires a verified tenant"))?;
@@ -130,11 +130,7 @@ impl Guard {
             if Instant::now() >= deadline {
                 return Err(unavailable());
             }
-            Ok(super::transport::Pinned {
-                origin,
-                host: host.to_owned(),
-                addresses,
-            })
+            Ok(crate::http_transport::Pinned::new(&url, addresses))
         })
         .await
         .unwrap_or_else(|_| Err(unavailable()))

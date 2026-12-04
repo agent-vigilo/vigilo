@@ -9,11 +9,19 @@ use std::{
     time::Duration,
 };
 
-use reqwest::header::{
-    HeaderMap,
-    HeaderName,
-    HeaderValue,
+use bytes::Bytes;
+use futures_util::StreamExt as _;
+use http::{
+    Method,
+    Uri,
+    header::{
+        HeaderMap,
+        HeaderName,
+        HeaderValue,
+    },
 };
+use http_body_util::BodyExt as _;
+use hyper::body::Body as _;
 use tokio::{
     sync::Mutex,
     time::Instant,
@@ -21,6 +29,17 @@ use tokio::{
 use uuid::Uuid;
 
 use super::Snapshot;
+use crate::{
+    http_transport::{
+        Body,
+        Connector,
+        Pinned,
+    },
+    tls::{
+        ClientPolicy,
+        Negotiation,
+    },
+};
 
 /// Operator ceilings shared across every request in one evaluator invocation.
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +105,7 @@ struct Budget {
 pub struct Session {
     policy: Arc<Snapshot>,
     evaluator: Uuid,
+    tls: Arc<ClientPolicy>,
     limits: Limits,
     budget: Mutex<Budget>,
     permits: Arc<tokio::sync::Semaphore>,
@@ -113,12 +133,18 @@ impl Session {
             policy,
             permits: Arc::new(tokio::sync::Semaphore::new(64)),
             evaluator,
+            tls: ClientPolicy::public_default()?,
             limits,
             budget: Mutex::new(Budget {
                 calls: 0,
                 remaining: limits.total_time,
             }),
         })
+    }
+    /// Select the worker or host's outbound TLS and trust policy for this session.
+    pub fn with_tls(mut self, tls: Arc<ClientPolicy>) -> Self {
+        self.tls = tls;
+        self
     }
     /// Share a worker-wide concurrency ceiling. Waiting consumes the request budget.
     pub fn with_concurrency(mut self, permits: Arc<tokio::sync::Semaphore>) -> Self {
@@ -210,18 +236,22 @@ impl Session {
                 HeaderValue::from_str(&value).map_err(|_| "invalid evaluator HTTP header")?,
             );
         }
+        let url = destination.url();
+        if url.scheme() == "http" && !self.tls.minimum().allows_http() {
+            return Err("evaluator TLS minimum requires HTTPS");
+        }
+        let uri = url
+            .as_str()
+            .parse::<Uri>()
+            .map_err(|_| "invalid evaluator HTTP authority")?;
+        let method = Method::from_bytes(request.method.as_bytes())
+            .map_err(|_| "invalid evaluator HTTP method")?;
         let permit = self
             .permits
             .clone()
             .acquire_owned()
             .await
             .map_err(|_| "evaluator HTTP transport closed")?;
-        let credentials = credentials.headers(&request.method, &request.uri).await?;
-        if credentials.keys().any(|name| headers.contains_key(name)) {
-            return Err("evaluator overrides host-managed header");
-        }
-        headers.extend(credentials);
-        let url = destination.url();
         let host = url
             .host_str()
             .ok_or("missing HTTP host")?
@@ -254,29 +284,32 @@ impl Session {
         {
             return Err("evaluator HTTP address denied");
         }
-        let client = reqwest::Client::builder()
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .pool_max_idle_per_host(0)
-            .resolve_to_addrs(host, &addresses)
-            .build()
-            .map_err(|_| "evaluator HTTP client unavailable")?;
-        let method = reqwest::Method::from_bytes(request.method.as_bytes())
-            .map_err(|_| "invalid evaluator HTTP method")?;
-        let mut response = client
-            .request(method, url.clone())
-            .headers(headers)
-            .body(request.body)
-            .send()
+        let credentials = credentials.headers(&request.method, &request.uri).await?;
+        if credentials.keys().any(|name| headers.contains_key(name)) {
+            return Err("evaluator overrides host-managed header");
+        }
+        headers.extend(credentials);
+        headers
+            .entry(http::header::ACCEPT)
+            .or_insert(HeaderValue::from_static("*/*"));
+        let client = Connector::new(self.tls.config())
+            .pinned(Pinned::new(url, addresses))
+            .client();
+        let mut outgoing = http::Request::new(Body::from(Bytes::from(request.body)));
+        *outgoing.method_mut() = method;
+        *outgoing.uri_mut() = uri;
+        *outgoing.headers_mut() = headers;
+        let response = client
+            .request(outgoing)
             .await
             .map_err(|_| "evaluator HTTP transport failed")?;
+        if let Some(tls) = response.extensions().get::<Negotiation>() {
+            tracing::debug!(evaluator_id = %self.evaluator, ?tls, "negotiated evaluator TLS");
+        }
         if response
-            .content_length()
+            .body()
+            .size_hint()
+            .exact()
             .is_some_and(|n| n > self.limits.response_bytes as u64)
         {
             return Err("evaluator HTTP response limit exceeded");
@@ -296,11 +329,9 @@ impl Session {
             })
             .collect();
         let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| "evaluator HTTP body read failed")?
-        {
+        let mut stream = response.into_body().into_data_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| "evaluator HTTP body read failed")?;
             if body.len().saturating_add(chunk.len()) > self.limits.response_bytes {
                 return Err("evaluator HTTP response limit exceeded");
             }

@@ -107,8 +107,8 @@ sequenceDiagram
                         WASM->>Vigilo: Bounded read-resource calls when needed
                         opt Evaluator requests HTTP (including Model-as-a-Judge)
                             WASM->>Vigilo: send-http-request
-                            Vigilo->>Vigilo: Authorize snapshot, acquire permit, resolve bound credential
-                            Vigilo->>Vigilo: Pin approved DNS addresses, execute within shared time and byte budgets
+                            Vigilo->>Vigilo: Authorize snapshot, acquire permit, pin approved DNS addresses
+                            Vigilo->>Vigilo: Resolve bound credential and enforce TLS minimum within time and byte budgets
                             Vigilo-->>WASM: Bounded HTTP response or host error, release permit
                         end
                     end

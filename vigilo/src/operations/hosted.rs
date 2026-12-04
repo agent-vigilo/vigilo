@@ -112,9 +112,9 @@ pub struct HostedConfig {
     pub coordinator: CoordinatorOptions,
     pub wasm: WasmOptions,
     pub agent_http: AgentHttpLimits,
-    /// Minimum TLS protection for outbound agent traffic.
+    /// Minimum TLS protection for agent and evaluator HTTP.
     pub agent_tls_minimum: crate::tls::Minimum,
-    /// Operator PEM bundle that defines trust for outbound agent HTTPS.
+    /// Operator PEM bundle that defines trust for agent and evaluator HTTPS.
     pub agent_tls_ca_file: Option<std::path::PathBuf>,
     /// Supplies HTTPS callback addresses and per-invocation completion credentials.
     pub callback_issuer: Option<Arc<dyn super::invocations::CallbackIssuer>>,
@@ -177,8 +177,17 @@ impl HostedRuntime {
     pub async fn evaluators(
         &self,
         namespace: &str,
-        options: super::evaluators::Options,
+        mut options: super::evaluators::Options,
     ) -> Result<super::evaluators::EvaluatorService, Error> {
+        if options.test_authority.is_some() && options.http_tls.is_none() {
+            options.http_tls = Some(
+                self.0
+                    .user
+                    .outbound_tls()
+                    .await
+                    .map_err(Error::Dependency)?,
+            );
+        }
         self.0
             .databases
             .user_client()
@@ -483,9 +492,9 @@ pub struct WorkerConfig {
     pub broker: BrokerConfig,
     pub wasm: WasmOptions,
     pub agent_http: AgentHttpLimits,
-    /// Minimum TLS protection for outbound agent traffic.
+    /// Minimum TLS protection for agent and evaluator HTTP.
     pub agent_tls_minimum: crate::tls::Minimum,
-    /// Operator PEM bundle that defines trust for outbound agent HTTPS.
+    /// Operator PEM bundle that defines trust for agent and evaluator HTTPS.
     pub agent_tls_ca_file: Option<std::path::PathBuf>,
     /// Supplies callback addresses and per-invocation completion credentials.
     pub callback_issuer: Option<Arc<dyn super::invocations::CallbackIssuer>>,

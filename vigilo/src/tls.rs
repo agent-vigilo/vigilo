@@ -9,7 +9,10 @@ use std::{
     future::Future,
     io,
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        OnceLock,
+    },
 };
 
 use anyhow::Context as _;
@@ -48,7 +51,7 @@ use rustls::{
 };
 use serde::Serialize;
 
-/// Minimum security for outbound agent traffic. Each HTTPS policy offers
+/// Minimum security for outbound HTTP traffic. Each HTTPS policy offers
 /// stronger allowed algorithms first. Peers select the final combination.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
 pub enum Minimum {
@@ -64,6 +67,49 @@ pub enum Minimum {
     /// Require ML-KEM-1024, ML-DSA-87, and AES-256-GCM with SHA-384.
     #[value(name = "cnsa2")]
     Cnsa2,
+}
+
+impl Minimum {
+    pub(crate) fn allows_http(self) -> bool {
+        self == Self::Classical12
+    }
+}
+
+/// Immutable outbound policy and trust roots configured by the runtime owner.
+pub struct ClientPolicy {
+    minimum: Minimum,
+    config: Arc<ClientConfig>,
+}
+
+impl ClientPolicy {
+    /// Build a policy using an operator PEM bundle or the public WebPKI roots.
+    /// Load it at setup or on a blocking executor when supplying a file path.
+    pub fn new(minimum: Minimum, ca_file: Option<&Path>) -> anyhow::Result<Self> {
+        let config = client_config(minimum, load_roots(ca_file)?)?;
+        Ok(Self {
+            minimum,
+            config: Arc::new(config),
+        })
+    }
+
+    pub(crate) fn public_default() -> Result<Arc<Self>, &'static str> {
+        static POLICY: OnceLock<Result<Arc<ClientPolicy>, &'static str>> = OnceLock::new();
+        POLICY
+            .get_or_init(|| {
+                Self::new(Minimum::default(), None)
+                    .map(Arc::new)
+                    .map_err(|_| "default outbound TLS policy unavailable")
+            })
+            .clone()
+    }
+
+    pub(crate) fn minimum(&self) -> Minimum {
+        self.minimum
+    }
+
+    pub(crate) fn config(&self) -> Arc<ClientConfig> {
+        self.config.clone()
+    }
 }
 
 /// Connection evidence safe to include in an invocation diagnostic.
@@ -82,7 +128,7 @@ impl Negotiation {
         session: &CommonState,
         signature: Option<SignatureScheme>,
     ) -> io::Result<Self> {
-        let missing = || io::Error::other("missing agent TLS negotiation details");
+        let missing = || io::Error::other("missing TLS negotiation details");
         let version = session.protocol_version().ok_or_else(missing)?;
         let group = session
             .negotiated_key_exchange_group()
@@ -120,9 +166,9 @@ impl Negotiation {
     }
 }
 
-/// An explicit operator bundle defines trust for the agent transport.
+/// An explicit operator bundle defines trust for the outbound policy.
 /// Otherwise use the public WebPKI roots.
-pub(crate) fn agent_roots(ca_file: Option<&Path>) -> anyhow::Result<RootCertStore> {
+fn load_roots(ca_file: Option<&Path>) -> anyhow::Result<RootCertStore> {
     let Some(path) = ca_file else {
         return Ok(RootCertStore::from_iter(
             webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
@@ -130,23 +176,20 @@ pub(crate) fn agent_roots(ca_file: Option<&Path>) -> anyhow::Result<RootCertStor
     };
     let mut roots = RootCertStore::empty();
     for certificate in
-        CertificateDer::pem_file_iter(path).context("could not open agent TLS CA bundle")?
+        CertificateDer::pem_file_iter(path).context("could not open TLS CA bundle")?
     {
         roots
-            .add(certificate.context("invalid PEM in agent TLS CA bundle")?)
-            .context("invalid certificate in agent TLS CA bundle")?;
+            .add(certificate.context("invalid PEM in TLS CA bundle")?)
+            .context("invalid certificate in TLS CA bundle")?;
     }
-    anyhow::ensure!(!roots.is_empty(), "agent TLS CA bundle is empty");
+    anyhow::ensure!(!roots.is_empty(), "TLS CA bundle is empty");
     Ok(roots)
 }
 
 /// Build a trust- and hostname-verifying TLS client configuration. Reuse full
 /// connections through the HTTP pool. A new connection needs a full handshake
 /// to retain exact authentication evidence, so resumption and 0-RTT are off.
-pub(crate) fn client_config(
-    minimum: Minimum,
-    roots: RootCertStore,
-) -> anyhow::Result<ClientConfig> {
+fn client_config(minimum: Minimum, roots: RootCertStore) -> anyhow::Result<ClientConfig> {
     let mut provider = aws_lc_rs::default_provider();
     provider.kx_groups = vec![aws_lc_rs::kx_group::MLKEM1024];
     if minimum == Minimum::Cnsa2 {

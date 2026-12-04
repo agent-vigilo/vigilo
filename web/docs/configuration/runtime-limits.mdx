@@ -59,12 +59,13 @@ limits. See [Agent Credentials](./agent-credentials.mdx).
 
 ## Agent HTTPS TLS Policy
 
-Workers and coordinators use the same TLS policy for inline calls, deferred
-submissions, status polls, and cancellation requests. Set
+The runtime uses one outbound TLS policy for agent and evaluator HTTP.
+Agent exchanges include inline calls, deferred submissions, polls, and
+cancellation requests. On the worker and coordinator, set
 `--agent-tls-minimum` or `VIGILO_AGENT_TLS_MINIMUM`. Embedded deployments
 set `agent_tls_minimum` in `HostedConfig` or `WorkerConfig`.
 
-| Minimum | Accepted agent connections |
+| Minimum | Accepted connections |
 | --- | --- |
 | `classical12` (default) | TLS 1.3 or TLS 1.2 with ECDHE and AES-GCM. Explicit HTTP endpoints are allowed. |
 | `classical13` | HTTPS with TLS 1.3. Classical key exchange is allowed. |
@@ -83,14 +84,18 @@ trust bundle, or set `agent_tls_ca_file` in an embedded deployment. An
 explicit bundle supplies the trust anchors for these calls. The default
 uses public WebPKI roots. Use a bundle containing the appropriate issuing
 trust anchors for private agents, including agents using ML-DSA
-certificates.
+certificates. The same bundle applies to evaluator HTTPS. Hosted evaluator
+test services inherit the runtime policy with test authority enabled. A host
+can set `evaluators::Options::http_tls` explicitly on a test service.
 
 The client prefers HTTP/2, supports HTTP/1.1, and reuses authenticated
 connections when permitted by the destination policy. A new connection
 uses a full handshake. Inline invocation diagnostics record the negotiated
 TLS version, key exchange group, cipher suite, server signature, and
 policy level from the connection that returned the response. Deferred
-exchanges emit these values at debug level.
+and evaluator exchanges emit these values at debug level. Evaluator TLS details
+stay in host logs and the HTTP response contract exposes status, selected headers,
+and body.
 
 A post-quantum minimum covers the connection to the TLS peer. When a
 gateway terminates TLS, qualify its onward connection independently.
@@ -464,8 +469,11 @@ accumulating unbounded resolver jobs; it cannot start an HTTP request after
 cancellation. Other transport permits release when I/O is dropped. Wasm fuel and
 epoch limits continue to bound evaluator computation.
 
-The transport validates all resolved addresses and pins them for the connection.
-Redirects, ambient proxies and automatic retries are disabled. Bodies are bounded
+The transport validates all resolved addresses and pins them for the connection
+before looking up credentials. Evaluator HTTPS enforces the
+[shared TLS minimum](#agent-https-tls-policy) before sending credentials or
+request data. Each request uses a fresh connection. Redirects, ambient proxies
+and automatic retries are disabled. Bodies are bounded
 while read, including chunked responses. HTTP 4xx/5xx and redirects return ordinary
 responses; policy, credential, network, timeout and limit failures return host errors.
 An oversized body never becomes a successful partial response.

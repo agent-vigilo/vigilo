@@ -64,7 +64,7 @@ impl Context {
                     config: database_config,
                     cell: Default::default(),
                 },
-                http: http::Context::default(),
+                http: Default::default(),
                 mq: messaging::Context {
                     config: messaging_config,
                     cell: Default::default(),
@@ -128,8 +128,7 @@ impl Context {
         inner.mq.config = self.0.mq.config.clone();
         inner.wasm.config = self.0.wasm.config.clone();
         inner.callback_issuer = self.0.callback_issuer.clone();
-        inner.http.minimum = self.0.http.minimum;
-        inner.http.ca_file = self.0.http.ca_file.clone();
+        inner.http = self.0.http.authority_view();
         view.1 = self.1;
         view.2 = self.2.clone();
         view.3 = self.3.clone();
@@ -144,7 +143,7 @@ impl Context {
         self.3 = Arc::new(service);
         self
     }
-    pub(crate) fn evaluator_http(
+    pub(crate) async fn evaluator_http(
         &self,
         policy: Arc<vigilo::evaluator_http::Snapshot>,
         execution: crate::agent_client::credentials::Execution,
@@ -152,7 +151,12 @@ impl Context {
         Arc<crate::evaluator_requests::Invocation>,
         crate::evaluator_requests::Cancellation,
     )> {
-        self.3.invocation(policy, self.2.clone(), execution)
+        self.3.invocation(
+            policy,
+            self.2.clone(),
+            execution,
+            Some(self.outbound_tls().await?),
+        )
     }
 
     /// Configure freshness before sharing the process context.
@@ -183,17 +187,15 @@ impl Context {
         self
     }
 
-    /// Set the operator-owned TLS minimum before sharing the runtime.
+    /// Set the operator-owned outbound TLS policy before sharing the runtime.
     pub(crate) fn with_agent_tls(
         mut self,
         minimum: crate::tls::Minimum,
         ca_file: Option<std::path::PathBuf>,
     ) -> Self {
-        let http = &mut Arc::get_mut(&mut self.0)
+        Arc::get_mut(&mut self.0)
             .expect("unshared runtime construction")
-            .http;
-        http.minimum = minimum;
-        http.ca_file = ca_file;
+            .http = http::Context::new(minimum, ca_file);
         self
     }
 
@@ -270,6 +272,10 @@ impl Context {
 
     pub(crate) async fn dbr(&self) -> anyhow::Result<&database::DatabaseRouter> {
         self.0.dbr.get().await
+    }
+
+    pub(crate) async fn outbound_tls(&self) -> anyhow::Result<Arc<crate::tls::ClientPolicy>> {
+        self.0.http.policy().await
     }
 
     pub(crate) async fn http(&self) -> anyhow::Result<&crate::agent_client::transport::Client> {

@@ -49,6 +49,8 @@ pub struct Options {
     pub wasm: super::WasmOptions,
     pub package_limits: PackageLimits,
     pub http: crate::evaluator_http::transport::Limits,
+    /// TLS and trust policy for host-authorized evaluator tests.
+    pub http_tls: Option<Arc<crate::tls::ClientPolicy>>,
     pub test_authority: Option<Arc<dyn TestResolver>>,
     pub registry_storage: Option<RegistryBinding>,
 }
@@ -493,6 +495,7 @@ impl EvaluatorClient {
                 resolver.as_ref(),
                 request,
                 self.runtime.options.http,
+                self.runtime.options.http_tls.as_ref(),
                 self.runtime.http_permits.clone(),
                 &token,
             )

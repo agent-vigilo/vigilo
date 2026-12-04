@@ -25,6 +25,7 @@ mod evaluator_artifacts;
 mod evaluator_package;
 mod evaluator_requests;
 mod evaluators;
+mod http_transport;
 mod manifest;
 mod models;
 mod mq;
