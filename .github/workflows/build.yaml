@@ -196,7 +196,7 @@ jobs:
       - name: Migrate PostgreSQL template1 for SQLx test clones
         run: >-
           cargo llvm-cov run --no-report -p vigilo --locked --
-          setup --skip-evaluators
+          --config System.toml setup --skip-evaluators
         env:
           DATABASE_URL: postgresql://postgres:password@localhost:5432/template1?options=-c%20vigilo.tenant_id%3D00000000-0000-0000-0000-000000000000
       - name: Run PostgreSQL-backed SQLx tests with coverage
@@ -254,7 +254,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - name: Apply migrations to a fresh database
-        run: cargo run --quiet -p vigilo --locked -- setup --skip-evaluators
+        run: cargo run --quiet -p vigilo --locked -- --config System.toml setup --skip-evaluators
         env:
           RUSTFLAGS: -Awarnings
 
@@ -461,7 +461,7 @@ jobs:
           secret_key = 'DEV_S3_SECRET_ACCESS_KEY'
           EOF
       - name: Apply schema through setup to a fresh control database
-        run: cargo llvm-cov run --no-report -p vigilo --locked -- setup --skip-evaluators
+        run: cargo llvm-cov run --no-report -p vigilo --locked -- --config System.toml setup --skip-evaluators
       - name: Build the evaluator registry Wasm fixture
         run: |
           rustup target add wasm32-wasip2

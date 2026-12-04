@@ -47,6 +47,7 @@ use std::{
         Command,
         Output,
     },
+    sync::Arc,
     thread,
     time::Duration,
 };
@@ -316,7 +317,7 @@ async fn run_creation_recovers_after_submitter_dies_before_admission_checkpoint(
 
 #[tokio::test]
 async fn cross_shard_run_completes_and_exports_results() -> anyhow::Result<()> {
-    let Some(fixture) = E2eFixture::setup().await? else {
+    let Some(fixture) = E2eFixture::setup_runtime(true).await? else {
         return Ok(());
     };
 
@@ -1306,15 +1307,38 @@ struct E2eFixture {
 
 impl E2eFixture {
     async fn setup() -> anyhow::Result<Option<Self>> {
+        Self::setup_runtime(false).await
+    }
+
+    // Give the regular CLI a fresh schema and the same deployment settings
+    // for setup and runtime. Keep the other scenarios' existing fault injection.
+    async fn setup_runtime(with_system_file: bool) -> anyhow::Result<Option<Self>> {
         let Some(config) = IntegrationConfig::from_env()? else {
             return Ok(None);
         };
-        let config = config.isolated().await?;
+        let mut config = config.isolated().await?;
+        if with_system_file {
+            config.system_file = Some(Arc::new(config.write_runtime_config()?));
+            for url in [&config.primary_url, &config.shard_url] {
+                let setup = IntegrationConfig {
+                    primary_url: url.clone(),
+                    ..config.clone()
+                };
+                run_vigilo_ok(
+                    &setup,
+                    PRIMARY_ALIAS,
+                    "single-default",
+                    ["setup", "--skip-evaluators"],
+                )?;
+            }
+        }
         let agent = MockAgent::start()?;
         let primary = connect(&config.primary_url).await?;
         let shard = connect(&config.shard_url).await?;
-        migrate(&primary).await?;
-        migrate(&shard).await?;
+        if !with_system_file {
+            migrate(&primary).await?;
+            migrate(&shard).await?;
+        }
         seed_sentiment_evaluator(&config.primary_url).await?;
         configure_shard_placement(&primary).await?;
 
@@ -1333,7 +1357,11 @@ struct IntegrationConfig {
     shard_url: String,
     messaging_url: String,
     mq_namespace: String,
+    system_file: Option<Arc<tempfile::NamedTempFile>>,
 }
+
+const SYSTEM_DATABASE_URL_ENV: &str = "VIGILO_E2E_SYSTEM_DATABASE_URL";
+const SYSTEM_MESSAGING_URL_ENV: &str = "VIGILO_E2E_SYSTEM_MESSAGING_URL";
 
 impl IntegrationConfig {
     fn from_env() -> anyhow::Result<Option<Self>> {
@@ -1346,7 +1374,26 @@ impl IntegrationConfig {
             shard_url: std::env::var(SHARD_DATABASE_URL_ENV)?,
             messaging_url: std::env::var("MESSAGING_URL")?,
             mq_namespace: format!("e2e-{}", Uuid::now_v7()),
+            system_file: None,
         }))
+    }
+
+    fn write_runtime_config(&self) -> anyhow::Result<tempfile::NamedTempFile> {
+        let file = tempfile::NamedTempFile::new()?;
+        let binding =
+            fs::canonicalize(std::env::var_os("VIGILO_STORAGE_CONFIG").ok_or_else(|| {
+                anyhow::anyhow!("VIGILO_STORAGE_CONFIG is required by the test harness")
+            })?)?;
+        // Standalone workers use run storage. Registry access stays with submission.
+        let settings = json!({
+            "services": {
+                "database": {"url_env": SYSTEM_DATABASE_URL_ENV},
+                "messaging": {"url_env": SYSTEM_MESSAGING_URL_ENV, "namespace": self.mq_namespace},
+                "storage": {"runs": {"binding_file": binding}},
+            },
+        });
+        fs::write(file.path(), toml::to_string(&settings)?)?;
+        Ok(file)
     }
 
     async fn isolated(mut self) -> anyhow::Result<Self> {
@@ -2121,6 +2168,18 @@ fn run_vigilo_output<'a>(
 ) -> anyhow::Result<Output> {
     let args: Vec<_> = args.into_iter().collect();
     let mut command = vigilo_command(config, default_execution_alias, shard_assignment_policy);
+    if let (Some(file), Some("setup" | "worker" | "coordinator")) =
+        (&config.system_file, args.first().copied())
+    {
+        command
+            .env("VIGILO_SYSTEM_CONFIG", file.path())
+            .env(SYSTEM_DATABASE_URL_ENV, &config.primary_url)
+            .env(SYSTEM_MESSAGING_URL_ENV, &config.messaging_url)
+            .env_remove(PRIMARY_DATABASE_URL_ENV)
+            .env_remove("MESSAGING_URL")
+            .env_remove("VIGILO_MQ_NAMESPACE")
+            .env_remove("VIGILO_STORAGE_CONFIG");
+    }
     if matches!(args.first().copied(), Some("worker" | "coordinator")) {
         command.env_remove("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG");
     }
@@ -2134,6 +2193,7 @@ fn vigilo_command(
 ) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vigilo"));
     command
+        .env_remove("VIGILO_SYSTEM_CONFIG")
         .env(PRIMARY_DATABASE_URL_ENV, &config.primary_url)
         .env(SHARD_DATABASE_URL_ENV, &config.shard_url)
         .env("MESSAGING_URL", &config.messaging_url)

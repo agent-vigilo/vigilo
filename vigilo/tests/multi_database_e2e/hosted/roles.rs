@@ -99,11 +99,16 @@ impl Fixture {
             },
         )
         .await?;
-        let mut config = WorkerConfig::new(
-            self.role_bindings(1, &unavailable)?,
-            self.host.clone(),
-            broker,
-        );
+        let bindings = self.role_bindings(1, &unavailable)?;
+        let mut invalid = WorkerConfig::new(bindings.clone(), self.host.clone(), broker.clone());
+        invalid.agent_http.max_response_bytes = 0;
+        assert!(matches!(
+            Worker::new(invalid).await,
+            Err(vigilo::operations::Error::InvalidConfiguration(_))
+        ));
+
+        let mut config = WorkerConfig::new(bindings, self.host.clone(), broker);
+        config.agent_http.max_response_bytes = 4 * 1024;
         config.agent_credentials_allow_http_loopback = true;
         let worker = Worker::new(config).await?;
 

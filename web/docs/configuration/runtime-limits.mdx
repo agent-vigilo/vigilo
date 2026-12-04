@@ -101,6 +101,20 @@ The messaging binding can set its own minimum. A weaker minimum than the
 stack requires a reason and an `amqps://` connection. PostgreSQL and S3
 transport enforcement depends on their configured TLS endpoints.
 
+### Embedded runtime configuration
+
+An embedding application supplies typed settings through the library. Use
+`HostedConfig` for a composite runtime. For separate roles, use
+`WorkerConfig` and pass database bindings, a resource resolver, `BrokerConfig`,
+and `CoordinatorOptions` to `Coordinator::new`. The host supplies storage and
+credential authority through its resolver and registry binding. See
+[hosted runtime ownership](/docs/architecture/structure/components/vigilo/).
+
+`HostedConfig` shares the agent HTTP limits and TLS minimum across its
+worker and coordinator. `WorkerConfig` supplies the worker's own limits
+and TLS minimum. The role-specific coordinator constructor uses the
+runtime defaults for outbound HTTP limits and TLS.
+
 ## Agent HTTP Bodies
 
 Workers and coordinators use the ceilings in `runtime.agent.http`. The worker
