@@ -332,7 +332,7 @@ jobs:
           docker compose -p "$COMPOSE_PROJECT_NAME" -f infra/dev/docker-compose.single.yml up -d --build --wait --wait-timeout 240 ceph
           mkdir -p target
           cat > "$VIGILO_STORAGE_CONFIG" <<'EOF'
-          provider = 's3'
+          adapter = 's3'
           alias = 'cases'
           bucket = 'vigilo-ci-runtime'
           prefix = 'runtime-tests'
@@ -448,7 +448,7 @@ jobs:
             -f infra/dev/docker-compose.single.yml up -d --build --wait --wait-timeout 240 ceph
           mkdir -p target
           cat > "$VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG" <<'EOF'
-          provider = 's3'
+          adapter = 's3'
           alias = 'registry'
           bucket = 'vigilo-ci-storage'
           prefix = 'registry-tests'
