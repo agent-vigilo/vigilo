@@ -53,6 +53,8 @@ struct Storage {
     bucket: String,
     prefix: String,
     toml: String,
+    tls_ca_file: Option<std::path::PathBuf>,
+    strict_tls: bool,
 }
 
 impl Storage {
@@ -84,9 +86,24 @@ impl Storage {
         let mut toml = format!(
             "adapter = 's3'\nalias = 'registry'\nbucket = '{bucket}'\nprefix = '{prefix}'\nregion = '{region}'\nallow_http = true\npath_style = true\n",
         );
+        let tls_ca_file =
+            std::env::var_os("VIGILO_BLOB_TEST_TLS_CA_FILE").map(std::path::PathBuf::from);
+        let strict_tls = std::env::var("VIGILO_BLOB_TEST_TLS_MINIMUM").as_deref() == Ok("cnsa2");
+        if strict_tls {
+            toml.push_str("tls_minimum = 'cnsa2'\n");
+        }
+        if let Some(path) = &tls_ca_file {
+            let path = path.to_str().context("fixture CA path must be UTF-8")?;
+            toml.push_str(&format!(
+                "tls_ca_file = {}\n",
+                toml::Value::String(path.into())
+            ));
+        }
         if endpoint != "aws" {
             toml.push_str(&format!("endpoint = '{endpoint}'\n"));
-            config = config.endpoint_url(endpoint);
+            config = config.endpoint_url(
+                std::env::var("VIGILO_BLOB_TEST_ORACLE_ENDPOINT").unwrap_or(endpoint),
+            );
         }
         toml.push_str("[credential_variables]\naccess_key = 'VIGILO_BLOB_TEST_ACCESS_KEY_ID'\nsecret_key = 'VIGILO_BLOB_TEST_SECRET_ACCESS_KEY'\n");
         if session_token.is_some() {
@@ -97,7 +114,45 @@ impl Storage {
             bucket,
             prefix,
             toml,
+            tls_ca_file,
+            strict_tls,
         })
+    }
+
+    /// Independent URL consumers share the same trusted root but offer only
+    /// one group so a TLS policy failure cannot be masked by another group.
+    fn upload_client(&self, post_quantum: bool) -> Result<reqwest::Client> {
+        let mut builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(file) = &self.tls_ca_file {
+            use rustls::{
+                crypto::aws_lc_rs,
+                pki_types::{
+                    CertificateDer,
+                    pem::PemObject,
+                },
+            };
+            let mut roots = rustls::RootCertStore::empty();
+            for cert in CertificateDer::pem_file_iter(file)? {
+                roots.add(cert?)?;
+            }
+            let mut provider = aws_lc_rs::default_provider();
+            provider.kx_groups = vec![match (post_quantum, self.strict_tls) {
+                (true, true) => aws_lc_rs::kx_group::MLKEM1024,
+                (true, false) => aws_lc_rs::kx_group::X25519MLKEM768,
+                (false, _) => aws_lc_rs::kx_group::X25519,
+            }];
+            let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            builder = builder
+                .https_only(true)
+                .no_proxy()
+                .use_preconfigured_tls(config);
+        }
+        Ok(builder.build()?)
     }
 
     async fn keys(&self) -> Result<Vec<String>> {
@@ -169,6 +224,11 @@ fn upload(preflight: PackagePreflight) -> PackageUpload {
     }
 }
 
+fn upload_policy() -> Result<UploadPolicy> {
+    Ok(UploadPolicy::new(Duration::from_secs(120))?
+        .with_presigned_uploads(PresignedUploads::Enabled))
+}
+
 async fn send(http: &reqwest::Client, ticket: &PackageUpload, bytes: Vec<u8>) -> Result<u16> {
     let mut request = http.put(&ticket.url);
     for (name, value) in &ticket.headers {
@@ -206,7 +266,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     let before = storage.keys().await?;
     let disabled = evaluator
         .package_registry(
-            &format!("tls_minimum = 'classical12'\n{}", storage.toml),
+            &storage.toml,
             UploadPolicy::new(Duration::from_secs(120))?
                 .with_presigned_uploads(PresignedUploads::Disabled),
         )
@@ -217,7 +277,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         "disabled registry ran a signed probe"
     );
     let registry = evaluator
-        .package_registry(&storage.toml, UploadPolicy::new(Duration::from_secs(120))?)
+        .package_registry(&storage.toml, upload_policy()?)
         .await
         .context("qualify registry upload endpoint")?;
     let cleanup = client.evaluator_registry_cleanup(&storage.toml).await?;
@@ -276,10 +336,17 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         Err(Error::Conflict(_))
     ));
 
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    if storage.tls_ca_file.is_some() {
+        let error = send(&storage.upload_client(false)?, &first, archive.clone())
+            .await
+            .expect_err("the native PQ-only listener accepted a classical uploader");
+        assert!(
+            error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_connect)
+        );
+    }
+    let http = storage.upload_client(true)?;
     let mut oversized = archive.clone();
     oversized.push(0);
     assert!((400..500).contains(&send(&http, &first, oversized).await?));
@@ -308,7 +375,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     // Separate handles model two hosts racing the version constraint.
     let other = Client::new(Config::new(url))?
         .evaluators("vigilo", Options::default())?
-        .package_registry(&storage.toml, UploadPolicy::new(Duration::from_secs(120))?)
+        .package_registry(&storage.toml, upload_policy()?)
         .await?;
     let (a, b) = tokio::join!(
         disabled.finish_upload(&request, first.attempt, &cancel),
@@ -508,7 +575,7 @@ async fn hosted_publish(
     })?;
     let evaluator = users.evaluators("caller", Options::default()).await?;
     let service = evaluator
-        .package_registry(&storage.toml, UploadPolicy::new(Duration::from_secs(120))?)
+        .package_registry(&storage.toml, upload_policy()?)
         .await?;
     let cancel = CancellationToken::new();
     let archive = evaluator_package::fixture("hosted-fixture", "response_resource_fixture.wasm")?;
@@ -522,9 +589,7 @@ async fn hosted_publish(
     drop(prepared);
     let publisher = service.user(actor);
     let ticket = upload(publisher.begin_upload(&request).await?);
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()?;
+    let http = storage.upload_client(true)?;
     assert_eq!(send(&http, &ticket, archive).await?, 200);
     assert!(matches!(
         service

@@ -186,8 +186,14 @@ fn config(prefix: &str) -> anyhow::Result<S3Config> {
         },
         allow_http: true,
         path_style: true,
-        tls_minimum: None,
-        tls_ca_file: None,
+        tls_minimum: std::env::var("VIGILO_BLOB_TEST_TLS_MINIMUM")
+            .ok()
+            .map(|value| {
+                <tls::Minimum as clap::ValueEnum>::from_str(&value, false)
+                    .map_err(anyhow::Error::msg)
+            })
+            .transpose()?,
+        tls_ca_file: std::env::var_os("VIGILO_BLOB_TEST_TLS_CA_FILE").map(Into::into),
         credential_variables: Some((
             "VIGILO_BLOB_TEST_ACCESS_KEY_ID".into(),
             "VIGILO_BLOB_TEST_SECRET_ACCESS_KEY".into(),
@@ -218,7 +224,8 @@ async fn raw(config: &S3Config) -> anyhow::Result<Client> {
                 .build(),
         )
         .force_path_style(true);
-    if let Some(endpoint) = &config.endpoint {
+    let oracle = std::env::var("VIGILO_BLOB_TEST_ORACLE_ENDPOINT").ok();
+    if let Some(endpoint) = oracle.as_ref().or(config.endpoint.as_ref()) {
         b = b.endpoint_url(endpoint);
     }
     Ok(Client::from_conf(b.build()))

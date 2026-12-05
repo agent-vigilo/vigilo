@@ -165,6 +165,33 @@ It verifies immutable publication, caller-bound registry access and test-specifi
 HTTP policy/credentials through the public library. CI includes these transport
 and operation tests in the end-to-end coverage report and the same 80% gate.
 
+### Native service TLS qualification
+
+Run each opt-in check independently. The runner requires Bash, Python 3, GNU
+`timeout`, Docker, and an OpenSSL build that supports `X25519MLKEM768`,
+`MLKEM1024`, and `ML-DSA-87`. Make the local images `postgres:18.6` and
+`rabbitmq:4.4.1-management` available for their respective checks. The Ceph
+check builds the development gateway image and requires the `wasm32-wasip2`
+Rust target for the registry fixture.
+
+```bash
+bash scripts/testing/native-tls-qualification.sh postgres
+bash scripts/testing/native-tls-qualification.sh rabbitmq
+bash scripts/testing/native-tls-qualification.sh ceph
+```
+
+Each run uses disposable loopback listeners and generated certificates. The
+PostgreSQL check runs Vigilo setup with hostname and certificate verification.
+It checks the server's key-exchange allowlist and records whether the Vigilo
+client can use the strict listener. PostgreSQL enforces the key-exchange
+minimum on the listener. The RabbitMQ check runs a one-shot Vigilo worker on
+native AMQPS and verifies the negotiated algorithms and peer rejection. The
+Ceph check exercises signed reads and writes on native RGW TLS listeners. It
+also uses a disposable PostgreSQL registry to issue and finish presigned
+uploads on both strict and hybrid listeners and verify that each rejects a
+classical uploader.
+Logs are stored under `target/tls-qualification/`.
+
 Use the database connection settings from `.github/workflows/build.yaml` for
 `DATABASE_URL`; direct fixture SQL needs the same explicit connection defaults as
 the runtime. Run every PostgreSQL-backed SQLx test with:
