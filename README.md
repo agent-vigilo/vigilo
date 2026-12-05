@@ -167,6 +167,17 @@ and operation tests in the end-to-end coverage report and the same 80% gate.
 
 ### Native service TLS qualification
 
+Run the evaluator release downloader and SDK credential bootstrap against
+disposable TLS peers without contacting external services:
+
+```bash
+cargo test -p vigilo --locked --features bootstrap-tls-services --test bootstrap_tls_services -- --nocapture
+```
+
+The probes report which TLS 1.3 key-exchange groups each client accepts and
+check hostname and certificate verification. The credential probe also verifies
+that credentials obtained from its fixture sign a separate object-storage request.
+
 Run each opt-in check independently. The runner requires Bash, Python 3, GNU
 `timeout`, Docker, and an OpenSSL build that supports `X25519MLKEM768`,
 `MLKEM1024`, and `ML-DSA-87`. Make the local images `postgres:18.6` and

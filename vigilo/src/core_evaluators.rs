@@ -12,7 +12,6 @@ use std::{
         HashSet,
     },
     future::Future,
-    time::Duration,
 };
 
 use anyhow::{
@@ -39,6 +38,9 @@ use crate::{
         Wit,
     },
 };
+
+mod http;
+use http::response;
 
 const API: &str = "https://api.github.com/repos/agent-vigilo/vigilo";
 const MAX_CATALOG: u64 = 4 * 1024 * 1024;
@@ -177,22 +179,6 @@ fn asset_url(collection: &str, asset: &str) -> anyhow::Result<reqwest::Url> {
         .push(&format!("evaluators/{collection}"))
         .push(asset);
     Ok(url)
-}
-
-async fn response(
-    client: &reqwest::Client,
-    url: reqwest::Url,
-    token: Option<&str>,
-) -> anyhow::Result<reqwest::Response> {
-    let mut request = client.get(url);
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    Ok(request
-        .send()
-        .await
-        .context("request official evaluator release")?
-        .error_for_status()?)
 }
 
 async fn bounded_json<T: serde::de::DeserializeOwned>(
@@ -343,12 +329,7 @@ pub(crate) async fn install(
     limits: PackageLimits,
 ) -> anyhow::Result<EvaluatorInstallation> {
     limits.validate()?;
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .user_agent(concat!("vigilo/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(120))
-        .build()?;
+    let client = http::client_builder().build()?;
     install_from_source(context, pin, catalog_sha256, limits, |url, api| {
         response(&client, url, if api { github_token } else { None })
     })

@@ -88,6 +88,12 @@ evaluator-abi-fixtures = []
 blob-storage-services = []
 agent-http-services = []
 evaluator-http-services = []
+bootstrap-tls-services = []
+
+[[test]]
+name = "bootstrap_tls_services"
+path = "tests/bootstrap_tls_services.rs"
+required-features = ["bootstrap-tls-services"]
 
 [[test]]
 name = "blob_storage_services"

@@ -109,7 +109,7 @@ fn asset_urls_have_fixed_origin_and_encode_tag_as_one_segment() {
 }
 
 fn response_body(bytes: Vec<u8>) -> reqwest::Response {
-    http::Response::builder()
+    ::http::Response::builder()
         .status(200)
         .body(reqwest::Body::from(bytes))
         .unwrap()
@@ -155,6 +155,8 @@ async fn metadata_and_archive_limits_and_checksums_fail_closed() {
 async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     pool: sqlx::PgPool,
 ) {
+    use std::time::Duration;
+
     use sqlx::ConnectOptions;
 
     use crate::context::{
