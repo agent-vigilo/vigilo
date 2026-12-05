@@ -23,6 +23,9 @@ flowchart TD
     HostedRuntime -->|"Calls shared worker services in process"| Worker
     LibraryHost -->|"Direct scheduler handle"| Coordinator
     LibraryHost -->|"Direct execution handle"| Worker
+    CallbackOperations["Callback acceptance and targeted invocation maintenance"]:::component
+    HostedRuntime --> CallbackOperations
+    Worker -->|"Uses the execution role and TLS policy"| CallbackOperations
     ExportReaders["Bounded export operations<br/>Separate ordinary/content/diagnostic access; fixed read-only pools"]:::component
     LibraryHost --> ExportReaders
     ExportReaders --> RunQueries

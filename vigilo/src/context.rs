@@ -41,6 +41,8 @@ struct ContextInner {
     pub wasm: wasm::Context,
     pub storage: storage::Context,
     registry_owner_path: Option<PathBuf>,
+    storage_tls_floor: Option<crate::tls::Minimum>,
+    presigned_uploads: Option<crate::operations::evaluators::PresignedUploads>,
     standalone_evaluator_storage:
         Option<tokio::sync::OnceCell<crate::operations::evaluators::RegistryBinding>>,
 }
@@ -69,6 +71,8 @@ impl Context {
                 http_policies: Default::default(),
                 storage: storage::Context::default(),
                 registry_owner_path: None,
+                storage_tls_floor: None,
+                presigned_uploads: None,
                 standalone_evaluator_storage: Some(Default::default()),
                 dbr: database::Context {
                     config: database_config,
@@ -235,11 +239,24 @@ impl Context {
         mut self,
         runs: Option<PathBuf>,
         registry: Option<PathBuf>,
+        minimum: Option<crate::tls::Minimum>,
+        presigned_uploads: Option<crate::operations::evaluators::PresignedUploads>,
     ) -> Self {
         let inner = Arc::get_mut(&mut self.0).expect("unshared runtime construction");
-        inner.storage = storage::Context::configured(runs);
+        inner.storage = storage::Context::configured(runs, minimum);
         inner.registry_owner_path = registry;
+        inner.storage_tls_floor = minimum;
+        inner.presigned_uploads = presigned_uploads;
         self
+    }
+
+    pub(crate) fn registry_transport_policy(
+        &self,
+    ) -> (
+        Option<crate::tls::Minimum>,
+        Option<crate::operations::evaluators::PresignedUploads>,
+    ) {
+        (self.0.storage_tls_floor, self.0.presigned_uploads)
     }
 
     /// Use a command's explicit owner or the shared run storage binding.
@@ -248,7 +265,7 @@ impl Context {
         path: Option<&Path>,
     ) -> anyhow::Result<OwnerConfig> {
         match path {
-            Some(path) => OwnerConfig::load(path),
+            Some(path) => Ok(OwnerConfig::load(path)?.with_tls_floor(self.0.storage_tls_floor)),
             None => Ok(self.0.storage.owner().await?.clone()),
         }
     }
@@ -259,12 +276,16 @@ impl Context {
         path: Option<&Path>,
     ) -> anyhow::Result<OwnerConfig> {
         use anyhow::Context as _;
-        if let Some(path) = path.or(self.0.registry_owner_path.as_deref()) {
-            return OwnerConfig::load(path);
-        }
-        let path = std::env::var_os("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")
-            .context("services.storage.registry or VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG is required for evaluator artifacts")?;
-        OwnerConfig::load(Path::new(&path))
+        let fallback;
+        let path = match path.or(self.0.registry_owner_path.as_deref()) {
+            Some(path) => path,
+            None => {
+                fallback = std::env::var_os("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")
+                    .context("services.storage.registry or VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG is required for evaluator artifacts")?;
+                Path::new(&fallback)
+            }
+        };
+        Ok(OwnerConfig::load(path)?.with_tls_floor(self.0.storage_tls_floor))
     }
 
     pub(crate) async fn evaluator_registry_storage(

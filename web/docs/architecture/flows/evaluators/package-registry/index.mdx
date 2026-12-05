@@ -33,7 +33,7 @@ configuration still defines the durable registry identity.
 
 `begin_upload` looks up the version with one indexed query. A matching
 fingerprint returns the committed release. A mismatch returns a conflict.
-For a new version, the service records a private marker and issues a 15-minute
+For a new version with presigned uploads enabled, the service records a private marker and issues a 15-minute
 PUT URL signed for the declared compressed length and conditional creation.
 Send every returned header and keep the URL private. Use the original
 preflight request to recover the outcome after an uncertain response.
@@ -45,12 +45,22 @@ at commit. The publication window is one hour.
 
 <Mermaid value={publishFlow} />
 
+Set `presigned_uploads = "disabled"` under `[services.storage.registry]` in
+`System.toml`, or use `UploadPolicy::with_presigned_uploads(PresignedUploads::Disabled)`
+in an embedded host. A registry with a post-quantum or stronger TLS floor
+requires explicit `enabled` approval to issue URLs. Approve it when the upload
+listener enforces the required key exchange for every client. If a deployment
+accepts a temporary classical exception, record its binding, owner, reason,
+and expiry in the deployment's security records and disable issuance at expiry.
+This policy controls new URLs. Server-side publication and finalization of
+previously issued attempts remain available.
+
 Keep the storage prefix exclusive to the registry and the bucket private.
 Configure the endpoint with an enforced upper bound on the total duration of
 an admitted write, including its commit. Supply the bound through
 `UploadPolicy::new`. URL expiry bounds when a write can start. The cleanup
 deadline also includes the write completion bound and a clock-skew margin.
-Publisher startup verifies that the endpoint rejects oversized and duplicate
+When issuance is enabled, publisher startup verifies that the endpoint rejects oversized and duplicate
 PUTs and rejects an unsigned access-control header.
 
 The hosted database role needs read access to the registry identity and

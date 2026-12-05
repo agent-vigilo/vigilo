@@ -477,6 +477,11 @@ jobs:
           cargo llvm-cov --no-report -p vigilo --locked
           --features blob-storage-services --test blob_storage_services
           -- injected_signing_provider_has_no_ambient_fallback --exact --nocapture
+      - name: Verify the storage TLS floor with coverage
+        run: >-
+          cargo llvm-cov --no-report -p vigilo --locked
+          --features blob-storage-services --test blob_storage_services
+          -- signed_storage_reads_require_the_configured_tls_floor --exact --nocapture
       - name: Verify transport faults with coverage
         run: >-
           cargo llvm-cov --no-report -p vigilo --locked

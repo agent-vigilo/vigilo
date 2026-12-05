@@ -24,6 +24,16 @@ pub(super) struct Issuer {
     issued: Mutex<Vec<(Target, DateTime<Utc>)>>,
 }
 
+impl Issuer {
+    pub(super) fn last_target(&self) -> Option<Target> {
+        self.issued
+            .lock()
+            .unwrap()
+            .last()
+            .map(|(target, _)| target.clone())
+    }
+}
+
 impl CallbackIssuer for Issuer {
     fn issue(
         &self,

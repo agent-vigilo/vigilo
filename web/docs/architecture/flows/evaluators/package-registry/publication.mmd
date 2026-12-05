@@ -7,7 +7,9 @@ sequenceDiagram
     Publisher->>Registry: Indexed version lookup
     alt Version exists
         Publisher-->>Host: Matching release or conflict
-    else Version is available
+    else Presigned uploads disabled
+        Publisher-->>Host: Issuance refused
+    else Version is available and issuance enabled
         Publisher->>Storage: Create pending attempt marker
         Publisher-->>Host: Signed conditional PUT URL
         Host->>Storage: PUT exact archive bytes

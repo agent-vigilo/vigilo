@@ -141,6 +141,17 @@ impl RegistryBinding {
 #[derive(Clone)]
 pub struct UploadPolicy {
     max_write_duration: Duration,
+    presigned_uploads: Option<PresignedUploads>,
+}
+
+/// Whether an operator permits clients to upload directly to this registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PresignedUploads {
+    /// Refuse new signed upload URLs for this registry.
+    Disabled,
+    /// The operator authorizes the upload listener for this registry binding.
+    Enabled,
 }
 
 impl UploadPolicy {
@@ -154,7 +165,17 @@ impl UploadPolicy {
                 "evaluator storage write duration must be a whole number of seconds between 1 and 3600",
             ));
         }
-        Ok(Self { max_write_duration })
+        Ok(Self {
+            max_write_duration,
+            presigned_uploads: None,
+        })
+    }
+
+    /// Set issuance for this publisher. By default, a binding requiring PQ
+    /// refuses issuance until the host explicitly approves its upload listener.
+    pub fn with_presigned_uploads(mut self, mode: PresignedUploads) -> Self {
+        self.presigned_uploads = Some(mode);
+        self
     }
 }
 
@@ -369,7 +390,8 @@ fn owner(storage_toml: &str) -> Result<OwnerConfig, Error> {
 }
 
 impl EvaluatorClient {
-    /// Open an operator publisher and verify the endpoint's signed-upload behavior.
+    /// Open an operator publisher and verify the endpoint's signed-upload behavior
+    /// when issuance is enabled.
     pub async fn package_registry(
         &self,
         storage_toml: &str,
@@ -424,15 +446,35 @@ impl Marker {
 impl PackageRegistry {
     async fn open(
         client: EvaluatorClient,
-        owner: OwnerConfig,
-        policy: UploadPolicy,
+        mut owner: OwnerConfig,
+        mut policy: UploadPolicy,
     ) -> Result<Self, Error> {
+        if let Some(context) = &client.runtime.cli {
+            let (floor, configured) = context.registry_transport_policy();
+            owner = owner.with_tls_floor(floor);
+            policy.presigned_uploads = match (configured, policy.presigned_uploads) {
+                (Some(PresignedUploads::Disabled), _) | (_, Some(PresignedUploads::Disabled)) => {
+                    Some(PresignedUploads::Disabled)
+                }
+                (system, requested) => system.or(requested),
+            };
+        }
+        let presigned_uploads = policy.presigned_uploads.unwrap_or_else(|| {
+            if owner.tls_minimum().unwrap_or_default() >= crate::tls::Minimum::PostQuantum {
+                PresignedUploads::Disabled
+            } else {
+                PresignedUploads::Enabled
+            }
+        });
+        policy.presigned_uploads = Some(presigned_uploads);
         let binding = RegistryBinding::from_owner(owner).map_err(Error::Dependency)?;
         let registry = Self::configured(client, &binding, policy).await?;
-        tokio::time::timeout(Duration::from_secs(60), registry.verify_upload_endpoint())
-            .await
-            .map_err(|e| Error::Dependency(e.into()))?
-            .map_err(Error::Dependency)?;
+        if presigned_uploads == PresignedUploads::Enabled {
+            tokio::time::timeout(Duration::from_secs(60), registry.verify_upload_endpoint())
+                .await
+                .map_err(|e| Error::Dependency(e.into()))?
+                .map_err(Error::Dependency)?;
+        }
         Ok(registry)
     }
 
@@ -600,6 +642,9 @@ impl PackageRegistry {
         self.validate(request)?;
         if let Some(release) = self.existing(request).await? {
             return Ok(PackagePreflight::Published(Box::new(release)));
+        }
+        if self.policy.presigned_uploads != Some(PresignedUploads::Enabled) {
+            return Err(Error::Conflict("presigned registry uploads are disabled"));
         }
         tokio::time::timeout(Duration::from_secs(60), self.issue_upload(request))
             .await
@@ -869,10 +914,7 @@ impl PackageRegistry {
         let key = format!("{}probe", self.storage.objects(attempt));
         s3.registry_put(&marker, vec![b'1']).await?;
         let signed = s3.registry_presign(&key, 1, lifetime).await?;
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let http = s3.registry_upload_probe_client()?;
         let send = |bytes: &'static [u8], acl: bool| {
             let mut request = http.put(signed.uri());
             for (name, value) in signed.headers() {

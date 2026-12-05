@@ -91,8 +91,11 @@ pub struct Service {
 }
 
 impl Service {
-    pub(crate) fn new(context: Context) -> Self {
-        Self { context }
+    pub(crate) fn new(context: &Context) -> Option<Self> {
+        context.callback_issuer()?;
+        Some(Self {
+            context: context.clone(),
+        })
     }
 
     async fn database(&self, target: &Target) -> Result<sqlx::PgPool, Error> {

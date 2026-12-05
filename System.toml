@@ -12,3 +12,4 @@ binding_file = "infra/dev/storage.toml"
 
 [services.storage.registry]
 binding_file = "infra/dev/registry-storage.toml"
+presigned_uploads = "disabled"

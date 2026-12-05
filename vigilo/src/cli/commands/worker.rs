@@ -570,6 +570,10 @@ impl Service {
     pub(crate) async fn once(&self) -> anyhow::Result<usize> {
         run_worker_drain_pass(self.context.clone(), &self.loader, self.runtime.clone(), 1).await
     }
+
+    pub(crate) fn context(&self) -> &Context {
+        &self.context
+    }
     pub(crate) async fn run(
         &self,
         max_inflight: u16,

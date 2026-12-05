@@ -155,6 +155,13 @@ pub(super) async fn run() -> ExitCode {
             } else {
                 database
             };
+            let storage_tls_floor = config.storage_tls_floor();
+            let presigned_uploads = config
+                .services
+                .storage
+                .registry
+                .as_ref()
+                .and_then(|binding| binding.presigned_uploads);
             let context = Context::new(
                 database,
                 command_context.messaging,
@@ -172,6 +179,8 @@ pub(super) async fn run() -> ExitCode {
                     .storage
                     .registry
                     .map(|binding| binding.binding_file),
+                storage_tls_floor,
+                presigned_uploads,
             )
             .with_agent_http_limits(command_context.agent_http)
             .with_agent_tls(

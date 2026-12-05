@@ -43,6 +43,7 @@ use vigilo::operations::{
         PackagePreflight,
         PackageUpload,
         PackageUploadRequest,
+        PresignedUploads,
         UploadPolicy,
     },
 };
@@ -202,6 +203,19 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     let url = pool.connect_options().to_url_lossy().to_string();
     let client = Client::new(Config::new(url.clone()))?;
     let evaluator = client.evaluators("vigilo", Options::default())?;
+    let before = storage.keys().await?;
+    let disabled = evaluator
+        .package_registry(
+            &format!("tls_minimum = 'classical12'\n{}", storage.toml),
+            UploadPolicy::new(Duration::from_secs(120))?
+                .with_presigned_uploads(PresignedUploads::Disabled),
+        )
+        .await?;
+    assert_eq!(
+        storage.keys().await?,
+        before,
+        "disabled registry ran a signed probe"
+    );
     let registry = evaluator
         .package_registry(&storage.toml, UploadPolicy::new(Duration::from_secs(120))?)
         .await
@@ -235,6 +249,16 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         archive_bytes: archive.len() as u64,
     };
     drop(prepared);
+    let before = storage.keys().await?;
+    assert!(matches!(
+        disabled.begin_upload(&request).await,
+        Err(Error::Conflict("presigned registry uploads are disabled"))
+    ));
+    assert_eq!(
+        storage.keys().await?,
+        before,
+        "disabled registry created an upload attempt"
+    );
     let first = upload(registry.begin_upload(&request).await?);
     let second = upload(registry.begin_upload(&request).await?);
     assert_ne!(first.attempt, second.attempt);
@@ -287,7 +311,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         .package_registry(&storage.toml, UploadPolicy::new(Duration::from_secs(120))?)
         .await?;
     let (a, b) = tokio::join!(
-        registry.finish_upload(&request, first.attempt, &cancel),
+        disabled.finish_upload(&request, first.attempt, &cancel),
         other.finish_upload(&request, second.attempt, &cancel),
     );
     let a = a?;
@@ -335,7 +359,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         .find(|key| key.ends_with(&format!("/pending/{losing_id}")))
         .context("losing attempt marker")?;
     assert!(matches!(
-        registry.begin_upload(&request).await?,
+        disabled.begin_upload(&request).await?,
         PackagePreflight::Published(_)
     ));
     assert_eq!(

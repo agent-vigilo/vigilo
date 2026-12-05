@@ -7,6 +7,8 @@
 mod blob_storage;
 #[path = "support/storage_contracts.rs"]
 mod contracts;
+#[path = "../src/tls.rs"]
+mod tls;
 
 use aws_sdk_s3::{
     Client,
@@ -38,6 +40,132 @@ use tokio_util::sync::CancellationToken;
 
 static SERVICE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[tokio::test]
+async fn signed_storage_reads_require_the_configured_tls_floor() -> anyhow::Result<()> {
+    use std::{
+        path::Path,
+        sync::Arc,
+        time::Duration,
+    };
+
+    use tokio::{
+        io::AsyncWriteExt,
+        net::TcpListener,
+    };
+    use tokio_rustls::{
+        TlsAcceptor,
+        rustls::{
+            self,
+            crypto::aws_lc_rs,
+            pki_types::{
+                CertificateDer,
+                PrivateKeyDer,
+                pem::PemObject,
+            },
+        },
+    };
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/evaluator-http-tls");
+    let limits = FormatLimits::default();
+    let reference = ObjectRef::for_bytes(
+        "acceptance".into(),
+        "sample".into(),
+        StorageFormat::DatasetManifest,
+        b"data",
+        &limits,
+    )?;
+    let cancel = CancellationToken::new();
+    for (group, host, trust, accept) in [
+        (aws_lc_rs::kx_group::X25519MLKEM768, "127.0.0.1", true, true),
+        (aws_lc_rs::kx_group::X25519, "127.0.0.1", true, false),
+        (
+            aws_lc_rs::kx_group::X25519MLKEM768,
+            "localhost",
+            true,
+            false,
+        ),
+        (
+            aws_lc_rs::kx_group::X25519MLKEM768,
+            "127.0.0.1",
+            false,
+            false,
+        ),
+    ] {
+        let mut provider = aws_lc_rs::default_provider();
+        provider.kx_groups = vec![group];
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_file(fixture.join("server.pem"))?],
+                PrivateKeyDer::from_pem_file(fixture.join("server-key.pem"))?,
+            )?;
+        let mut owner: blob_storage::config::OwnerConfig = toml::from_str(&format!(
+            "adapter = 's3'\nalias = 'acceptance'\nbucket = 'fixture'\nprefix = 'scope'\nregion = 'us-east-1'\nendpoint = 'https://{host}:{port}'\npath_style = true\ntls_minimum = 'post-quantum'"
+        ))?;
+        owner = owner.with_credentials(aws_sdk_s3::config::SharedCredentialsProvider::new(
+            Credentials::new("fixture", "fixture-secret", None, None, "fixture"),
+        ))?;
+        if trust {
+            let blob_storage::config::OwnerConfig::S3 { tls_ca_file, .. } = &mut owner;
+            *tls_ca_file = Some(fixture.join("test-root.pem"));
+        }
+        let mut budget = Budget::standard();
+        budget.requests = 1;
+        let store = owner.reader(limits.clone(), budget, &cancel).await?;
+        let respond = async {
+            let (socket, _) = listener.accept().await?;
+            let Ok(mut socket) = TlsAcceptor::from(Arc::new(server)).accept(socket).await else {
+                return anyhow::Ok(false);
+            };
+            assert_eq!(
+                socket
+                    .get_ref()
+                    .1
+                    .negotiated_key_exchange_group()
+                    .unwrap()
+                    .name(),
+                rustls::NamedGroup::X25519MLKEM768
+            );
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                request.push(socket.read_u8().await?);
+            }
+            let request = std::str::from_utf8(&request)?.to_ascii_lowercase();
+            let request_line = request.lines().next().unwrap();
+            let mut fields = request_line.split_whitespace();
+            assert_eq!(fields.next(), Some("get"));
+            assert_eq!(
+                fields.next().unwrap().split('?').next(),
+                Some("/fixture/scope/sample")
+            );
+            assert_eq!(fields.next(), Some("http/1.1"));
+            assert!(request.contains("\r\nauthorization: aws4-hmac-sha256 "));
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata")
+                .await?;
+            socket.shutdown().await?;
+            Ok(true)
+        };
+        let (read, sent) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(store.read(&reference, budget, &cancel), respond)
+        })
+        .await?;
+        assert_eq!(
+            sent?, accept,
+            "peer received unexpected HTTP for {host} / {trust}"
+        );
+        assert_eq!(
+            read.is_ok(),
+            accept,
+            "unexpected read result for {host} / {trust}"
+        );
+    }
+    Ok(())
+}
+
 fn variable(name: &str) -> anyhow::Result<String> {
     std::env::var(name)
         .map_err(|_| anyhow::anyhow!("required service-test variable {name} is missing"))
@@ -58,6 +186,8 @@ fn config(prefix: &str) -> anyhow::Result<S3Config> {
         },
         allow_http: true,
         path_style: true,
+        tls_minimum: None,
+        tls_ca_file: None,
         credential_variables: Some((
             "VIGILO_BLOB_TEST_ACCESS_KEY_ID".into(),
             "VIGILO_BLOB_TEST_SECRET_ACCESS_KEY".into(),

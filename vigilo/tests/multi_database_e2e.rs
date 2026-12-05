@@ -1430,8 +1430,7 @@ fn unavailable_postgres_url() -> anyhow::Result<String> {
     Ok(format!("postgres://vigilo@{address}/vigilo"))
 }
 
-fn read_agent_request(stream: &mut TcpStream) -> anyhow::Result<String> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+fn read_agent_request(stream: &mut impl Read) -> anyhow::Result<String> {
     let mut buffer = [0u8; 16 * 1024];
     let mut read = 0;
     loop {
@@ -1456,6 +1455,7 @@ fn read_agent_request(stream: &mut TcpStream) -> anyhow::Result<String> {
 }
 
 fn handle_agent_request(mut stream: TcpStream) -> anyhow::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let request = read_agent_request(&mut stream)?;
 
     let (status, body) = if request.contains("requested_agent") {

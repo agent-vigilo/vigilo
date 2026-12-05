@@ -33,6 +33,7 @@ use crate::{
     },
     evaluator_requests,
     mq::BrokerTlsProfile,
+    operations::evaluators::PresignedUploads,
     tls::Minimum,
 };
 
@@ -64,13 +65,20 @@ pub(super) struct Services {
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Storage {
     pub(super) runs: Option<StorageBinding>,
-    pub(super) registry: Option<StorageBinding>,
+    pub(super) registry: Option<RegistryStorageBinding>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StorageBinding {
     pub(super) binding_file: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RegistryStorageBinding {
+    pub(super) binding_file: PathBuf,
+    pub(super) presigned_uploads: Option<PresignedUploads>,
 }
 
 #[derive(Default, Deserialize)]
@@ -240,17 +248,27 @@ impl SystemConfig {
             .parent()
             .context("System.toml directory is unavailable")?;
         for binding in [
-            &mut config.services.storage.runs,
-            &mut config.services.storage.registry,
+            config
+                .services
+                .storage
+                .runs
+                .as_mut()
+                .map(|binding| &mut binding.binding_file),
+            config
+                .services
+                .storage
+                .registry
+                .as_mut()
+                .map(|binding| &mut binding.binding_file),
         ]
         .into_iter()
         .flatten()
         {
             ensure!(
-                !binding.binding_file.as_os_str().is_empty(),
+                !binding.as_os_str().is_empty(),
                 "storage binding_file is empty"
             );
-            binding.binding_file = directory.join(&binding.binding_file);
+            *binding = directory.join(&*binding);
         }
         let tls = &config.services.messaging.tls;
         if let (Some(stack), Some(override_minimum)) = (config.stack.tls_minimum, tls.minimum) {
@@ -286,6 +304,10 @@ impl SystemConfig {
             self.stack.tls_minimum.unwrap_or_default(),
             self.runtime.agent.http.ca_file.clone(),
         )
+    }
+
+    pub(super) fn storage_tls_floor(&self) -> Option<Minimum> {
+        self.stack.tls_minimum
     }
 
     /// Share CLI range and enum validation with the deployment file.
@@ -544,6 +566,7 @@ requests = 3
 binding_file = "runs.toml"
 [services.storage.registry]
 binding_file = "registry.toml"
+presigned_uploads = "disabled"
 "#,
         )?;
         let matches = config.configure(App::command()).try_get_matches_from([
@@ -588,13 +611,16 @@ binding_file = "registry.toml"
             12345
         );
         assert_eq!(
-            config.services.storage.runs.unwrap().binding_file,
+            config.services.storage.runs.as_ref().unwrap().binding_file,
             std::env::temp_dir().join("runs.toml")
         );
+        assert_eq!(config.storage_tls_floor(), Some(Minimum::PostQuantum));
+        let registry = config.services.storage.registry.as_ref().unwrap();
         assert_eq!(
-            config.services.storage.registry.unwrap().binding_file,
+            registry.binding_file,
             std::env::temp_dir().join("registry.toml")
         );
+        assert_eq!(registry.presigned_uploads, Some(PresignedUploads::Disabled));
         evaluator_requests::Service::configured(config.runtime.evaluator.http.unwrap())?;
         Ok(())
     }

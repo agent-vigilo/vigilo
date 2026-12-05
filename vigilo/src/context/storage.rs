@@ -31,13 +31,18 @@ type StoreCache = moka::future::Cache<String, StoreCell>;
 #[derive(Default)]
 pub(super) struct Context {
     owner_path: Option<PathBuf>,
+    floor: Option<crate::tls::Minimum>,
     owner: OnceCell<OwnerConfig>,
     stores: OnceCell<StoreCache>,
 }
 impl Context {
-    pub(super) fn configured(owner_path: Option<PathBuf>) -> Self {
+    pub(super) fn configured(
+        owner_path: Option<PathBuf>,
+        floor: Option<crate::tls::Minimum>,
+    ) -> Self {
         Self {
             owner_path,
+            floor,
             owner: OnceCell::new(),
             stores: OnceCell::new(),
         }
@@ -50,8 +55,8 @@ impl Context {
                 let path = self.owner_path.clone()
                     .or_else(|| std::env::var_os("VIGILO_STORAGE_CONFIG").map(PathBuf::from))
                     .context("services.storage.runs or VIGILO_STORAGE_CONFIG is required for immutable run inputs")?;
-                tokio::task::spawn_blocking(move || OwnerConfig::load(&path))
-                    .await?
+                Ok(tokio::task::spawn_blocking(move || OwnerConfig::load(&path))
+                    .await??.with_tls_floor(self.floor))
             })
             .await
     }

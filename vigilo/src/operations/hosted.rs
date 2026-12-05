@@ -292,8 +292,7 @@ impl HostedRuntime {
     /// Returns the invocation service for the trusted host's authenticated ingress
     /// and scheduling code. Issuing a completion credential grants no other operation.
     pub fn invocations(&self) -> Option<super::invocations::Service> {
-        self.0.execution.callback_issuer()?;
-        Some(super::invocations::Service::new(self.0.execution.clone()))
+        super::invocations::Service::new(&self.0.execution)
     }
 
     /// Closes the supplied shared pools, including external clones. Stop and join
@@ -371,6 +370,7 @@ pub struct Coordinator {
     options: CoordinatorOptions,
     active: Arc<tokio::sync::Mutex<()>>,
 }
+
 impl Coordinator {
     /// Constructs the scheduler with only scheduler credentials. Validates the
     /// owning control binding. Each execution placement validates its own
@@ -606,6 +606,13 @@ impl Worker {
             max_inflight,
             active: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// Bind authenticated callback ingress and targeted invocation maintenance
+    /// to this worker's execution role and outbound TLS policy. Requires a
+    /// configured callback issuer. The host owns authentication and wakeups.
+    pub fn invocations(&self) -> Option<super::invocations::Service> {
+        super::invocations::Service::new(self.service.context())
     }
 
     /// Process at most one available broker delivery, including retry/quarantine

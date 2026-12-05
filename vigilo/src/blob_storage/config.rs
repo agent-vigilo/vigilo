@@ -23,10 +23,13 @@ use super::{
         S3Transport,
     },
 };
-use crate::contracts::case_storage::{
-    FormatLimits,
-    ObjectRef,
-    StorageFormat,
+use crate::{
+    contracts::case_storage::{
+        FormatLimits,
+        ObjectRef,
+        StorageFormat,
+    },
+    tls::Minimum,
 };
 
 #[derive(Clone, Deserialize)]
@@ -52,6 +55,8 @@ pub(crate) enum OwnerConfig {
         allow_http: bool,
         #[serde(default)]
         path_style: bool,
+        tls_minimum: Option<Minimum>,
+        tls_ca_file: Option<std::path::PathBuf>,
         credential_variables: Option<CredentialVariables>,
         #[serde(skip)]
         read_endpoint_override: Option<String>,
@@ -65,13 +70,30 @@ impl OwnerConfig {
         let Self::S3 {
             credential_variables,
             read_endpoint_variable,
+            tls_ca_file,
             ..
         } = self;
         ensure!(
             credential_variables.is_none() && read_endpoint_variable.is_none(),
             "injected storage cannot use environment bindings"
         );
+        ensure!(
+            tls_ca_file.is_none(),
+            "injected storage cannot load a CA file"
+        );
         Ok(())
+    }
+
+    pub(crate) fn tls_minimum(&self) -> Option<Minimum> {
+        let Self::S3 { tls_minimum, .. } = self;
+        *tls_minimum
+    }
+
+    /// Apply a deployment floor without weakening a stricter binding.
+    pub(crate) fn with_tls_floor(mut self, floor: Option<Minimum>) -> Self {
+        let Self::S3 { tls_minimum, .. } = &mut self;
+        *tls_minimum = (*tls_minimum).max(floor);
+        self
     }
     pub(crate) fn with_credentials(
         mut self,
@@ -164,6 +186,7 @@ impl OwnerConfig {
                 endpoint,
                 read_endpoint_variable,
                 allow_http,
+                tls_minimum,
                 ..
             } => {
                 ObjectRef::for_bytes(
@@ -201,7 +224,10 @@ impl OwnerConfig {
                     );
                 }
                 if let Some(endpoint) = endpoint {
-                    validate_endpoint(endpoint, *allow_http)?;
+                    validate_endpoint(
+                        endpoint,
+                        *allow_http && tls_minimum.unwrap_or_default().allows_http(),
+                    )?;
                 }
             }
         }
@@ -227,6 +253,8 @@ impl OwnerConfig {
             credential_variables,
             credentials_provider,
             read_endpoint_override,
+            tls_minimum,
+            tls_ca_file,
         } = self;
         let read_endpoint = if let Some(endpoint) = read_endpoint_override {
             Some(endpoint.clone())
@@ -254,6 +282,8 @@ impl OwnerConfig {
                     endpoint: read_endpoint.or_else(|| endpoint.clone()),
                     allow_http: *allow_http,
                     path_style: *path_style,
+                    tls_minimum: *tls_minimum,
+                    tls_ca_file: tls_ca_file.clone(),
                     credentials_provider: credentials_provider.clone(),
                     credential_variables: credential_variables.as_ref().map(|v| {
                         (
@@ -322,6 +352,8 @@ impl OwnerConfig {
                 credential_variables,
                 credentials_provider,
                 read_endpoint_override: _,
+                tls_minimum,
+                tls_ca_file,
             } => S3Config {
                 alias: alias.clone(),
                 probe_key,
@@ -331,6 +363,8 @@ impl OwnerConfig {
                 endpoint: endpoint.clone(),
                 allow_http: *allow_http,
                 path_style: *path_style,
+                tls_minimum: *tls_minimum,
+                tls_ca_file: tls_ca_file.clone(),
                 credentials_provider: credentials_provider.clone(),
                 credential_variables: credential_variables.as_ref().map(|v| {
                     (
@@ -405,5 +439,19 @@ mod tests {
             let owner: OwnerConfig = toml::from_str(&text).unwrap();
             assert!(owner.validate(&FormatLimits::default()).is_err());
         }
+    }
+
+    #[test]
+    fn storage_floor_controls_transport_without_changing_binding_identity() -> Result<()> {
+        let text = "adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='vigilo'\nregion='us-east-1'\nendpoint='http://127.0.0.1:3900'\nallow_http=true";
+        let owner: OwnerConfig = toml::from_str(text)?;
+        owner.validate(&FormatLimits::default())?;
+        let protected = owner.clone().with_tls_floor(Some(Minimum::PostQuantum));
+        assert_eq!(protected.binding_hash()?, owner.binding_hash()?);
+        assert!(protected.validate(&FormatLimits::default()).is_err());
+        let strict: OwnerConfig = toml::from_str(&format!("{text}\ntls_minimum='cnsa2'"))?;
+        let strict = strict.with_tls_floor(Some(Minimum::PostQuantum));
+        assert_eq!(strict.tls_minimum(), Some(Minimum::Cnsa2));
+        Ok(())
     }
 }

@@ -83,7 +83,7 @@ The public `operations` module returns typed values for interface adapters:
 | Verified migrations, placement checks and pinned evaluator installation | `operations::setup` |
 | Database placement catalog, per-run routes, shard moves and bounded rebalancing | `placement::PlacementClient` |
 | Coordinator and worker execution | `Coordinator` and `Worker`, constructed directly or through `HostedRuntime` |
-| Authenticated callback acceptance and due invocation work | `HostedRuntime::invocations` when a callback issuer is configured |
+| Authenticated callback acceptance and due invocation work | `HostedRuntime::invocations` or `Worker::invocations` when a callback issuer is configured |
 
 Prepared runs, datasets and evaluator packages are sealed verification results;
 interfaces cannot deserialize them from a request body. Preparation validates the

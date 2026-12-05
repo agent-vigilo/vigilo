@@ -27,8 +27,8 @@ struct Calls {
     cancellations: Vec<Uuid>,
 }
 
-struct HarnessServer {
-    base: String,
+pub(super) struct HarnessServer {
+    pub(super) base: String,
     calls: Arc<Mutex<Calls>>,
     shutdown: Arc<AtomicBool>,
     stall_poll: Arc<AtomicBool>,
@@ -41,8 +41,45 @@ impl HarnessServer {
         pending_first: bool,
         cancel_unreachable: bool,
     ) -> anyhow::Result<Self> {
+        Self::listen(lost_receipt, pending_first, cancel_unreachable, None)
+    }
+
+    pub(super) fn start_tls(
+        group: &'static dyn rustls::crypto::SupportedKxGroup,
+    ) -> anyhow::Result<Self> {
+        use rustls::pki_types::{
+            CertificateDer,
+            PrivateKeyDer,
+            pem::PemObject,
+        };
+
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/evaluator-http-tls");
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![group];
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_file(fixtures.join("server.pem"))?],
+                PrivateKeyDer::from_pem_file(fixtures.join("server-key.pem"))?,
+            )?;
+        Self::listen(false, false, false, Some(Arc::new(config)))
+    }
+
+    pub(super) fn cancellations(&self) -> usize {
+        self.calls.lock().unwrap().cancellations.len()
+    }
+
+    fn listen(
+        lost_receipt: bool,
+        pending_first: bool,
+        cancel_unreachable: bool,
+        tls: Option<Arc<rustls::ServerConfig>>,
+    ) -> anyhow::Result<Self> {
         let server = TcpListener::bind("127.0.0.1:0")?;
-        let base = format!("http://{}", server.local_addr()?);
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        let base = format!("{scheme}://{}", server.local_addr()?);
         server.set_nonblocking(true)?;
         let calls = Arc::new(Mutex::new(Calls::default()));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -54,14 +91,27 @@ impl HarnessServer {
             while !stopped.load(Ordering::Acquire) {
                 match server.accept() {
                     Ok((stream, _)) => {
-                        if let Err(error) = reply(
-                            stream,
-                            &observer,
-                            lost_receipt,
-                            pending_first,
-                            cancel_unreachable,
-                            &stall,
-                        ) {
+                        let result = (|| {
+                            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                            stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+                            let mut socket: Box<dyn HttpStream> = if let Some(tls) = &tls {
+                                Box::new(rustls::StreamOwned::new(
+                                    rustls::ServerConnection::new(tls.clone())?,
+                                    stream,
+                                ))
+                            } else {
+                                Box::new(stream)
+                            };
+                            reply(
+                                &mut socket,
+                                &observer,
+                                lost_receipt,
+                                pending_first,
+                                cancel_unreachable,
+                                &stall,
+                            )
+                        })();
+                        if let Err(error) = result {
                             eprintln!("deferred HTTP fixture: {error}");
                         }
                     }
@@ -82,6 +132,9 @@ impl HarnessServer {
     }
 }
 
+trait HttpStream: std::io::Read + std::io::Write {}
+impl<T: std::io::Read + std::io::Write> HttpStream for T {}
+
 impl Drop for HarnessServer {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
@@ -92,14 +145,14 @@ impl Drop for HarnessServer {
 }
 
 fn reply(
-    mut stream: TcpStream,
+    stream: &mut (impl std::io::Read + std::io::Write),
     calls: &Mutex<Calls>,
     lost: bool,
     pending_first: bool,
     unreachable: bool,
     stall: &AtomicBool,
 ) -> anyhow::Result<()> {
-    let request = read_agent_request(&mut stream)?;
+    let request = read_agent_request(stream)?;
     let (head, body) = request.split_once("\r\n\r\n").unwrap();
     let path = head
         .lines()
