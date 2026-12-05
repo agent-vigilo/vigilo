@@ -28,6 +28,21 @@ mod registry;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Preserve explicitly configured local HTTP. TLS endpoints use the PQ floor
+/// unless their binding selects a policy explicitly.
+pub(super) fn default_tls_minimum(endpoint: Option<&str>, allow_http: bool) -> crate::tls::Minimum {
+    use crate::tls::Minimum;
+    if allow_http
+        && endpoint
+            .and_then(|value| reqwest::Url::parse(value).ok())
+            .is_some_and(|url| url.scheme() == "http")
+    {
+        Minimum::Classical12
+    } else {
+        Minimum::PostQuantum
+    }
+}
+
 /// Logical owner configuration, not part of a persisted object reference.
 /// Omit endpoint for AWS; allow HTTP only for a deliberately local endpoint.
 /// Credential variable names select a static/session pair; None uses the AWS
@@ -111,6 +126,8 @@ impl S3Storage {
 impl S3Transport {
     pub(super) async fn build(config: &S3Config) -> Result<Self> {
         let invalid = || StorageError::new(ErrorKind::Invalid);
+        let default_minimum = default_tls_minimum(config.endpoint.as_deref(), config.allow_http);
+        let minimum = config.tls_minimum.unwrap_or(default_minimum);
         // Validate the namespace and owner with the same logical-key contract.
         ObjectRef::for_bytes(
             config.alias.clone(),
@@ -137,8 +154,7 @@ impl S3Transport {
         }
         if let Some(endpoint) = &config.endpoint {
             let url = reqwest::Url::parse(endpoint).map_err(|_| invalid())?;
-            let allow_http =
-                config.allow_http && config.tls_minimum.unwrap_or_default().allows_http();
+            let allow_http = config.allow_http && minimum.allows_http();
             if !url.username().is_empty()
                 || url.password().is_some()
                 || url.query().is_some()
@@ -157,8 +173,10 @@ impl S3Transport {
         let mut builder = aws_sdk_s3::config::Builder::new()
             .behavior_version(BehaviorVersion::latest())
             .region(Region::new(config.region.clone()));
-        let tls_policy = if config.tls_minimum.is_some() || config.tls_ca_file.is_some() {
-            let minimum = config.tls_minimum.unwrap_or_default();
+        let tls_policy = if !default_minimum.allows_http()
+            || config.tls_minimum.is_some()
+            || config.tls_ca_file.is_some()
+        {
             let ca_file = config.tls_ca_file.clone();
             let policy = tokio::task::spawn_blocking(move || {
                 crate::tls::ClientPolicy::new(minimum, ca_file.as_deref())

@@ -631,7 +631,7 @@ pub(crate) struct Command {
         long,
         env = "VIGILO_AGENT_TLS_MINIMUM",
         value_enum,
-        default_value = "classical12"
+        default_value = "post-quantum"
     )]
     pub(crate) agent_tls_minimum: crate::tls::Minimum,
 

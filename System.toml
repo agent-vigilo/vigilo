@@ -1,6 +1,9 @@
 # Local development keeps the existing loopback and container transports.
 # The storage bindings describe the local Ceph gateway.
 
+[stack]
+tls_minimum = "classical12"
+
 [services.database]
 url_env = "DATABASE_URL"
 

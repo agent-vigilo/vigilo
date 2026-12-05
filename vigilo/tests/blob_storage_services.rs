@@ -103,7 +103,7 @@ async fn signed_storage_reads_require_the_configured_tls_floor() -> anyhow::Resu
                 PrivateKeyDer::from_pem_file(fixture.join("server-key.pem"))?,
             )?;
         let mut owner: blob_storage::config::OwnerConfig = toml::from_str(&format!(
-            "adapter = 's3'\nalias = 'acceptance'\nbucket = 'fixture'\nprefix = 'scope'\nregion = 'us-east-1'\nendpoint = 'https://{host}:{port}'\npath_style = true\ntls_minimum = 'post-quantum'"
+            "adapter = 's3'\nalias = 'acceptance'\nbucket = 'fixture'\nprefix = 'scope'\nregion = 'us-east-1'\nendpoint = 'https://{host}:{port}'\npath_style = true"
         ))?;
         owner = owner.with_credentials(aws_sdk_s3::config::SharedCredentialsProvider::new(
             Credentials::new("fixture", "fixture-secret", None, None, "fixture"),

@@ -59,13 +59,13 @@ use serde::Serialize;
 #[serde(rename_all = "kebab-case")]
 pub enum Minimum {
     /// Accept modern classical TLS 1.2 and allow explicitly configured HTTP.
-    #[default]
     #[value(name = "classical12")]
     Classical12,
     /// Require TLS 1.3, including classical TLS 1.3.
     #[value(name = "classical13")]
     Classical13,
     /// Require a standalone or hybrid ML-KEM key exchange.
+    #[default]
     PostQuantum,
     /// Require ML-KEM-1024, ML-DSA-87, and AES-256-GCM with SHA-384.
     #[value(name = "cnsa2")]

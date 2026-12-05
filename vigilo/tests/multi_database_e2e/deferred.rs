@@ -7,6 +7,7 @@ use std::{
         Mutex,
         atomic::{
             AtomicBool,
+            AtomicUsize,
             Ordering,
         },
     },
@@ -47,24 +48,12 @@ impl HarnessServer {
     pub(super) fn start_tls(
         group: &'static dyn rustls::crypto::SupportedKxGroup,
     ) -> anyhow::Result<Self> {
-        use rustls::pki_types::{
-            CertificateDer,
-            PrivateKeyDer,
-            pem::PemObject,
-        };
-
-        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/evaluator-http-tls");
-        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-        provider.kx_groups = vec![group];
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![CertificateDer::from_pem_file(fixtures.join("server.pem"))?],
-                PrivateKeyDer::from_pem_file(fixtures.join("server-key.pem"))?,
-            )?;
-        Self::listen(false, false, false, Some(Arc::new(config)))
+        Self::listen(
+            false,
+            false,
+            false,
+            Some(tls_server(group, &rustls::version::TLS13)?),
+        )
     }
 
     pub(super) fn cancellations(&self) -> usize {
@@ -129,6 +118,95 @@ impl HarnessServer {
             stall_poll,
             task: Some(task),
         })
+    }
+}
+
+fn tls_fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/evaluator-http-tls")
+}
+
+fn tls_server(
+    group: &'static dyn rustls::crypto::SupportedKxGroup,
+    version: &'static rustls::SupportedProtocolVersion,
+) -> anyhow::Result<Arc<rustls::ServerConfig>> {
+    use rustls::pki_types::{
+        CertificateDer,
+        PrivateKeyDer,
+        pem::PemObject,
+    };
+
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![group];
+    let cert = CertificateDer::from_pem_file(tls_fixtures().join("server.pem"))?;
+    let key = PrivateKeyDer::from_pem_file(tls_fixtures().join("server-key.pem"))?;
+    Ok(Arc::new(
+        rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[version])?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)?,
+    ))
+}
+
+struct ClassicalBroker {
+    uri: String,
+    endpoint: String,
+    handshakes: Arc<AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ClassicalBroker {
+    async fn start(upstream: &str) -> anyhow::Result<Self> {
+        let mut uri = url::Url::parse(upstream)?;
+        let host = uri
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!("missing fixture broker host"))?;
+        let upstream = format!("{host}:{}", uri.port().unwrap_or(5672));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        uri.set_scheme("amqps")
+            .map_err(|()| anyhow::anyhow!("fixture broker scheme"))?;
+        uri.set_host(Some("127.0.0.1"))?;
+        uri.set_port(Some(port))
+            .map_err(|()| anyhow::anyhow!("fixture broker port"))?;
+        let acceptor = tokio_rustls::TlsAcceptor::from(tls_server(
+            rustls::crypto::aws_lc_rs::kx_group::X25519,
+            &rustls::version::TLS12,
+        )?);
+        let handshakes = Arc::new(AtomicUsize::new(0));
+        let observed = handshakes.clone();
+        let task = tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = connections.join_next(), if !connections.is_empty() => {},
+                    stream = listener.accept(), if connections.len() < 8 => {
+                        let Ok((stream, _)) = stream else { return; };
+                        let (acceptor, upstream, observed) = (acceptor.clone(), upstream.clone(), observed.clone());
+                        connections.spawn(async move {
+                            let _ = tokio::time::timeout(Duration::from_secs(30), async {
+                                let mut tls = acceptor.accept(stream).await?;
+                                assert_eq!(tls.get_ref().1.protocol_version(), Some(rustls::ProtocolVersion::TLSv1_2));
+                                let mut amqp = tokio::net::TcpStream::connect(upstream).await?;
+                                observed.fetch_add(1, Ordering::Relaxed);
+                                tokio::io::copy_bidirectional(&mut tls, &mut amqp).await
+                            }).await;
+                        });
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            uri: uri.into(),
+            endpoint: format!("amqps://127.0.0.1:{port}"),
+            handshakes,
+            task,
+        })
+    }
+}
+
+impl Drop for ClassicalBroker {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
@@ -273,6 +351,104 @@ fn cycle(fixture: &E2eFixture, what: &str) -> anyhow::Result<()> {
 async fn due(db: &PgPool, run: Uuid) -> anyhow::Result<()> {
     sqlx::query("UPDATE execution_attempts SET invocation_next_at=now()-interval '1 second' WHERE run_id=$1 AND invocation_status='waiting'")
         .bind(run).execute(db).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn post_quantum_polling_keeps_the_classical_broker_exception_scoped() -> anyhow::Result<()> {
+    use rustls::crypto::aws_lc_rs::kx_group::{
+        X25519,
+        X25519MLKEM768,
+    };
+
+    let Some(fixture) = E2eFixture::setup().await? else {
+        return Ok(());
+    };
+    let broker = ClassicalBroker::start(&fixture.config.messaging_url).await?;
+    let root = tls_fixtures().join("test-root.pem");
+    let system_file = tempfile::NamedTempFile::new()?;
+    fs::write(
+        system_file.path(),
+        toml::to_string(&json!({
+            "stack": {"tls_minimum": "post-quantum"},
+            "services": {
+                "database": {"url_env": SYSTEM_DATABASE_URL_ENV},
+                "messaging": {"url_env": SYSTEM_MESSAGING_URL_ENV, "namespace": fixture.config.mq_namespace,
+                "tls": {"minimum": "classical12", "ca_file": root, "reason": "fixture TLS 1.2 listener", "endpoint": broker.endpoint,
+                    "owner": "distributed test", "expires_at": (chrono::Utc::now() + chrono::TimeDelta::days(1)).to_rfc3339()}},
+            },
+            "runtime": {"agent": {"http": {"ca_file": root}}},
+        }))?,
+    )?;
+    let protected = IntegrationConfig {
+        messaging_url: broker.uri.clone(),
+        system_file: Some(Arc::new(system_file)),
+        ..fixture.config.clone()
+    };
+    let mut pending = Vec::with_capacity(2);
+    for (group, expected) in [(X25519MLKEM768, 1), (X25519, 0)] {
+        let provider = HarnessServer::start_tls(group)?;
+        let run = create(&fixture, &provider, "direct_probe", 1, false)?;
+        cycle(&fixture, "coordinator")?;
+        let mut queued = None;
+        for _ in 0..E2E_WORKER_PASSES_PER_CYCLE {
+            run_vigilo_ok(
+                &fixture.config,
+                SHARD_ALIAS,
+                "single-default",
+                [
+                    "worker",
+                    "--agent-tls-minimum",
+                    "classical12",
+                    "--agent-tls-ca-file",
+                    path_arg(&root)?,
+                    "once",
+                ],
+            )?;
+            queued = sqlx::query_scalar::<_, String>(
+                "SELECT invocation_status::text FROM execution_attempts WHERE run_id=$1",
+            )
+            .bind(run)
+            .fetch_optional(&fixture.shard)
+            .await?;
+            if queued.is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            queued.as_deref(),
+            Some("waiting"),
+            "submission for {:?}",
+            group.name()
+        );
+        // Prepare both waiting invocations before letting the protected cycle poll.
+        sqlx::query(
+            "UPDATE execution_attempts SET invocation_next_at=invocation_deadline WHERE run_id=$1",
+        )
+        .bind(run)
+        .execute(&fixture.shard)
+        .await?;
+        pending.push((run, provider, expected));
+    }
+    for (run, _, _) in &pending {
+        due(&fixture.shard, *run).await?;
+    }
+    run_vigilo_ok(
+        &protected,
+        SHARD_ALIAS,
+        "single-default",
+        ["coordinator", "once"],
+    )?;
+    assert!(broker.handshakes.load(Ordering::Relaxed) > 0);
+    for (run, provider, expected) in pending {
+        assert_eq!(
+            provider.calls.lock().unwrap().polls.values().sum::<usize>(),
+            expected
+        );
+        let attempted: bool = sqlx::query_scalar("SELECT invocation_poll_count > 0 OR invocation_status <> 'waiting' FROM execution_attempts WHERE run_id=$1")
+            .bind(run).fetch_one(&fixture.shard).await?;
+        assert!(attempted);
+    }
     Ok(())
 }
 

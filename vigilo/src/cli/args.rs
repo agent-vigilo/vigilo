@@ -87,13 +87,16 @@ pub(crate) struct MessagingOptions {
 }
 
 impl MessagingOptions {
-    pub(crate) fn config(&self, namespace: Option<&str>) -> anyhow::Result<mq::Config> {
+    pub(super) fn config(
+        &self,
+        system: &super::system_config::SystemConfig,
+    ) -> anyhow::Result<mq::Config> {
         let url = self.messaging_url.as_ref().ok_or_else(|| {
             anyhow::anyhow!(
                 "services.messaging.url_env, --messaging-url or MESSAGING_URL is required"
             )
         })?;
-        let config = match namespace {
+        let config = match system.messaging_namespace() {
             Some(namespace) => mq::Config::explicit(url.clone(), Some(namespace)),
             None => mq::Config::new(url.clone()),
         };
@@ -101,6 +104,7 @@ impl MessagingOptions {
             .with_tls(
                 self.messaging_tls_profile,
                 self.messaging_tls_ca_file.clone(),
+                system.messaging_tls_exception(self.messaging_tls_profile)?,
             )?
             .with_circuit_breaker(self.circuit_breaker.config()?))
     }

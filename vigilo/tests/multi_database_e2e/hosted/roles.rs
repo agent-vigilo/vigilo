@@ -111,6 +111,7 @@ impl Fixture {
         let mut config = WorkerConfig::new(bindings, self.host.clone(), broker);
         config.agent_http.max_response_bytes = 4 * 1024;
         config.agent_credentials_allow_http_loopback = true;
+        config.agent_tls_minimum = vigilo::tls::Minimum::Classical12;
         let worker = Worker::new(config).await?;
         assert!(worker.invocations().is_none());
 
@@ -177,6 +178,7 @@ impl Fixture {
             broker.clone(),
         );
         worker_config.agent_credentials_allow_http_loopback = true;
+        worker_config.agent_tls_minimum = Minimum::Classical12;
         worker_config.callback_issuer = Some(issuer.clone());
         let worker = Worker::new(worker_config).await?;
 

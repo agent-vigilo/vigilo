@@ -460,7 +460,7 @@ impl PackageRegistry {
             };
         }
         let presigned_uploads = policy.presigned_uploads.unwrap_or_else(|| {
-            if owner.tls_minimum().unwrap_or_default() >= crate::tls::Minimum::PostQuantum {
+            if owner.tls_minimum() >= crate::tls::Minimum::PostQuantum {
                 PresignedUploads::Disabled
             } else {
                 PresignedUploads::Enabled

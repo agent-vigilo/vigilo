@@ -24,6 +24,10 @@ use crate::{
     },
 };
 
+fn loopback_tls() -> Arc<vigilo::tls::ClientPolicy> {
+    Arc::new(vigilo::tls::ClientPolicy::new(vigilo::tls::Minimum::Classical12, None).unwrap())
+}
+
 fn execution() -> Execution {
     Execution {
         resources: None,
@@ -105,7 +109,7 @@ async fn wasm_returns_http_errors_and_preserves_sequential_budget() {
             policy.clone(),
             Arc::new(Provider::default()),
             execution(),
-            None,
+            Some(loopback_tls()),
         )
         .unwrap();
     let output = execute(invocation, policy, json!([{"uri":uri},{"uri":uri}])).await;
@@ -150,7 +154,7 @@ async fn wasm_policy_denial_and_cancelled_invocations_never_connect() {
                 policy.clone(),
                 Arc::new(Provider::default()),
                 execution(),
-                None,
+                Some(loopback_tls()),
             )
             .unwrap();
         if deny {
@@ -194,7 +198,7 @@ async fn wasm_timeout_exhausts_budget_and_releases_shared_permit() {
             policy.clone(),
             Arc::new(Provider::default()),
             execution(),
-            None,
+            Some(loopback_tls()),
         )
         .unwrap();
     let output = execute(invocation, policy, json!([{"uri":uri},{"uri":uri}])).await;
@@ -227,7 +231,7 @@ async fn wasm_large_response_is_an_error_not_partial_evidence() {
             policy.clone(),
             Arc::new(Provider::default()),
             execution(),
-            None,
+            Some(loopback_tls()),
         )
         .unwrap();
     let output = execute(invocation, policy, json!([{"uri":uri}])).await;
@@ -289,7 +293,12 @@ async fn wasm_host_injects_credentials_caches_per_invocation_and_rejects_overrid
     let service = credential_service(policy.evaluator_id(), &uri);
     let provider = local_provider(&uri, &secret);
     let (invocation, _guard) = service
-        .invocation(policy.clone(), provider.clone(), execution(), None)
+        .invocation(
+            policy.clone(),
+            provider.clone(),
+            execution(),
+            Some(loopback_tls()),
+        )
         .unwrap();
     let output = execute(
         invocation,
@@ -305,7 +314,7 @@ async fn wasm_host_injects_credentials_caches_per_invocation_and_rejects_overrid
     );
     assert!(!output.to_string().contains("secret"));
     let (invocation, _guard) = service
-        .invocation(policy.clone(), provider, execution(), None)
+        .invocation(policy.clone(), provider, execution(), Some(loopback_tls()))
         .unwrap();
     assert_eq!(
         execute(invocation, policy, json!([{"uri":uri}])).await[0]["status"],
@@ -325,7 +334,7 @@ async fn wasm_missing_credential_fails_closed_and_wrong_evaluator_has_no_binding
             policy.clone(),
             Arc::new(Provider::default()),
             execution(),
-            None,
+            Some(loopback_tls()),
         )
         .unwrap();
     assert_eq!(
@@ -334,7 +343,12 @@ async fn wasm_missing_credential_fails_closed_and_wrong_evaluator_has_no_binding
     );
     let foreign = policy_fn(Uuid::new_v4(), &uri);
     let (invocation, _guard) = service
-        .invocation(foreign, Arc::new(Provider::default()), execution(), None)
+        .invocation(
+            foreign,
+            Arc::new(Provider::default()),
+            execution(),
+            Some(loopback_tls()),
+        )
         .unwrap();
     assert!(
         invocation
@@ -407,7 +421,14 @@ async fn service_v1_receives_evaluator_authority_and_expired_cache_refresh_fails
             }
         }
     });
-    let provider = Arc::new(Provider::new(serde_json::from_value(json!({"version":1,"allow_http_loopback":true,"provider":{"type":"service","endpoint":endpoint,"token":{"type":"file","path":secret},"grants_directory":files.0}})).unwrap()).unwrap());
+    let config = serde_json::from_value(json!({"version":1,"allow_http_loopback":true,"provider":{"type":"service","endpoint":endpoint,"token":{"type":"file","path":secret},"grants_directory":files.0}})).unwrap();
+    let provider = Arc::new(
+        Provider::from_config(config, async {
+            crate::tls::ClientPolicy::new(crate::tls::Minimum::Classical12, None).map(Arc::new)
+        })
+        .await
+        .unwrap(),
+    );
     let service = credential_service(expected_id, "https://judge.example.test/judge");
     let (invocation, _guard) = service
         .invocation(policy, provider, execution, None)
@@ -462,7 +483,7 @@ async fn cancellation_interrupts_wasm_host_io_and_releases_permit() {
             policy.clone(),
             Arc::new(Provider::default()),
             execution(),
-            None,
+            Some(loopback_tls()),
         )
         .unwrap();
     let work = tokio::spawn(execute(invocation, policy, json!([{"uri":uri}])));
@@ -534,10 +555,15 @@ async fn binding_views_isolate_same_evaluator_credentials_and_share_process_limi
         .bind_to(&base)
     };
     let (alpha, _alpha_guard) = view("alpha")
-        .invocation(policy.clone(), provider.clone(), execution(), None)
+        .invocation(
+            policy.clone(),
+            provider.clone(),
+            execution(),
+            Some(loopback_tls()),
+        )
         .unwrap();
     let (beta, _beta_guard) = view("beta")
-        .invocation(policy, provider, execution(), None)
+        .invocation(policy, provider, execution(), Some(loopback_tls()))
         .unwrap();
     let request = || Request {
         method: "POST".into(),

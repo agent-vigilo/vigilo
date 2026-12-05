@@ -21,6 +21,7 @@ use super::{
         S3Config,
         S3Storage,
         S3Transport,
+        default_tls_minimum,
     },
 };
 use crate::{
@@ -84,9 +85,14 @@ impl OwnerConfig {
         Ok(())
     }
 
-    pub(crate) fn tls_minimum(&self) -> Option<Minimum> {
-        let Self::S3 { tls_minimum, .. } = self;
-        *tls_minimum
+    pub(crate) fn tls_minimum(&self) -> Minimum {
+        let Self::S3 {
+            tls_minimum,
+            endpoint,
+            allow_http,
+            ..
+        } = self;
+        tls_minimum.unwrap_or_else(|| default_tls_minimum(endpoint.as_deref(), *allow_http))
     }
 
     /// Apply a deployment floor without weakening a stricter binding.
@@ -186,7 +192,6 @@ impl OwnerConfig {
                 endpoint,
                 read_endpoint_variable,
                 allow_http,
-                tls_minimum,
                 ..
             } => {
                 ObjectRef::for_bytes(
@@ -224,10 +229,7 @@ impl OwnerConfig {
                     );
                 }
                 if let Some(endpoint) = endpoint {
-                    validate_endpoint(
-                        endpoint,
-                        *allow_http && tls_minimum.unwrap_or_default().allows_http(),
-                    )?;
+                    validate_endpoint(endpoint, *allow_http && self.tls_minimum().allows_http())?;
                 }
             }
         }
@@ -451,7 +453,7 @@ mod tests {
         assert!(protected.validate(&FormatLimits::default()).is_err());
         let strict: OwnerConfig = toml::from_str(&format!("{text}\ntls_minimum='cnsa2'"))?;
         let strict = strict.with_tls_floor(Some(Minimum::PostQuantum));
-        assert_eq!(strict.tls_minimum(), Some(Minimum::Cnsa2));
+        assert_eq!(strict.tls_minimum(), Minimum::Cnsa2);
         Ok(())
     }
 }

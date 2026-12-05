@@ -107,9 +107,13 @@ fn execution() -> Execution {
     }
 }
 async fn service_provider(dir: &std::path::Path, endpoint: &str) -> Provider {
-    load_service_provider(dir, endpoint, ClientPolicy::public_default().unwrap())
+    load_service_provider(dir, endpoint, fixture_tls())
         .await
         .unwrap()
+}
+
+fn fixture_tls() -> Arc<ClientPolicy> {
+    Arc::new(ClientPolicy::new(crate::tls::Minimum::Classical12, None).unwrap())
 }
 
 async fn load_service_provider(
@@ -145,9 +149,7 @@ async fn invoke(
         agent_client::Services {
             destination: None,
             resources: None,
-            client: &crate::agent_client::transport::Client::new(
-                crate::tls::ClientPolicy::public_default().unwrap(),
-            ),
+            client: &crate::agent_client::transport::Client::new(fixture_tls()),
             limits: Limits::default(),
             credentials: provider,
         },
@@ -461,9 +463,7 @@ async fn usage_is_adapter_specific_and_correlation_cannot_be_overridden() {
             agent_client::Services {
                 destination: None,
                 resources: None,
-                client: &crate::agent_client::transport::Client::new(
-                    crate::tls::ClientPolicy::public_default().unwrap(),
-                ),
+                client: &crate::agent_client::transport::Client::new(fixture_tls()),
                 limits: Limits::default(),
                 credentials: &Provider::default(),
             },

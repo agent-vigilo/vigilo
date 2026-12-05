@@ -41,7 +41,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// TLS policy for a RabbitMQ connection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum BrokerTlsProfile {
-    /// AMQPS supports TLS 1.2 and 1.3 and prefers hybrid exchange for TLS 1.3.
+    /// Require post-quantum TLS on AMQPS. An explicit AMQP URI uses plaintext.
     #[default]
     Standard,
     /// Require AMQPS while permitting classical TLS 1.2 and 1.3.
@@ -55,6 +55,69 @@ pub enum BrokerTlsProfile {
     /// Require TLS 1.3 with the CNSA 2.0 key exchange, cipher and signature.
     #[value(name = "cnsa2")]
     Cnsa2,
+}
+
+impl BrokerTlsProfile {
+    pub(crate) fn minimum(self) -> Option<crate::tls::Minimum> {
+        use crate::tls::Minimum;
+        match self {
+            Self::Standard => None,
+            Self::Classical12 => Some(Minimum::Classical12),
+            Self::Classical13 => Some(Minimum::Classical13),
+            Self::PostQuantum => Some(Minimum::PostQuantum),
+            Self::Cnsa2 => Some(Minimum::Cnsa2),
+        }
+    }
+}
+
+/// Operator approval for a temporary exception on one configured broker binding.
+#[derive(Clone, Debug)]
+pub struct BrokerTlsException {
+    /// Credential-free AMQPS URL identifying the broker and virtual host.
+    pub endpoint: String,
+    pub owner: String,
+    pub reason: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl BrokerTlsException {
+    pub(super) fn validate_for(&self, uri: &AMQPUri) -> anyhow::Result<()> {
+        let endpoint = reqwest::Url::parse(&self.endpoint)
+            .map_err(|_| anyhow::anyhow!("invalid broker TLS exception endpoint"))?;
+        anyhow::ensure!(
+            endpoint.scheme() == "amqps"
+                && endpoint.has_host()
+                && endpoint.username().is_empty()
+                && endpoint.password().is_none()
+                && endpoint.query().is_none()
+                && endpoint.fragment().is_none(),
+            "broker TLS exception endpoint must be an AMQPS URL without credentials, query, or fragment"
+        );
+        let approved = parse_uri(endpoint.as_str())?;
+        anyhow::ensure!(
+            approved
+                .authority
+                .host
+                .eq_ignore_ascii_case(&uri.authority.host)
+                && approved.authority.port == uri.authority.port
+                && approved.vhost == uri.vhost,
+            "broker TLS exception does not match the configured endpoint"
+        );
+        self.remaining()?;
+        Ok(())
+    }
+
+    pub(crate) fn remaining(&self) -> anyhow::Result<Duration> {
+        anyhow::ensure!(
+            !self.owner.trim().is_empty() && !self.reason.trim().is_empty(),
+            "an explicit broker TLS exception requires an owner and reason"
+        );
+        let remaining = (self.expires_at - chrono::Utc::now())
+            .to_std()
+            .context("broker TLS exception has expired")?;
+        anyhow::ensure!(!remaining.is_zero(), "broker TLS exception has expired");
+        Ok(remaining)
+    }
 }
 
 pub(super) fn parse_uri(uri: &str) -> anyhow::Result<AMQPUri> {
@@ -86,6 +149,13 @@ pub(super) async fn connect(config: &Config) -> anyhow::Result<Connection> {
     } else {
         None
     };
+
+    let deadline = config
+        .tls_exception
+        .as_ref()
+        .map(BrokerTlsException::remaining)
+        .transpose()?
+        .map_or(deadline, |remaining| deadline.min(remaining));
 
     let connection = tokio::time::timeout(deadline, async {
         let Some(connector) = connector else {
@@ -144,9 +214,9 @@ fn load_roots(ca_file: Option<&Path>) -> anyhow::Result<RootCertStore> {
 fn client_config(profile: BrokerTlsProfile, roots: RootCertStore) -> anyhow::Result<ClientConfig> {
     let mut provider = aws_lc_rs::default_provider();
     let versions = match profile {
-        BrokerTlsProfile::Standard | BrokerTlsProfile::Classical12 => rustls::DEFAULT_VERSIONS,
+        BrokerTlsProfile::Classical12 => rustls::DEFAULT_VERSIONS,
         BrokerTlsProfile::Classical13 => &[&TLS13],
-        BrokerTlsProfile::PostQuantum => {
+        BrokerTlsProfile::Standard | BrokerTlsProfile::PostQuantum => {
             provider.kx_groups = vec![
                 aws_lc_rs::kx_group::MLKEM1024,
                 aws_lc_rs::kx_group::X25519MLKEM768,
@@ -164,7 +234,7 @@ fn client_config(profile: BrokerTlsProfile, roots: RootCertStore) -> anyhow::Res
         .with_no_client_auth();
     if matches!(
         profile,
-        BrokerTlsProfile::PostQuantum | BrokerTlsProfile::Cnsa2
+        BrokerTlsProfile::Standard | BrokerTlsProfile::PostQuantum | BrokerTlsProfile::Cnsa2
     ) {
         config.resumption = rustls::client::Resumption::disabled();
     }
@@ -221,6 +291,13 @@ mod tests {
                 "broker.invalid",
                 trusted(),
                 Some(NamedGroup::X25519MLKEM768),
+            ),
+            (
+                aws_lc_rs::kx_group::X25519,
+                BrokerTlsProfile::Standard,
+                "broker.invalid",
+                trusted(),
+                None,
             ),
             (
                 aws_lc_rs::kx_group::X25519,
@@ -307,20 +384,53 @@ mod tests {
     #[test]
     fn strict_broker_tls_settings_reject_plain_amqp() {
         let plaintext = Config::explicit("amqp://localhost".into(), None);
+        let exception = BrokerTlsException {
+            endpoint: "amqps://localhost".into(),
+            owner: "fixture".into(),
+            reason: "TLS 1.2 listener".into(),
+            expires_at: chrono::Utc::now() + chrono::TimeDelta::minutes(1),
+        };
         assert!(
             plaintext
                 .clone()
-                .with_tls(BrokerTlsProfile::Cnsa2, None)
+                .with_tls(BrokerTlsProfile::Standard, None, Some(exception.clone()))
                 .is_err()
         );
         assert!(
             plaintext
-                .with_tls(BrokerTlsProfile::Standard, Some("test.pem".into()))
+                .clone()
+                .with_tls(BrokerTlsProfile::Cnsa2, None, None)
+                .is_err()
+        );
+        assert!(
+            plaintext
+                .with_tls(BrokerTlsProfile::Standard, Some("test.pem".into()), None)
                 .is_err()
         );
         let tls = Config::explicit("amqps://localhost".into(), None);
+        for endpoint in [
+            "amqps://other.example",
+            "amqps://localhost:5672",
+            "amqps://localhost/other",
+        ] {
+            assert!(
+                Config::explicit(endpoint.into(), None)
+                    .with_tls(BrokerTlsProfile::Classical12, None, Some(exception.clone()))
+                    .is_err()
+            );
+        }
         assert!(
-            tls.with_tls(BrokerTlsProfile::Cnsa2, Some("test.pem".into()))
+            tls.clone()
+                .with_tls(BrokerTlsProfile::Classical12, None, None)
+                .is_err()
+        );
+        assert!(
+            tls.clone()
+                .with_tls(BrokerTlsProfile::Classical12, None, Some(exception))
+                .is_ok()
+        );
+        assert!(
+            tls.with_tls(BrokerTlsProfile::Cnsa2, Some("test.pem".into()), None)
                 .is_ok()
         );
     }

@@ -352,6 +352,7 @@ pub use hosted::{
     AggregationOptions,
     AggregationProgress,
     BrokerConfig,
+    BrokerTlsException,
     BrokerTlsProfile,
     Coordinator,
     CoordinatorOptions,

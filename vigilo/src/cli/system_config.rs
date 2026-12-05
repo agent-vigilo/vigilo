@@ -32,7 +32,10 @@ use crate::{
         },
     },
     evaluator_requests,
-    mq::BrokerTlsProfile,
+    mq::{
+        BrokerTlsException,
+        BrokerTlsProfile,
+    },
     operations::evaluators::PresignedUploads,
     tls::Minimum,
 };
@@ -107,8 +110,46 @@ struct Messaging {
 #[serde(default, deny_unknown_fields)]
 struct MessagingTls {
     minimum: Option<Minimum>,
+    endpoint: Option<String>,
+    owner: Option<String>,
     reason: Option<String>,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ca_file: Option<PathBuf>,
+}
+
+impl MessagingTls {
+    fn exception(&self) -> anyhow::Result<Option<BrokerTlsException>> {
+        if self.endpoint.is_none()
+            && self.owner.is_none()
+            && self.reason.is_none()
+            && self.expires_at.is_none()
+        {
+            return Ok(None);
+        }
+        ensure!(
+            self.minimum.is_some(),
+            "a broker TLS exception requires an explicit minimum"
+        );
+        let exception = BrokerTlsException {
+            endpoint: self
+                .endpoint
+                .clone()
+                .context("a broker TLS exception requires an endpoint")?,
+            owner: self
+                .owner
+                .clone()
+                .context("a broker TLS exception requires an owner")?,
+            reason: self
+                .reason
+                .clone()
+                .context("a broker TLS exception requires a reason")?,
+            expires_at: self
+                .expires_at
+                .context("a broker TLS exception requires expires_at")?,
+        };
+        exception.remaining()?;
+        Ok(Some(exception))
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -270,15 +311,13 @@ impl SystemConfig {
             );
             *binding = directory.join(&*binding);
         }
+        let stack = *config.stack.tls_minimum.get_or_insert(Minimum::PostQuantum);
         let tls = &config.services.messaging.tls;
-        if let (Some(stack), Some(override_minimum)) = (config.stack.tls_minimum, tls.minimum) {
+        let exception = tls.exception()?;
+        if let Some(minimum) = tls.minimum {
             ensure!(
-                override_minimum >= stack
-                    || tls
-                        .reason
-                        .as_ref()
-                        .is_some_and(|reason| !reason.trim().is_empty()),
-                "a weaker services.messaging.tls.minimum requires a reason"
+                minimum >= stack.max(Minimum::PostQuantum) || exception.is_some(),
+                "a weaker services.messaging.tls.minimum requires an explicit, expiring exception"
             );
         }
         Ok(config)
@@ -286,6 +325,45 @@ impl SystemConfig {
 
     pub(super) fn messaging_namespace(&self) -> Option<&str> {
         self.services.messaging.namespace.as_deref()
+    }
+
+    fn messaging_tls_floor(&self) -> Option<Minimum> {
+        self.services
+            .messaging
+            .tls
+            .minimum
+            .or(self.stack.tls_minimum.filter(|&floor| !floor.allows_http()))
+    }
+
+    pub(super) fn messaging_tls_exception(
+        &self,
+        profile: BrokerTlsProfile,
+    ) -> anyhow::Result<Option<BrokerTlsException>> {
+        let minimum = profile.minimum();
+        if let Some(floor) = self.messaging_tls_floor() {
+            ensure!(
+                minimum.is_some_and(|mode| mode >= floor),
+                "--messaging-tls-profile cannot lower the configured broker TLS minimum"
+            );
+        }
+        if minimum.is_some_and(|mode| {
+            mode < self
+                .stack
+                .tls_minimum
+                .unwrap_or(Minimum::PostQuantum)
+                .max(Minimum::PostQuantum)
+        }) {
+            return self.services.messaging.tls.exception();
+        }
+        Ok(None)
+    }
+
+    pub(super) fn validate_agent_tls(&self, minimum: Minimum) -> anyhow::Result<()> {
+        ensure!(
+            self.stack.tls_minimum.is_none_or(|floor| minimum >= floor),
+            "--agent-tls-minimum cannot lower stack.tls_minimum"
+        );
+        Ok(())
     }
 
     pub(super) fn agent_http_limits(&self) -> Limits {
@@ -464,7 +542,7 @@ impl SystemConfig {
         if let Some(minimum) = self.stack.tls_minimum {
             defaults.insert("agent_tls_minimum", cli_name(minimum));
         }
-        if let Some(minimum) = messaging.tls.minimum.or(self.stack.tls_minimum) {
+        if let Some(minimum) = self.messaging_tls_floor() {
             let profile = match minimum {
                 Minimum::Classical12 => BrokerTlsProfile::Classical12,
                 Minimum::Classical13 => BrokerTlsProfile::Classical13,
@@ -553,7 +631,10 @@ tls_minimum = "post-quantum"
 max_connections = 7
 [services.messaging.tls]
 minimum = "classical12"
+endpoint = "amqps://broker.example"
+owner = "runtime tests"
 reason = "fixture has a classical broker"
+expires_at = "2999-01-01T00:00:00Z"
 [runtime.worker]
 max_inflight_chunks = 8
 [runtime.worker.wasm]
@@ -641,10 +722,35 @@ presigned_uploads = "disabled"
     }
 
     #[test]
+    fn cli_tls_options_cannot_weaken_a_selected_stack_floor() -> anyhow::Result<()> {
+        let config = load("[stack]\ntls_minimum = 'post-quantum'")?;
+        for flag in ["--agent-tls-minimum", "--messaging-tls-profile"] {
+            let args = config.configure(App::command()).try_get_matches_from([
+                "vigilo",
+                "coordinator",
+                "--messaging-url",
+                "amqps://broker.example",
+                flag,
+                "classical12",
+                "once",
+            ])?;
+            let app = App::from_arg_matches(&args)?;
+            assert!(
+                app.command.context_config("primary", &config).is_err(),
+                "{flag} weakened the configured floor"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rejects_unknown_settings_and_weaker_tls_without_a_reason() {
         assert!(load("[stack]\ntls_minium = 'post-quantum'").is_err());
         assert!(load("[services.storage.runs]\nadapter = 's3'").is_err());
         assert!(load("[stack]\ntls_minimum = 'post-quantum'\n[services.messaging.tls]\nminimum = 'classical12'").is_err());
+        let exception = "[services.messaging.tls]\nminimum = 'classical12'\nendpoint = 'amqps://broker.example'\nowner = 'fixture'\nreason = 'TLS 1.2 broker'";
+        assert!(load(exception).is_err());
+        assert!(load(&format!("{exception}\nexpires_at = '2000-01-01T00:00:00Z'")).is_err());
         let config = load("[runtime.worker]\nmax_inflight_chunks = 0").unwrap();
         assert!(
             config

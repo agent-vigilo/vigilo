@@ -116,7 +116,7 @@ impl Command {
 
         match self {
             Self::Coordinator(command) => {
-                messaging = Some(command.messaging.config(system.messaging_namespace())?);
+                messaging = Some(command.messaging.config(system)?);
                 agent_credentials = command.agent_credentials.clone();
                 agent_tls_minimum = command.agent_tls_minimum;
                 agent_tls_ca_file = command.agent_tls_ca_file.clone();
@@ -124,7 +124,7 @@ impl Command {
                 database_operation_timeout = Some(command.database_operation_timeout.config()?);
             }
             Self::Worker(command) => {
-                messaging = Some(command.messaging.config(system.messaging_namespace())?);
+                messaging = Some(command.messaging.config(system)?);
                 wasm = command.wasm;
                 agent_http = command.agent_http.config();
                 agent_credentials = command.agent_credentials.clone();
@@ -172,6 +172,7 @@ impl Command {
             Self::Rebalance(_) | Self::Shard(_) => {}
         }
 
+        system.validate_agent_tls(agent_tls_minimum)?;
         Ok(CommandContextConfig {
             messaging,
             wasm: wasm.config(),

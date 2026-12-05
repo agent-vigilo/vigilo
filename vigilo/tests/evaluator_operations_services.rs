@@ -236,6 +236,10 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
         .evaluators(
             "fixture",
             Options {
+                http_tls: Some(Arc::new(vigilo::tls::ClientPolicy::new(
+                    vigilo::tls::Minimum::Classical12,
+                    None,
+                )?)),
                 test_authority: Some(host.clone()),
                 registry_storage: Some(registry_binding()?),
                 ..Default::default()

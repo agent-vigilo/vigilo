@@ -129,10 +129,7 @@ async fn run_creation_recovers_after_submitter_dies_before_admission_checkpoint(
     services.insert("storage".into(), toml::Value::Table(storage));
     fs::write(
         system_config.path(),
-        toml::to_string(&toml::Table::from_iter([(
-            "services".into(),
-            toml::Value::Table(services),
-        )]))?,
+        toml::to_string(&json!({"stack":{"tls_minimum":"classical12"},"services":services}))?,
     )?;
     let mut child = create
         .kill_on_drop(true)
@@ -1386,6 +1383,7 @@ impl IntegrationConfig {
             })?)?;
         // Standalone workers use run storage. Registry access stays with submission.
         let settings = json!({
+            "stack": {"tls_minimum": "classical12"},
             "services": {
                 "database": {"url_env": SYSTEM_DATABASE_URL_ENV},
                 "messaging": {"url_env": SYSTEM_MESSAGING_URL_ENV, "namespace": self.mq_namespace},
@@ -2197,6 +2195,7 @@ fn vigilo_command(
         .env(PRIMARY_DATABASE_URL_ENV, &config.primary_url)
         .env(SHARD_DATABASE_URL_ENV, &config.shard_url)
         .env("MESSAGING_URL", &config.messaging_url)
+        .env("VIGILO_AGENT_TLS_MINIMUM", "classical12")
         .env("VIGILO_MQ_NAMESPACE", &config.mq_namespace)
         .env(
             "VIGILO_DEFAULT_SHARD_DATABASE_ALIAS",

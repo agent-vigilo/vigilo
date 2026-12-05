@@ -34,7 +34,10 @@ pub use crate::{
         run_creation::Config as CreationOptions,
         run_shard_summary::AggregationConfig as AggregationOptions,
     },
-    mq::BrokerTlsProfile,
+    mq::{
+        BrokerTlsException,
+        BrokerTlsProfile,
+    },
 };
 use crate::{
     cli::commands::{
@@ -63,6 +66,8 @@ pub struct BrokerConfig {
     pub tls_profile: BrokerTlsProfile,
     /// PEM CA bundle to trust for AMQPS in place of platform roots.
     pub tls_ca_file: Option<PathBuf>,
+    /// Explicit permission for a weaker TLS profile on this broker binding.
+    pub tls_exception: Option<BrokerTlsException>,
 }
 impl BrokerConfig {
     pub fn new(uri: String) -> Self {
@@ -71,6 +76,7 @@ impl BrokerConfig {
             namespace: None,
             tls_profile: BrokerTlsProfile::default(),
             tls_ca_file: None,
+            tls_exception: None,
         }
     }
     fn config(&self) -> Result<crate::mq::Config, Error> {
@@ -94,7 +100,11 @@ impl BrokerConfig {
             return Err(invalid());
         }
         crate::mq::Config::explicit(self.uri.clone(), self.namespace.as_deref())
-            .with_tls(self.tls_profile, self.tls_ca_file.clone())
+            .with_tls(
+                self.tls_profile,
+                self.tls_ca_file.clone(),
+                self.tls_exception.clone(),
+            )
             .map_err(|_| invalid())
     }
 }

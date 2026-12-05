@@ -16,7 +16,9 @@ use agent_client::{
 };
 
 fn client() -> transport::Client {
-    transport::Client::new(tls::ClientPolicy::public_default().unwrap())
+    transport::Client::new(std::sync::Arc::new(
+        tls::ClientPolicy::new(tls::Minimum::Classical12, None).unwrap(),
+    ))
 }
 use contracts::{
     evaluator::TestCase,
@@ -204,7 +206,7 @@ async fn pinned_https_prefers_http2_and_preserves_hostname_and_redirect_rules() 
     let trust = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/agent-http-tls/test-root.pem");
     let client = transport::Client::new(Arc::new(
-        tls::ClientPolicy::new(tls::Minimum::default(), Some(&trust)).unwrap(),
+        tls::ClientPolicy::new(tls::Minimum::Classical12, Some(&trust)).unwrap(),
     ));
 
     let certificate =

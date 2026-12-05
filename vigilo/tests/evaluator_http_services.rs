@@ -89,7 +89,11 @@ fn session(uri: &str, limits: Limits, action: Action) -> Session {
         }],
     )
     .unwrap();
-    Session::new(Arc::new(policy), id, limits).unwrap()
+    Session::new(Arc::new(policy), id, limits)
+        .unwrap()
+        .with_tls(Arc::new(
+            vigilo::tls::ClientPolicy::new(vigilo::tls::Minimum::Classical12, None).unwrap(),
+        ))
 }
 async fn server(response: &'static [u8]) -> (String, tokio::task::JoinHandle<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

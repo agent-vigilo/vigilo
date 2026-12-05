@@ -131,6 +131,7 @@ impl Fixture {
             "single-default".into(),
         );
         config.agent_credentials_allow_http_loopback = true;
+        config.agent_tls_minimum = vigilo::tls::Minimum::Classical12;
         let registry =
             tokio::fs::read_to_string(std::env::var("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")?)
                 .await?;

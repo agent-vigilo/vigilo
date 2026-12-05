@@ -507,6 +507,7 @@ impl WorkloadRunner {
     ) -> Result<WorkloadOutcome> {
         let mut env = route_env.to_vec();
         env.push(("VIGILO_MQ_NAMESPACE".into(), scope.mq_namespace.clone()));
+        env.push(("VIGILO_AGENT_TLS_MINIMUM".into(), "classical12".into()));
         let service = self
             .service
             .as_ref()

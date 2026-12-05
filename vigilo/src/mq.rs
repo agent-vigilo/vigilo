@@ -48,7 +48,10 @@ use lapin::{
 };
 use serde_json::Value;
 use thiserror::Error;
-pub use tls::BrokerTlsProfile;
+pub use tls::{
+    BrokerTlsException,
+    BrokerTlsProfile,
+};
 use tokio::sync::Mutex;
 use tracing::{
     debug,
@@ -95,6 +98,7 @@ pub(crate) struct Config {
     pub(crate) uri: String,
     tls_profile: BrokerTlsProfile,
     tls_ca_file: Option<PathBuf>,
+    tls_exception: Option<BrokerTlsException>,
     pub(crate) circuit_breaker_config: CircuitBreakerConfig,
     pub(crate) exchange: String,
     pub(crate) event_queue: String,
@@ -127,6 +131,7 @@ impl Config {
                 uri,
                 tls_profile: BrokerTlsProfile::default(),
                 tls_ca_file: None,
+                tls_exception: None,
                 circuit_breaker_config: CircuitBreakerConfig::default(),
                 exchange: format!("{prefix}.events"),
                 event_queue: format!("{prefix}.events.domain"),
@@ -141,6 +146,7 @@ impl Config {
             uri,
             tls_profile: BrokerTlsProfile::default(),
             tls_ca_file: None,
+            tls_exception: None,
             circuit_breaker_config: CircuitBreakerConfig::default(),
             exchange: "vigilo.events".to_string(),
             event_queue: "vigilo.events.domain".to_string(),
@@ -164,16 +170,30 @@ impl Config {
         mut self,
         profile: BrokerTlsProfile,
         ca_file: Option<PathBuf>,
+        exception: Option<BrokerTlsException>,
     ) -> anyhow::Result<Self> {
-        if profile != BrokerTlsProfile::Standard || ca_file.is_some() {
+        if profile != BrokerTlsProfile::Standard || ca_file.is_some() || exception.is_some() {
             let uri = tls::parse_uri(&self.uri)?;
             anyhow::ensure!(
                 uri.scheme == lapin::uri::AMQPScheme::AMQPS,
                 "broker TLS settings require an amqps:// URL"
             );
+            if let Some(exception) = &exception {
+                exception.validate_for(&uri)?;
+            }
+        }
+        if matches!(
+            profile,
+            BrokerTlsProfile::Classical12 | BrokerTlsProfile::Classical13
+        ) {
+            anyhow::ensure!(
+                exception.is_some(),
+                "classical RabbitMQ TLS requires an explicit, expiring exception"
+            );
         }
         self.tls_profile = profile;
         self.tls_ca_file = ca_file;
+        self.tls_exception = exception;
         Ok(self)
     }
 }
@@ -239,8 +259,17 @@ enum PublishError {
 }
 
 struct BrokerSession {
-    connection: Connection,
+    connection: Arc<Connection>,
     publish_channel: Channel,
+    expiry: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for BrokerSession {
+    fn drop(&mut self) {
+        if let Some(task) = &self.expiry {
+            task.abort();
+        }
+    }
 }
 
 impl Client {
@@ -337,6 +366,9 @@ impl Client {
 
     async fn get_or_connect_session(&self) -> anyhow::Result<Arc<BrokerSession>> {
         let mut session = self.session.lock().await;
+        if let Some(exception) = &self.config.tls_exception {
+            exception.remaining()?;
+        }
         if let Some(existing) = session.as_ref() {
             return Ok(existing.clone());
         }
@@ -348,24 +380,47 @@ impl Client {
 
     async fn connect_session(&self) -> anyhow::Result<BrokerSession> {
         debug!("initializing rabbitmq connection");
-        let connection = tls::connect(&self.config)
-            .await
-            .context("rabbitmq connection failed")?;
-        let publish_channel = connection
-            .create_channel()
-            .await
-            .context("rabbitmq channel creation failed")?;
+        let connection = Arc::new(
+            tls::connect(&self.config)
+                .await
+                .context("rabbitmq connection failed")?,
+        );
+        let mut session = BrokerSession {
+            publish_channel: connection
+                .create_channel()
+                .await
+                .context("rabbitmq channel creation failed")?,
+            connection,
+            expiry: None,
+        };
+        if let Some(exception) = &self.config.tls_exception {
+            let remaining = exception.remaining()?;
+            warn!(owner = %exception.owner, expires_at = %exception.expires_at, profile = ?self.config.tls_profile,
+                "rabbitmq tls exception is active for this binding");
+            let weak = Arc::downgrade(&session.connection);
+            session.expiry = Some(
+                tokio::spawn(async move {
+                    tokio::time::sleep(remaining).await;
+                    if let Some(connection) = weak.upgrade() {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            connection.close(200, "TLS exception expired".into()),
+                        )
+                        .await;
+                    }
+                })
+                .abort_handle(),
+            );
+        }
 
-        self.declare_topology(&publish_channel).await?;
-        publish_channel
+        self.declare_topology(&session.publish_channel).await?;
+        session
+            .publish_channel
             .confirm_select(ConfirmSelectOptions::default())
             .await
             .context("rabbitmq confirm-select failed")?;
 
-        Ok(BrokerSession {
-            connection,
-            publish_channel,
-        })
+        Ok(session)
     }
 
     fn retry_queue_name(&self, retry_bucket_name: &str) -> String {
@@ -780,6 +835,9 @@ impl Client {
 
     /// Acknowledges successful processing of one delivery.
     pub(crate) async fn ack(&self, message: &RawConsumedMessage) -> anyhow::Result<()> {
+        if let Some(exception) = &self.config.tls_exception {
+            exception.remaining()?;
+        }
         match message.acker.ack(BasicAckOptions::default()).await {
             Ok(true) => Ok(()),
             Ok(false) if message.acker.poisoned() => {
@@ -1360,6 +1418,7 @@ mod tests {
             uri: "amqp://localhost".to_string(),
             tls_profile: BrokerTlsProfile::default(),
             tls_ca_file: None,
+            tls_exception: None,
             circuit_breaker_config,
             exchange: "test.events".to_string(),
             event_queue: "test.events.domain".to_string(),

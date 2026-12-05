@@ -23,7 +23,7 @@ limits, collection pins, and GitHub authentication.
 
 Select the operator-owned file with `vigilo --config /etc/vigilo/System.toml …`
 or `VIGILO_SYSTEM_CONFIG`. Use the same file for setup, workers, and
-coordinators in the deployment.
+coordinators in the deployment. The stack minimum defaults to `post-quantum`.
 
 | Section | Settings |
 | --- | --- |
@@ -82,21 +82,23 @@ concurrency = 64
 
 Resolve relative `binding_file` paths from the directory containing
 `System.toml`. The binding files hold adapter-specific settings. The
-repository’s root `System.toml` points to the local Ceph gateway.
+repository’s root `System.toml` selects `classical12` explicitly for the
+local development stack and points to the local Ceph gateway.
 Connection URL variables and credential sources supply
 secret values at runtime. Run profiles still select agent endpoints and
 declare run-specific evaluator authorization.
 
-An explicit CLI scalar option takes precedence over its file setting. A
-file setting takes precedence over its legacy environment variable. An
+An explicit CLI scalar option takes precedence over its file setting. TLS
+flags can raise the configured minimum. A file setting takes precedence over
+its environment variable. An
 explicit `--storage-config` selects an owner for that command. Otherwise
 the command uses its role's binding in `System.toml`. Embedded agent
 credentials and evaluator HTTP tables take precedence over the standalone
 JSON file selectors.
 
-The messaging binding can set its own minimum. A weaker minimum than the
-stack requires a reason and an `amqps://` connection. PostgreSQL and S3
-transport enforcement depends on their configured TLS endpoints.
+The messaging binding can set its own minimum with an expiring exception.
+See [RabbitMQ TLS](#rabbitmq-tls) and [PostgreSQL TLS](#postgresql-tls) for
+each service's enforcement boundary.
 
 ### Embedded runtime configuration
 
@@ -163,9 +165,9 @@ Polling is available in the standalone runtime.
 
 | Minimum | Accepted connections |
 | --- | --- |
-| `classical12` (default) | TLS 1.3 or TLS 1.2 with ECDHE and AES-GCM. HTTP is allowed where the destination and credential rules permit it. |
+| `classical12` | TLS 1.3 or TLS 1.2 with ECDHE and AES-GCM. HTTP is allowed where the destination and credential rules permit it. |
 | `classical13` | HTTPS with TLS 1.3. Classical key exchange is allowed. |
-| `post-quantum` | TLS 1.3 with X25519MLKEM768 or standalone ML-KEM-1024. Classical server authentication is allowed. |
+| `post-quantum` (default) | TLS 1.3 with X25519MLKEM768 or standalone ML-KEM-1024. Classical server authentication is allowed. |
 | `cnsa2` | TLS 1.3 with ML-KEM-1024, ML-DSA-87 server authentication and chain signatures, and TLS_AES_256_GCM_SHA384. |
 
 Vigilo offers ML-KEM-1024 first, followed by hybrid X25519MLKEM768 and the
@@ -211,7 +213,8 @@ The S3 adapter uses these rules for both Ceph and Amazon S3. It verifies the
 certificate and hostname before sending a request and rejects plaintext when
 the minimum requires TLS, including on alternate storage routes.
 
-Storage verifies public WebPKI roots when a minimum is configured. An
+HTTPS storage defaults to the post-quantum minimum and verifies public WebPKI
+roots. An
 operator-owned binding file can set `tls_ca_file` to a PEM trust bundle for a
 private listener. Presigned uploads use the client's independent connection.
 See [package publication](../architecture/flows/evaluators/package-registry/index.mdx#publication)
@@ -274,8 +277,8 @@ certificate and hostname. Configure the PostgreSQL listener to require
 ### RabbitMQ TLS
 
 Use an `amqps://` messaging URL to verify the broker certificate and hostname.
-The `standard` profile supports TLS 1.2 and TLS 1.3. It prefers
-`X25519MLKEM768` when negotiating TLS 1.3. The `cnsa2` profile requires
+On an AMQPS connection, `standard` and `post-quantum` require TLS 1.3 with
+ML-KEM-1024 or X25519MLKEM768. The `cnsa2` profile requires
 TLS 1.3, standalone ML-KEM-1024, `TLS_AES_256_GCM_SHA384`, and an ML-DSA-87
 server certificate and certificate chain. Each new connection uses the
 configured policy and aborts if the broker cannot negotiate it.
@@ -290,8 +293,28 @@ is in milliseconds.
 
 A CA file replaces the platform roots with the PEM certificates in that file.
 In hosted library deployments, set `BrokerConfig::tls_profile` and
-`BrokerConfig::tls_ca_file`. A custom CA file and the `cnsa2` profile require
-an AMQPS URL.
+`BrokerConfig::tls_ca_file`. Use `standard` with an explicit `amqp://` URL for
+a plaintext development broker.
+
+:::caution Classical RabbitMQ TLS exception
+
+Classical-only brokers need an explicit exception for their AMQPS binding.
+Record the credential-free endpoint, owner, reason, and expiration in
+`System.toml` or supply a
+`BrokerTlsException` in `BrokerConfig::tls_exception`. Vigilo rejects expired
+exceptions and closes sessions authorized by them at expiry. Other services
+keep their configured TLS minimums.
+
+```toml
+[services.messaging.tls]
+minimum = "classical12"
+endpoint = "amqps://broker.example.com:5671"
+owner = "platform operations"
+reason = "The broker listener supports TLS 1.2 only"
+expires_at = "2027-01-15T18:00:00Z"
+```
+
+:::
 
 For a self-managed broker running RabbitMQ 4.4.1 with Erlang/OTP 29 and
 OpenSSL 3.5 or later, configure the TLS listener for standalone ML-KEM-1024
@@ -301,9 +324,6 @@ in `advanced.config`. A
 successful handshake verifies the TLS algorithms. Assess the complete
 deployment against the [CNSA 2.0 TLS profile](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/),
 including certificate status handling.
-
-Amazon MQ for RabbitMQ uses the `standard` profile with AMQPS. Its managed
-listener supports TLS 1.2. [AWS documents the broker's TLS capabilities](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/data-protection.html).
 
 ## Command Scope
 
@@ -437,12 +457,14 @@ govern processing outcomes, not broker availability.
 flowchart LR
     op["publish or consume operation"] --> circuit{"messaging circuit admits?"}
     circuit -->|open| local["fail locally<br/>preserve durable or queued work"]
-    circuit -->|closed or probe| session{"cached session?"}
+    circuit -->|closed or probe| policy{"broker TLS exception expired?"}
+    policy -->|yes| invalid["report configuration error"]
+    policy -->|no| session{"cached session?"}
     session -->|yes| broker["RabbitMQ operation"]
     session -->|no| connect["connect using configured broker TLS policy"]
     connect -->|success| broker
     connect -->|transport failure| failure
-    connect -->|configuration error| invalid["report configuration error"]
+    connect -->|configuration error| invalid
     broker -->|success or broker response| reset["reset failures or close probe"]
     broker -->|connection / channel / I/O / heartbeat failure| failure["record availability failure"]
     failure --> circuit
