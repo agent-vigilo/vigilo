@@ -35,10 +35,7 @@ use std::{
         Read,
         Write,
     },
-    net::{
-        TcpListener,
-        TcpStream,
-    },
+    net::TcpListener,
     path::{
         Path,
         PathBuf,
@@ -47,7 +44,13 @@ use std::{
         Command,
         Output,
     },
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
+    },
     thread,
     time::Duration,
 };
@@ -1314,8 +1317,11 @@ impl E2eFixture {
             return Ok(None);
         };
         let mut config = config.isolated().await?;
+        let broker_ca = with_system_file
+            .then(|| std::env::var_os("VIGILO_E2E_TLS_BROKER_CA_FILE").map(PathBuf::from))
+            .flatten();
         if with_system_file {
-            config.system_file = Some(Arc::new(config.write_runtime_config()?));
+            config.system_file = Some(Arc::new(config.write_runtime_config(broker_ca.as_deref())?));
             for url in [&config.primary_url, &config.shard_url] {
                 let setup = IntegrationConfig {
                     primary_url: url.clone(),
@@ -1329,7 +1335,7 @@ impl E2eFixture {
                 )?;
             }
         }
-        let agent = MockAgent::start()?;
+        let agent = MockAgent::start(broker_ca.is_some())?;
         let primary = connect(&config.primary_url).await?;
         let shard = connect(&config.shard_url).await?;
         if !with_system_file {
@@ -1375,14 +1381,17 @@ impl IntegrationConfig {
         }))
     }
 
-    fn write_runtime_config(&self) -> anyhow::Result<tempfile::NamedTempFile> {
+    fn write_runtime_config(
+        &self,
+        broker_ca: Option<&Path>,
+    ) -> anyhow::Result<tempfile::NamedTempFile> {
         let file = tempfile::NamedTempFile::new()?;
         let binding =
             fs::canonicalize(std::env::var_os("VIGILO_STORAGE_CONFIG").ok_or_else(|| {
                 anyhow::anyhow!("VIGILO_STORAGE_CONFIG is required by the test harness")
             })?)?;
         // Standalone workers use run storage. Registry access stays with submission.
-        let settings = json!({
+        let mut settings = json!({
             "stack": {"tls_minimum": "classical12"},
             "services": {
                 "database": {"url_env": SYSTEM_DATABASE_URL_ENV},
@@ -1390,6 +1399,12 @@ impl IntegrationConfig {
                 "storage": {"runs": {"binding_file": binding}},
             },
         });
+        if let Some(broker_ca) = broker_ca {
+            settings["stack"]["tls_minimum"] = json!("post-quantum");
+            settings["services"]["messaging"]["tls"]["ca_file"] = json!(broker_ca);
+            settings["runtime"]["agent"]["http"]["ca_file"] =
+                json!(deferred::tls_fixtures().join("test-root.pem"));
+        }
         fs::write(file.path(), toml::to_string(&settings)?)?;
         Ok(file)
     }
@@ -1403,21 +1418,84 @@ impl IntegrationConfig {
 
 struct MockAgent {
     url: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl MockAgent {
-    fn start() -> anyhow::Result<Self> {
+    fn start(hybrid: bool) -> anyhow::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
-        thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let _ = handle_agent_request(stream);
+        listener.set_nonblocking(true)?;
+        let tls = hybrid
+            .then(|| {
+                deferred::tls_server(
+                    rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+                    &rustls::version::TLS13,
+                )
+            })
+            .transpose()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = thread::spawn(move || {
+            let mut tls_observed = false;
+            while !stopped.load(Ordering::Acquire) {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let result = (|| -> anyhow::Result<()> {
+                    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+                    if let Some(config) = &tls {
+                        let mut connection = rustls::StreamOwned::new(
+                            rustls::ServerConnection::new(config.clone())?,
+                            stream,
+                        );
+                        handle_agent_request(&mut connection)?;
+                        if !tls_observed {
+                            let session = &connection.conn;
+                            let version = session.protocol_version();
+                            let group = session
+                                .negotiated_key_exchange_group()
+                                .map(|group| group.name());
+                            let cipher = session
+                                .negotiated_cipher_suite()
+                                .map(|cipher| cipher.suite());
+                            println!(
+                                "native deployment agent TLS: {version:?} {group:?} {cipher:?}"
+                            );
+                            tls_observed = true;
+                        }
+                        Ok(())
+                    } else {
+                        handle_agent_request(&mut stream)
+                    }
+                })();
+                if let Err(error) = result {
+                    eprintln!("mock agent request failed: {error}");
+                }
             }
         });
-
+        let scheme = if hybrid { "https" } else { "http" };
         Ok(Self {
-            url: format!("http://{addr}/v1/agent/invoke"),
+            url: format!("{scheme}://{addr}/v1/agent/invoke"),
+            stop,
+            thread: Some(thread),
         })
+    }
+}
+
+impl Drop for MockAgent {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -1452,9 +1530,8 @@ fn read_agent_request(stream: &mut impl Read) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&buffer[..read]).into_owned())
 }
 
-fn handle_agent_request(mut stream: TcpStream) -> anyhow::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let request = read_agent_request(&mut stream)?;
+fn handle_agent_request(stream: &mut (impl Read + Write)) -> anyhow::Result<()> {
+    let request = read_agent_request(stream)?;
 
     let (status, body) = if request.contains("requested_agent") {
         use vigilo::invocation::wire::Submission;
@@ -2176,6 +2253,7 @@ fn run_vigilo_output<'a>(
             .env_remove(PRIMARY_DATABASE_URL_ENV)
             .env_remove("MESSAGING_URL")
             .env_remove("VIGILO_MQ_NAMESPACE")
+            .env_remove("VIGILO_AGENT_TLS_MINIMUM")
             .env_remove("VIGILO_STORAGE_CONFIG");
     }
     if matches!(args.first().copied(), Some("worker" | "coordinator")) {

@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-if [[ $# != 1 || ( $1 != postgres && $1 != rabbitmq && $1 != ceph ) ]]; then
-    printf 'Usage: bash %s {postgres|rabbitmq|ceph}\n' "$0" >&2
+if [[ $# != 1 || ( $1 != postgres && $1 != rabbitmq && $1 != ceph && $1 != deployment ) ]]; then
+    printf 'Usage: bash %s {postgres|rabbitmq|ceph|deployment}\n' "$0" >&2
     exit 2
 fi
 service=$1
@@ -22,6 +22,7 @@ scratch=$(mktemp -d)
 container=
 registry_database=
 ceph_image=
+deployment_containers=()
 
 stop_service() {
     if [[ -n $container ]]; then
@@ -37,6 +38,13 @@ cleanup() {
         timeout 10 docker logs --tail 100 "$container" >"$logs/service.log" 2>&1 || true
     fi
     stop_service || status=1
+    local id
+    for id in "${deployment_containers[@]}"; do
+        if (( status )); then
+            timeout 10 docker logs --tail 100 "$id" >"$logs/$id.log" 2>&1 || true
+        fi
+        timeout 20 docker rm -f -v "$id" >/dev/null || status=1
+    done
     if [[ -n $registry_database ]]; then
         timeout 20 docker rm -f -v "$registry_database" >/dev/null || status=1
     fi
@@ -148,14 +156,16 @@ handshake() {
 
 start_postgres() {
     local profile=$1 group=$2
-    cat >"$scratch/$profile/pg_hba.conf" <<'HBA'
+    if [[ ! -f $scratch/$profile/pg_hba.conf ]]; then
+        cat >"$scratch/$profile/pg_hba.conf" <<'HBA'
 local     all all              trust
 hostssl   all all 0.0.0.0/0     scram-sha-256
 hostssl   all all ::/0          scram-sha-256
 hostnossl all all 0.0.0.0/0     reject
 hostnossl all all ::/0          reject
 HBA
-    chmod 444 "$scratch/$profile/pg_hba.conf"
+        chmod 444 "$scratch/$profile/pg_hba.conf"
+    fi
     container=$(docker run -d --pull never --publish 127.0.0.1::5432 \
         --mount "type=bind,src=$scratch/$profile,dst=/tls,readonly" \
         -e POSTGRES_PASSWORD=fixture-password --entrypoint bash postgres:18.6 \
@@ -325,7 +335,7 @@ OPENSSL
     docker exec "$container" openssl version >>"$logs/versions.log"
 }
 
-qualify_ceph() {
+prepare_ceph() {
     unset VIGILO_BLOB_TEST_SESSION_TOKEN VIGILO_BLOB_TEST_RESTART_CONTAINER
     export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1
     export DEV_S3_ACCESS_KEY_ID=vigilo-tls-fixture DEV_S3_SECRET_ACCESS_KEY=vigilo-tls-fixture-secret
@@ -336,6 +346,10 @@ qualify_ceph() {
     local image="vigilo-ceph-qualification:${logs##*.}"
     accept ceph-build docker build --pull=false -t "$image" infra/dev/ceph
     ceph_image=$image
+}
+
+qualify_ceph() {
+    prepare_ceph
     cargo build -p response-resource-fixture --target wasm32-wasip2 --release --locked
 
     registry_database=$(docker run -d --pull never --publish 127.0.0.1::5432 \
@@ -376,6 +390,74 @@ qualify_ceph() {
 
     accept presigned-hybrid cargo test -p vigilo --locked --features blob-storage-services \
         --test evaluator_registry_services -- registry_publication_and_cleanup --exact --nocapture
+}
+
+verify_deployment_listener() {
+    local name=$1 root=$2
+    shift 2
+    handshake "$name-server" "$root" X25519MLKEM768 "$@"
+    reject "$name-classical-client" 'handshake failure|insufficient security|no suitable key share' \
+        timeout 10 openssl s_client -brief -tls1_3 -connect "$address" -servername localhost \
+        -CAfile "$root" -verify_return_error -groups X25519 "$@" </dev/null
+    reject "$name-untrusted-client" 'unable to get local issuer|unable to verify|self-signed certificate in certificate chain' \
+        timeout 10 openssl s_client -brief -tls1_3 -connect "$address" -servername localhost \
+        -CAfile "$scratch/untrusted/root.pem" -verify_return_error -groups X25519MLKEM768 "$@" </dev/null
+}
+
+qualify_deployment() {
+    cargo build -p sentiment-basic-en --target wasm32-wasip2 --release --locked
+    cargo test -p vigilo --locked --test multi_database_e2e --no-run
+    prepare_ceph
+    export VIGILO_E2E_SENTIMENT_WASM_PATH="$target_dir/wasm32-wasip2/release/sentiment_basic_en.wasm"
+    export VIGILO_E2E_MULTI_DATABASE=1
+    export VIGILO_E2E_TLS_BROKER_CA_FILE="$scratch/hybrid/root.pem"
+    local root=$VIGILO_E2E_TLS_BROKER_CA_FILE
+
+    start_postgres hybrid X25519MLKEM768
+    deployment_containers+=("$container")
+    container=
+    verify_deployment_listener primary "$root" -starttls postgres
+    export DATABASE_URL="postgresql://postgres:fixture-password@localhost:${address##*:}/postgres?sslmode=verify-full&sslrootcert=$root"
+
+    start_postgres hybrid X25519MLKEM768
+    deployment_containers+=("$container")
+    container=
+    verify_deployment_listener shard "$root" -starttls postgres
+    export VIGILO_TEST_SHARD_001_DATABASE_URL="postgresql://postgres:fixture-password@localhost:${address##*:}/postgres?sslmode=verify-full&sslrootcert=$root"
+
+    start_rabbitmq hybrid x25519mlkem768
+    deployment_containers+=("$container")
+    container=
+    verify_deployment_listener broker "$root"
+    export MESSAGING_URL="amqps://qualification:fixture-password@localhost:${address##*:}?connection_timeout=5000"
+
+    start_ceph hybrid X25519MLKEM768
+    deployment_containers+=("$container")
+    container=
+    verify_deployment_listener storage "$root"
+    local role
+    for role in cases registry; do
+        cat >"$scratch/$role.toml" <<CONFIG
+adapter = 's3'
+alias = '$role'
+bucket = '$DEV_S3_BUCKET'
+prefix = 'deployment/$role'
+region = 'us-east-1'
+endpoint = '$VIGILO_BLOB_TEST_ENDPOINT'
+path_style = true
+tls_minimum = 'post-quantum'
+tls_ca_file = '$root'
+[credential_variables]
+access_key = 'DEV_S3_ACCESS_KEY_ID'
+secret_key = 'DEV_S3_SECRET_ACCESS_KEY'
+CONFIG
+    done
+    export VIGILO_STORAGE_CONFIG="$scratch/cases.toml"
+    export VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG="$scratch/registry.toml"
+    accept cross-shard timeout 180 cargo test -p vigilo --locked --test multi_database_e2e \
+        -- cross_shard_run_completes_and_exports_results --exact --nocapture
+    verify_log cross-shard 'test cross_shard_run_completes_and_exports_results \.\.\. ok'
+    verify_log cross-shard 'native deployment agent TLS: .*TLSv1_3.*X25519MLKEM768'
 }
 
 qualify_"$service"

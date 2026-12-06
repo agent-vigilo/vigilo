@@ -16,6 +16,7 @@ use std::{
         Write,
     },
     net::{
+        SocketAddr,
         TcpListener,
         TcpStream,
     },
@@ -62,6 +63,17 @@ use serde_json::{
     Value,
     json,
 };
+use tokio_rustls::{
+    TlsConnector,
+    rustls::{
+        self,
+        crypto::aws_lc_rs,
+        pki_types::{
+            CertificateDer,
+            pem::PemObject,
+        },
+    },
+};
 use url::Url;
 
 use super::{
@@ -98,7 +110,7 @@ pub fn integration_self_test(root: &Path) -> Result<()> {
     let run_id = format!("service-test-{}", uuid::Uuid::now_v7());
     let run_dir = root.join("target/perf/service-tests").join(&run_id);
     fs::create_dir_all(&run_dir)?;
-    let mut harness = ServiceHarness::start(root, &run_dir, &run_id, "good", 256)?;
+    let mut harness = ServiceHarness::start(root, &run_dir, &run_id, "good", 256, false)?;
     harness.storage_reader()?.probe()?;
     let database_url = harness.create_database("sentinel")?;
     let scope = harness.create_sample_scope(database_url, "sentinel")?;
@@ -292,6 +304,8 @@ struct ServiceManifest {
     project: String,
     compose_file: String,
     environment_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rabbitmq_tls: Option<String>,
     postgres_admin_url: String,
     rabbit_management_url: String,
     agent_url: String,
@@ -351,13 +365,13 @@ pub struct ServiceHarness {
     run_id: String,
     marker: String,
     project: String,
-    compose_file: PathBuf,
-    environment_file: PathBuf,
+    compose_args: Vec<String>,
     storage_endpoint: String,
     storage_config: PathBuf,
     postgres_admin_url: String,
     rabbit_management_url: String,
     rabbit_amqp_port: u16,
+    rabbit_tls_ca: Option<PathBuf>,
     http: HttpClient,
     manifest: ServiceManifest,
     databases: BTreeSet<String>,
@@ -375,6 +389,7 @@ impl ServiceHarness {
         run_id: &str,
         agent_response: &str,
         agent_payload_bytes: usize,
+        rabbitmq_tls: bool,
     ) -> Result<Self> {
         let marker = safe_name(run_id);
         if marker.is_empty() {
@@ -401,7 +416,16 @@ impl ServiceHarness {
             &environment_file,
             &format!("VIGILO_PERF_PROJECT={project}\nVIGILO_PERF_RUN_ID={run_id}\n"),
         )?;
-        let compose_args = compose_args(&compose_file, &environment_file, &project);
+        let mut compose_args = compose_args(&compose_file, &environment_file, &project);
+        let rabbit_tls_ca = rabbitmq_tls.then(|| {
+            compose_args.extend([
+                "--file".into(),
+                root.join("infra/performance/rabbitmq-tls.yml")
+                    .display()
+                    .to_string(),
+            ]);
+            root.join("vigilo/tests/fixtures/evaluator-http-tls/test-root.pem")
+        });
         let mut up_args = compose_args.clone();
         up_args.extend(["up".into(), "--detach".into(), "--wait".into()]);
         if let Err(error) = command_output_owned(root, "docker", &up_args) {
@@ -430,7 +454,12 @@ impl ServiceHarness {
                 ),
             )?;
             let postgres_port = compose_port(root, &compose_args, "postgres", 5432)?;
-            let rabbit_amqp_port = compose_port(root, &compose_args, "rabbitmq", 5672)?;
+            let rabbit_amqp_port = compose_port(
+                root,
+                &compose_args,
+                "rabbitmq",
+                if rabbitmq_tls { 5671 } else { 5672 },
+            )?;
             let rabbit_management_port = compose_port(root, &compose_args, "rabbitmq", 15672)?;
             let postgres_admin_url = format!(
                 "postgresql://{POSTGRES_USER}:{POSTGRES_PASSWORD}@127.0.0.1:{postgres_port}/postgres"
@@ -453,6 +482,7 @@ impl ServiceHarness {
                 project: project.clone(),
                 compose_file: compose_file.display().to_string(),
                 environment_file: environment_file.display().to_string(),
+                rabbitmq_tls: rabbitmq_tls.then(|| "TLS 1.3 X25519MLKEM768".into()),
                 postgres_admin_url: redact_url(&postgres_admin_url),
                 rabbit_management_url: rabbit_management_url.clone(),
                 agent_url: agent.url().to_owned(),
@@ -499,13 +529,13 @@ impl ServiceHarness {
             run_id: run_id.into(),
             marker,
             project,
-            compose_file,
-            environment_file,
+            compose_args,
             storage_endpoint,
             storage_config,
             postgres_admin_url,
             rabbit_management_url,
             rabbit_amqp_port,
+            rabbit_tls_ca,
             http,
             manifest,
             databases: BTreeSet::new(),
@@ -516,9 +546,9 @@ impl ServiceHarness {
         })
     }
 
-    /// Child storage configuration points only into this owned campaign bucket.
-    pub fn storage_env(&self) -> Vec<(String, String)> {
-        vec![
+    /// Gives runtime children only the campaign's storage binding and broker trust root.
+    pub fn runtime_env(&self) -> Vec<(String, String)> {
+        let mut env = vec![
             (
                 "VIGILO_STORAGE_CONFIG".into(),
                 self.storage_config.display().to_string(),
@@ -535,7 +565,17 @@ impl ServiceHarness {
                 "VIGILO_PERF_S3_SECRET_KEY".into(),
                 "vigilo_perf_storage_secret".into(),
             ),
-        ]
+        ];
+        if let Some(ca) = &self.rabbit_tls_ca {
+            env.extend([
+                ("VIGILO_MESSAGING_TLS_PROFILE".into(), "post-quantum".into()),
+                (
+                    "VIGILO_MESSAGING_TLS_CA_FILE".into(),
+                    ca.display().to_string(),
+                ),
+            ]);
+        }
+        env
     }
     pub(super) fn storage_reader(&self) -> Result<super::storage::Reader> {
         super::storage::Reader::new(&self.storage_endpoint, &self.project)
@@ -604,6 +644,71 @@ impl ServiceHarness {
         Ok(())
     }
 
+    /// Records bounded fresh TLS connections after the exact recovery oracle passes.
+    /// Timing starts after TCP connects and ends after peer verification completes.
+    pub fn measure_rabbitmq_tls(&self) -> Result<()> {
+        let Some(ca) = &self.rabbit_tls_ca else {
+            return Ok(());
+        };
+        let mut provider = aws_lc_rs::default_provider();
+        provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_file(ca)?)?;
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        config.resumption = rustls::client::Resumption::disabled();
+        let connector = TlsConnector::from(Arc::new(config));
+        let address = SocketAddr::from(([127, 0, 0, 1], self.rabbit_amqp_port));
+        let name = rustls::pki_types::ServerName::IpAddress(address.ip().into());
+        let deadline = Duration::from_secs(5);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let handshake_ms = runtime.block_on(async {
+            let mut samples = Vec::with_capacity(12);
+            for _ in 0..12 {
+                let sample = tokio::time::timeout(deadline, async {
+                    let tcp = tokio::net::TcpStream::connect(address).await?;
+                    let start = Instant::now();
+                    let tls = connector.connect(name.clone(), tcp).await?;
+                    let elapsed = start.elapsed();
+                    let session = tls.get_ref().1;
+                    let group = session
+                        .negotiated_key_exchange_group()
+                        .map(|group| group.name());
+                    let cipher = session
+                        .negotiated_cipher_suite()
+                        .map(|cipher| cipher.suite());
+                    anyhow::ensure!(
+                        session.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3)
+                            && group == Some(rustls::NamedGroup::X25519MLKEM768)
+                            && cipher == Some(rustls::CipherSuite::TLS13_AES_256_GCM_SHA384),
+                        "RabbitMQ TLS probe negotiated an unexpected profile"
+                    );
+                    Ok::<_, anyhow::Error>(elapsed.as_secs_f64() * 1000.0)
+                })
+                .await
+                .context("RabbitMQ TLS probe deadline elapsed")??;
+                samples.push(sample);
+            }
+            Ok::<_, anyhow::Error>(samples)
+        })?;
+        atomic_json(
+            &self.run_dir.join("rabbitmq-tls.json"),
+            &json!({
+                "schema_id": "rabbitmq-tls/v1",
+                "protocol": "TLSv1.3",
+                "key_exchange": "X25519MLKEM768",
+                "cipher": "TLS_AES_256_GCM_SHA384",
+                "measurement": "Verified full TLS handshake after TCP connection",
+                "deadline_ms": 5000,
+                "handshake_ms": handshake_ms,
+            }),
+        )
+    }
+
     /// Creates an empty database owned by this campaign.
     pub fn create_database(&mut self, purpose: &str) -> Result<String> {
         self.sequence += 1;
@@ -665,8 +770,13 @@ impl ServiceHarness {
             "read": ".*"
         })))?;
         self.vhosts.insert(vhost.clone());
+        let scheme = if self.rabbit_tls_ca.is_some() {
+            "amqps"
+        } else {
+            "amqp"
+        };
         let messaging_url = format!(
-            "amqp://{RABBIT_USER}:{RABBIT_PASSWORD}@127.0.0.1:{}/{vhost}",
+            "{scheme}://{RABBIT_USER}:{RABBIT_PASSWORD}@127.0.0.1:{}/{vhost}",
             self.rabbit_amqp_port
         );
         let database_name = self.owned_database_name(&database_url)?;
@@ -1003,7 +1113,6 @@ impl ServiceHarness {
                 cleanup_failures.push(format!("drop database {database}: {error:#}"));
             }
         }
-        let compose_args = compose_args(&self.compose_file, &self.environment_file, &self.project);
         let live_containers = project_resources(&self.root, "container", &self.project)?;
         let live_networks = project_resources(&self.root, "network", &self.project)?;
         let live_volumes = project_resources(&self.root, "volume", &self.project)?;
@@ -1035,7 +1144,7 @@ impl ServiceHarness {
             &live_networks,
             &live_volumes,
         )?;
-        remove_topology(&self.root, &self.run_id, &self.project, &compose_args)?;
+        remove_topology(&self.root, &self.run_id, &self.project, &self.compose_args)?;
         atomic_text(&self.run_dir.join("services.stopped"), &self.run_id)?;
         self.stopped = true;
         if cleanup_failures.is_empty() {
@@ -2283,6 +2392,7 @@ mod tests {
             project: "project".into(),
             compose_file: "compose".into(),
             environment_file: "env".into(),
+            rabbitmq_tls: None,
             postgres_admin_url: "postgres".into(),
             rabbit_management_url: "rabbit".into(),
             agent_url: "agent".into(),

@@ -121,11 +121,11 @@ impl HarnessServer {
     }
 }
 
-fn tls_fixtures() -> PathBuf {
+pub(super) fn tls_fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/evaluator-http-tls")
 }
 
-fn tls_server(
+pub(super) fn tls_server(
     group: &'static dyn rustls::crypto::SupportedKxGroup,
     version: &'static rustls::SupportedProtocolVersion,
 ) -> anyhow::Result<Arc<rustls::ServerConfig>> {

@@ -190,6 +190,7 @@ The harness owns these additive machine-readable contracts:
 | `environment/v1` | Observed host and collector identity plus validity limitations. |
 | `build-manifest/v1` | Immutable executable, source, toolchain, dependency, setup-asset, and capability provenance. |
 | `service-topology/v1` | Run-owned Compose inventory and redacted service endpoint provenance. |
+| `rabbitmq-tls/v1` | Verified fresh RabbitMQ handshake timings in milliseconds, collected after the recovery oracle passes. |
 | `sample/v1` | Raw execution position, process and scoped external measurements, durable counts, and validation state. |
 | `query-budget-check/v1` | Frozen absolute statement ceilings, source digests, per-tuple counts, database-role maxima, and acceptance verdicts. |
 | `comparison/v1` | Balanced estimator inputs, effects, confidence intervals, diagnostics, and verdict. |

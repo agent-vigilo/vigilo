@@ -171,6 +171,7 @@ pub struct WorkloadRunner {
     root: PathBuf,
     run_dir: PathBuf,
     run_id: String,
+    rabbitmq_tls: bool,
     service: Option<ServiceHarness>,
     fixture: Option<FixtureCatalog>,
     prepared: BTreeMap<String, PreparedDatabase>,
@@ -178,11 +179,12 @@ pub struct WorkloadRunner {
 
 impl WorkloadRunner {
     /// Creates a lazy runner; startup-only campaigns never provision services.
-    pub fn new(root: &Path, run_dir: &Path, run_id: &str) -> Self {
+    pub fn new(root: &Path, run_dir: &Path, run_id: &str, rabbitmq_tls: bool) -> Self {
         Self {
             root: root.to_path_buf(),
             run_dir: run_dir.to_path_buf(),
             run_id: run_id.to_owned(),
+            rabbitmq_tls,
             service: None,
             fixture: None,
             prepared: BTreeMap::new(),
@@ -218,7 +220,7 @@ impl WorkloadRunner {
         let template = service.owned_database_name(&prepared.url)?;
         let database_url = service.clone_database(&template, request.workload_id)?;
         let mut placement_urls = Vec::with_capacity(prepared.placements.len());
-        let mut route_env = service.storage_env();
+        let mut route_env = service.runtime_env();
         for placement in &prepared.placements {
             let template = service.owned_database_name(&placement.url)?;
             let url = service.clone_database(&template, request.workload_id)?;
@@ -273,6 +275,7 @@ impl WorkloadRunner {
             &self.run_id,
             &fixture.agent_response_text,
             fixture.agent_payload_bytes,
+            self.rabbitmq_tls,
         )?;
         self.fixture = Some(fixture);
         self.service = Some(service);
@@ -299,6 +302,11 @@ impl WorkloadRunner {
             .create_database(&format!("template-{}", self.prepared.len()))?;
         let migrations = setup_asset(manifest_path, "setup-assets/migrations")?;
         let evaluator = setup_asset(manifest_path, "setup-assets/evaluators/sentiment-basic-en")?;
+        let mut route_env = self
+            .service
+            .as_ref()
+            .context("service topology was not started")?
+            .runtime_env();
         setup_database(binary, &database_url, &migrations, limits)?;
         require_success(
             invoke(
@@ -312,7 +320,7 @@ impl WorkloadRunner {
                         "--release".into(),
                     ],
                 ),
-                &[],
+                &route_env,
                 Duration::from_secs(120),
                 limits.stdout,
                 limits.stderr,
@@ -328,11 +336,6 @@ impl WorkloadRunner {
         let shape = workload_shape(&fixture, workload_id, tuple)?;
         let route_count = required_routes(workload_id, tuple)?;
         let mut placements = Vec::with_capacity(route_count.saturating_sub(1));
-        let mut route_env = self
-            .service
-            .as_ref()
-            .context("service topology was not started")?
-            .storage_env();
         for index in 1..route_count {
             let alias = format!("perf_{index:02}");
             let env_key = format!("VIGILO_PERF_DATABASE_URL_{index:02}");
@@ -1618,14 +1621,16 @@ impl WorkloadRunner {
             failures: failures.clone(),
         })?;
         product(require_pass(&failures))?;
-        finish(
+        let outcome = finish(
             service,
             scope,
             baseline,
             aggregate(outcomes, started.elapsed()),
             counts,
             ExternalOracle::new(0, run_ids.len() as u64 * cases as u64, &BTreeMap::new()),
-        )
+        )?;
+        service.measure_rabbitmq_tls()?;
+        Ok(outcome)
     }
 
     fn write_reliability_artifact(&self, artifact: ReliabilityArtifact) -> Result<()> {

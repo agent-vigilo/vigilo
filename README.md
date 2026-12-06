@@ -189,6 +189,7 @@ Rust target for the registry fixture.
 bash scripts/testing/native-tls-qualification.sh postgres
 bash scripts/testing/native-tls-qualification.sh rabbitmq
 bash scripts/testing/native-tls-qualification.sh ceph
+bash scripts/testing/native-tls-qualification.sh deployment
 ```
 
 Each run uses disposable loopback listeners and generated certificates. The
@@ -201,6 +202,10 @@ Ceph check exercises signed reads and writes on native RGW TLS listeners. It
 also uses a disposable PostgreSQL registry to issue and finish presigned
 uploads on both strict and hybrid listeners and verify that each rejects a
 classical uploader.
+The deployment check runs the cross-shard evaluation and JSONL export against
+two PostgreSQL servers, RabbitMQ, Ceph and a test agent, all using hybrid TLS.
+The [performance recovery workload](performance/README.md#reliability-runs)
+checks a broker restart with the worker and coordinator kept running.
 Logs are stored under `target/tls-qualification/`.
 
 Use the database connection settings from `.github/workflows/build.yaml` for

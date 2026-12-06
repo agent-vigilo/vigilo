@@ -1,0 +1,12 @@
+# Opt-in native hybrid TLS listener for the recovery workload.
+services:
+  rabbitmq:
+    image: rabbitmq:4.4.1-management
+    environment:
+      RABBITMQ_ADVANCED_CONFIG_FILE: /vigilo-tls/advanced.config
+      ERL_FLAGS: "+S 2:2"
+    ports:
+      - "127.0.0.1::5671"
+    volumes:
+      - ./rabbitmq-tls.config:/vigilo-tls/advanced.config:ro
+      - ../../vigilo/tests/fixtures/evaluator-http-tls:/vigilo-tls/identity:ro
