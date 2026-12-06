@@ -27,7 +27,7 @@ coordinators in the deployment. The stack minimum defaults to `post-quantum`.
 
 | Section | Settings |
 | --- | --- |
-| `stack` | `tls_minimum` for outbound HTTPS and messaging. |
+| `stack` | `tls_minimum` for outbound HTTPS, messaging, and storage. |
 | `services.database` | Connection URL environment reference, pool limits, placement, and circuit breaker. |
 | `services.messaging` | Connection URL environment reference, namespace, circuit breaker, and binding-specific TLS policy. |
 | `services.storage.runs`, `services.storage.registry` | Paths to the independent storage bindings. The registry also controls presigned upload issuance. |
@@ -181,9 +181,12 @@ Use `--agent-tls-ca-file` or `VIGILO_AGENT_TLS_CA_FILE` for an operator PEM
 trust bundle, or set `agent_tls_ca_file` in an embedded deployment. An
 explicit bundle supplies the trust anchors for these calls. The default
 uses public WebPKI roots. Use a bundle containing the appropriate issuing
-trust anchors for private agents, including agents using ML-DSA
-certificates. The same bundle applies to evaluator and standalone credential-service
-HTTPS. Hosted evaluator
+trust anchors for private agents. Set `server_certificate = "ml-dsa-87"` in
+`[runtime.agent.http]` when all endpoints using this shared policy have
+ML-DSA-87 server certificates and chains. The certificate requirement and the
+trust bundle apply to evaluator and standalone credential-service HTTPS as
+well. The certificate requirement also raises the protocol minimum to TLS 1.3.
+Hosted evaluator
 test services inherit the runtime policy with test authority enabled. A host
 can set `evaluators::Options::http_tls` explicitly on a test service.
 
@@ -219,7 +222,10 @@ the minimum requires TLS, including on alternate storage routes.
 HTTPS storage defaults to the post-quantum minimum and verifies public WebPKI
 roots. An
 operator-owned binding file can set `tls_ca_file` to a PEM trust bundle for a
-private listener. Presigned uploads use the client's independent connection.
+private listener and `server_certificate = "ml-dsa-87"` to require ML-DSA-87
+authentication on signed reads and writes, including alternate read routes.
+Presigned uploads use the client's independent connection and the storage
+listener's policy.
 See [package publication](../architecture/flows/evaluators/package-registry/index.mdx#publication)
 for the issuance policy.
 
@@ -252,11 +258,17 @@ requires a new check on retry.
 ## Post-Quantum Transport
 
 Post-quantum transport protection depends on the key exchange negotiated on
-each TLS connection. Vigilo's default AWS SDK connector supports hybrid
-`X25519MLKEM768`, as do the standard AMQPS profile and the PostgreSQL
-client. The standalone agent, evaluator, and credential-service HTTPS
-clients use classical key exchange by default.
-Vigilo has no deployment-wide requirement for hybrid TLS.
+each TLS connection. The `post-quantum` floor for HTTPS, AMQPS, and object
+storage requires an ML-KEM key exchange. PostgreSQL's TLS floor is enforced
+at the listener.
+
+For standalone listeners with operator-managed certificates, use
+ML-DSA-87 for server authentication. Select `cnsa2` where both peers support
+the strict profile. On a controlled HTTPS, messaging, or storage binding
+that needs hybrid key exchange, combine `post-quantum` with
+`server_certificate = "ml-dsa-87"` and the issuing CA bundle. Vigilo checks
+the TLS handshake signature and all certificate signatures on the validated
+path below the trust anchor before sending application data.
 
 For a deployment assessment, verify the negotiated TLS version and key
 exchange group on each connection carrying sensitive runs or credentials.
@@ -275,7 +287,19 @@ for the migration guidance.
 The PostgreSQL client offers `X25519MLKEM768` and classical key exchange.
 Use `sslmode=verify-full` in the connection URL to verify the database
 certificate and hostname. Configure the PostgreSQL listener to require
-`X25519MLKEM768` when the connection must use hybrid key exchange.
+`X25519MLKEM768` with `ssl_groups` and TLS 1.3 with
+`ssl_min_protocol_version`. Install an ML-DSA-87 certificate and chain on the
+listener and keep the issuing CA available to clients through `sslrootcert`.
+The PostgreSQL driver verifies trust and hostname. For the standalone listener,
+set `SignatureAlgorithms = mldsa87` in the OpenSSL TLS configuration selected
+by `OPENSSL_CONF`. PostgreSQL enforces that server signature policy at the listener.
+
+To require mutual TLS on a PostgreSQL binding, configure the listener's
+`ssl_ca_file` and a matching `hostssl` rule with
+`scram-sha-256 clientcert=verify-full`. Supply the matching client
+certificate and private key through `sslcert` and `sslkey` in the connection
+URL. The listener verifies the certificate and its PostgreSQL user identity
+in addition to SCRAM.
 
 ### RabbitMQ TLS
 
@@ -295,6 +319,9 @@ is in milliseconds.
 | `--messaging-tls-ca-file` | `VIGILO_MESSAGING_TLS_CA_FILE` | Platform trust roots |
 
 A CA file replaces the platform roots with the PEM certificates in that file.
+Set `server_certificate = "ml-dsa-87"` in `[services.messaging.tls]` to
+require ML-DSA-87 server authentication. This setting requires AMQPS and
+TLS 1.3.
 In hosted library deployments, set `BrokerConfig::tls_profile` and
 `BrokerConfig::tls_ca_file`. Use `standard` with an explicit `amqp://` URL for
 a plaintext development broker.

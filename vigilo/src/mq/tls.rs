@@ -138,10 +138,15 @@ pub(super) async fn connect(config: &Config) -> anyhow::Result<Connection> {
     let connector = if uri.scheme == AMQPScheme::AMQPS {
         let profile = config.tls_profile;
         let ca_file = config.tls_ca_file.clone();
+        let certificate = config.server_certificate;
         Some(
             tokio::task::spawn_blocking(move || {
                 let roots = load_roots(ca_file.as_deref())?;
-                Ok::<_, anyhow::Error>(RustlsConnector::from(client_config(profile, roots)?))
+                Ok::<_, anyhow::Error>(RustlsConnector::from(client_config(
+                    profile,
+                    roots,
+                    certificate,
+                )?))
             })
             .await
             .context("RabbitMQ TLS configuration task failed")??,
@@ -211,11 +216,15 @@ fn load_roots(ca_file: Option<&Path>) -> anyhow::Result<RootCertStore> {
     Ok(roots)
 }
 
-fn client_config(profile: BrokerTlsProfile, roots: RootCertStore) -> anyhow::Result<ClientConfig> {
+fn client_config(
+    profile: BrokerTlsProfile,
+    roots: RootCertStore,
+    certificate: Option<crate::tls::ServerCertificate>,
+) -> anyhow::Result<ClientConfig> {
     let mut provider = aws_lc_rs::default_provider();
     let versions = match profile {
-        BrokerTlsProfile::Classical12 => rustls::DEFAULT_VERSIONS,
-        BrokerTlsProfile::Classical13 => &[&TLS13],
+        BrokerTlsProfile::Classical12 if certificate.is_none() => rustls::DEFAULT_VERSIONS,
+        BrokerTlsProfile::Classical12 | BrokerTlsProfile::Classical13 => &[&TLS13],
         BrokerTlsProfile::Standard | BrokerTlsProfile::PostQuantum => {
             provider.kx_groups = vec![
                 aws_lc_rs::kx_group::MLKEM1024,
@@ -228,14 +237,19 @@ fn client_config(profile: BrokerTlsProfile, roots: RootCertStore) -> anyhow::Res
             &[&TLS13]
         }
     };
+    if let Some(certificate) = certificate {
+        certificate.restrict(&mut provider)?;
+    }
     let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    if matches!(
-        profile,
-        BrokerTlsProfile::Standard | BrokerTlsProfile::PostQuantum | BrokerTlsProfile::Cnsa2
-    ) {
+    if certificate.is_some()
+        || matches!(
+            profile,
+            BrokerTlsProfile::Standard | BrokerTlsProfile::PostQuantum | BrokerTlsProfile::Cnsa2
+        )
+    {
         config.resumption = rustls::client::Resumption::disabled();
     }
     Ok(config)
@@ -348,7 +362,8 @@ mod tests {
                     )
                     .unwrap(),
             ));
-            let connector = TlsConnector::from(Arc::new(client_config(profile, roots).unwrap()));
+            let connector =
+                TlsConnector::from(Arc::new(client_config(profile, roots, None).unwrap()));
             let (client_io, server_io) = tokio::io::duplex(16384);
             let (client, server) = tokio::time::timeout(Duration::from_secs(4), async {
                 tokio::join!(
@@ -393,18 +408,39 @@ mod tests {
         assert!(
             plaintext
                 .clone()
-                .with_tls(BrokerTlsProfile::Standard, None, Some(exception.clone()))
+                .with_tls(
+                    BrokerTlsProfile::Standard,
+                    None,
+                    Some(exception.clone()),
+                    None
+                )
                 .is_err()
         );
         assert!(
             plaintext
                 .clone()
-                .with_tls(BrokerTlsProfile::Cnsa2, None, None)
+                .with_tls(BrokerTlsProfile::Cnsa2, None, None, None)
                 .is_err()
         );
         assert!(
             plaintext
-                .with_tls(BrokerTlsProfile::Standard, Some("test.pem".into()), None)
+                .clone()
+                .with_tls(
+                    BrokerTlsProfile::Standard,
+                    None,
+                    None,
+                    Some(crate::tls::ServerCertificate::MlDsa87),
+                )
+                .is_err()
+        );
+        assert!(
+            plaintext
+                .with_tls(
+                    BrokerTlsProfile::Standard,
+                    Some("test.pem".into()),
+                    None,
+                    None
+                )
                 .is_err()
         );
         let tls = Config::explicit("amqps://localhost".into(), None);
@@ -415,22 +451,27 @@ mod tests {
         ] {
             assert!(
                 Config::explicit(endpoint.into(), None)
-                    .with_tls(BrokerTlsProfile::Classical12, None, Some(exception.clone()))
+                    .with_tls(
+                        BrokerTlsProfile::Classical12,
+                        None,
+                        Some(exception.clone()),
+                        None
+                    )
                     .is_err()
             );
         }
         assert!(
             tls.clone()
-                .with_tls(BrokerTlsProfile::Classical12, None, None)
+                .with_tls(BrokerTlsProfile::Classical12, None, None, None)
                 .is_err()
         );
         assert!(
             tls.clone()
-                .with_tls(BrokerTlsProfile::Classical12, None, Some(exception))
+                .with_tls(BrokerTlsProfile::Classical12, None, Some(exception), None)
                 .is_ok()
         );
         assert!(
-            tls.with_tls(BrokerTlsProfile::Cnsa2, Some("test.pem".into()), None)
+            tls.with_tls(BrokerTlsProfile::Cnsa2, Some("test.pem".into()), None, None)
                 .is_ok()
         );
     }

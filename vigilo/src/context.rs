@@ -206,10 +206,11 @@ impl Context {
         mut self,
         minimum: crate::tls::Minimum,
         ca_file: Option<std::path::PathBuf>,
+        certificate: Option<crate::tls::ServerCertificate>,
     ) -> Self {
         Arc::get_mut(&mut self.0)
             .expect("unshared runtime construction")
-            .http = http::Context::new(minimum, ca_file);
+            .http = http::Context::new(minimum, ca_file, certificate);
         self
     }
 

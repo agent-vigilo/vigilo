@@ -99,6 +99,7 @@ pub(crate) struct Config {
     tls_profile: BrokerTlsProfile,
     tls_ca_file: Option<PathBuf>,
     tls_exception: Option<BrokerTlsException>,
+    server_certificate: Option<crate::tls::ServerCertificate>,
     pub(crate) circuit_breaker_config: CircuitBreakerConfig,
     pub(crate) exchange: String,
     pub(crate) event_queue: String,
@@ -132,6 +133,7 @@ impl Config {
                 tls_profile: BrokerTlsProfile::default(),
                 tls_ca_file: None,
                 tls_exception: None,
+                server_certificate: None,
                 circuit_breaker_config: CircuitBreakerConfig::default(),
                 exchange: format!("{prefix}.events"),
                 event_queue: format!("{prefix}.events.domain"),
@@ -147,6 +149,7 @@ impl Config {
             tls_profile: BrokerTlsProfile::default(),
             tls_ca_file: None,
             tls_exception: None,
+            server_certificate: None,
             circuit_breaker_config: CircuitBreakerConfig::default(),
             exchange: "vigilo.events".to_string(),
             event_queue: "vigilo.events.domain".to_string(),
@@ -171,8 +174,13 @@ impl Config {
         profile: BrokerTlsProfile,
         ca_file: Option<PathBuf>,
         exception: Option<BrokerTlsException>,
+        server_certificate: Option<crate::tls::ServerCertificate>,
     ) -> anyhow::Result<Self> {
-        if profile != BrokerTlsProfile::Standard || ca_file.is_some() || exception.is_some() {
+        if profile != BrokerTlsProfile::Standard
+            || ca_file.is_some()
+            || exception.is_some()
+            || server_certificate.is_some()
+        {
             let uri = tls::parse_uri(&self.uri)?;
             anyhow::ensure!(
                 uri.scheme == lapin::uri::AMQPScheme::AMQPS,
@@ -194,6 +202,7 @@ impl Config {
         self.tls_profile = profile;
         self.tls_ca_file = ca_file;
         self.tls_exception = exception;
+        self.server_certificate = server_certificate;
         Ok(self)
     }
 }
@@ -1419,6 +1428,7 @@ mod tests {
             tls_profile: BrokerTlsProfile::default(),
             tls_ca_file: None,
             tls_exception: None,
+            server_certificate: None,
             circuit_breaker_config,
             exchange: "test.events".to_string(),
             event_queue: "test.events.domain".to_string(),

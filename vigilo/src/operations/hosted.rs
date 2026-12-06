@@ -104,6 +104,7 @@ impl BrokerConfig {
                 self.tls_profile,
                 self.tls_ca_file.clone(),
                 self.tls_exception.clone(),
+                None,
             )
             .map_err(|_| invalid())
     }
@@ -250,7 +251,7 @@ impl HostedRuntime {
             .with_runtime_dependencies(messaging, config.wasm)
             .with_callback_issuer(config.callback_issuer)
             .with_agent_http_limits(config.agent_http)
-            .with_agent_tls(config.agent_tls_minimum, config.agent_tls_ca_file)
+            .with_agent_tls(config.agent_tls_minimum, config.agent_tls_ca_file, None)
             .with_evaluator_http(http)
             .with_http_policy_max_age(config.policy_max_age_seconds)
             .map_err(|_| Error::InvalidConfiguration("invalid policy freshness"))?;
@@ -599,7 +600,7 @@ impl Worker {
             .with_runtime_dependencies(messaging, config.wasm)
             .with_callback_issuer(config.callback_issuer)
             .with_agent_http_limits(config.agent_http)
-            .with_agent_tls(config.agent_tls_minimum, config.agent_tls_ca_file)
+            .with_agent_tls(config.agent_tls_minimum, config.agent_tls_ca_file, None)
             .with_evaluator_http(http)
             .with_http_policy_max_age(config.policy_max_age_seconds)
             .map_err(|_| Error::InvalidConfiguration("invalid policy freshness"))?;

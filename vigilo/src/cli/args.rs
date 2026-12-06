@@ -105,6 +105,7 @@ impl MessagingOptions {
                 self.messaging_tls_profile,
                 self.messaging_tls_ca_file.clone(),
                 system.messaging_tls_exception(self.messaging_tls_profile)?,
+                system.messaging_server_certificate(),
             )?
             .with_circuit_breaker(self.circuit_breaker.config()?))
     }

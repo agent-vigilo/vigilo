@@ -121,11 +121,26 @@ impl HarnessServer {
     }
 }
 
-pub(super) fn tls_fixtures() -> PathBuf {
+fn tls_fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/evaluator-http-tls")
 }
 
-pub(super) fn tls_server(
+fn tls_server(
+    group: &'static dyn rustls::crypto::SupportedKxGroup,
+    version: &'static rustls::SupportedProtocolVersion,
+) -> anyhow::Result<Arc<rustls::ServerConfig>> {
+    let fixtures = tls_fixtures();
+    tls_server_with_identity(
+        &fixtures.join("server.pem"),
+        &fixtures.join("server-key.pem"),
+        group,
+        version,
+    )
+}
+
+pub(super) fn tls_server_with_identity(
+    certificate: &Path,
+    key: &Path,
     group: &'static dyn rustls::crypto::SupportedKxGroup,
     version: &'static rustls::SupportedProtocolVersion,
 ) -> anyhow::Result<Arc<rustls::ServerConfig>> {
@@ -137,8 +152,8 @@ pub(super) fn tls_server(
 
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     provider.kx_groups = vec![group];
-    let cert = CertificateDer::from_pem_file(tls_fixtures().join("server.pem"))?;
-    let key = PrivateKeyDer::from_pem_file(tls_fixtures().join("server-key.pem"))?;
+    let cert = CertificateDer::from_pem_file(certificate)?;
+    let key = PrivateKeyDer::from_pem_file(key)?;
     Ok(Arc::new(
         rustls::ServerConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&[version])?

@@ -47,9 +47,10 @@ at commit. The publication window is one hour.
 
 Set `presigned_uploads = "disabled"` under `[services.storage.registry]` in
 `System.toml`, or use `UploadPolicy::with_presigned_uploads(PresignedUploads::Disabled)`
-in an embedded host. A registry with a post-quantum or stronger TLS floor
-requires explicit `enabled` approval to issue URLs. Approve it when the upload
-listener enforces the required key exchange for every client. If a deployment
+in an embedded host. A registry that requires post-quantum key exchange or
+ML-DSA-87 server authentication requires explicit `enabled` approval to issue
+URLs. Approve it when the upload listener enforces the registry's TLS policy
+for every client. If a deployment
 accepts a temporary classical exception, record its binding, owner, reason,
 and expiry in the deployment's security records and disable issuance at expiry.
 This policy controls new URLs. Server-side publication and finalization of

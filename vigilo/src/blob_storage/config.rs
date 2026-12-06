@@ -30,7 +30,10 @@ use crate::{
         ObjectRef,
         StorageFormat,
     },
-    tls::Minimum,
+    tls::{
+        Minimum,
+        ServerCertificate,
+    },
 };
 
 #[derive(Clone, Deserialize)]
@@ -58,6 +61,7 @@ pub(crate) enum OwnerConfig {
         path_style: bool,
         tls_minimum: Option<Minimum>,
         tls_ca_file: Option<std::path::PathBuf>,
+        server_certificate: Option<ServerCertificate>,
         credential_variables: Option<CredentialVariables>,
         #[serde(skip)]
         read_endpoint_override: Option<String>,
@@ -90,9 +94,20 @@ impl OwnerConfig {
             tls_minimum,
             endpoint,
             allow_http,
+            server_certificate,
             ..
         } = self;
-        tls_minimum.unwrap_or_else(|| default_tls_minimum(endpoint.as_deref(), *allow_http))
+        let minimum =
+            tls_minimum.unwrap_or_else(|| default_tls_minimum(endpoint.as_deref(), *allow_http));
+        server_certificate.map_or(minimum, |certificate| certificate.minimum(minimum))
+    }
+
+    /// Identify policies that require PQ key exchange or server authentication.
+    pub(crate) fn requires_post_quantum_tls(&self) -> bool {
+        let Self::S3 {
+            server_certificate, ..
+        } = self;
+        server_certificate.is_some() || self.tls_minimum() >= Minimum::PostQuantum
     }
 
     /// Apply a deployment floor without weakening a stricter binding.
@@ -257,6 +272,7 @@ impl OwnerConfig {
             read_endpoint_override,
             tls_minimum,
             tls_ca_file,
+            server_certificate,
         } = self;
         let read_endpoint = if let Some(endpoint) = read_endpoint_override {
             Some(endpoint.clone())
@@ -286,6 +302,7 @@ impl OwnerConfig {
                     path_style: *path_style,
                     tls_minimum: *tls_minimum,
                     tls_ca_file: tls_ca_file.clone(),
+                    server_certificate: *server_certificate,
                     credentials_provider: credentials_provider.clone(),
                     credential_variables: credential_variables.as_ref().map(|v| {
                         (
@@ -356,6 +373,7 @@ impl OwnerConfig {
                 read_endpoint_override: _,
                 tls_minimum,
                 tls_ca_file,
+                server_certificate,
             } => S3Config {
                 alias: alias.clone(),
                 probe_key,
@@ -367,6 +385,7 @@ impl OwnerConfig {
                 path_style: *path_style,
                 tls_minimum: *tls_minimum,
                 tls_ca_file: tls_ca_file.clone(),
+                server_certificate: *server_certificate,
                 credentials_provider: credentials_provider.clone(),
                 credential_variables: credential_variables.as_ref().map(|v| {
                     (
@@ -448,9 +467,17 @@ mod tests {
         let text = "adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='vigilo'\nregion='us-east-1'\nendpoint='http://127.0.0.1:3900'\nallow_http=true";
         let owner: OwnerConfig = toml::from_str(text)?;
         owner.validate(&FormatLimits::default())?;
+        assert!(!owner.requires_post_quantum_tls());
         let protected = owner.clone().with_tls_floor(Some(Minimum::PostQuantum));
+        assert!(protected.requires_post_quantum_tls());
         assert_eq!(protected.binding_hash()?, owner.binding_hash()?);
         assert!(protected.validate(&FormatLimits::default()).is_err());
+        let authenticated: OwnerConfig =
+            toml::from_str(&format!("{text}\nserver_certificate='ml-dsa-87'"))?;
+        assert_eq!(authenticated.binding_hash()?, owner.binding_hash()?);
+        assert_eq!(authenticated.tls_minimum(), Minimum::Classical13);
+        assert!(authenticated.requires_post_quantum_tls());
+        assert!(authenticated.validate(&FormatLimits::default()).is_err());
         let strict: OwnerConfig = toml::from_str(&format!("{text}\ntls_minimum='cnsa2'"))?;
         let strict = strict.with_tls_floor(Some(Minimum::PostQuantum));
         assert_eq!(strict.tls_minimum(), Minimum::Cnsa2);

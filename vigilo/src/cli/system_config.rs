@@ -37,7 +37,10 @@ use crate::{
         BrokerTlsProfile,
     },
     operations::evaluators::PresignedUploads,
-    tls::Minimum,
+    tls::{
+        Minimum,
+        ServerCertificate,
+    },
 };
 
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -115,6 +118,7 @@ struct MessagingTls {
     reason: Option<String>,
     expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ca_file: Option<PathBuf>,
+    server_certificate: Option<ServerCertificate>,
 }
 
 impl MessagingTls {
@@ -191,6 +195,7 @@ struct AgentHttp {
     max_request_bytes: Option<u64>,
     max_response_bytes: Option<u64>,
     ca_file: Option<PathBuf>,
+    server_certificate: Option<ServerCertificate>,
 }
 
 #[derive(Default, Deserialize)]
@@ -386,6 +391,14 @@ impl SystemConfig {
 
     pub(super) fn storage_tls_floor(&self) -> Option<Minimum> {
         self.stack.tls_minimum
+    }
+
+    pub(super) fn agent_server_certificate(&self) -> Option<ServerCertificate> {
+        self.runtime.agent.http.server_certificate
+    }
+
+    pub(super) fn messaging_server_certificate(&self) -> Option<ServerCertificate> {
+        self.services.messaging.tls.server_certificate
     }
 
     /// Share CLI range and enum validation with the deployment file.

@@ -156,6 +156,7 @@ handshake() {
 
 start_postgres() {
     local profile=$1 group=$2
+    shift 2
     if [[ ! -f $scratch/$profile/pg_hba.conf ]]; then
         cat >"$scratch/$profile/pg_hba.conf" <<'HBA'
 local     all all              trust
@@ -170,10 +171,13 @@ HBA
         --mount "type=bind,src=$scratch/$profile,dst=/tls,readonly" \
         -e POSTGRES_PASSWORD=fixture-password --entrypoint bash postgres:18.6 \
         -ec 'install -o postgres -m 600 /tls/server.key /tmp/vigilo-server.key
+             if [[ -f /tls/postgres-openssl.cnf ]]; then
+                 export OPENSSL_CONF=/tls/postgres-openssl.cnf
+             fi
              exec docker-entrypoint.sh postgres "$@"' fixture \
         -c ssl=on -c ssl_cert_file=/tls/server.pem -c ssl_key_file=/tmp/vigilo-server.key \
         -c hba_file=/tls/pg_hba.conf -c ssl_min_protocol_version=TLSv1.3 \
-        -c "ssl_groups=$group" -c ssl_tls13_ciphers=TLS_AES_256_GCM_SHA384 -c log_connections=on)
+        -c "ssl_groups=$group" -c ssl_tls13_ciphers=TLS_AES_256_GCM_SHA384 -c log_connections=on "$@")
     ready docker exec "$container" pg_isready -h 127.0.0.1 -U postgres
     address=$(docker port "$container" 5432/tcp)
     printf '%s listener\n' "$profile" >>"$logs/versions.log"
@@ -393,15 +397,20 @@ qualify_ceph() {
 }
 
 verify_deployment_listener() {
-    local name=$1 root=$2
-    shift 2
-    handshake "$name-server" "$root" X25519MLKEM768 "$@"
+    local name=$1 root=$2 group=$3
+    shift 3
+    handshake "$name-server" "$root" "$group" "$@"
+    verify_log "$name-server" '^Signature type: mldsa87$'
+    reject "$name-classical-signature" 'handshake failure|insufficient security|no suitable signature algorithm' \
+        timeout 10 openssl s_client -brief -tls1_3 -connect "$address" -servername localhost \
+        -CAfile "$root" -verify_return_error -groups "$group" \
+        -sigalgs ecdsa_secp384r1_sha384 "$@" </dev/null
     reject "$name-classical-client" 'handshake failure|insufficient security|no suitable key share' \
         timeout 10 openssl s_client -brief -tls1_3 -connect "$address" -servername localhost \
         -CAfile "$root" -verify_return_error -groups X25519 "$@" </dev/null
     reject "$name-untrusted-client" 'unable to get local issuer|unable to verify|self-signed certificate in certificate chain' \
         timeout 10 openssl s_client -brief -tls1_3 -connect "$address" -servername localhost \
-        -CAfile "$scratch/untrusted/root.pem" -verify_return_error -groups X25519MLKEM768 "$@" </dev/null
+        -CAfile "$scratch/untrusted/root.pem" -verify_return_error -groups "$group" "$@" </dev/null
 }
 
 qualify_deployment() {
@@ -410,31 +419,56 @@ qualify_deployment() {
     prepare_ceph
     export VIGILO_E2E_SENTIMENT_WASM_PATH="$target_dir/wasm32-wasip2/release/sentiment_basic_en.wasm"
     export VIGILO_E2E_MULTI_DATABASE=1
-    export VIGILO_E2E_TLS_BROKER_CA_FILE="$scratch/hybrid/root.pem"
+    export VIGILO_E2E_TLS_BROKER_CA_FILE="$scratch/strict/root.pem"
     local root=$VIGILO_E2E_TLS_BROKER_CA_FILE
 
-    start_postgres hybrid X25519MLKEM768
+    cat >"$scratch/strict/postgres-openssl.cnf" <<'OPENSSL'
+openssl_conf = vigilo_init
+[vigilo_init]
+ssl_conf = vigilo_tls
+[vigilo_tls]
+system_default = vigilo_listener
+[vigilo_listener]
+SignatureAlgorithms = mldsa87
+OPENSSL
+    start_postgres strict X25519MLKEM768
     deployment_containers+=("$container")
     container=
-    verify_deployment_listener primary "$root" -starttls postgres
+    verify_deployment_listener primary "$root" X25519MLKEM768 -starttls postgres
     export DATABASE_URL="postgresql://postgres:fixture-password@localhost:${address##*:}/postgres?sslmode=verify-full&sslrootcert=$root"
 
-    start_postgres hybrid X25519MLKEM768
+    # Only the shard requires a TLS client certificate. Every other service
+    # retains its own application authentication over TLS.
+    cp -R "$scratch/strict" "$scratch/shard"
+    sed -i '/^hostssl/s/$/ clientcert=verify-full/' "$scratch/shard/pg_hba.conf"
+    (
+        umask 077
+        openssl req -new -newkey ML-DSA-87 -noenc -subj '/CN=postgres' \
+            -keyout "$scratch/client.key" -out "$scratch/client.csr"
+        printf 'keyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n' >"$scratch/client.ext"
+        openssl x509 -req -in "$scratch/client.csr" -CA "$root" \
+            -CAkey "$scratch/strict-ca.key" -set_serial 2 -days 2 \
+            -extfile "$scratch/client.ext" -out "$scratch/client.pem"
+    ) >"$logs/postgres-client-certificate.log" 2>&1
+    start_postgres shard X25519MLKEM768 -c ssl_ca_file=/tls/root.pem
     deployment_containers+=("$container")
     container=
-    verify_deployment_listener shard "$root" -starttls postgres
-    export VIGILO_TEST_SHARD_001_DATABASE_URL="postgresql://postgres:fixture-password@localhost:${address##*:}/postgres?sslmode=verify-full&sslrootcert=$root"
+    verify_deployment_listener shard "$root" X25519MLKEM768 -starttls postgres \
+        -cert "$scratch/client.pem" -key "$scratch/client.key"
+    reject shard-without-client-cert 'requires a valid client certificate' \
+        postgres_setup localhost "$root" verify-full
+    export VIGILO_TEST_SHARD_001_DATABASE_URL="postgresql://postgres:fixture-password@localhost:${address##*:}/postgres?sslmode=verify-full&sslrootcert=$root&sslcert=$scratch/client.pem&sslkey=$scratch/client.key"
 
-    start_rabbitmq hybrid x25519mlkem768
+    start_rabbitmq strict mlkem1024
     deployment_containers+=("$container")
     container=
-    verify_deployment_listener broker "$root"
+    verify_deployment_listener broker "$root" MLKEM1024
     export MESSAGING_URL="amqps://qualification:fixture-password@localhost:${address##*:}?connection_timeout=5000"
 
-    start_ceph hybrid X25519MLKEM768
+    start_ceph strict MLKEM1024
     deployment_containers+=("$container")
     container=
-    verify_deployment_listener storage "$root"
+    verify_deployment_listener storage "$root" MLKEM1024
     local role
     for role in cases registry; do
         cat >"$scratch/$role.toml" <<CONFIG
@@ -445,8 +479,9 @@ prefix = 'deployment/$role'
 region = 'us-east-1'
 endpoint = '$VIGILO_BLOB_TEST_ENDPOINT'
 path_style = true
-tls_minimum = 'post-quantum'
+tls_minimum = 'cnsa2'
 tls_ca_file = '$root'
+server_certificate = 'ml-dsa-87'
 [credential_variables]
 access_key = 'DEV_S3_ACCESS_KEY_ID'
 secret_key = 'DEV_S3_SECRET_ACCESS_KEY'

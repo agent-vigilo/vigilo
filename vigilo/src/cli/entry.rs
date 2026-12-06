@@ -156,6 +156,7 @@ pub(super) async fn run() -> ExitCode {
                 database
             };
             let storage_tls_floor = config.storage_tls_floor();
+            let agent_server_certificate = config.agent_server_certificate();
             let presigned_uploads = config
                 .services
                 .storage
@@ -186,6 +187,7 @@ pub(super) async fn run() -> ExitCode {
             .with_agent_tls(
                 command_context.agent_tls_minimum,
                 command_context.agent_tls_ca_file,
+                agent_server_certificate,
             );
 
             let context =

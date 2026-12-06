@@ -13,6 +13,7 @@ use crate::{
     tls::{
         ClientPolicy,
         Minimum,
+        ServerCertificate,
     },
 };
 
@@ -26,15 +27,21 @@ pub(crate) struct Context {
 struct PolicySource {
     minimum: Minimum,
     ca_file: Option<PathBuf>,
+    certificate: Option<ServerCertificate>,
     policy: OnceCell<Arc<ClientPolicy>>,
 }
 
 impl Context {
-    pub(crate) fn new(minimum: Minimum, ca_file: Option<PathBuf>) -> Self {
+    pub(crate) fn new(
+        minimum: Minimum,
+        ca_file: Option<PathBuf>,
+        certificate: Option<ServerCertificate>,
+    ) -> Self {
         Self {
             tls: Arc::new(PolicySource {
                 minimum,
                 ca_file,
+                certificate,
                 ..PolicySource::default()
             }),
             agent: OnceCell::new(),
@@ -53,17 +60,22 @@ impl Context {
         self.tls
             .policy
             .get_or_try_init(|| async {
+                let minimum = self.tls.minimum;
+                let certificate = self.tls.certificate;
                 if let Some(ca_file) = self.tls.ca_file.clone() {
-                    let minimum = self.tls.minimum;
                     let policy = tokio::task::spawn_blocking(move || {
-                        ClientPolicy::new(minimum, Some(&ca_file))
+                        ClientPolicy::with_server_certificate(minimum, Some(&ca_file), certificate)
                     })
                     .await??;
                     Ok(Arc::new(policy))
-                } else if self.tls.minimum == Minimum::default() {
+                } else if minimum == Minimum::default() && certificate.is_none() {
                     ClientPolicy::public_default().map_err(anyhow::Error::msg)
                 } else {
-                    Ok(Arc::new(ClientPolicy::new(self.tls.minimum, None)?))
+                    Ok(Arc::new(ClientPolicy::with_server_certificate(
+                        minimum,
+                        None,
+                        certificate,
+                    )?))
                 }
             })
             .await

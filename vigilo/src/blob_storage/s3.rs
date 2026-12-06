@@ -59,6 +59,7 @@ pub(crate) struct S3Config {
     pub path_style: bool,
     pub tls_minimum: Option<crate::tls::Minimum>,
     pub tls_ca_file: Option<std::path::PathBuf>,
+    pub server_certificate: Option<crate::tls::ServerCertificate>,
     pub credential_variables: Option<(String, String, Option<String>)>,
     pub credentials_provider: Option<aws_sdk_s3::config::SharedCredentialsProvider>,
 }
@@ -128,6 +129,8 @@ impl S3Transport {
         let invalid = || StorageError::new(ErrorKind::Invalid);
         let default_minimum = default_tls_minimum(config.endpoint.as_deref(), config.allow_http);
         let minimum = config.tls_minimum.unwrap_or(default_minimum);
+        let certificate = config.server_certificate;
+        let minimum = certificate.map_or(minimum, |certificate| certificate.minimum(minimum));
         // Validate the namespace and owner with the same logical-key contract.
         ObjectRef::for_bytes(
             config.alias.clone(),
@@ -176,10 +179,15 @@ impl S3Transport {
         let tls_policy = if !default_minimum.allows_http()
             || config.tls_minimum.is_some()
             || config.tls_ca_file.is_some()
+            || certificate.is_some()
         {
             let ca_file = config.tls_ca_file.clone();
             let policy = tokio::task::spawn_blocking(move || {
-                crate::tls::ClientPolicy::new(minimum, ca_file.as_deref())
+                crate::tls::ClientPolicy::with_server_certificate(
+                    minimum,
+                    ca_file.as_deref(),
+                    certificate,
+                )
             })
             .await
             .map_err(|e| StorageError::io(std::io::Error::other(e)))?

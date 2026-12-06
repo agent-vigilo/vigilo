@@ -1088,13 +1088,15 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
     }
     use Certificate::*;
 
-    for (minimum, group, version, certificate, trust, expected) in [
+    let require_mldsa = Some(tls::ServerCertificate::MlDsa87);
+    for (minimum, group, version, certificate, trust, required, expected) in [
         (
             Minimum::PostQuantum,
             mlkem,
             &TLS13,
             MixedChain,
             true,
+            None,
             Some("post_quantum"),
         ),
         (
@@ -1103,6 +1105,7 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             &TLS13,
             MlDsa,
             true,
+            None,
             Some("post_quantum"),
         ),
         (
@@ -1111,6 +1114,7 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             &TLS13,
             Ecdsa,
             true,
+            None,
             Some("post_quantum"),
         ),
         (
@@ -1119,6 +1123,7 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             &TLS13,
             Ecdsa,
             true,
+            None,
             Some("post_quantum"),
         ),
         (
@@ -1127,6 +1132,7 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             &TLS13,
             Ecdsa,
             true,
+            None,
             Some("classical13"),
         ),
         (
@@ -1135,15 +1141,93 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             &TLS12,
             Ecdsa,
             true,
+            None,
             Some("classical12"),
         ),
-        (Minimum::Cnsa2, mlkem, &TLS13, MlDsa, true, Some("cnsa2")),
-        (Minimum::Cnsa2, mlkem, &TLS13, MixedChain, true, None),
-        (Minimum::Cnsa2, mlkem, &TLS13, Ecdsa, true, None),
-        (Minimum::Cnsa2, hybrid, &TLS13, Ecdsa, true, None),
-        (Minimum::PostQuantum, x25519, &TLS13, Ecdsa, true, None),
-        (Minimum::Classical13, x25519, &TLS12, Ecdsa, true, None),
-        (Minimum::PostQuantum, hybrid, &TLS13, Ecdsa, false, None),
+        (
+            Minimum::Cnsa2,
+            mlkem,
+            &TLS13,
+            MlDsa,
+            true,
+            None,
+            Some("cnsa2"),
+        ),
+        (Minimum::Cnsa2, mlkem, &TLS13, MixedChain, true, None, None),
+        (Minimum::Cnsa2, mlkem, &TLS13, Ecdsa, true, None, None),
+        (Minimum::Cnsa2, hybrid, &TLS13, Ecdsa, true, None, None),
+        (
+            Minimum::PostQuantum,
+            x25519,
+            &TLS13,
+            Ecdsa,
+            true,
+            None,
+            None,
+        ),
+        (
+            Minimum::Classical13,
+            x25519,
+            &TLS12,
+            Ecdsa,
+            true,
+            None,
+            None,
+        ),
+        (
+            Minimum::PostQuantum,
+            hybrid,
+            &TLS13,
+            Ecdsa,
+            false,
+            None,
+            None,
+        ),
+        (
+            Minimum::PostQuantum,
+            hybrid,
+            &TLS13,
+            MlDsa,
+            true,
+            require_mldsa,
+            Some("post_quantum"),
+        ),
+        (
+            Minimum::PostQuantum,
+            hybrid,
+            &TLS13,
+            MixedChain,
+            true,
+            require_mldsa,
+            None,
+        ),
+        (
+            Minimum::PostQuantum,
+            hybrid,
+            &TLS13,
+            Ecdsa,
+            true,
+            require_mldsa,
+            None,
+        ),
+        (
+            Minimum::PostQuantum,
+            hybrid,
+            &TLS13,
+            MlDsa,
+            false,
+            require_mldsa,
+            None,
+        ),
+        (
+            Minimum::Classical12,
+            x25519,
+            &TLS12,
+            Ecdsa,
+            true,
+            require_mldsa,
+            None,
+        ),
     ] {
         let pq_cert = !matches!(certificate, Ecdsa);
         let (dir, name) = if pq_cert {
@@ -1173,7 +1257,8 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             .unwrap();
         let root = dir.join(root);
         let client = transport::Client::new(Arc::new(
-            tls::ClientPolicy::new(minimum, trust.then_some(&root)).unwrap(),
+            tls::ClientPolicy::with_server_certificate(minimum, trust.then_some(&root), required)
+                .unwrap(),
         ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!(

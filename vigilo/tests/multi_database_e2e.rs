@@ -1335,7 +1335,7 @@ impl E2eFixture {
                 )?;
             }
         }
-        let agent = MockAgent::start(broker_ca.is_some())?;
+        let agent = MockAgent::start(broker_ca.as_deref())?;
         let primary = connect(&config.primary_url).await?;
         let shard = connect(&config.shard_url).await?;
         if !with_system_file {
@@ -1402,8 +1402,10 @@ impl IntegrationConfig {
         if let Some(broker_ca) = broker_ca {
             settings["stack"]["tls_minimum"] = json!("post-quantum");
             settings["services"]["messaging"]["tls"]["ca_file"] = json!(broker_ca);
-            settings["runtime"]["agent"]["http"]["ca_file"] =
-                json!(deferred::tls_fixtures().join("test-root.pem"));
+            settings["services"]["messaging"]["tls"]["minimum"] = json!("cnsa2");
+            settings["services"]["messaging"]["tls"]["server_certificate"] = json!("ml-dsa-87");
+            settings["runtime"]["agent"]["http"]["ca_file"] = json!(broker_ca);
+            settings["runtime"]["agent"]["http"]["server_certificate"] = json!("ml-dsa-87");
         }
         fs::write(file.path(), toml::to_string(&settings)?)?;
         Ok(file)
@@ -1423,18 +1425,28 @@ struct MockAgent {
 }
 
 impl MockAgent {
-    fn start(hybrid: bool) -> anyhow::Result<Self> {
+    fn start(native_ca: Option<&Path>) -> anyhow::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
         listener.set_nonblocking(true)?;
-        let tls = hybrid
-            .then(|| {
-                deferred::tls_server(
+        let tls = native_ca
+            .map(|root| {
+                let fixture = root
+                    .parent()
+                    .ok_or_else(|| anyhow::anyhow!("missing TLS fixture directory"))?;
+                deferred::tls_server_with_identity(
+                    &fixture.join("server.pem"),
+                    &fixture.join("server.key"),
                     rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
                     &rustls::version::TLS13,
                 )
             })
             .transpose()?;
+        let url = if tls.is_some() {
+            format!("https://localhost:{}/v1/agent/invoke", addr.port())
+        } else {
+            format!("http://{addr}/v1/agent/invoke")
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = thread::spawn(move || {
@@ -1481,9 +1493,8 @@ impl MockAgent {
                 }
             }
         });
-        let scheme = if hybrid { "https" } else { "http" };
         Ok(Self {
-            url: format!("{scheme}://{addr}/v1/agent/invoke"),
+            url,
             stop,
             thread: Some(thread),
         })

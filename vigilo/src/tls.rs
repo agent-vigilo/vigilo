@@ -78,6 +78,38 @@ impl Minimum {
     }
 }
 
+/// Optional server authentication requirement independent of key exchange.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+pub enum ServerCertificate {
+    /// Require ML-DSA-87 for the handshake signature and certificate path.
+    #[serde(rename = "ml-dsa-87")]
+    MlDsa87,
+}
+
+impl ServerCertificate {
+    /// Certificate authentication with ML-DSA requires TLS 1.3.
+    pub(crate) fn minimum(self, minimum: Minimum) -> Minimum {
+        match self {
+            Self::MlDsa87 => minimum.max(Minimum::Classical13),
+        }
+    }
+
+    pub(crate) fn restrict(self, provider: &mut CryptoProvider) -> anyhow::Result<()> {
+        let scheme = match self {
+            Self::MlDsa87 => SignatureScheme::ML_DSA_87,
+        };
+        let algorithms = &mut provider.signature_verification_algorithms;
+        let index = algorithms
+            .mapping
+            .iter()
+            .position(|(supported, _)| *supported == scheme)
+            .context("TLS provider does not support ML-DSA-87")?;
+        algorithms.mapping = &algorithms.mapping[index..=index];
+        algorithms.all = algorithms.mapping[0].1;
+        Ok(())
+    }
+}
+
 /// Immutable outbound policy and trust roots configured by the runtime owner.
 pub struct ClientPolicy {
     minimum: Minimum,
@@ -88,7 +120,17 @@ impl ClientPolicy {
     /// Build a policy using an operator PEM bundle or the public WebPKI roots.
     /// Load it at setup or on a blocking executor when supplying a file path.
     pub fn new(minimum: Minimum, ca_file: Option<&Path>) -> anyhow::Result<Self> {
-        let config = client_config(minimum, load_roots(ca_file)?)?;
+        Self::with_server_certificate(minimum, ca_file, None)
+    }
+
+    /// Build a policy with a separate server authentication requirement.
+    pub fn with_server_certificate(
+        minimum: Minimum,
+        ca_file: Option<&Path>,
+        certificate: Option<ServerCertificate>,
+    ) -> anyhow::Result<Self> {
+        let minimum = certificate.map_or(minimum, |certificate| certificate.minimum(minimum));
+        let config = client_config(minimum, load_roots(ca_file)?, certificate)?;
         Ok(Self {
             minimum,
             config: Arc::new(config),
@@ -193,7 +235,11 @@ fn load_roots(ca_file: Option<&Path>) -> anyhow::Result<RootCertStore> {
 /// Build a trust- and hostname-verifying TLS client configuration. Reuse full
 /// connections through the HTTP pool. A new connection needs a full handshake
 /// to retain exact authentication evidence, so resumption and 0-RTT are off.
-fn client_config(minimum: Minimum, roots: RootCertStore) -> anyhow::Result<ClientConfig> {
+fn client_config(
+    minimum: Minimum,
+    roots: RootCertStore,
+    certificate: Option<ServerCertificate>,
+) -> anyhow::Result<ClientConfig> {
     let mut provider = aws_lc_rs::default_provider();
     provider.kx_groups = vec![aws_lc_rs::kx_group::MLKEM1024];
     if minimum == Minimum::Cnsa2 {
@@ -220,6 +266,9 @@ fn client_config(minimum: Minimum, roots: RootCertStore) -> anyhow::Result<Clien
         provider
             .cipher_suites
             .sort_by_key(|suite| suite.suite() != CipherSuite::TLS13_AES_256_GCM_SHA384);
+        if let Some(certificate) = certificate {
+            certificate.restrict(&mut provider)?;
+        }
     }
     let versions = if minimum == Minimum::Classical12 {
         &[&TLS13, &TLS12][..]
@@ -245,15 +294,7 @@ pub(crate) fn restrict_to_cnsa_algorithms(provider: &mut CryptoProvider) -> anyh
     provider
         .cipher_suites
         .retain(|suite| suite.suite() == CipherSuite::TLS13_AES_256_GCM_SHA384);
-    let algorithms = &mut provider.signature_verification_algorithms;
-    let index = algorithms
-        .mapping
-        .iter()
-        .position(|(scheme, _)| *scheme == SignatureScheme::ML_DSA_87)
-        .context("TLS provider does not support ML-DSA-87")?;
-    algorithms.mapping = &algorithms.mapping[index..=index];
-    algorithms.all = algorithms.mapping[0].1;
-    Ok(())
+    ServerCertificate::MlDsa87.restrict(provider)
 }
 
 tokio::task_local! {

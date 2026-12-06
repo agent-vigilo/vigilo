@@ -203,7 +203,10 @@ also uses a disposable PostgreSQL registry to issue and finish presigned
 uploads on both strict and hybrid listeners and verify that each rejects a
 classical uploader.
 The deployment check runs the cross-shard evaluation and JSONL export against
-two PostgreSQL servers, RabbitMQ, Ceph and a test agent, all using hybrid TLS.
+two PostgreSQL servers, RabbitMQ, Ceph, and a test agent. Each listener uses
+ML-DSA-87 server authentication. RabbitMQ and Ceph use the strict `cnsa2`
+profile. PostgreSQL and the test agent use hybrid key exchange. The shard
+also requires an ML-DSA-87 TLS client certificate.
 The [performance recovery workload](performance/README.md#reliability-runs)
 checks a broker restart with the worker and coordinator kept running.
 Logs are stored under `target/tls-qualification/`.

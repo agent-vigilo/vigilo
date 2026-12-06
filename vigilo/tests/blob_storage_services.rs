@@ -75,19 +75,34 @@ async fn signed_storage_reads_require_the_configured_tls_floor() -> anyhow::Resu
         &limits,
     )?;
     let cancel = CancellationToken::new();
-    for (group, host, trust, accept) in [
-        (aws_lc_rs::kx_group::X25519MLKEM768, "127.0.0.1", true, true),
-        (aws_lc_rs::kx_group::X25519, "127.0.0.1", true, false),
+    for (group, host, trust, certificate_setting, accept) in [
+        (
+            aws_lc_rs::kx_group::X25519MLKEM768,
+            "127.0.0.1",
+            true,
+            "",
+            true,
+        ),
+        (aws_lc_rs::kx_group::X25519, "127.0.0.1", true, "", false),
         (
             aws_lc_rs::kx_group::X25519MLKEM768,
             "localhost",
             true,
+            "",
             false,
         ),
         (
             aws_lc_rs::kx_group::X25519MLKEM768,
             "127.0.0.1",
             false,
+            "",
+            false,
+        ),
+        (
+            aws_lc_rs::kx_group::X25519MLKEM768,
+            "127.0.0.1",
+            true,
+            "\nserver_certificate = 'ml-dsa-87'",
             false,
         ),
     ] {
@@ -103,7 +118,7 @@ async fn signed_storage_reads_require_the_configured_tls_floor() -> anyhow::Resu
                 PrivateKeyDer::from_pem_file(fixture.join("server-key.pem"))?,
             )?;
         let mut owner: blob_storage::config::OwnerConfig = toml::from_str(&format!(
-            "adapter = 's3'\nalias = 'acceptance'\nbucket = 'fixture'\nprefix = 'scope'\nregion = 'us-east-1'\nendpoint = 'https://{host}:{port}'\npath_style = true"
+            "adapter = 's3'\nalias = 'acceptance'\nbucket = 'fixture'\nprefix = 'scope'\nregion = 'us-east-1'\nendpoint = 'https://{host}:{port}'\npath_style = true{certificate_setting}"
         ))?;
         owner = owner.with_credentials(aws_sdk_s3::config::SharedCredentialsProvider::new(
             Credentials::new("fixture", "fixture-secret", None, None, "fixture"),
@@ -194,6 +209,7 @@ fn config(prefix: &str) -> anyhow::Result<S3Config> {
             })
             .transpose()?,
         tls_ca_file: std::env::var_os("VIGILO_BLOB_TEST_TLS_CA_FILE").map(Into::into),
+        server_certificate: None,
         credential_variables: Some((
             "VIGILO_BLOB_TEST_ACCESS_KEY_ID".into(),
             "VIGILO_BLOB_TEST_SECRET_ACCESS_KEY".into(),
