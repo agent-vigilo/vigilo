@@ -19,6 +19,29 @@ fn main() -> anyhow::Result<()> {
 
     // Directory tracking also rebuilds the embedded set when migrations are added.
     println!("cargo:rerun-if-changed=migrations");
+    println!("cargo:rerun-if-changed=trust");
+    let key_file = std::path::Path::new(&manifest_dir).join("trust/vigilo-evaluators-signer.pem");
+    let keys = match std::fs::read_to_string(key_file) {
+        Ok(keys) => keys,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error).context("read official evaluator signer public keys"),
+    };
+    anyhow::ensure!(
+        keys.len() <= 32 * 1024
+            && keys.lines().map(str::trim).all(|line| {
+                matches!(
+                    line,
+                    "-----BEGIN PUBLIC KEY-----" | "-----END PUBLIC KEY-----"
+                ) || line
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
+            }),
+        "official evaluator trust file must contain only public PEM keys"
+    );
+    std::fs::write(
+        std::path::Path::new(&std::env::var("OUT_DIR")?).join("vigilo-evaluators-signer.pem"),
+        keys,
+    )?;
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build_support.rs");
     // Workspace manifests and patches can change which dependency is selected.

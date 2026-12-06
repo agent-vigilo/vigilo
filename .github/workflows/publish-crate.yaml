@@ -34,6 +34,8 @@ jobs:
         run: |
           version="$(python3 scripts/releases/crate.py --tag "$RELEASE_TAG")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Require the official evaluator verification keys
+        run: test -s vigilo/trust/vigilo-evaluators-signer.pem
       - name: Require successful CI for the release commit
         env:
           GH_TOKEN: ${{ github.token }}

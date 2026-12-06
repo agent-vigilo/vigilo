@@ -6,18 +6,25 @@ compares the published collection, and publishes a draft only after change check
 Use --prepare-only to build and inspect assets without any GitHub mutation.
 """
 import argparse
+import base64
 import datetime
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import tomllib
 
 REPO = "agent-vigilo/vigilo"
 FORMAT = "vigilo/core-evaluators/v1"
+SIGNED_FORMAT = "vigilo/core-evaluators/v2"
+SIGNED_CATALOG = "catalog.v2.json"
+SIGNATURE = "catalog.v2.jws"
+SIGNATURE_TYPE = "vigilo-evaluator-catalog-v2+json"
+SIGNING_SECRET = "VIGILO_CORE_EVALUATOR_SIGNING_KEY"
 
 
 def command(*args):
@@ -39,11 +46,58 @@ def describe(path, package):
     asset = f'{package["name"]}-{package["version"]}.tar.gz'
     if path.name != asset:
         raise ValueError("archive filename disagrees with manifest")
+    sha256, sha384 = hashlib.sha256(), hashlib.sha384()
     with path.open("rb") as file:
-        checksum = hashlib.file_digest(file, "sha256").hexdigest()
+        while chunk := file.read(128 * 1024):
+            sha256.update(chunk)
+            sha384.update(chunk)
     return dict(name=package["name"], version=package["version"], asset=asset,
-                size_bytes=size, sha256=checksum,
+                size_bytes=size, sha256=sha256.hexdigest(), sha384=sha384.hexdigest(),
                 artifact_blake3=package["artifact_blake3"], wit=package["wit"])
+
+
+def write_catalog(output, filename, format_name, collection, entries, omit, **metadata):
+    catalog = dict(format=format_name, collection=collection, **metadata,
+                   evaluators=[{k: v for k, v in entry.items() if k != omit} for entry in entries])
+    body = (json.dumps(catalog, indent=2) + "\n").encode()
+    if len(body) > 4 * 1024 * 1024:
+        raise ValueError("catalog exceeds byte limit")
+    (output / filename).write_bytes(body)
+    return body
+
+
+def sign_catalog(body, private_key, public_keys):
+    """Sign exact catalog bytes and check the signature against shipped trust."""
+    def b64(value):
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+
+    protected = b64(json.dumps({"alg": "ML-DSA-87", "typ": SIGNATURE_TYPE}).encode())
+    signing_input = protected + b"." + b64(body)
+    keys = re.findall(rb"-----BEGIN PUBLIC KEY-----\s+[A-Za-z0-9+/=\s]+?-----END PUBLIC KEY-----", public_keys)
+    if not 1 <= len(keys) <= 8 or len(public_keys) > 32 * 1024:
+        raise ValueError("expected 1..=8 trusted evaluator signer public keys")
+    with tempfile.TemporaryDirectory(prefix="vigilo-evaluator-signing-") as directory:
+        scratch = Path(directory)
+        with os.fdopen(os.open(scratch / "private.pem", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+            file.write(private_key.encode())
+        message = scratch / "input"
+        signature = scratch / "signature"
+        message.write_bytes(signing_input)
+        command("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(scratch / "private.pem"),
+                "-in", str(message), "-out", str(signature))
+        raw = signature.read_bytes()
+        if len(raw) != 4627:
+            raise ValueError("official evaluator signature must use ML-DSA-87")
+        public = scratch / "public.pem"
+        for key in keys:
+            public.write_bytes(key + b"\n")
+            result = subprocess.run(
+                ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(public),
+                 "-in", str(message), "-sigfile", str(signature)],
+                capture_output=True, check=False)
+            if result.returncode == 0:
+                return json.dumps({"protected": protected.decode(), "signature": b64(raw).decode()}) + "\n"
+    raise ValueError("signing key is not trusted by the shipped evaluator verifier")
 
 
 def compare(entries, previous):
@@ -96,22 +150,56 @@ def build(root, output, binary):
     return entries
 
 
+def copy_prepared(source, output):
+    """Admit only catalogued archives from the separate build job."""
+    path = source / "catalog.json"
+    if path.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError("prepared catalog exceeds byte limit")
+    catalog = json.loads(path.read_bytes())
+    entries = catalog["evaluators"]
+    if (catalog["format"], catalog["collection"]) != (FORMAT, "1970.01.01.1") or not 1 <= len(entries) <= 1000:
+        raise ValueError("invalid prepared catalog")
+    result = []
+    for entry in entries:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", entry["name"]) or not re.fullmatch(
+                r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", entry["version"]):
+            raise ValueError("invalid prepared evaluator identity")
+        asset = f'{entry["name"]}-{entry["version"]}.tar.gz'
+        archive = source / asset
+        target = output / asset
+        if (entry["asset"] != asset or archive.is_symlink() or not archive.is_file()
+                or target.exists() or not 0 < archive.stat().st_size == entry["size_bytes"] <= 86 * 1024 * 1024):
+            raise ValueError("invalid prepared evaluator archive")
+        shutil.copyfile(archive, target)
+        copy = describe(target, entry)
+        if {k: v for k, v in copy.items() if k != "sha384"} != entry:
+            raise ValueError("prepared evaluator archive changed before signing")
+        result.append(copy)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--prepared", type=Path, help="use archives produced by --prepare-only")
     parser.add_argument("--output", type=Path, required=True, help="new, nonexistent output directory")
     parser.add_argument("--binary", type=Path, default=Path("target/release/vigilo"))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     os.chdir(root)
+    signing_key = os.environ.pop(SIGNING_SECRET, None)
+    if args.prepare_only == (args.prepared is not None):
+        parser.error("choose --prepare-only or --prepared")
     if not args.prepare_only and command("git", "status", "--porcelain", "--untracked-files=all"):
         raise ValueError("official evaluator releases require a clean source checkout")
+    if not args.prepare_only and not signing_key:
+        raise ValueError(f"configure {SIGNING_SECRET} for official evaluator releases")
     args.output.mkdir(parents=True, exist_ok=False)
-    entries = build(root, args.output, args.binary.resolve())
+    entries = (build(root, args.output, args.binary.resolve()) if args.prepared is None
+               else copy_prepared(args.prepared, args.output))
     (args.output / "LICENSE").write_bytes((root / "evaluators" / "LICENSE").read_bytes())
     if args.prepare_only:
-        catalog = dict(format=FORMAT, collection="1970.01.01.1", evaluators=entries)
-        (args.output / "catalog.json").write_text(json.dumps(catalog, indent=2) + "\n")
+        write_catalog(args.output, "catalog.json", FORMAT, "1970.01.01.1", entries, "sha384")
         print("Prepared assets only; catalog uses a placeholder collection. Nothing published.")
         return
     all_releases = releases()
@@ -130,7 +218,10 @@ def main():
             if catalog["format"] != FORMAT or catalog["collection"] != published[0]["tag_name"].removeprefix("evaluators/"):
                 raise ValueError("published catalog identity mismatch")
             previous = catalog["evaluators"]
-    if not compare(entries, previous):
+    previous_signed = bool(published and {SIGNED_CATALOG, SIGNATURE}.issubset(
+        {asset["name"] for asset in published[0]["assets"]}))
+    if not compare([{k: v for k, v in entry.items() if k != "sha384"} for entry in entries],
+                   previous) and previous_signed:
         print("No evaluator changes; no tag or release created.")
         return
     # Include drafts when reserving the next sequence: never overwrite a failed release.
@@ -143,12 +234,15 @@ def main():
                 sequence = max(sequence, number + 1)
     collection = f'{today:%Y.%m.%d}.{sequence}'
     collection_key(collection)
-    catalog = dict(format=FORMAT, collection=collection, evaluators=entries)
-    (args.output / "catalog.json").write_text(json.dumps(catalog, indent=2) + "\n")
+    sha = command("git", "rev-parse", "HEAD")
+    write_catalog(args.output, "catalog.json", FORMAT, collection, entries, "sha384")
+    manifest = write_catalog(args.output, SIGNED_CATALOG, SIGNED_FORMAT, collection, entries,
+                             "sha256", source_commit=sha)
+    public_keys = (root / "vigilo/trust/vigilo-evaluators-signer.pem").read_bytes()
+    (args.output / SIGNATURE).write_text(sign_catalog(manifest, signing_key, public_keys))
     checksums = "".join(f'{e["sha256"]}  {e["asset"]}\n' for e in entries)
     (args.output / "SHA256SUMS").write_text(checksums)
     tag = f"evaluators/{collection}"
-    sha = command("git", "rev-parse", "HEAD")
     command("gh", "release", "create", tag, "--repo", REPO, "--target", sha, "--draft",
             "--latest=false", "--title", f"Core Evaluators {collection}",
             "--notes", "Official core evaluator collection. See catalog.json for exact versions and ABI identities.")

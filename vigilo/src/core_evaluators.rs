@@ -22,6 +22,7 @@ use serde::Deserialize;
 use sha2::{
     Digest,
     Sha256,
+    Sha384,
 };
 use tokio::io::AsyncWriteExt;
 use tracing::info;
@@ -40,7 +41,14 @@ use crate::{
 };
 
 mod http;
+mod signing;
 use http::response;
+use signing::{
+    MANIFEST_NAME,
+    MAX_SIGNATURE_BYTES,
+    SIGNATURE_NAME,
+    Trust,
+};
 
 const API: &str = "https://api.github.com/repos/agent-vigilo/vigilo";
 const MAX_CATALOG: u64 = 4 * 1024 * 1024;
@@ -91,6 +99,7 @@ struct Asset {
 struct Catalog {
     format: String,
     collection: String,
+    source_commit: String,
     evaluators: Vec<Entry>,
 }
 
@@ -102,13 +111,17 @@ struct Entry {
     version: String,
     asset: String,
     size_bytes: u64,
-    sha256: String,
+    sha384: String,
     artifact_blake3: String,
     wit: Wit,
 }
 
 pub(crate) fn valid_hash(value: &str) -> bool {
-    value.len() == 64
+    valid_hex(value, 64)
+}
+
+fn valid_hex(value: &str, length: usize) -> bool {
+    value.len() == length
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -118,8 +131,12 @@ impl Catalog {
     /// Rejects malformed catalogs before deciding whether their ABI is supported.
     fn validate(&self, collection: &str, archive_bytes: u64) -> anyhow::Result<()> {
         ensure!(
-            self.format == "vigilo/core-evaluators/v1" && self.collection == collection,
+            self.format == "vigilo/core-evaluators/v2" && self.collection == collection,
             "catalog format or collection mismatch"
+        );
+        ensure!(
+            valid_hex(&self.source_commit, 40),
+            "invalid evaluator source commit"
         );
         ensure!(
             !self.evaluators.is_empty() && self.evaluators.len() <= 1000,
@@ -146,7 +163,7 @@ impl Catalog {
                 "invalid evaluator archive size"
             );
             ensure!(
-                valid_hash(&entry.sha256)
+                valid_hex(&entry.sha384, 96)
                     && valid_hash(&entry.artifact_blake3)
                     && valid_hash(&entry.wit.contract_hash),
                 "invalid catalog checksum"
@@ -225,6 +242,7 @@ async fn discover<F, Fut>(
     pin: Option<&str>,
     catalog_sha256: Option<&str>,
     archive_bytes: u64,
+    trust: &Trust,
     mut fetch: F,
 ) -> anyhow::Result<Catalog>
 where
@@ -263,18 +281,11 @@ where
             pin.is_none_or(|pin| pin == collection),
             "release tag does not match pin"
         );
-        let assets: Vec<_> = release
-            .assets
-            .iter()
-            .filter(|a| a.name == "catalog.json")
-            .collect();
-        ensure!(
-            assets.len() == 1 && assets[0].size <= MAX_CATALOG,
-            "release must contain one bounded catalog.json"
-        );
+        let manifest_size = asset_size(&release, MANIFEST_NAME, MAX_CATALOG)?;
+        let signature_size = asset_size(&release, SIGNATURE_NAME, MAX_SIGNATURE_BYTES)?;
         let bytes = bounded_bytes(
-            fetch(asset_url(collection, "catalog.json")?, false).await?,
-            MAX_CATALOG,
+            fetch(asset_url(collection, MANIFEST_NAME)?, false).await?,
+            manifest_size,
         )
         .await?;
         if let Some(expected) = catalog_sha256 {
@@ -283,6 +294,12 @@ where
                 "catalog SHA-256 does not match pin"
             );
         }
+        let signature = bounded_bytes(
+            fetch(asset_url(collection, SIGNATURE_NAME)?, false).await?,
+            signature_size,
+        )
+        .await?;
+        trust.verify(&bytes, &signature)?;
         let catalog: Catalog = serde_json::from_slice(&bytes)?;
         catalog.validate(collection, archive_bytes)?;
         for entry in &catalog.evaluators {
@@ -309,6 +326,18 @@ where
     )
 }
 
+fn asset_size(release: &Release, name: &str, max_bytes: u64) -> anyhow::Result<u64> {
+    let mut matching = release.assets.iter().filter(|asset| asset.name == name);
+    let asset = matching
+        .next()
+        .with_context(|| format!("release is missing {name}"))?;
+    ensure!(
+        matching.next().is_none() && (1..=max_bytes).contains(&asset.size),
+        "release must contain one bounded {name}"
+    );
+    Ok(asset.size)
+}
+
 /// Summary of a successfully installed official evaluator collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvaluatorInstallation {
@@ -329,8 +358,9 @@ pub(crate) async fn install(
     limits: PackageLimits,
 ) -> anyhow::Result<EvaluatorInstallation> {
     limits.validate()?;
+    let trust = Trust::bundled()?;
     let client = http::client_builder().build()?;
-    install_from_source(context, pin, catalog_sha256, limits, |url, api| {
+    install_from_source(context, pin, catalog_sha256, limits, &trust, |url, api| {
         response(&client, url, if api { github_token } else { None })
     })
     .await
@@ -342,13 +372,14 @@ async fn install_from_source<F, Fut>(
     pin: Option<&str>,
     catalog_sha256: Option<&str>,
     limits: PackageLimits,
+    trust: &Trust,
     mut fetch: F,
 ) -> anyhow::Result<EvaluatorInstallation>
 where
     F: FnMut(reqwest::Url, bool) -> Fut,
     Fut: Future<Output = anyhow::Result<reqwest::Response>>,
 {
-    let catalog = discover(pin, catalog_sha256, limits.archive_bytes, &mut fetch).await?;
+    let catalog = discover(pin, catalog_sha256, limits.archive_bytes, trust, &mut fetch).await?;
     info!(collection = %catalog.collection, "installing official core evaluators");
     let db = context.dbr().await?.control().await?;
     let identities = catalog
@@ -452,7 +483,7 @@ async fn download(
             .is_none_or(|size| size == entry.size_bytes),
         "archive content length mismatch"
     );
-    let mut digest = Sha256::new();
+    let mut digest = Sha384::new();
     let mut size = 0u64;
     while let Some(chunk) = response.chunk().await? {
         size = size
@@ -465,7 +496,7 @@ async fn download(
     file.flush().await?;
     drop(file);
     ensure!(
-        size == entry.size_bytes && format!("{:x}", digest.finalize()) == entry.sha256,
+        size == entry.size_bytes && format!("{:x}", digest.finalize()) == entry.sha384,
         "archive checksum or size mismatch"
     );
     Ok(())

@@ -4,16 +4,16 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-core-evaluators
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build and Publish Core Evaluator Collection
-    runs-on: ubuntu-latest
+  build:
+    name: Prepare Core Evaluator Archives
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
         with:
@@ -28,7 +28,38 @@ jobs:
         run: python3 -m unittest discover -s scripts/releases -p 'test_*.py'
       - name: Build evaluator packager
         run: cargo build -p vigilo --locked --release
-      - name: Build, verify, and publish changed collection
+      - name: Prepare portable packages
+        run: python3 scripts/releases/core_evaluators.py --prepare-only --output "${RUNNER_TEMP}/prepared-evaluators"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: prepared-core-evaluators
+          path: ${{ runner.temp }}/prepared-evaluators
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Sign and Publish Core Evaluator Collection
+    needs: build
+    runs-on: ubuntu-26.04
+    environment: core-evaluator-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: prepared-core-evaluators
+          path: ${{ runner.temp }}/prepared-evaluators
+      - name: Verify, sign, and publish changed collection
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/releases/core_evaluators.py --output "${RUNNER_TEMP}/core-evaluators"
+          VIGILO_CORE_EVALUATOR_SIGNING_KEY: ${{ secrets.VIGILO_CORE_EVALUATOR_SIGNING_KEY }}
+        run: >-
+          python3 scripts/releases/core_evaluators.py
+          --prepared "${RUNNER_TEMP}/prepared-evaluators"
+          --output "${RUNNER_TEMP}/core-evaluators"

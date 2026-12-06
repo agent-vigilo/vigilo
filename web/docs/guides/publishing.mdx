@@ -49,12 +49,14 @@ sequence, and selects the newest collection whose complete ABI set is supported.
 It never uses GitHub's generic latest-release pointer. A pinned incompatible
 collection fails instead of silently selecting another.
 
-Each release contains `catalog.json`, individual `name-version.tar.gz` packages,
-`SHA256SUMS`, and the Apache-2.0 `LICENSE`. The catalog records evaluator names, versions, archive names,
-byte sizes, SHA-256 archive checksums, BLAKE3 Wasm hashes, and WIT identities.
-Setup verifies the catalog, archive, embedded package identity, and exact host ABI
-before publishing. HTTPS access to the official repository establishes the source;
-checksums detect corruption and do not replace publisher authentication.
+Each release contains the signed setup manifest `catalog.v2.json` and its
+detached ML-DSA-87 signature `catalog.v2.jws`. The manifest records the source
+commit, exact evaluator versions, archive names and sizes, SHA-384 archive
+digests, BLAKE3 Wasm hashes, and WIT identities. Setup verifies the signature
+with the public keys bundled with Vigilo before trusting the manifest. It
+verifies each archive, embedded package identity, and exact host ABI before
+publishing. The release carries the archives, Apache-2.0 `LICENSE`,
+`catalog.json`, and `SHA256SUMS`.
 
 Downloads are sequential and streamed into temporary files. Catalogs are limited
 to 4 MiB and 1,000 evaluators. Setup enforces the same
@@ -88,6 +90,16 @@ an evaluator version bump. Core releases use stable semantic versions and reject
 version decreases. Archive generation is deterministic; unchanged
 packages retain identical checksums. Compiler or dependency changes that alter
 package bytes also require a version bump.
+
+The first signed collection can carry the same evaluator versions as the
+previous unsigned collection. Publish it before shipping the installer that
+requires signatures. Put the official signer public PEM in
+`vigilo/trust/vigilo-evaluators-signer.pem`. Configure the private signing key
+as the `VIGILO_CORE_EVALUATOR_SIGNING_KEY` secret in the
+`core-evaluator-release` GitHub Actions environment. The release workflow
+keeps the signing key in a separate job from the build. The signing job
+rechecks the prepared archives and verifies the signature against the bundled
+public keys before creating a draft.
 
 Assets are uploaded to a draft release before publication. Upload failure leaves
 a draft for inspection; setup ignores it. Published tags and assets are immutable.

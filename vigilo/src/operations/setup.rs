@@ -124,7 +124,7 @@ pub async fn validate_placements(
 pub struct EvaluatorCollectionPin {
     /// Canonical collection identifier `YYYY.MM.DD.N` without the `evaluators/` prefix.
     pub collection: String,
-    /// Lowercase hexadecimal SHA-256 of the unmodified `catalog.json` release asset.
+    /// Lowercase hexadecimal SHA-256 of the unmodified `catalog.v2.json` release asset.
     pub catalog_sha256: String,
 }
 

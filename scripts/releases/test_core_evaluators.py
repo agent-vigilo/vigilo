@@ -38,6 +38,7 @@ class ArchiveCatalogTests(unittest.TestCase):
             entry = describe(path, package)
             self.assertEqual(entry["size_bytes"], path.stat().st_size)
             self.assertEqual(entry["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertEqual(entry["sha384"], hashlib.sha384(path.read_bytes()).hexdigest())
             self.assertEqual(entry["name"], "test")
             self.assertEqual(entry["artifact_blake3"], "content")
             self.assertEqual(list(Path(directory).iterdir()), [path])
@@ -77,6 +78,25 @@ class ArchiveCatalogTests(unittest.TestCase):
             with patch("core_evaluators.command", side_effect=["", "", description, missing]):
                 with self.assertRaises(subprocess.CalledProcessError):
                     build(root, root, Path("vigilo"))
+
+    def test_signing_job_rehashes_prepared_archives(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from core_evaluators import FORMAT, copy_prepared, describe, write_catalog
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            prepared, output, rejected = (root / name for name in ("prepared", "out", "rejected"))
+            for path in (prepared, output, rejected):
+                path.mkdir()
+            archive = prepared / "fixture-1.0.0.tar.gz"
+            archive.write_bytes(b"original")
+            entry = describe(archive, dict(name="fixture", version="1.0.0", artifact_blake3="wasm", wit={}))
+            write_catalog(prepared, "catalog.json", FORMAT, "1970.01.01.1", [entry], "sha384")
+            self.assertEqual(copy_prepared(prepared, output), [entry])
+            archive.write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "changed before signing"):
+                copy_prepared(prepared, rejected)
 
 
 class LicensePackagingTests(unittest.TestCase):
