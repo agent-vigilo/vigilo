@@ -116,6 +116,25 @@ This requires Python 3.11+, the Rust `wasm32-wasip2` target, and a new output
 directory. The preview catalog has a placeholder collection ID. Actual release
 publication also requires GitHub CLI authentication and repository write access.
 
+## Publisher Keys
+
+Registry operators manage ML-DSA-87 public keys for each evaluator namespace.
+Export the public key as a single PEM `PUBLIC KEY` block and keep the private
+key in the publisher's signing system.
+
+```bash
+vigilo evaluator publisher-keys --namespace acme register publisher-public.pem
+vigilo evaluator publisher-keys --namespace acme list
+vigilo evaluator publisher-keys --namespace acme revoke "$KEY_ID"
+```
+
+The key ID is the lowercase SHA-384 fingerprint of the public key's
+SubjectPublicKeyInfo DER. Registering an active key again returns its existing
+record. List results include revoked keys and return a `next` fingerprint for
+`list --after` when another page is available. Rotate by registering the
+replacement and then revoking the old key. A revoked key cannot be registered
+again in the same namespace.
+
 ## Portable Packages
 
 For host-managed uploads and standalone cleanup, see the

@@ -413,6 +413,7 @@ mod tests {
         let command = TestCli::command();
         let evaluator = command.find_subcommand("evaluator").unwrap();
         let cleanup = evaluator.find_subcommand("cleanup").unwrap();
+        let publisher_keys = evaluator.find_subcommand("publisher-keys").unwrap();
         let run = command.find_subcommand("run").unwrap();
         let run_shard = run.find_subcommand("shard").unwrap();
         let database = command.find_subcommand("database").unwrap();
@@ -425,6 +426,7 @@ mod tests {
                 "publish",
                 "package",
                 "cleanup",
+                "publisher-keys",
                 "evict",
                 "show",
                 "search",
@@ -433,6 +435,10 @@ mod tests {
             ]
         );
         assert_eq!(visible_subcommands(cleanup), ["once", "removed", "start"]);
+        assert_eq!(
+            visible_subcommands(publisher_keys),
+            ["register", "list", "revoke"]
+        );
         assert_eq!(
             visible_subcommands(run_shard),
             ["list", "show", "assign", "move", "abort-move"]

@@ -29,6 +29,12 @@ Standalone processes can use `VIGILO_EVALUATOR_REGISTRY_ENDPOINT` for a
 different network route to the same physical bucket and prefix. The owner
 configuration still defines the durable registry identity.
 
+Publisher key administration uses a separate `PublisherTrust` Operations
+handle scoped to one namespace and an operator-owned control database pool.
+Embedding hosts authorize key management before granting that handle.
+The control database stores public keys and their registration and revocation
+timestamps. Retaining revoked keys preserves the namespace's trust history.
+
 ## Publication
 
 `begin_upload` looks up the version with one indexed query. A matching

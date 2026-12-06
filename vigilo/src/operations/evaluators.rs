@@ -8,6 +8,7 @@
 mod assets;
 mod db;
 mod http;
+pub(crate) mod publisher_trust;
 mod registry;
 #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
 pub(crate) mod test_storage;
@@ -22,6 +23,11 @@ pub use http::{
     TestAuthority,
     TestRequest,
     TestResolver,
+};
+pub use publisher_trust::{
+    PublisherKey,
+    PublisherKeyPage,
+    PublisherTrust,
 };
 pub use registry::*;
 use tokio_util::sync::CancellationToken;

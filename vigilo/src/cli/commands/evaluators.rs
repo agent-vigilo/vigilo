@@ -37,6 +37,7 @@ use crate::{
 
 mod cleanup;
 mod publish;
+mod publisher_keys;
 mod search;
 mod set_state;
 mod show;
@@ -103,6 +104,14 @@ pub(crate) enum SubCommand {
     Cleanup {
         #[command(subcommand)]
         command: cleanup::Command,
+    },
+    /// Manage public signing keys for an evaluator namespace
+    PublisherKeys {
+        /// Evaluator namespace
+        #[arg(long)]
+        namespace: String,
+        #[command(subcommand)]
+        command: publisher_keys::Command,
     },
     /// Reclaim one bounded page of idle Wasm from cell storage
     Evict {
@@ -185,6 +194,9 @@ impl Executable for SubCommand {
         match self {
             SubCommand::List => list(context).await,
             SubCommand::Cleanup { command } => command.exec(context).await,
+            SubCommand::PublisherKeys { namespace, command } => {
+                command.exec(context, &namespace).await
+            }
             SubCommand::Evict {
                 storage_config,
                 limit,
