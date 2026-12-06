@@ -5,6 +5,9 @@ mod assets;
 #[path = "support/evaluator_package.rs"]
 mod evaluator_package;
 
+#[path = "support/publisher.rs"]
+mod publisher_fixture;
+
 use std::time::Duration;
 
 use anyhow::{
@@ -308,6 +311,8 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         fingerprint: prepared.package_fingerprint().into(),
         archive_bytes: archive.len() as u64,
     };
+    let signer = publisher_fixture::Signer::register(pool, "vigilo").await?;
+    let signature = signer.sign(&request.evaluator, &archive)?;
     drop(prepared);
     let before = storage.keys().await?;
     assert!(matches!(
@@ -331,7 +336,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     );
     assert!(matches!(
         registry
-            .finish_upload(&request, first.attempt, &cancel)
+            .finish_upload(&request, first.attempt, &signature, &cancel)
             .await,
         Err(Error::Conflict(_))
     ));
@@ -367,7 +372,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     assert_eq!(send(&http, &wrong, wrong_archive).await?, 200);
     assert!(matches!(
         registry
-            .finish_upload(&wrong_request, wrong.attempt, &cancel)
+            .finish_upload(&wrong_request, wrong.attempt, &signature, &cancel)
             .await,
         Err(Error::InvalidInput(_))
     ));
@@ -378,12 +383,16 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         .package_registry(&storage.toml, upload_policy()?)
         .await?;
     let (a, b) = tokio::join!(
-        disabled.finish_upload(&request, first.attempt, &cancel),
-        other.finish_upload(&request, second.attempt, &cancel),
+        disabled.finish_upload(&request, first.attempt, &signature, &cancel),
+        other.finish_upload(&request, second.attempt, &signature, &cancel),
     );
     let a = a?;
     let b = b?;
     assert_eq!(a.evaluator.id, b.evaluator.id);
+    assert!(matches!(
+        evaluator.publication_evidence(&request.evaluator).await?,
+        Some(vigilo::operations::evaluators::PublicationEvidence::Publisher { .. })
+    ));
     assert_eq!(
         a.archive.blake3,
         blake3::hash(&archive).to_hex().to_string()
@@ -431,7 +440,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     ));
     assert_eq!(
         other
-            .finish_upload(&request, winning_id, &cancel)
+            .finish_upload(&request, winning_id, &signature, &cancel)
             .await?
             .evaluator
             .id,
@@ -528,6 +537,7 @@ async fn hosted_isolation(pool: &PgPool, storage: &Storage) -> Result<()> {
          ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
          GRANT SELECT, INSERT ON evaluators TO {role};
          GRANT SELECT ON evaluator_package_registry TO {role};
+         GRANT EXECUTE ON FUNCTION vigilo_lock_evaluator_publisher_key(text,text) TO {role};
          CREATE POLICY fixture_registry ON evaluators TO {role} USING (namespace = 'caller');
          GRANT SELECT, INSERT ON evaluator_package_claims, evaluator_package_releases TO {role};
          CREATE POLICY fixture_claims ON evaluator_package_claims TO {role} USING
@@ -586,6 +596,8 @@ async fn hosted_publish(
         fingerprint: prepared.package_fingerprint().into(),
         archive_bytes: archive.len() as u64,
     };
+    let signer = publisher_fixture::Signer::register(pool, "caller").await?;
+    let signature = signer.sign(&request.evaluator, &archive)?;
     drop(prepared);
     let publisher = service.user(actor);
     let ticket = upload(publisher.begin_upload(&request).await?);
@@ -594,12 +606,21 @@ async fn hosted_publish(
     assert!(matches!(
         service
             .user(other)
-            .finish_upload(&request, ticket.attempt, &cancel)
+            .finish_upload(&request, ticket.attempt, &signature, &cancel)
             .await,
         Err(Error::InvalidInput(_))
     ));
+    let wrong_signature = signer.sign(&request.evaluator, b"different archive")?;
+    assert!(matches!(
+        publisher
+            .finish_upload(&request, ticket.attempt, &wrong_signature, &cancel)
+            .await,
+        Err(Error::InvalidInput(
+            "evaluator publisher signature verification failed"
+        ))
+    ));
     let release = publisher
-        .finish_upload(&request, ticket.attempt, &cancel)
+        .finish_upload(&request, ticket.attempt, &signature, &cancel)
         .await?;
     assert_eq!(release.evaluator.namespace, "caller");
     Ok(())

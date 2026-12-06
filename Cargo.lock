@@ -6108,7 +6108,9 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "aws-sdk-s3",
+ "base64",
  "blake3",
  "chrono",
  "clap",

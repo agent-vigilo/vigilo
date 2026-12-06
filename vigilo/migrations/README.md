@@ -28,6 +28,7 @@ placement owns.
 | 0044 | Metadata-only evaluator catalog linked to published registry releases |
 | 0045 | Preparing-run references and bounded retirement of removed release extractions |
 | 0046 | Namespace-scoped evaluator publisher verification keys and revocation status |
+| 0047 | Official publication manifests and active publisher key locking |
 
 Each table has one `create_<table>.sql` file containing its definition,
 partitions, initial indexes, comments, and associated integrity functions/triggers.

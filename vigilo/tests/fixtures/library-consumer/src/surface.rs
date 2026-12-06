@@ -265,6 +265,8 @@ fn evaluator_operations(client: &evaluators::EvaluatorClient, cancel: &Cancellat
     operation::<evaluators::Page>(client.search("vigilo", None, Default::default(), None));
     operation::<()>(client.set_state(&id, evaluators::State::Deprecated, None));
     operation::<evaluators::PreparedPackage>(client.prepare_package(&b""[..], cancel));
+    operation::<Option<evaluators::PublicationEvidence>>(client.publication_evidence(&id));
+    operation::<Option<evaluators::SignedOfficialManifest>>(client.official_publication_manifest(&id));
 }
 fn prepared_package(
     client: &evaluators::EvaluatorClient,

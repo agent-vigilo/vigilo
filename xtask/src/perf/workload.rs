@@ -22,6 +22,7 @@ use std::{
     },
     error::Error,
     fmt,
+    io::Read,
     path::{
         Path,
         PathBuf,
@@ -37,6 +38,19 @@ use anyhow::{
     Result,
     bail,
     ensure,
+};
+use aws_lc_rs::{
+    digest,
+    encoding::AsDer,
+    signature::{
+        KeyPair as _,
+        ML_DSA_87_SIGNING,
+        PqdsaKeyPair,
+    },
+};
+use base64::{
+    Engine as _,
+    engine::general_purpose::STANDARD,
 };
 use postgres::{
     Client,
@@ -308,18 +322,45 @@ impl WorkloadRunner {
             .context("service topology was not started")?
             .runtime_env();
         setup_database(binary, &database_url, &migrations, limits)?;
+        let scratch = tempfile::tempdir()?;
+        let mut publish = base_args(
+            &database_url,
+            [
+                "evaluator".into(),
+                "publish".into(),
+                path_arg(&evaluator)?,
+                "--release".into(),
+            ],
+        );
+        if migrations
+            .join("0047_record_evaluator_publication_signatures.sql")
+            .is_file()
+        {
+            let (archive, key, signature) = sign_frozen_evaluator(
+                binary,
+                &database_url,
+                &evaluator,
+                scratch.path(),
+                &route_env,
+                limits,
+            )?;
+            publish = base_args(
+                &database_url,
+                [
+                    "evaluator".into(),
+                    "publish".into(),
+                    path_arg(&archive)?,
+                    "--publisher-key".into(),
+                    key,
+                    "--signature".into(),
+                    path_arg(&signature)?,
+                ],
+            );
+        }
         require_success(
             invoke(
                 binary,
-                base_args(
-                    &database_url,
-                    [
-                        "evaluator".into(),
-                        "publish".into(),
-                        path_arg(&evaluator)?,
-                        "--release".into(),
-                    ],
-                ),
+                publish,
                 &route_env,
                 Duration::from_secs(120),
                 limits.stdout,
@@ -2397,6 +2438,105 @@ fn base_args<const N: usize>(database_url: &str, command: [String; N]) -> Vec<St
     ];
     args.extend(command);
     args
+}
+
+/// Sign the benchmark's frozen archive with a disposable key outside measured work.
+fn sign_frozen_evaluator(
+    binary: &Path,
+    database_url: &str,
+    source: &Path,
+    scratch: &Path,
+    env: &[(String, String)],
+    limits: ExecutionLimits,
+) -> Result<(PathBuf, String, PathBuf)> {
+    let run = |args, description| -> Result<Value> {
+        let result = invoke(
+            binary,
+            args,
+            env,
+            Duration::from_secs(120),
+            limits.stdout,
+            limits.stderr,
+        )?;
+        require_success_ref(&result, description)?;
+        Ok(serde_json::from_str(&result.stdout.text())?)
+    };
+    let archive = scratch.join("package.tar.gz");
+    let public = scratch.join("public.pem");
+    let signature = scratch.join("signature");
+    let metadata = run(
+        base_args(
+            database_url,
+            [
+                "evaluator".into(),
+                "package".into(),
+                path_arg(source)?,
+                "--release".into(),
+                "--output".into(),
+                path_arg(&archive)?,
+            ],
+        ),
+        "package frozen evaluator",
+    )?;
+    let signer = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING)
+        .map_err(|_| anyhow::anyhow!("generate disposable evaluator signer"))?;
+    let public_der = signer
+        .public_key()
+        .as_der()
+        .map_err(|_| anyhow::anyhow!("encode disposable evaluator public key"))?;
+    std::fs::write(
+        &public,
+        format!(
+            "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+            STANDARD.encode(public_der.as_ref())
+        ),
+    )?;
+    let registered = run(
+        base_args(
+            database_url,
+            [
+                "evaluator".into(),
+                "publisher-keys".into(),
+                "--namespace".into(),
+                "vigilo".into(),
+                "register".into(),
+                path_arg(&public)?,
+            ],
+        ),
+        "register fixture publisher key",
+    )?;
+    let name = metadata["data"]["name"]
+        .as_str()
+        .context("packed evaluator name")?;
+    let version = metadata["data"]["version"]
+        .as_str()
+        .context("packed evaluator version")?;
+    let mut digest = digest::Context::new(&digest::SHA384);
+    let mut file = std::fs::File::open(&archive)?;
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    let digest: String = digest
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let payload = format!("vigilo/evaluator-publication/v1\nvigilo/{name}:{version}\n{digest}\n");
+    let mut bytes = [0; 4627];
+    let length = signer
+        .sign(payload.as_bytes(), &mut bytes)
+        .map_err(|_| anyhow::anyhow!("sign fixture archive"))?;
+    std::fs::write(&signature, &bytes[..length])?;
+    let fingerprint = registered["data"]["key_id"]
+        .as_str()
+        .context("fixture publisher fingerprint")?;
+    Ok((archive, fingerprint.into(), signature))
 }
 
 fn setup_database(

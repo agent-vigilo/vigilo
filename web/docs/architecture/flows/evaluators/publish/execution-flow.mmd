@@ -26,7 +26,7 @@ sequenceDiagram
     else Version available
         Vigilo->>Objects: Record upload attempt
         Vigilo->>Objects: Store and verify exact archive, Wasm and files
-        Vigilo->>DB: Atomically commit release, claim and catalog entry
+        Vigilo->>DB: Lock active key, verify signature and atomically commit release and evidence
         opt Concurrent version publication
             Vigilo->>DB: Recheck exact version and fingerprint
         end

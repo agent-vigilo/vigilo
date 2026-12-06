@@ -74,6 +74,15 @@ pub(crate) enum SubCommand {
         /// Source directory, portable package directory, or .tar.gz archive
         #[arg(value_parser = parse_package_path)]
         evaluator_path: PathBuf,
+        /// Evaluator namespace
+        #[arg(long, default_value = DEFAULT_NAMESPACE)]
+        namespace: String,
+        /// Registered publisher key fingerprint
+        #[arg(long, requires = "signature")]
+        publisher_key: Option<String>,
+        /// File containing the raw detached ML-DSA-87 signature
+        #[arg(long, requires = "publisher_key", value_parser = parse_filepath)]
+        signature: Option<PathBuf>,
 
         /// Publish evaluator built in release mode, with optimizations
         #[arg(short, long)]
@@ -219,15 +228,21 @@ impl Executable for SubCommand {
                 wasm: _,
                 package_limits,
                 evaluator_path,
+                namespace,
+                publisher_key,
+                signature,
                 release,
                 profile,
             } => {
+                let signature = publish::read_signature(publisher_key, signature).await?;
                 publish::exec(
                     context,
                     evaluator_path,
                     release,
                     profile,
                     package_limits.limits(),
+                    &namespace,
+                    signature,
                 )
                 .await
             }

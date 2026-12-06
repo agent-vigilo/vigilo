@@ -12,6 +12,8 @@
 mod evaluator_package;
 #[path = "support/postgres_probe.rs"]
 mod postgres_probe;
+#[path = "support/publisher.rs"]
+mod publisher_fixture;
 mod support;
 
 #[path = "multi_database_e2e/deferred.rs"]
@@ -1615,7 +1617,10 @@ async fn seed_sentiment_evaluator(database_url: &str) -> anyhow::Result<()> {
             &tokio_util::sync::CancellationToken::new(),
         )
         .await?;
-    publisher.publish(prepared).await?;
+    let signing_pool = connect(database_url).await?;
+    let signer = publisher_fixture::Signer::register(&signing_pool, "vigilo").await?;
+    publisher.publish(signer.attach(prepared)?).await?;
+    signing_pool.close().await;
     Ok(())
 }
 

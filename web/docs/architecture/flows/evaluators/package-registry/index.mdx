@@ -44,10 +44,18 @@ PUT URL signed for the declared compressed length and conditional creation.
 Send every returned header and keep the URL private. Use the original
 preflight request to recover the outcome after an uncertain response.
 
-`finish_upload` verifies the archive, logical fingerprint, embedded identity,
+`finish_upload` takes the publisher signature and verifies the archive, logical fingerprint, embedded identity,
 and supported ABI. It verifies each extracted object before committing the
-release and the attempt claim in one transaction. The version becomes visible
+release, signature evidence, and attempt claim in one transaction. The commit
+locks the active publisher key while verifying the signature against the exact
+archive digest. A hosted publishing role needs explicit `EXECUTE` on
+`vigilo_lock_evaluator_publisher_key(text,text)`. The version becomes visible
 at commit. The publication window is one hour.
+
+`EvaluatorClient::publication_evidence` reads the evidence for a visible
+evaluator version. `official_publication_manifest` returns the exact manifest
+and detached signature for a visible official version. A role serving this
+second operation needs read access to `evaluator_official_manifests`.
 
 <Mermaid value={publishFlow} />
 

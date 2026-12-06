@@ -50,6 +50,8 @@ impl PackageRegistry {
         attempt: UploadAttempt,
         publish_before: i64,
         release: &PackageRelease,
+        authorization: &Authorization,
+        archive_sha384: &[u8; 48],
     ) -> Result<bool, Error> {
         bounded(async {
             let caller = self.client.caller;
@@ -69,10 +71,17 @@ impl PackageRegistry {
             if claimed == 0 {
                 return Ok(false);
             }
+            let evidence = authorization.verify(&mut tx, &EvaluatorId::parse(&format!(
+                "{}/{}:{}", release.evaluator.namespace, release.evaluator.name, release.evaluator.version
+            ))?, archive_sha384).await?;
+            let (publisher_key, manifest) = match &evidence {
+                PublicationEvidence::Publisher { key_id, .. } => (Some(key_id), None),
+                PublicationEvidence::Official { manifest_digest, .. } => (None, Some(manifest_digest)),
+            };
             let inserted = sqlx::query(
                 "INSERT INTO evaluator_package_releases
-                   (namespace, name, version, attempt_id, tenant_id, fingerprint, descriptor)
-                 SELECT $1, $2, $3, $4, $5, $6, $7 WHERE clock_timestamp() < to_timestamp($8::bigint)
+                   (namespace, name, version, attempt_id, tenant_id, fingerprint, descriptor, publisher_key_id, official_manifest_digest)
+                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 WHERE clock_timestamp() < to_timestamp($10::bigint)
                  ON CONFLICT (namespace, name, version) DO NOTHING",
             )
             .bind(&release.evaluator.namespace)
@@ -86,7 +95,10 @@ impl PackageRegistry {
                 "wasm": release.wasm,
                 "files": release.files,
                 "storage_binding": release.storage_binding,
+                "publication_evidence": evidence,
             })))
+            .bind(publisher_key)
+            .bind(manifest)
             .bind(publish_before)
             .execute(&mut *tx)
             .await?

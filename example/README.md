@@ -41,8 +41,13 @@ environment file. The local registry uses [the development registry binding in S
 cargo build --manifest-path evaluators/sentiment-basic-en/Cargo.toml --target wasm32-wasip2 --release
 export DATABASE_URL='postgres://postgres:password@localhost:5432/agent_vigilo'
 export VIGILO_SYSTEM_CONFIG="$PWD/System.toml"
-cargo run -p vigilo -- evaluator publish evaluators/sentiment-basic-en --release
+cargo run -p vigilo -- evaluator package evaluators/sentiment-basic-en --release \
+  --output sentiment-basic-en-0.1.0.tar.gz
 ```
+
+Register a publisher key in the `vigilo` namespace, then sign and publish the
+archive for `vigilo/sentiment-basic-en:0.1.0`. Use the repository CLI with
+`cargo run -p vigilo --` in the [publishing guide's commands](../web/docs/guides/publishing.mdx#sign-and-publish-an-archive).
 
 ## Validate
 

@@ -13,10 +13,10 @@ sequenceDiagram
         Publisher->>Storage: Create pending attempt marker
         Publisher-->>Host: Signed conditional PUT URL
         Host->>Storage: PUT exact archive bytes
-        Host->>Publisher: Finish the attempt
+        Host->>Publisher: Finish the attempt with publisher signature
         Publisher->>Storage: Read and verify archive
         Publisher->>Storage: Write and verify extracted objects
-        Publisher->>Registry: Commit attempt claim and release metadata
+        Publisher->>Registry: Lock active key and verify signature, then commit claim and evidence
         Publisher->>Storage: Remove marker after confirmed commit
         Publisher-->>Host: Committed release
     end

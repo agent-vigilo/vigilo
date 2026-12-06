@@ -111,10 +111,10 @@ Build your evaluator for WASI 0.2 (Preview 2):
 cargo build --manifest-path evaluators/my-evaluator/Cargo.toml --target wasm32-wasip2 --release
 ```
 
-Publish the release artifact:
+Package the release artifact, then [sign and publish it](./publishing.mdx#sign-and-publish-an-archive):
 
 ```bash
-vigilo evaluator publish ./evaluators/my-evaluator --release
+vigilo evaluator package ./evaluators/my-evaluator --release --output my-evaluator-0.1.0.tar.gz
 ```
 
 Run a focused evaluator test against the published version using the sample input:
@@ -172,7 +172,7 @@ frozen WIT version used to build the component.
 After validating behavior locally:
 
 ```bash
-vigilo evaluator publish ./evaluators/my-evaluator --release
+vigilo evaluator package ./evaluators/my-evaluator --release --output my-evaluator-0.1.0.tar.gz
 ```
 
 For complete publish workflow details, see [Publishing Evaluators](./publishing.mdx).
@@ -191,7 +191,7 @@ Recommended prompt constraints:
 Recommended validation checklist:
 
 1. Confirm the generated evaluator builds for `wasm32-wasip2`.
-2. Confirm `vigilo evaluator publish ... --release` publishes or skips the expected version.
+2. Confirm signed publication publishes or reuses the expected version.
 3. Confirm `vigilo evaluator test ... --input-file ...` succeeds.
 4. Confirm identifiers and output fields use the canonical naming (`input`/`output`).
 5. Bump evaluator version and republish after any contract-shape or behavior change.

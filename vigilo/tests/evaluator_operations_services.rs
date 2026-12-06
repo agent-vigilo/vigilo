@@ -1,5 +1,8 @@
 //! Public-library registry and HTTP testing against disposable PostgreSQL and
 //! bounded loopback servers. Real Wasm uses existing fixtures, never private APIs.
+#[path = "support/publisher.rs"]
+mod publisher_fixture;
+
 use std::{
     sync::{
         Arc,
@@ -169,12 +172,25 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     .with_evaluator_registry(registry_binding()?);
     let offline = operator.evaluators("fixture", Options::default())?;
     let package = fixture("http-request", "http_request_fixture.wasm")?;
+    let unsigned = offline.prepare_package(package.as_slice(), &cancel).await?;
+    ensure!(
+        offline.publish(unsigned).await.is_err(),
+        "unsigned evaluator was published"
+    );
     let prepared = offline.prepare_package(package.as_slice(), &cancel).await?;
     let hash = prepared.content_hash().to_owned();
-    let publication = offline.publish(prepared).await?;
+    let signer = publisher_fixture::Signer::register(&pool, "fixture").await?;
+    let publication = offline.publish(signer.attach(prepared)?).await?;
     let id = EvaluatorId::parse("fixture/http-request:0.1.0")?;
+    ensure!(
+        matches!(
+            offline.publication_evidence(&id).await?,
+            Some(operations::evaluators::PublicationEvidence::Publisher { .. })
+        ),
+        "published evaluator lost its signature evidence"
+    );
     let replay = offline
-        .publish(offline.prepare_package(package.as_slice(), &cancel).await?)
+        .publish(signer.attach(offline.prepare_package(package.as_slice(), &cancel).await?)?)
         .await?;
     ensure!(
         replay.reused && replay.evaluator.id == publication.evaluator.id,
@@ -199,11 +215,14 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     );
     let official = operator.evaluators("vigilo", Options::default())?;
     let official_package = fixture("sentiment-basic-en", "sentiment_basic_en.wasm")?;
+    let official_signer = publisher_fixture::Signer::register(&pool, "vigilo").await?;
     let published = official
         .publish(
-            official
-                .prepare_package(official_package.as_slice(), &cancel)
-                .await?,
+            official_signer.attach(
+                official
+                    .prepare_package(official_package.as_slice(), &cancel)
+                    .await?,
+            )?,
         )
         .await?;
     ensure!(
@@ -282,8 +301,8 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
         let held=client.prepare_package(package.as_slice(),&cancel).await?;
         let official_caller=service.for_namespace("vigilo")?.user(actor);
         ensure!(tokio::time::timeout(Duration::from_millis(20),official_caller.prepare_package(official_package.as_slice(),&cancel)).await.is_err(),"namespace factory lost shared preparation admission");
-        ensure!(client.publish(held).await?.reused,"scoped replay changed identity");
-        ensure!(official_caller.publish(official_caller.prepare_package(official_package.as_slice(),&cancel).await?).await?.reused,"shared namespace import changed existing artifact");
+        ensure!(client.publish(signer.attach(held)?).await?.reused,"scoped replay changed identity");
+        ensure!(official_caller.publish(official_signer.attach(official_caller.prepare_package(official_package.as_slice(),&cancel).await?)?).await?.reused,"shared namespace import changed existing artifact");
         let tested = client
             .test(&id, input(json!([{"uri":uri}])), &cancel)
             .await?;
@@ -438,8 +457,9 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
     let client = root.evaluators("fixture", Options::default())?;
     let cancel = CancellationToken::new();
     let package = fixture("http-request", "http_request_fixture.wasm")?;
+    let signer = publisher_fixture::Signer::register(&pool, "fixture").await?;
     let published = client
-        .publish(client.prepare_package(package.as_slice(), &cancel).await?)
+        .publish(signer.attach(client.prepare_package(package.as_slice(), &cancel).await?)?)
         .await?;
     let id = EvaluatorId::parse("fixture/http-request:0.1.0")?;
     let show = cli(&pool, &["evaluator", "show", &id.to_string()]).await?;

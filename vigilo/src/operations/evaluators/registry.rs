@@ -25,9 +25,16 @@ use serde::{
     Deserialize,
     Serialize,
 };
+use sha2::{
+    Digest as _,
+    Sha384,
+};
 use sqlx::types::Json;
 
-use super::*;
+use super::{
+    publication_signatures::Authorization,
+    *,
+};
 use crate::{
     blob_storage::{
         ErrorKind,
@@ -507,8 +514,12 @@ impl PackageRegistry {
 
     pub(super) async fn publish_local(
         client: &EvaluatorClient,
-        prepared: PreparedPackage,
+        mut prepared: PreparedPackage,
     ) -> Result<Publication, Error> {
+        let authorization = prepared.authorization.take().ok_or(Error::InvalidInput(
+            "evaluator publication requires a publisher signature",
+        ))?;
+        let archive_sha384 = prepared.archive_sha384;
         if client.caller.is_some() {
             client.validate_registry_permissions().await?;
         }
@@ -585,7 +596,13 @@ impl PackageRegistry {
                 )
                 .await?;
             let inserted = registry
-                .commit(attempt, marker.publish_before, &release)
+                .commit(
+                    attempt,
+                    marker.publish_before,
+                    &release,
+                    &authorization,
+                    &archive_sha384,
+                )
                 .await?;
             let evaluator = if inserted {
                 registry.clear_marker(attempt).await;
@@ -705,6 +722,7 @@ impl PackageRegistry {
         &self,
         request: &PackageUploadRequest,
         attempt: UploadAttempt,
+        signature: &PublisherSignature,
         cancel: &CancellationToken,
     ) -> Result<PackageRelease, Error> {
         self.validate(request)?;
@@ -716,7 +734,7 @@ impl PackageRegistry {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(Error::Cancelled),
-            result = tokio::time::timeout(PUBLISH_BUDGET, Box::pin(self.finish(request, attempt))) => {
+            result = tokio::time::timeout(PUBLISH_BUDGET, Box::pin(self.finish(request, attempt, signature))) => {
                 result.map_err(|e| Error::Dependency(e.into()))?
             }
         }
@@ -726,6 +744,7 @@ impl PackageRegistry {
         &self,
         request: &PackageUploadRequest,
         attempt: UploadAttempt,
+        signature: &PublisherSignature,
     ) -> Result<PackageRelease, Error> {
         let marker_key = self.storage.marker(attempt);
         let bytes = match self
@@ -748,11 +767,17 @@ impl PackageRegistry {
         if Utc::now().timestamp() >= marker.publish_before {
             return self.recover(request).await;
         }
-        let release = self
+        let (release, digest) = self
             .prepare_release(request, attempt, marker.publish_before)
             .await?;
         if !self
-            .commit(attempt, marker.publish_before, &release)
+            .commit(
+                attempt,
+                marker.publish_before,
+                &release,
+                &Authorization::Publisher(signature.clone()),
+                &digest,
+            )
             .await?
         {
             return self.recover(request).await;
@@ -783,7 +808,7 @@ impl PackageRegistry {
         request: &PackageUploadRequest,
         attempt: UploadAttempt,
         publish_before: i64,
-    ) -> Result<PackageRelease, Error> {
+    ) -> Result<(PackageRelease, [u8; 48]), Error> {
         let runtime = &self.client.runtime;
         let permit = runtime
             .prepare
@@ -796,10 +821,16 @@ impl PackageRegistry {
         let file = tempfile::tempfile().map_err(|e| Error::Dependency(e.into()))?;
         let output =
             tokio::fs::File::from_std(file.try_clone().map_err(|e| Error::Dependency(e.into()))?);
+        let mut archive_sha384 = Sha384::new();
         let digest = self
             .storage
             .s3
-            .registry_copy(&archive_key, request.archive_bytes, output)
+            .registry_copy(
+                &archive_key,
+                request.archive_bytes,
+                output,
+                Some(&mut archive_sha384),
+            )
             .await
             .map_err(|error| {
                 if missing(&error) {
@@ -841,8 +872,10 @@ impl PackageRegistry {
         .await
         .map_err(|e| Error::Dependency(e.into()))??;
         let (component, files, _permit) = prepared;
-        self.store_release(request, attempt, publish_before, archive, component, files)
-            .await
+        let release = self
+            .store_release(request, attempt, publish_before, archive, component, files)
+            .await?;
+        Ok((release, archive_sha384.finalize().into()))
     }
 
     async fn store_release(

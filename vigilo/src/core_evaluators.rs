@@ -12,6 +12,7 @@ use std::{
         HashSet,
     },
     future::Future,
+    sync::Arc,
 };
 
 use anyhow::{
@@ -101,6 +102,8 @@ struct Catalog {
     collection: String,
     source_commit: String,
     evaluators: Vec<Entry>,
+    #[serde(skip)]
+    signed: Option<Arc<crate::operations::evaluators::VerifiedOfficialManifest>>,
 }
 
 #[derive(Deserialize)]
@@ -300,7 +303,7 @@ where
         )
         .await?;
         trust.verify(&bytes, &signature)?;
-        let catalog: Catalog = serde_json::from_slice(&bytes)?;
+        let mut catalog: Catalog = serde_json::from_slice(&bytes)?;
         catalog.validate(collection, archive_bytes)?;
         for entry in &catalog.evaluators {
             ensure!(
@@ -314,6 +317,9 @@ where
             );
         }
         if catalog.compatible()? {
+            catalog.signed = Some(Arc::new(
+                crate::operations::evaluators::VerifiedOfficialManifest::verified(bytes, signature),
+            ));
             return Ok(catalog);
         }
         ensure!(
@@ -380,6 +386,9 @@ where
     Fut: Future<Output = anyhow::Result<reqwest::Response>>,
 {
     let catalog = discover(pin, catalog_sha256, limits.archive_bytes, trust, &mut fetch).await?;
+    let signed = catalog
+        .signed
+        .context("official evaluator catalog has no verified signature")?;
     info!(collection = %catalog.collection, "installing official core evaluators");
     let db = context.dbr().await?.control().await?;
     let identities = catalog
@@ -400,6 +409,20 @@ where
             .into_iter()
             .map(|row| (row.name.clone(), row))
             .collect();
+    let mut official_archives = HashMap::new();
+    if !existing.is_empty() {
+        let ids: Vec<_> = existing.values().map(|row| row.id).collect();
+        official_archives.extend(
+            sqlx::query_as::<_, (uuid::Uuid, Option<String>)>(
+                "SELECT attempt_id, descriptor->'publication_evidence'->>'archive_sha384'
+                   FROM evaluator_package_releases
+                  WHERE attempt_id = ANY($1) AND official_manifest_digest IS NOT NULL",
+            )
+            .bind(ids)
+            .fetch_all(db)
+            .await?,
+        );
+    }
     let mut outcome = EvaluatorInstallation {
         collection: catalog.collection,
         installed: 0,
@@ -415,13 +438,17 @@ where
         let installed = async {
             if let Some(row) = existing.remove(&entry.name) {
                 verify_installed(&row, &entry)?;
+                ensure!(
+                    official_archives.get(&row.id).and_then(Option::as_ref) == Some(&entry.sha384),
+                    "installed evaluator lacks matching official publication evidence"
+                );
                 info!(name = %entry.name, version = %entry.version, "core evaluator already installed");
                 return Ok(false);
             }
             let path = tempfile::Builder::new().suffix(".tar.gz").tempfile()?.into_temp_path();
             let response = fetch(asset_url(&outcome.collection, &entry.asset)?, false).await?;
             download(response, &path, &entry).await?;
-            publish_archive(&publisher, path, &entry).await
+            publish_archive(&publisher, path, &entry, signed.clone()).await
         }
         .await
         .with_context(|| format!("install vigilo/{}:{} from {}", entry.name, entry.version, outcome.collection))?;
@@ -461,13 +488,32 @@ async fn publish_archive(
     publisher: &crate::operations::evaluators::EvaluatorClient,
     path: impl AsRef<std::path::Path> + Send + 'static,
     entry: &Entry,
+    signed: Arc<crate::operations::evaluators::VerifiedOfficialManifest>,
 ) -> anyhow::Result<bool> {
     let file = tokio::fs::File::open(path).await?;
     let package = publisher
         .prepare_package(file, &tokio_util::sync::CancellationToken::new())
         .await?;
     verify_component(&package.component, entry)?;
-    Ok(!publisher.publish(package).await?.reused)
+    let publication = publisher
+        .publish(package.with_official_manifest(signed, entry.sha384.clone()))
+        .await?;
+    if publication.reused {
+        use crate::operations::evaluators::{
+            EvaluatorId,
+            PublicationEvidence,
+        };
+        let id = EvaluatorId::parse(&format!("vigilo/{}:{}", entry.name, entry.version))?;
+        ensure!(
+            matches!(
+                publisher.publication_evidence(&id).await?,
+                Some(PublicationEvidence::Official { archive_sha384, .. })
+                    if archive_sha384 == entry.sha384
+            ),
+            "installed evaluator lacks matching official publication evidence"
+        );
+    }
+    Ok(!publication.reused)
 }
 
 /// Streams a bounded archive to an owned temporary path and verifies its checksum.

@@ -157,16 +157,29 @@ The manifest declares package metadata, the Wasm BLAKE3 hash, and the exact
 supported ABI identity and WIT contract hash. See the
 [portable manifest format](../configuration/vigilo-toml.mdx#portable-package-manifest).
 
-Publish a downloaded archive, or a directory containing these files:
+### Sign and Publish an Archive
+
+Register a public key for the namespace before publishing. Sign the exact
+archive with pure ML-DSA-87 using an empty context. The signed message is
+three UTF-8 lines, each ending in LF. It contains
+`vigilo/evaluator-publication/v1`, the fully qualified evaluator ID, and the
+lowercase hexadecimal SHA-384 digest of the archive.
 
 ```bash
-vigilo evaluator publish sentiment-basic-en-0.1.0.tar.gz
-vigilo evaluator publish ./sentiment-basic-en-0.1.0
+archive=my-evaluator-0.1.0.tar.gz
+digest=$(openssl dgst -sha384 -r "$archive")
+printf '%s\n' vigilo/evaluator-publication/v1 acme/my-evaluator:0.1.0 "${digest%% *}" > evaluator.statement
+openssl pkeyutl -sign -rawin -inkey publisher-private.pem \
+  -in evaluator.statement -out evaluator.sig
+vigilo evaluator publish "$archive" --namespace acme \
+  --publisher-key "$KEY_ID" --signature evaluator.sig
 ```
 
-Set `DATABASE_URL` or pass `--database-url` for publication. Archives are read
-without extraction. Content hashes detect corruption; they do not authenticate
-the publisher. Select artifacts from a trusted release source.
+Set `KEY_ID` to the fingerprint returned by key registration. Use
+`DATABASE_URL` or `--database-url` for publication. The registry verifies
+the signature and current key authorization before the version becomes visible.
+A presigned publisher supplies the same detached signature to
+`finish_upload`. The private signing key stays with the publisher.
 
 ### Create a Package
 
@@ -292,21 +305,10 @@ If your package uses a custom target directory, keep the configured profile path
 
 ## Publish
 
-Publish the release artifact:
-
-```bash
-vigilo evaluator publish ./evaluators/my-evaluator --release
-```
-
-Publish a non-release profile by name:
-
-```bash
-vigilo evaluator publish ./evaluators/my-evaluator --profile dev
-```
-
-If neither `--release` nor `--profile` is provided, `vigilo` uses the `dev` profile from `Vigilo.toml`.
-
----
+Package the selected build profile, then
+[sign and publish the archive](#sign-and-publish-an-archive).
+`evaluator package --release` selects the release profile, and
+`--profile <PROFILE>` selects a named profile.
 
 ## What Happens at Publish Time
 
@@ -358,7 +360,7 @@ If a stale build is detected, rebuild and publish again:
 
 ```bash
 cargo build --manifest-path evaluators/my-evaluator/Cargo.toml --target wasm32-wasip2 --release
-vigilo evaluator publish ./evaluators/my-evaluator --release
+vigilo evaluator package ./evaluators/my-evaluator --release --output my-evaluator-0.1.0.tar.gz
 ```
 
 ---
@@ -379,68 +381,27 @@ my-workspace/
       Vigilo.toml
 ```
 
-Build and publish each:
-
-```bash
-cargo build --manifest-path evaluators/core/Cargo.toml --target wasm32-wasip2 --release
-cargo build --manifest-path evaluators/sentiment/Cargo.toml --target wasm32-wasip2 --release
-
-vigilo evaluator publish ./evaluators/core --release
-vigilo evaluator publish ./evaluators/sentiment --release
-```
-
-For a small workspace, publish all evaluator directories with:
-
-```bash
-for dir in evaluators/*/; do vigilo evaluator publish "$dir" --release; done
-```
-
----
-
-## CI Integration
-
-A typical CI publish workflow:
-
-```yaml
-name: Publish Evaluators
-
-on:
-  push:
-    tags:
-      - 'v*'
-
-jobs:
-  publish:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install vigilo
-        run: cargo install vigilo
-
-      - name: Build evaluator
-        run: cargo build --manifest-path evaluators/my-evaluator/Cargo.toml --target wasm32-wasip2 --release
-
-      - name: Publish evaluator
-        run: vigilo evaluator publish ./evaluators/my-evaluator --release
-```
-
----
+Build and package each evaluator independently, then sign and publish each
+archive. CI can publish independent versions in parallel using its registered
+namespace key.
 
 ## Reference
 
 ### `vigilo evaluator publish`
 
 ```text
-vigilo evaluator publish <evaluator-path> [--release | --profile <PROFILE>]
+vigilo evaluator publish <evaluator-path> --publisher-key <KEY_ID> --signature <FILE> [--namespace <NAMESPACE>] [--release | --profile <PROFILE>]
 ```
 
 Arguments:
 
-- `<evaluator-path>`: path to the evaluator crate directory containing `Vigilo.toml`
+- `<evaluator-path>`: exact portable archive or source path that reproduces the signed archive
 
 Options:
 
+- `--publisher-key`: registered publisher key fingerprint
+- `--signature`: file containing the raw detached ML-DSA-87 signature
+- `--namespace`: publication namespace, defaulting to `vigilo`
 - `--release`: select the `release` profile from `Vigilo.toml`
 - `--profile <PROFILE>`: select a named profile from `Vigilo.toml`
 

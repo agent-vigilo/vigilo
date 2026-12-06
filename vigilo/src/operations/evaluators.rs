@@ -8,6 +8,7 @@
 mod assets;
 mod db;
 mod http;
+mod publication_signatures;
 pub(crate) mod publisher_trust;
 mod registry;
 #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
@@ -23,6 +24,12 @@ pub use http::{
     TestAuthority,
     TestRequest,
     TestResolver,
+};
+pub(crate) use publication_signatures::VerifiedOfficialManifest;
+pub use publication_signatures::{
+    PublicationEvidence,
+    PublisherSignature,
+    SignedOfficialManifest,
 };
 pub use publisher_trust::{
     PublisherKey,
@@ -133,10 +140,34 @@ pub struct PreparedPackage {
     file: tempfile::NamedTempFile,
     files: crate::evaluator_package::Files,
     archive_bytes: u64,
+    archive_sha384: [u8; 48],
+    authorization: Option<publication_signatures::Authorization>,
     package_fingerprint: String,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl PreparedPackage {
+    /// SHA-384 digest of the exact prepared archive.
+    pub fn archive_sha384(&self) -> &[u8; 48] {
+        &self.archive_sha384
+    }
+
+    /// Attach the publisher's detached signature for registry publication.
+    pub fn with_signature(mut self, signature: PublisherSignature) -> Self {
+        self.authorization = Some(publication_signatures::Authorization::Publisher(signature));
+        self
+    }
+
+    pub(crate) fn with_official_manifest(
+        mut self,
+        manifest: Arc<VerifiedOfficialManifest>,
+        archive_sha384: String,
+    ) -> Self {
+        self.authorization = Some(publication_signatures::Authorization::Official(
+            manifest,
+            archive_sha384,
+        ));
+        self
+    }
     pub fn name(&self) -> &str {
         &self.component.name
     }
@@ -335,7 +366,27 @@ impl EvaluatorClient {
             tokio::fs::File::from_std(file.reopen().map_err(|e| Error::Dependency(e.into()))?);
         let limits = self.runtime.options.package_limits;
         let mut reader = reader.take(limits.archive_bytes + 1);
-        let length = tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Cancelled),r=tokio::io::copy(&mut reader,&mut out)=>r.map_err(|e|Error::Dependency(e.into()))?};
+        let receipt = async {
+            use sha2::Digest as _;
+            let mut digest = sha2::Sha384::new();
+            let mut buffer = vec![0; 32 * 1024];
+            let mut length = 0u64;
+            loop {
+                let read = reader.read(&mut buffer).await?;
+                if read == 0 {
+                    break;
+                }
+                out.write_all(&buffer[..read]).await?;
+                digest.update(&buffer[..read]);
+                length += read as u64;
+            }
+            Ok::<_, std::io::Error>((length, digest.finalize().into()))
+        };
+        let (length, archive_sha384) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            result = receipt => result.map_err(|error| Error::Dependency(error.into()))?,
+        };
         if length > limits.archive_bytes {
             return Err(Error::InvalidInput(
                 "evaluator package exceeds compressed archive limit",
@@ -353,6 +404,8 @@ impl EvaluatorClient {
                 file,
                 files,
                 archive_bytes: length,
+                archive_sha384,
+                authorization: None,
                 package_fingerprint: verified.summary.fingerprint,
                 _permit: permit,
             })

@@ -266,7 +266,7 @@ Rebuild the selected profile before publishing:
 
 ```bash
 cargo build --manifest-path evaluators/my-evaluator/Cargo.toml --target wasm32-wasip2 --release
-vigilo evaluator publish ./evaluators/my-evaluator --release
+vigilo evaluator package ./evaluators/my-evaluator --release --output my-evaluator-0.1.0.tar.gz
 ```
 
 ---

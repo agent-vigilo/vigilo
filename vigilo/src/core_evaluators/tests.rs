@@ -293,10 +293,26 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         crate::operations::evaluators::EvaluatorClient::operator(context.clone(), "vigilo")
             .await
             .unwrap();
+    let newer_archive = std::fs::read(&newer_path).unwrap();
+    newer_entry.size_bytes = newer_archive.len() as u64;
+    newer_entry.sha384 = format!("{:x}", Sha384::digest(&newer_archive));
+    let (trust, sign) = signing::fixture();
+    let manifest = serde_json::to_vec(&serde_json::json!({
+        "format": "vigilo/core-evaluators/v2",
+        "collection": "2026.10.29.1",
+        "source_commit": "a".repeat(40),
+        "evaluators": [&newer_entry],
+    }))
+    .unwrap();
+    let signature = sign(&manifest);
+    trust.verify(&manifest, &signature).unwrap();
+    let signed = Arc::new(
+        crate::operations::evaluators::VerifiedOfficialManifest::verified(manifest, signature),
+    );
     let original_hash = entry.artifact_blake3.clone();
     entry.artifact_blake3 = "0".repeat(64);
     assert!(
-        publish_archive(&publisher, path.clone(), &entry)
+        publish_archive(&publisher, path.clone(), &entry, signed.clone())
             .await
             .is_err()
     );
@@ -306,8 +322,21 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .unwrap();
     assert_eq!(count, 0);
     entry.artifact_blake3 = original_hash;
-    publish_archive(&publisher, newer_path, &newer_entry)
+    publish_archive(&publisher, newer_path, &newer_entry, signed)
         .await
+        .unwrap();
+    let newer_id = crate::operations::evaluators::EvaluatorId::parse(&format!(
+        "vigilo/{}:{}",
+        newer_entry.name, newer_entry.version
+    ))
+    .unwrap();
+    let evidence = publisher
+        .official_publication_manifest(&newer_id)
+        .await
+        .unwrap()
+        .unwrap();
+    trust
+        .verify(&evidence.manifest, &evidence.signature)
         .unwrap();
     let newer_before: serde_json::Value =
         sqlx::query_scalar("SELECT to_jsonb(e) FROM evaluators e WHERE version = $1")
@@ -357,6 +386,11 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     assert_eq!((replay.installed, replay.already_present), (1, 1));
     let complete = install_fixture(&context, &pinned, vec![]).await.unwrap();
     assert_eq!((complete.installed, complete.already_present), (0, 2));
+    pinned.evaluators[0].sha384 = "0".repeat(96);
+    let conflict = install_fixture(&context, &pinned, vec![])
+        .await
+        .unwrap_err();
+    assert!(format!("{conflict:#}").contains("lacks matching official publication evidence"));
     let newer_after: serde_json::Value =
         sqlx::query_scalar("SELECT to_jsonb(e) FROM evaluators e WHERE version = $1")
             .bind(newer_version)

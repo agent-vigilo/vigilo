@@ -28,13 +28,15 @@ run submission, and execution.
   Use it to check configuration independently of remote reachability and
   installation readiness.
 - `install_official_evaluators` requires an exact collection identifier and the
-  SHA-256 of the original `catalog.json` bytes. It uses the official release
-  metadata endpoint and accepts an explicit optional GitHub token. A catalog
-  digest mismatch fails before registry access.
+  SHA-256 of the original `catalog.v2.json` bytes. It uses the official release
+  metadata endpoint and accepts an explicit optional GitHub token. A pin
+  mismatch or an invalid ML-DSA-87 signature fails before registry access.
 
-Installation preserves completed work on failure. A single batched metadata
-query identifies matching versions without loading their Wasm artifacts. Setup
-skips them on retry, and conflicting content fails. Pinning an older collection
+Installation preserves completed work on failure. Batched lookups check
+installed versions and their official signature evidence without downloading
+their Wasm artifacts. Setup skips versions whose signed archive digest and ABI
+match the collection. Publication records each signed manifest once and links
+the official versions it authorizes. Pinning an older collection
 adds missing versions while retaining newer ones; using an older evaluator
 requires an explicit profile reference change. There is no transaction across
 a whole collection. Temporary downloads are cleaned up on success and failure.

@@ -347,7 +347,7 @@ impl PackageAssets {
                 let file = tempfile::tempfile().map_err(|error| Error::Dependency(error.into()))?;
                 let mut file = tokio::fs::File::from_std(file);
                 let digest = s3
-                    .registry_copy(&object.key, object.bytes, &mut file)
+                    .registry_copy(&object.key, object.bytes, &mut file, None)
                     .await
                     .map_err(Error::Dependency)?;
                 if digest.to_hex().as_str() != object.blake3 {

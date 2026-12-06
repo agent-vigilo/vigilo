@@ -12,6 +12,9 @@ use vigilo::operations::{
     },
 };
 
+#[path = "../support/publisher.rs"]
+mod publisher_fixture;
+
 use super::*;
 #[tokio::test]
 async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -> Result<()> {
@@ -48,7 +51,8 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
     let prepared = publisher
         .prepare_package(archive.as_slice(), &cancel)
         .await?;
-    let published = publisher.publish(prepared).await?;
+    let signer = publisher_fixture::Signer::register(&db, &namespace).await?;
+    let published = publisher.publish(signer.attach(prepared)?).await?;
     let evaluator = published.evaluator.id;
     let descriptor: Value =
         sqlx::query_scalar("SELECT descriptor FROM evaluator_package_releases WHERE attempt_id=$1")
