@@ -1081,20 +1081,35 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
     let mlkem = aws_lc_rs::kx_group::MLKEM1024;
     let hybrid = aws_lc_rs::kx_group::X25519MLKEM768;
     let x25519 = aws_lc_rs::kx_group::X25519;
-    for (minimum, group, version, pq_cert, trust, expected) in [
+    enum Certificate {
+        Ecdsa,
+        MlDsa,
+        MixedChain,
+    }
+    use Certificate::*;
+
+    for (minimum, group, version, certificate, trust, expected) in [
+        (
+            Minimum::PostQuantum,
+            mlkem,
+            &TLS13,
+            MixedChain,
+            true,
+            Some("post_quantum"),
+        ),
         (
             Minimum::Classical12,
             mlkem,
             &TLS13,
+            MlDsa,
             true,
-            true,
-            Some("cnsa2"),
+            Some("post_quantum"),
         ),
         (
             Minimum::PostQuantum,
             hybrid,
             &TLS13,
-            false,
+            Ecdsa,
             true,
             Some("post_quantum"),
         ),
@@ -1102,7 +1117,7 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             Minimum::PostQuantum,
             mlkem,
             &TLS13,
-            false,
+            Ecdsa,
             true,
             Some("post_quantum"),
         ),
@@ -1110,7 +1125,7 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             Minimum::Classical12,
             x25519,
             &TLS13,
-            false,
+            Ecdsa,
             true,
             Some("classical13"),
         ),
@@ -1118,24 +1133,30 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             Minimum::Classical12,
             x25519,
             &TLS12,
-            false,
+            Ecdsa,
             true,
             Some("classical12"),
         ),
-        (Minimum::Cnsa2, mlkem, &TLS13, true, true, Some("cnsa2")),
-        (Minimum::Cnsa2, mlkem, &TLS13, false, true, None),
-        (Minimum::Cnsa2, hybrid, &TLS13, false, true, None),
-        (Minimum::PostQuantum, x25519, &TLS13, false, true, None),
-        (Minimum::Classical13, x25519, &TLS12, false, true, None),
-        (Minimum::PostQuantum, hybrid, &TLS13, false, false, None),
+        (Minimum::Cnsa2, mlkem, &TLS13, MlDsa, true, Some("cnsa2")),
+        (Minimum::Cnsa2, mlkem, &TLS13, MixedChain, true, None),
+        (Minimum::Cnsa2, mlkem, &TLS13, Ecdsa, true, None),
+        (Minimum::Cnsa2, hybrid, &TLS13, Ecdsa, true, None),
+        (Minimum::PostQuantum, x25519, &TLS13, Ecdsa, true, None),
+        (Minimum::Classical13, x25519, &TLS12, Ecdsa, true, None),
+        (Minimum::PostQuantum, hybrid, &TLS13, Ecdsa, false, None),
     ] {
+        let pq_cert = !matches!(certificate, Ecdsa);
         let (dir, name) = if pq_cert {
             ("broker-tls", "broker.invalid")
         } else {
             ("agent-http-tls", "agent.invalid")
         };
+        let (leaf, root) = match certificate {
+            MixedChain => ("ecdsa-issued-server.pem", "ecdsa-root.pem"),
+            _ => ("server.pem", "test-root.pem"),
+        };
         let dir = fixtures.join(dir);
-        let certificate = CertificateDer::from_pem_file(dir.join("server.pem")).unwrap();
+        let certificate = CertificateDer::from_pem_file(dir.join(leaf)).unwrap();
         let key = PrivateKeyDer::from_pem_file(dir.join("server-key.pem")).unwrap();
         let mut provider = aws_lc_rs::default_provider();
         provider.kx_groups = vec![group];
@@ -1150,7 +1171,7 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             .with_no_client_auth()
             .with_single_cert(vec![certificate], key)
             .unwrap();
-        let root = dir.join("test-root.pem");
+        let root = dir.join(root);
         let client = transport::Client::new(Arc::new(
             tls::ClientPolicy::new(minimum, trust.then_some(&root)).unwrap(),
         ));
@@ -1211,10 +1232,13 @@ async fn agent_tls_reports_negotiation_and_rejects_disallowed_peers_before_http(
             let response = response.unwrap();
             let evidence = response.extensions().get::<tls::Negotiation>().unwrap();
             let metadata = serde_json::to_value(evidence).unwrap();
-            assert_eq!(metadata["level"], level);
+            assert_eq!(metadata["level"], level, "{minimum:?} with {leaf}");
             assert_eq!(metadata["key_exchange"], group.name().as_str().unwrap());
             for field in ["version", "cipher", "server_signature"] {
                 assert!(metadata[field].is_string(), "missing {field}");
+            }
+            if pq_cert {
+                assert_eq!(metadata["server_signature"], "ML_DSA_87");
             }
             assert!(saw_http);
             assert!(!metadata.to_string().contains("canary"));

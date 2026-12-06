@@ -409,7 +409,7 @@ impl Provider {
                     .map_err(|_| configuration("invalid credential service endpoint"))?;
                 Some(ServiceClient {
                     endpoint,
-                    pool: Connector::new(policy.config()).client(),
+                    pool: Connector::new(policy).client(),
                 })
             }
         };

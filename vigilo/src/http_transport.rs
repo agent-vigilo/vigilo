@@ -72,6 +72,7 @@ use tower::{
 
 use crate::tls::{
     self,
+    ClientPolicy,
     Negotiation,
 };
 
@@ -105,7 +106,7 @@ impl Pinned {
 
 #[derive(Clone)]
 pub(crate) struct Connector {
-    tls: Arc<ClientConfig>,
+    tls: Arc<ClientPolicy>,
     pin: Option<Pinned>,
     proxy: Option<(Arc<Matcher>, Arc<ClientConfig>)>,
 }
@@ -125,7 +126,7 @@ impl Service<Uri> for Connector {
 }
 
 impl Connector {
-    pub(crate) fn new(tls: Arc<ClientConfig>) -> Self {
+    pub(crate) fn new(tls: Arc<ClientPolicy>) -> Self {
         Self {
             tls,
             pin: None,
@@ -134,7 +135,7 @@ impl Connector {
     }
 
     pub(crate) fn with_proxy(mut self, matcher: Arc<Matcher>) -> Self {
-        let mut tls = ClientConfig::clone(&self.tls);
+        let mut tls = (*self.tls.config()).clone();
         tls.alpn_protocols.clear();
         self.proxy = Some((matcher, Arc::new(tls)));
         self
@@ -197,11 +198,11 @@ impl Connector {
         };
         let (io, negotiation, h2) = if https {
             let (result, signature) =
-                tls::observe_handshake(connect_tls(&uri, socket.into_inner(), self.tls.clone())?)
+                tls::observe_handshake(connect_tls(&uri, socket.into_inner(), self.tls.config())?)
                     .await;
             let stream = result?;
             let session = stream.get_ref().1;
-            let negotiation = Negotiation::from_session(session, signature)?;
+            let negotiation = Negotiation::from_session(session, signature, self.tls.minimum())?;
             let h2 = session.alpn_protocol() == Some(b"h2");
             (TokioIo::new(Either::Right(stream)), Some(negotiation), h2)
         } else {

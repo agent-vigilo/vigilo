@@ -63,7 +63,7 @@ impl Client {
     }
 
     pub(crate) fn with_proxy(policy: Arc<tls::ClientPolicy>, matcher: Matcher) -> Self {
-        let direct = Connector::new(policy.config());
+        let direct = Connector::new(policy.clone());
         let matcher = Arc::new(matcher);
         let open = direct.clone().with_proxy(matcher.clone());
         Self {
@@ -121,7 +121,7 @@ impl Client {
     /// Select a direct or ambient-proxy pool, or isolate a checked destination.
     pub(crate) fn exchange(&self, pin: Option<Pinned>, restricted: bool) -> Exchange {
         if let Some(pin) = pin {
-            let pool = Connector::new(self.policy.config()).pinned(pin).client();
+            let pool = Connector::new(self.policy.clone()).pinned(pin).client();
             Exchange {
                 pool,
                 minimum: self.policy.minimum(),

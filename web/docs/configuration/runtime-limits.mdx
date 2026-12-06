@@ -191,9 +191,12 @@ The client prefers HTTP/2, supports HTTP/1.1, and reuses authenticated
 connections when permitted by the destination policy. A new connection
 uses a full handshake. Inline invocation diagnostics record the negotiated
 TLS version, key exchange group, cipher suite, server signature, and
-policy level from the connection that returned the response. Deferred,
-evaluator, and standalone credential-service exchanges emit these values at
-debug level. Evaluator TLS details
+policy level from the connection that returned the response. The diagnostic
+reports `cnsa2` only when the connection passes the strict `cnsa2` verifier,
+including its ML-DSA-87 certificate-chain checks. Connections that negotiate
+ML-KEM under a broader policy report `post_quantum`. Deferred, evaluator,
+and standalone credential-service exchanges emit these values at debug level.
+Evaluator TLS details
 stay in host logs and the HTTP response contract exposes status, selected headers,
 and body.
 

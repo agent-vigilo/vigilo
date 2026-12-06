@@ -292,7 +292,7 @@ impl Session {
         headers
             .entry(http::header::ACCEPT)
             .or_insert(HeaderValue::from_static("*/*"));
-        let client = Connector::new(self.tls.config())
+        let client = Connector::new(self.tls.clone())
             .pinned(Pinned::new(url, addresses))
             .client();
         let mut outgoing = http::Request::new(Body::from(Bytes::from(request.body)));

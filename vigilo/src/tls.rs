@@ -126,10 +126,11 @@ pub(crate) struct Negotiation {
 }
 
 impl Negotiation {
-    /// Read the negotiated parameters of a successfully authenticated session.
+    /// Read the negotiated parameters and classify them under the verifier's policy.
     pub(crate) fn from_session(
         session: &CommonState,
         signature: Option<SignatureScheme>,
+        minimum: Minimum,
     ) -> io::Result<Self> {
         let missing = || io::Error::other("missing TLS negotiation details");
         let version = session.protocol_version().ok_or_else(missing)?;
@@ -148,7 +149,7 @@ impl Negotiation {
                 NamedGroup::MLKEM1024,
                 CipherSuite::TLS13_AES_256_GCM_SHA384,
                 SignatureScheme::ML_DSA_87,
-            ) => "cnsa2",
+            ) if minimum == Minimum::Cnsa2 => "cnsa2",
             (
                 ProtocolVersion::TLSv1_3,
                 NamedGroup::MLKEM1024 | NamedGroup::X25519MLKEM768,
