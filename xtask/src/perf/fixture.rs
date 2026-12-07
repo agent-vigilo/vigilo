@@ -25,14 +25,16 @@ use serde_json::{
     Value,
     json,
 };
-use uuid::Uuid;
+use uuid::{
+    Builder,
+    Uuid,
+};
 
 fn mapped_responses() -> bool {
     true
 }
 
-const FIXTURE_SCHEMA: &str = "performance-fixtures/v1";
-const FIXTURE_NAMESPACE: Uuid = Uuid::from_u128(0x8f17098f_9fd0_4c9f_9164_957940ab5e8d);
+const FIXTURE_SCHEMA: &str = "performance-fixtures/v2";
 
 /// Complete deterministic performance fixture catalog.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -330,7 +332,10 @@ fn dataset_value(identity: &str, case_count: usize, payload_bytes: usize) -> Val
 }
 
 fn stable_uuid(value: &str) -> Uuid {
-    Uuid::new_v5(&FIXTURE_NAMESPACE, value.as_bytes())
+    let digest = blake3::derive_key("vigilo performance fixture UUID v2", value.as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    Builder::from_custom_bytes(bytes).into_uuid()
 }
 
 #[cfg(test)]
@@ -341,7 +346,7 @@ mod tests {
         FixtureCatalog {
             schema_id: FIXTURE_SCHEMA.into(),
             response_mapping: true,
-            id: "mvp-v1".into(),
+            id: "mvp-v2".into(),
             evaluator_ref: "vigilo/example:1.0.0".into(),
             agent_response_text: "good".into(),
             agent_payload_bytes: 1024,
@@ -372,6 +377,15 @@ mod tests {
         let first = dataset_value("same", 2, 0);
         let second = dataset_value("same", 2, 0);
         assert_eq!(first, second);
+        assert_eq!(first["dataset_id"], "e27b60fc-9631-8b27-a48d-2c7b45a9d24e");
+        assert_eq!(
+            first["cases"][0]["id"],
+            "9ee3f900-63a0-84c8-860c-469451d9f347"
+        );
+        assert_eq!(
+            first["cases"][1]["id"],
+            "10d12783-0ee7-8a1a-b3af-790bf16d9144"
+        );
         assert_eq!(
             profile_value(&fixture, "same", "http://127.0.0.1", 8)["case_groups"][0]["evaluators"]
                 .as_array()
@@ -384,9 +398,9 @@ mod tests {
     #[test]
     fn repository_fixture_loads_and_invalid_ids_fail_closed() {
         let root = crate::perf::artifact::workspace_root().unwrap();
-        let loaded = load(&root, "mvp-v1").unwrap();
-        assert_eq!(loaded.id, "mvp-v1");
-        assert!(load(&root, "../mvp-v1").is_err());
+        let loaded = load(&root, "mvp-v2").unwrap();
+        assert_eq!(loaded.id, "mvp-v2");
+        assert!(load(&root, "../mvp-v2").is_err());
         assert!(load(&root, "missing").is_err());
     }
 
@@ -432,7 +446,7 @@ mod tests {
 mod response_fixture_tests {
     #[test]
     fn response_mapping_is_an_explicit_fixture_choice() {
-        let source = include_str!("../../../performance/fixtures/mvp-v1.toml");
+        let source = include_str!("../../../performance/fixtures/mvp-v2.toml");
         let mut fixture: super::FixtureCatalog = toml::from_str(source).unwrap();
         for enabled in [true, false] {
             fixture.response_mapping = enabled;

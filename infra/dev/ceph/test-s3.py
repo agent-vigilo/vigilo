@@ -5,7 +5,6 @@ cleanup never lists or deletes an unrelated bucket prefix. Payloads are bounded.
 """
 
 from contextlib import closing
-import hashlib
 import os
 import unittest
 import uuid
@@ -26,10 +25,11 @@ class S3ContractSmoke(unittest.TestCase):
         self.keys = [self.key]
         self.uploads = []
         self.payload = b'{"input":"Ceph S3 fixture","expected_output":"verified"}\n'
+        self.metadata = {"fixture": self.key}
         self.addCleanup(self.cleanup)
         self.s3.put_object(
             Bucket=self.bucket, Key=self.key, Body=self.payload,
-            Metadata={"sha256": hashlib.sha256(self.payload).hexdigest()},
+            Metadata=self.metadata,
         )
 
     def cleanup(self):
@@ -53,10 +53,10 @@ class S3ContractSmoke(unittest.TestCase):
         with result["Body"] as body:
             return body.read(), result
 
-    def test_round_trip_and_integrity_metadata(self):
+    def test_round_trip_preserves_payload_and_metadata(self):
         body, result = self.read(self.key)
         self.assertEqual(body, self.payload)
-        self.assertEqual(result["Metadata"]["sha256"], hashlib.sha256(body).hexdigest())
+        self.assertEqual(result["Metadata"], self.metadata)
         head = self.s3.head_object(Bucket=self.bucket, Key=self.key)
         self.assertEqual(head["ContentLength"], len(self.payload))
 

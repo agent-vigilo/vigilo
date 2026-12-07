@@ -33,7 +33,7 @@ serde_yaml = "0.9"
 tempfile = "3.23.0"
 toml = "1.1.2"
 url = "2.5.8"
-uuid = { version = "1.8", features = ["serde", "v5", "v7"] }
+uuid = { version = "1.8", features = ["serde", "v7"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
