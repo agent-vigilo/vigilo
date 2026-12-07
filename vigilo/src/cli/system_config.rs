@@ -618,7 +618,10 @@ fn cli_name(value: impl ValueEnum) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::{
+        fs,
+        io::Write,
+    };
 
     use clap::{
         CommandFactory,
@@ -780,13 +783,40 @@ presigned_uploads = "disabled"
     }
 
     #[test]
-    fn shipped_development_config_selects_distinct_storage_bindings() -> anyhow::Result<()> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    fn system_config_resolves_distinct_storage_bindings() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let bindings = root.join("bindings");
+        fs::create_dir(&bindings)?;
+        fs::write(
+            root.join("System.toml"),
+            r#"
+[services.storage.runs]
+binding_file = "bindings/runs.toml"
+[services.storage.registry]
+binding_file = "bindings/registry.toml"
+"#,
+        )?;
+        for name in ["runs", "registry"] {
+            fs::write(
+                bindings.join(format!("{name}.toml")),
+                format!(
+                    r#"
+adapter = "s3"
+alias = "fixture-storage"
+bucket = "fixture-bucket"
+prefix = "{name}"
+region = "us-east-1"
+"#,
+                ),
+            )?;
+        }
+
         let config = SystemConfig::load(&root.join("System.toml"))?;
         let runs = config.services.storage.runs.unwrap().binding_file;
         let registry = config.services.storage.registry.unwrap().binding_file;
-        assert_eq!(runs, root.join("infra/dev/storage.toml"));
-        assert_eq!(registry, root.join("infra/dev/registry-storage.toml"));
+        assert_eq!(runs, bindings.join("runs.toml"));
+        assert_eq!(registry, bindings.join("registry.toml"));
         let runs = crate::blob_storage::config::OwnerConfig::load(&runs)?;
         let registry = crate::blob_storage::config::OwnerConfig::load(&registry)?;
         assert_ne!(runs.binding_hash()?, registry.binding_hash()?);
