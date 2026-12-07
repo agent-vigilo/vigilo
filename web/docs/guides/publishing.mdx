@@ -131,7 +131,7 @@ vigilo evaluator publisher-keys --namespace acme list
 vigilo evaluator publisher-keys --namespace acme revoke "$KEY_ID"
 ```
 
-The key ID is the lowercase SHA-384 fingerprint of the public key's
+The key ID is the lowercase BLAKE3-256 fingerprint of the public key's
 SubjectPublicKeyInfo DER. Registering an active key again returns its existing
 record. List results include revoked keys and return a `next` fingerprint for
 `list --after` when another page is available. Rotate by registering the

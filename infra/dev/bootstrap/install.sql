@@ -50,11 +50,21 @@ CREATE POLICY dev_bootstrap_release ON public.evaluator_package_releases
     WITH CHECK (namespace = 'local' AND tenant_id IS NULL
                 AND publisher_key_id IS NOT NULL AND official_manifest_digest IS NULL);
 
--- The public key is supplied in the PostgreSQL startup options. Only the
--- existing registry transaction can make its registration durable.
+-- Staging binds the supplied key to the claim even if session settings change
+-- before the deferred trigger checks and retires the key.
+CREATE TABLE IF NOT EXISTS vigilo_dev_bootstrap.staged_keys (
+    attempt_id uuid PRIMARY KEY REFERENCES public.evaluator_package_claims(attempt_id) ON DELETE CASCADE,
+    key_id text NOT NULL
+);
+REVOKE ALL ON TABLE vigilo_dev_bootstrap.staged_keys FROM PUBLIC, vigilo_local_bootstrap;
+
+-- The client supplies the public key and fingerprint in startup options.
+-- The publisher verifier checks the fingerprint against the registered DER.
 CREATE OR REPLACE FUNCTION vigilo_dev_bootstrap.stage_key() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $dev$
-DECLARE der bytea;
+DECLARE
+    der bytea;
+    fingerprint text := current_setting('vigilo_dev_bootstrap.key_id', true);
 BEGIN
     IF inet_client_addr() IS NOT NULL THEN
         RAISE EXCEPTION 'bootstrap publication requires the dev PostgreSQL socket';
@@ -63,9 +73,14 @@ BEGIN
        OR nullif(current_setting('vigilo_dev_bootstrap.public_key', true), '') IS NULL THEN
         RAISE EXCEPTION 'missing bootstrap publisher key';
     END IF;
+    IF fingerprint IS NULL OR fingerprint !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'invalid bootstrap publisher key ID';
+    END IF;
     der := decode(current_setting('vigilo_dev_bootstrap.public_key'), 'hex');
     INSERT INTO public.evaluator_publisher_keys(namespace,key_id,public_key_der)
-    VALUES ('local', encode(sha384(der), 'hex'), der);
+    VALUES ('local', fingerprint, der);
+    INSERT INTO vigilo_dev_bootstrap.staged_keys(attempt_id,key_id)
+    VALUES (NEW.attempt_id, fingerprint);
     RETURN NEW;
 END;
 $dev$;
@@ -87,8 +102,11 @@ $dev$;
 -- signer before the publication becomes visible to other connections.
 CREATE OR REPLACE FUNCTION vigilo_dev_bootstrap.retire_key() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $dev$
-DECLARE fingerprint text := encode(sha384(decode(current_setting('vigilo_dev_bootstrap.public_key'), 'hex')), 'hex');
+DECLARE fingerprint text;
 BEGIN
+    DELETE FROM vigilo_dev_bootstrap.staged_keys
+    WHERE attempt_id = NEW.attempt_id
+    RETURNING key_id INTO fingerprint;
     UPDATE public.evaluator_publisher_keys k SET revoked_at = clock_timestamp()
     WHERE k.namespace = 'local' AND k.key_id = fingerprint AND k.revoked_at IS NULL
       AND EXISTS (

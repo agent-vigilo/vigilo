@@ -95,6 +95,7 @@ compose run --rm -T -e DATABASE_URL=postgresql://invalid@127.0.0.1:1/wrong \
     -e PGHOST=wrong.invalid -e VIGILO_EVALUATOR_REGISTRY_ENDPOINT=http://127.0.0.1:1 \
     local-bootstrap
 [[ $(counts) == '1|1|1' ]]
+[[ $(db 'SELECT count(*) FROM vigilo_dev_bootstrap.staged_keys') == 0 ]]
 [[ $(db "SELECT count(*) FROM evaluator_package_releases r JOIN evaluator_publisher_keys k
           USING (namespace) WHERE r.namespace='local' AND r.name='sentiment-basic-en'
             AND r.version='0.1.0' AND r.publisher_key_id=k.key_id AND k.revoked_at IS NOT NULL
@@ -116,10 +117,20 @@ reject 'row-level security policy' bootstrap_sql "
     SELECT 'vigilo',name,version,attempt_id,fingerprint,descriptor,publisher_key_id FROM evaluator_package_releases"
 reject 'bootstrap can only publish a local registry evaluator' \
     bootstrap_sql "INSERT INTO evaluators(namespace) VALUES ('vigilo')"
+reject 'permission denied for table staged_keys' bootstrap_sql "
+    DELETE FROM vigilo_dev_bootstrap.staged_keys"
+reject 'invalid bootstrap publisher key ID' bootstrap_sql "
+    BEGIN;
+    SET LOCAL vigilo_dev_bootstrap.public_key='01';
+    SELECT set_config('vigilo_dev_bootstrap.key_id', repeat('a',96), true);
+    INSERT INTO evaluator_package_claims(attempt_id,published) VALUES(gen_random_uuid(),true);
+    COMMIT;"
 reject 'incomplete bootstrap publication' bootstrap_sql "
     BEGIN;
     SET LOCAL vigilo_dev_bootstrap.public_key='01';
+    SELECT set_config('vigilo_dev_bootstrap.key_id', repeat('a',64), true);
     INSERT INTO evaluator_package_claims(attempt_id,published) VALUES(gen_random_uuid(),true);
     COMMIT;"
 [[ $(counts) == '1|1|1' ]]
+[[ $(db 'SELECT count(*) FROM vigilo_dev_bootstrap.staged_keys') == 0 ]]
 printf 'Local bootstrap signed once and rejected missing capability, TCP, cross-namespace writes, and incomplete publication.\n'

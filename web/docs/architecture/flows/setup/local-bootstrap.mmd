@@ -8,7 +8,8 @@ flowchart TD
     Existing -->|Conflicting| StopConflict[Reject changed content]
     Existing -->|Absent| Sign[Generate disposable key and sign the archive]
     Sign --> Upload[Upload through signed evaluator publication]
-    Upload --> Verify[Register public key and verify the signature in the registry transaction]
+    Upload --> Stage[Stage public key and supplied BLAKE3 ID for the claim]
+    Stage --> Verify[Verify the key fingerprint and signature in the registry transaction]
     Verify --> Commit[Record the release and revoke the key in the same transaction]
     Verify -. Verification failure .-> Rollback[Roll back key and release records]
     Commit -. Transaction failure .-> Rollback

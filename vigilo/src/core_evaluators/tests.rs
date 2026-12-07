@@ -166,6 +166,20 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         output::OutputFormat,
         wasm,
     };
+    let invalid_digest = sqlx::query(
+        "INSERT INTO evaluator_official_manifests(digest,manifest,signature)
+         VALUES (repeat('0',96),decode('01','hex'),decode('01','hex'))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        invalid_digest
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("23514")
+    );
     let storage = crate::operations::evaluators::test_storage::Storage::start()
         .await
         .unwrap();
@@ -344,8 +358,9 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .unwrap();
     assert!(matches!(
         publisher.publication_evidence(&newer_id).await.unwrap(),
-        Some(crate::operations::evaluators::PublicationEvidence::Official { archive_blake3, .. })
+        Some(crate::operations::evaluators::PublicationEvidence::Official { archive_blake3, manifest_digest })
             if archive_blake3 == newer_entry.archive_blake3
+                && manifest_digest == blake3::hash(&evidence.manifest).to_hex().as_str()
     ));
     trust
         .verify(&evidence.manifest, &evidence.signature)
@@ -395,6 +410,18 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     assert_eq!((replay.installed, replay.already_present), (1, 1));
     let complete = install_fixture(&context, &pinned, vec![]).await.unwrap();
     assert_eq!((complete.installed, complete.already_present), (0, 2));
+    let stored: (i64, i64) = sqlx::query_as(
+        "SELECT count(*),count(DISTINCT official_manifest_digest)
+           FROM evaluator_package_releases WHERE official_manifest_digest IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        (3, 2),
+        "the two entries in the pinned collection share a manifest"
+    );
     pinned.evaluators[0].archive_blake3 = "0".repeat(64);
     let conflict = install_fixture(&context, &pinned, vec![])
         .await

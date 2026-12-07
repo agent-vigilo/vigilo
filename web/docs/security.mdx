@@ -48,8 +48,8 @@ negotiation on the deployed listeners. [Runtime TLS settings](./configuration/ru
 
 | Use | Cryptographic protection |
 | --- | --- |
-| Official evaluator collection | Setup verifies the detached ML-DSA-87 signature on the manifest against public keys bundled with the crate. It checks each downloaded archive against the BLAKE3-256 digest in that manifest. [Official collections](./guides/publishing.mdx#core-evaluators). |
-| Independent evaluator publication | The registry verifies an ML-DSA-87 publisher signature bound to the evaluator identity and exact archive BLAKE3-256 digest. The control database stores trusted public keys for each namespace. A SHA-384 fingerprint identifies each key. [Publisher keys and signing](./guides/publishing.mdx#publisher-keys). |
+| Official evaluator collection | Setup verifies the detached ML-DSA-87 signature against public keys bundled with the crate. BLAKE3-256 identifies the exact manifest bytes and verifies each downloaded archive against its signed digest. [Official collections](./guides/publishing.mdx#core-evaluators). |
+| Independent evaluator publication | The registry verifies an ML-DSA-87 publisher signature bound to the evaluator identity and exact archive BLAKE3-256 digest. The control database stores trusted public keys for each namespace. A BLAKE3-256 fingerprint of the canonical public key identifies each key. [Publisher keys and signing](./guides/publishing.mdx#publisher-keys). |
 | Wasm identity and stored evaluation data | Vigilo uses BLAKE3-256 for Wasm hashes and for the exact bytes referenced by case-storage objects. [Package format](./guides/publishing.mdx#portable-packages), [case-storage format](./architecture/case-storage/formats.mdx). |
 | Release checksums and exact collection pin | Evaluator and crate releases provide `BLAKE3SUMS` for manual verification. The crate release also verifies its SHA-256 checksum against crates.io. The library can pin the exact signed manifest by BLAKE3-256. Manifest authentication uses the bundled ML-DSA-87 trust keys. [Release verification](./guides/publishing.mdx#releasing-a-collection). |
 

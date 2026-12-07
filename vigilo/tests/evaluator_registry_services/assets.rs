@@ -2,6 +2,8 @@
 
 use tokio::io::AsyncReadExt;
 use vigilo::operations::evaluators::{
+    PublicationEvidence,
+    PublisherTrust,
     RegistryBinding,
     State,
 };
@@ -87,10 +89,18 @@ async fn exercise_assets(
     let archive_v1 = package("0.1.0", b"one")?;
     let archive_v2 = package("0.2.0+revision", b"two")?;
     let official_signer = publisher_fixture::Signer::register(db, "vigilo").await?;
+    let archive = publisher
+        .prepare_package(archive_v1.as_slice(), &cancel)
+        .await?;
+    publisher.publish(official_signer.attach(archive)?).await?;
+
+    let rotated_signer = publisher_fixture::Signer::register(db, "vigilo").await?;
+    PublisherTrust::new(db.clone(), "vigilo")?
+        .revoke(official_signer.key_id())
+        .await?;
     let private_signer = publisher_fixture::Signer::register(db, "private").await?;
     for (publisher, signer, archive) in [
-        (&publisher, &official_signer, &archive_v1),
-        (&publisher, &official_signer, &archive_v2),
+        (&publisher, &rotated_signer, &archive_v2),
         (&private_publisher, &private_signer, &archive_v1),
     ] {
         let prepared = publisher
@@ -100,6 +110,12 @@ async fn exercise_assets(
     }
     let v1 = EvaluatorId::parse("vigilo/documented-fixture:0.1.0")?;
     let v2 = EvaluatorId::parse("vigilo/documented-fixture:0.2.0+revision")?;
+    for (version, signer) in [(&v1, &official_signer), (&v2, &rotated_signer)] {
+        assert!(matches!(
+            publisher.publication_evidence(version).await?,
+            Some(PublicationEvidence::Publisher { key_id, .. }) if key_id == signer.key_id()
+        ));
+    }
     let private = EvaluatorId::parse("private/documented-fixture:0.1.0")?;
     let file = "docs/input sample.txt";
     for (id, expected) in [(&v1, b"one"), (&v2, b"two")] {

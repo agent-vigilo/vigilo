@@ -33,8 +33,9 @@ configuration still defines the durable registry identity.
 Publisher key administration uses a separate `PublisherTrust` Operations
 handle scoped to one namespace and an operator-owned control database pool.
 Embedding hosts authorize key management before granting that handle.
-The control database stores public keys and their registration and revocation
-timestamps. Retaining revoked keys preserves the namespace's trust history.
+The control database identifies each public key by the BLAKE3-256 digest of
+its canonical DER and stores its registration and revocation timestamps.
+Retaining revoked keys preserves the namespace's trust history.
 
 ## Publisher Key Compromise
 
@@ -72,8 +73,8 @@ preflight request to recover the outcome after an uncertain response.
 bytes. It verifies the archive, logical fingerprint, embedded identity, and
 supported ABI. It verifies each extracted object before committing the
 release, signature evidence, and attempt claim in one transaction. The commit
-locks the active publisher key while verifying the signature against the exact
-archive's BLAKE3-256 digest. A hosted publishing role needs explicit `EXECUTE` on
+locks the active publisher key, verifies its fingerprint, and verifies the
+signature against the exact archive's BLAKE3-256 digest. A hosted publishing role needs explicit `EXECUTE` on
 `vigilo_lock_evaluator_publisher_key(text,text)`. The version becomes visible
 at commit. The publication window is one hour.
 

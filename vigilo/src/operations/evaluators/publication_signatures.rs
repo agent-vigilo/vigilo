@@ -15,10 +15,6 @@ use serde::{
     Deserialize,
     Serialize,
 };
-use sha2::{
-    Digest,
-    Sha384,
-};
 
 use super::{
     Error,
@@ -76,7 +72,7 @@ impl VerifiedOfficialManifest {
     /// Wrap exact manifest bytes after the official verifier accepts their JWS.
     pub(crate) fn verified(manifest: Vec<u8>, signature: Vec<u8>) -> Self {
         Self {
-            digest: format!("{:x}", Sha384::digest(&manifest)),
+            digest: blake3::hash(&manifest).to_hex().to_string(),
             signed: SignedOfficialManifest {
                 manifest,
                 signature,
@@ -103,7 +99,7 @@ pub enum PublicationEvidence {
         signature: String,
     },
     Official {
-        /// SHA-384 digest of the signed manifest.
+        /// BLAKE3-256 digest of the exact signed manifest bytes.
         manifest_digest: String,
         /// BLAKE3-256 digest of the exact archive from the signed manifest.
         archive_blake3: String,
@@ -128,6 +124,12 @@ impl Authorization {
                 let key = key.ok_or(Error::Conflict(
                     "evaluator publisher key is unknown or revoked",
                 ))?;
+                if blake3::hash(&key).to_hex().as_str() != proof.key_id {
+                    return Err(Error::Conflict(
+                        "evaluator publisher key ID does not match its public key",
+                    )
+                    .into());
+                }
                 let digest = blake3::Hash::from_hex(archive_blake3)?;
                 let payload = PublisherSignature::signing_payload(evaluator, digest.as_bytes());
                 UnparsedPublicKey::new(&ML_DSA_87, key)
@@ -231,6 +233,10 @@ mod tests {
             PqdsaKeyPair,
         },
     };
+    use sha2::{
+        Digest,
+        Sha384,
+    };
     use sqlx::PgPool;
 
     use super::*;
@@ -272,8 +278,25 @@ mod tests {
         let proof = Authorization::Publisher(
             PublisherSignature::new(&registered.key_id, &signature).unwrap(),
         );
+        let mismatched_key_id = "0".repeat(64);
+        sqlx::query(
+            "INSERT INTO evaluator_publisher_keys (namespace,key_id,public_key_der) VALUES ('acme',$1,$2)",
+        )
+        .bind(&mismatched_key_id)
+        .bind(public.as_ref())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mismatched = Authorization::Publisher(
+            PublisherSignature::new(&mismatched_key_id, &signature).unwrap(),
+        );
 
         let mut invalid = pool.begin().await.unwrap();
+        assert!(matches!(
+            mismatched.verify(&mut invalid, &id, archive_blake3.as_str()).await,
+            Err(error) if matches!(error.downcast_ref::<Error>(),
+                Some(Error::Conflict("evaluator publisher key ID does not match its public key")))
+        ));
         let wrong_archive = blake3::hash(b"altered archive").to_hex();
         assert!(
             proof

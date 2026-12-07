@@ -16,7 +16,7 @@ sequenceDiagram
         Host->>Publisher: Finish the attempt with publisher signature
         Publisher->>Storage: Read archive and compute its BLAKE3 digest
         Publisher->>Storage: Write and verify extracted objects
-        Publisher->>Registry: Lock active key and verify signed archive digest, then commit claim and evidence
+        Publisher->>Registry: Lock active key, verify fingerprint and signature, then commit claim and evidence
         Publisher->>Storage: Remove marker after confirmed commit
         Publisher-->>Host: Committed release
     end

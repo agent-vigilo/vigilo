@@ -36,8 +36,8 @@ run submission, and execution.
 Installation preserves completed work on failure. Batched lookups check
 installed versions and their official signature evidence without downloading
 their Wasm artifacts. Setup skips versions whose signed archive BLAKE3 digest and ABI
-match the collection. Publication records each signed manifest once and links
-the official versions it authorizes. Pinning an older collection
+match the collection. Publication records each signed manifest under the BLAKE3-256
+digest of its exact bytes and links the official versions it authorizes. Pinning an older collection
 adds missing versions while retaining newer ones; using an older evaluator
 requires an explicit profile reference change. There is no transaction across
 a whole collection. Temporary downloads are cleaned up on success and failure.
@@ -58,8 +58,9 @@ The repository's optional `local-bootstrap` service publishes the example
 evaluator in the `local` namespace. The provisioning service installs a
 database capability over the Compose Unix socket after database setup. The
 signing process uses its own peer-authenticated role and checks the capability
-before preparing or uploading an archive. The registry transaction registers
-the disposable public key, verifies the signature, records the release, and
-revokes the key before the release becomes visible.
+before preparing or uploading an archive. The registry transaction stages the
+disposable public key and its BLAKE3-256 ID for the publication attempt, verifies
+the ID and signature, records the release, and revokes the key before the
+release becomes visible.
 
 <Mermaid value={localBootstrap} />

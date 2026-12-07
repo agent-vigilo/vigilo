@@ -22,10 +22,6 @@ use rustls::pki_types::{
     pem::PemObject,
 };
 use serde::Serialize;
-use sha2::{
-    Digest,
-    Sha384,
-};
 use sqlx::{
     FromRow,
     PgPool,
@@ -49,7 +45,7 @@ const MAX_COMPROMISE_VERSIONS: usize = 64;
 pub struct PublisherKey {
     /// Namespace in which the key was registered.
     pub namespace: String,
-    /// Lowercase SHA-384 fingerprint of the SubjectPublicKeyInfo DER.
+    /// Lowercase BLAKE3-256 fingerprint of the canonical SubjectPublicKeyInfo DER.
     pub key_id: String,
     pub registered_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
@@ -118,7 +114,7 @@ impl PublisherTrust {
     /// A revoked key cannot be reactivated by registering it again.
     pub async fn register(&self, public_key_pem: &[u8]) -> Result<PublisherKey, Error> {
         let der = public_key(public_key_pem)?;
-        let key_id = format!("{:x}", Sha384::digest(&der));
+        let key_id = blake3::hash(&der).to_hex();
         bounded(async {
             let pool = self.database.pool().await?;
             let row = sqlx::query_as::<_, PublisherKey>(
@@ -129,7 +125,7 @@ impl PublisherTrust {
                  RETURNING namespace,key_id,registered_at,revoked_at",
             )
             .bind(&self.namespace)
-            .bind(&key_id)
+            .bind(key_id.as_str())
             .bind(der)
             .fetch_optional(pool)
             .await?;
@@ -285,13 +281,13 @@ impl PublisherTrust {
 }
 
 pub(super) fn validate_id(value: &str) -> Result<(), Error> {
-    if value.len() != 96
+    if value.len() != 64
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
         return Err(Error::InvalidInput(
-            "publisher key ID must be a lowercase SHA-384 fingerprint",
+            "publisher key ID must be a lowercase BLAKE3-256 fingerprint",
         ));
     }
     Ok(())
@@ -365,6 +361,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn key_ids_require_lowercase_blake3_256_hex() {
+        assert!(validate_id(&"ab".repeat(32)).is_ok());
+        for id in [
+            "a".repeat(63),
+            "a".repeat(65),
+            "a".repeat(96),
+            "AB".repeat(32),
+        ] {
+            assert!(matches!(validate_id(&id), Err(Error::InvalidInput(_))));
+        }
+    }
+
     #[sqlx::test(migrations = "./migrations")]
     #[ignore = "requires PostgreSQL"]
     async fn publisher_trust_rotates_keys_and_fences_namespaces(pool: PgPool) {
@@ -383,11 +392,16 @@ mod tests {
         );
         let first_key = a.unwrap();
         assert_eq!(first_key, b.unwrap());
+        let der = public_key(first.as_bytes()).unwrap();
+        assert_eq!(first_key.key_id, blake3::hash(&der).to_hex().as_str());
+        let wrapped = first.replace('\n', "\r\n");
+        assert_eq!(alpha.register(wrapped.as_bytes()).await.unwrap(), first_key);
         assert!(beta.revoke(&first_key.key_id).await.is_err());
         let other_namespace = beta.register(first.as_bytes()).await.unwrap();
         assert_eq!(first_key.key_id, other_namespace.key_id);
         assert_ne!(first_key.namespace, other_namespace.namespace);
         let second_key = alpha.register(second.as_bytes()).await.unwrap();
+        assert_ne!(first_key.key_id, second_key.key_id);
         assert!(second_key.revoked_at.is_none());
 
         let revoked = alpha.revoke(&first_key.key_id).await.unwrap();
@@ -407,15 +421,25 @@ mod tests {
         let trust = PublisherTrust::new(pool.clone(), "alpha").unwrap();
         let pem = fixture(&ML_DSA_87_SIGNING);
         let key = trust.register(pem.as_bytes()).await.unwrap();
+        assert!(
+            sqlx::query("INSERT INTO evaluator_publisher_keys (namespace,key_id,public_key_der) VALUES ('alpha',repeat('0',96),decode('00','hex'))")
+                .execute(&pool)
+                .await
+                .is_err()
+        );
         sqlx::query(
             "INSERT INTO evaluator_publisher_keys (namespace,key_id,public_key_der)
-             SELECT 'alpha',lpad(to_hex(i),96,'0'),decode('00','hex') FROM generate_series(1,65) i",
+             SELECT 'alpha',lpad(to_hex(i),64,'0'),decode('00','hex') FROM generate_series(1,65) i",
         )
         .execute(&pool)
         .await
         .unwrap();
         let first_page = trust.list(None).await.unwrap();
         assert_eq!(first_page.keys.len(), PAGE_ROWS);
+        assert_eq!(
+            first_page.next.as_deref(),
+            first_page.keys.last().map(|key| key.key_id.as_str())
+        );
         let second_page = trust.list(first_page.next.as_deref()).await.unwrap();
         assert_eq!(second_page.keys.len(), 2);
         assert!(second_page.next.is_none());

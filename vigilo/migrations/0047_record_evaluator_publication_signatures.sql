@@ -1,5 +1,5 @@
 CREATE TABLE evaluator_official_manifests (
-    digest text PRIMARY KEY CHECK (digest ~ '^[0-9a-f]{96}$'),
+    digest text PRIMARY KEY CHECK (digest ~ '^[0-9a-f]{64}$'),
     manifest bytea NOT NULL CHECK (octet_length(manifest) BETWEEN 1 AND 4194304),
     signature bytea NOT NULL CHECK (octet_length(signature) BETWEEN 1 AND 8192)
 );

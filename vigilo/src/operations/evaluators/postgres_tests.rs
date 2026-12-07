@@ -142,7 +142,7 @@ async fn publisher_compromise_scope_preserves_evidence_and_blocks_reactivation(p
     );
     assert!(matches!(
         authority
-            .contain_compromise(&"0".repeat(96), CompromiseScope::AllVersions, "incident")
+            .contain_compromise(&"0".repeat(64), CompromiseScope::AllVersions, "incident")
             .await,
         Err(Error::InvalidInput(_))
     ));

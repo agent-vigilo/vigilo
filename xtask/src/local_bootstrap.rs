@@ -15,7 +15,6 @@ use anyhow::{
     Result,
     ensure,
 };
-use aws_lc_rs::digest;
 use postgres::{
     Client,
     NoTls,
@@ -141,8 +140,7 @@ pub(crate) fn run() -> Result<()> {
     }
 
     let signer = Signer::generate()?;
-    let key_id =
-        evaluator_signing::hex(digest::digest(&digest::SHA384, &signer.public_der).as_ref());
+    let key_id = blake3::hash(&signer.public_der).to_hex().to_string();
     let signature = scratch.path().join("signature");
     fs::write(&signature, signer.sign(&evaluator, &archive)?)?;
     let mut connection = Url::parse(&format!("postgresql://{ROLE}@localhost/{DATABASE}"))?;
@@ -150,6 +148,7 @@ pub(crate) fn run() -> Result<()> {
         .query_pairs_mut()
         .append_pair("host", SOCKET)
         .append_pair("sslmode", "disable")
+        .append_pair("options[vigilo_dev_bootstrap.key_id]", &key_id)
         .append_pair(
             "options[vigilo_dev_bootstrap.public_key]",
             &evaluator_signing::hex(&signer.public_der),
