@@ -180,8 +180,21 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     let prepared = offline.prepare_package(package.as_slice(), &cancel).await?;
     let hash = prepared.content_hash().to_owned();
     let signer = publisher_fixture::Signer::register(&pool, "fixture").await?;
-    let publication = offline.publish(signer.attach(prepared)?).await?;
     let id = EvaluatorId::parse("fixture/http-request:0.1.0")?;
+    let signature_for_other_bytes = signer.sign(&id, b"other archive bytes")?;
+    ensure!(
+        matches!(
+            offline
+                .publish(prepared.with_signature(signature_for_other_bytes))
+                .await,
+            Err(operations::Error::InvalidInput(
+                "evaluator publisher signature verification failed"
+            ))
+        ),
+        "direct publication accepted a signature for different archive bytes"
+    );
+    let prepared = offline.prepare_package(package.as_slice(), &cancel).await?;
+    let publication = offline.publish(signer.attach(prepared)?).await?;
     ensure!(
         matches!(
             offline.publication_evidence(&id).await?,

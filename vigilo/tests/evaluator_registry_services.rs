@@ -362,6 +362,15 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     altered[0] ^= 1;
     assert_eq!(send(&http, &first, altered).await?, 412);
     assert_eq!(send(&http, &second, archive.clone()).await?, 200);
+    let signature_for_other_bytes = signer.sign(&request.evaluator, b"other archive bytes")?;
+    assert!(matches!(
+        disabled
+            .finish_upload(&request, first.attempt, &signature_for_other_bytes, &cancel)
+            .await,
+        Err(Error::InvalidInput(
+            "evaluator publisher signature verification failed"
+        ))
+    ));
 
     let wrong_archive =
         evaluator_package::fixture("wrong-evaluator", "response_resource_fixture.wasm")?;

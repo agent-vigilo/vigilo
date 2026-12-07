@@ -98,7 +98,11 @@ compose run --rm -T -e DATABASE_URL=postgresql://invalid@127.0.0.1:1/wrong \
 [[ $(db "SELECT count(*) FROM evaluator_package_releases r JOIN evaluator_publisher_keys k
           USING (namespace) WHERE r.namespace='local' AND r.name='sentiment-basic-en'
             AND r.version='0.1.0' AND r.publisher_key_id=k.key_id AND k.revoked_at IS NOT NULL
-            AND r.descriptor->'publication_evidence'->>'kind'='publisher'") == 1 ]]
+            AND r.descriptor->'publication_evidence'->>'kind'='publisher'
+            AND convert_from(decode(r.descriptor->'publication_evidence'->>'payload','base64'),'UTF8')
+                = concat_ws(chr(10), 'vigilo/evaluator-publication/v2',
+                    r.namespace || '/' || r.name || ':' || r.version,
+                    r.descriptor->'archive'->>'blake3', '')") == 1 ]]
 compose run --rm -T --no-deps --entrypoint target/debug/vigilo local-bootstrap \
     --database-url "$VIGILO_CONTAINER_DATABASE_URL" --config System.toml run validate \
     --profile-file example/profile.yaml --dataset-file example/dataset.yaml

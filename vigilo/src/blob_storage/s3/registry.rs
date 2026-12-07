@@ -95,9 +95,7 @@ impl S3Transport {
         {
             return Err(error.into());
         }
-        let verified = self
-            .registry_copy(key, length, tokio::io::sink(), None)
-            .await?;
+        let verified = self.registry_copy(key, length, tokio::io::sink()).await?;
         anyhow::ensure!(
             verified == digest,
             "registry object differs from verified bytes"
@@ -147,9 +145,7 @@ impl S3Transport {
         key: &str,
         length: u64,
         mut destination: impl AsyncWrite + Unpin,
-        mut sha384: Option<&mut sha2::Sha384>,
     ) -> anyhow::Result<blake3::Hash> {
-        use sha2::Digest as _;
         let mut body = self.registry_body(key, length).await?.take(length + 1);
         let mut buffer = vec![0; 32 * 1024];
         let mut hasher = blake3::Hasher::new();
@@ -165,9 +161,6 @@ impl S3Transport {
                 "registry object exceeds declared length"
             );
             hasher.update(&buffer[..count]);
-            if let Some(digest) = sha384.as_deref_mut() {
-                digest.update(&buffer[..count]);
-            }
             destination.write_all(&buffer[..count]).await?;
         }
         anyhow::ensure!(

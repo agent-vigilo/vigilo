@@ -13,10 +13,6 @@ use base64::{
     Engine as _,
     engine::general_purpose::STANDARD,
 };
-use sha2::{
-    Digest,
-    Sha384,
-};
 use vigilo::operations::evaluators::{
     EvaluatorId,
     PreparedPackage,
@@ -62,15 +58,15 @@ impl Signer {
             prepared.name(),
             prepared.version()
         ))?;
-        let proof = self.sign_digest(&id, prepared.archive_sha384())?;
+        let proof = self.sign_digest(&id, prepared.archive_blake3())?;
         Ok(prepared.with_signature(proof))
     }
 
     pub fn sign(&self, id: &EvaluatorId, bytes: &[u8]) -> Result<PublisherSignature> {
-        self.sign_digest(id, &Sha384::digest(bytes).into())
+        self.sign_digest(id, blake3::hash(bytes).as_bytes())
     }
 
-    fn sign_digest(&self, id: &EvaluatorId, digest: &[u8; 48]) -> Result<PublisherSignature> {
+    fn sign_digest(&self, id: &EvaluatorId, digest: &[u8; 32]) -> Result<PublisherSignature> {
         let mut signature = [0; 4627];
         let length = self
             .key

@@ -25,10 +25,6 @@ use serde::{
     Deserialize,
     Serialize,
 };
-use sha2::{
-    Digest as _,
-    Sha384,
-};
 use sqlx::types::Json;
 
 use super::{
@@ -519,7 +515,6 @@ impl PackageRegistry {
         let authorization = prepared.authorization.take().ok_or(Error::InvalidInput(
             "evaluator publication requires a publisher signature",
         ))?;
-        let archive_sha384 = prepared.archive_sha384;
         if client.caller.is_some() {
             client.validate_registry_permissions().await?;
         }
@@ -585,13 +580,7 @@ impl PackageRegistry {
                 )
                 .await?;
             let inserted = registry
-                .commit(
-                    attempt,
-                    marker.publish_before,
-                    &release,
-                    &authorization,
-                    &archive_sha384,
-                )
+                .commit(attempt, marker.publish_before, &release, &authorization)
                 .await?;
             let evaluator = if inserted {
                 registry.clear_marker(attempt).await;
@@ -756,7 +745,7 @@ impl PackageRegistry {
         if Utc::now().timestamp() >= marker.publish_before {
             return self.recover(request).await;
         }
-        let (release, digest) = self
+        let release = self
             .prepare_release(request, attempt, marker.publish_before)
             .await?;
         if !self
@@ -765,7 +754,6 @@ impl PackageRegistry {
                 marker.publish_before,
                 &release,
                 &Authorization::Publisher(signature.clone()),
-                &digest,
             )
             .await?
         {
@@ -797,7 +785,7 @@ impl PackageRegistry {
         request: &PackageUploadRequest,
         attempt: UploadAttempt,
         publish_before: i64,
-    ) -> Result<(PackageRelease, [u8; 48]), Error> {
+    ) -> Result<PackageRelease, Error> {
         let runtime = &self.client.runtime;
         let permit = runtime
             .prepare
@@ -810,16 +798,10 @@ impl PackageRegistry {
         let file = tempfile::tempfile().map_err(|e| Error::Dependency(e.into()))?;
         let output =
             tokio::fs::File::from_std(file.try_clone().map_err(|e| Error::Dependency(e.into()))?);
-        let mut archive_sha384 = Sha384::new();
         let digest = self
             .storage
             .s3
-            .registry_copy(
-                &archive_key,
-                request.archive_bytes,
-                output,
-                Some(&mut archive_sha384),
-            )
+            .registry_copy(&archive_key, request.archive_bytes, output)
             .await
             .map_err(|error| {
                 if missing(&error) {
@@ -861,10 +843,8 @@ impl PackageRegistry {
         .await
         .map_err(|e| Error::Dependency(e.into()))??;
         let (component, files, _permit) = prepared;
-        let release = self
-            .store_release(request, attempt, publish_before, archive, component, files)
-            .await?;
-        Ok((release, archive_sha384.finalize().into()))
+        self.store_release(request, attempt, publish_before, archive, component, files)
+            .await
     }
 
     async fn store_release(

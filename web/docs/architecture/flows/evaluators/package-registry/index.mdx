@@ -73,7 +73,7 @@ bytes. It verifies the archive, logical fingerprint, embedded identity, and
 supported ABI. It verifies each extracted object before committing the
 release, signature evidence, and attempt claim in one transaction. The commit
 locks the active publisher key while verifying the signature against the exact
-archive's SHA-384 digest. A hosted publishing role needs explicit `EXECUTE` on
+archive's BLAKE3-256 digest. A hosted publishing role needs explicit `EXECUTE` on
 `vigilo_lock_evaluator_publisher_key(text,text)`. The version becomes visible
 at commit. The publication window is one hour.
 

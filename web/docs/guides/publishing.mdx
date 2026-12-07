@@ -185,13 +185,13 @@ supported ABI identity and WIT contract hash. See the
 Register a public key for the namespace before publishing. Sign the exact
 archive with pure ML-DSA-87 using an empty context. The signed message is
 three UTF-8 lines, each ending in LF. It contains
-`vigilo/evaluator-publication/v1`, the fully qualified evaluator ID, and the
-lowercase hexadecimal SHA-384 digest of the archive.
+`vigilo/evaluator-publication/v2`, the fully qualified evaluator ID, and the
+lowercase hexadecimal BLAKE3-256 digest of the compressed archive bytes.
 
 ```bash
 archive=my-evaluator-0.1.0.tar.gz
-digest=$(openssl dgst -sha384 -r "$archive")
-printf '%s\n' vigilo/evaluator-publication/v1 acme/my-evaluator:0.1.0 "${digest%% *}" > evaluator.statement
+digest=$(b3sum --no-names -- "$archive")
+printf '%s\n' vigilo/evaluator-publication/v2 acme/my-evaluator:0.1.0 "$digest" > evaluator.statement
 openssl pkeyutl -sign -rawin -inkey publisher-private.pem \
   -in evaluator.statement -out evaluator.sig
 vigilo evaluator publish "$archive" --namespace acme \
@@ -204,9 +204,10 @@ the signature and current key authorization before the version becomes visible.
 A presigned publisher supplies the same detached signature to
 `finish_upload`. The private signing key stays with the publisher.
 
-For library callers, `PreparedPackage::archive_blake3()` returns the
-BLAKE3-256 digest of the exact compressed bytes. Use `package_fingerprint()`
-for logical package identity across equivalent archives.
+For library callers, pass `PreparedPackage::archive_blake3()` and the
+evaluator ID to `PublisherSignature::signing_payload` to build the signed
+statement. Use `package_fingerprint()` for logical package identity across
+equivalent archives.
 
 ### Create a Package
 

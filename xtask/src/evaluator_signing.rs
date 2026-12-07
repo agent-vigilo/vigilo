@@ -2,7 +2,6 @@
 
 use std::{
     fs::File,
-    io::Read,
     path::Path,
 };
 
@@ -11,7 +10,6 @@ use anyhow::{
     anyhow,
 };
 use aws_lc_rs::{
-    digest,
     encoding::AsDer,
     signature::{
         KeyPair as _,
@@ -40,18 +38,10 @@ impl Signer {
 
     /// Sign the normal evaluator publication statement over the exact archive.
     pub(crate) fn sign(&self, evaluator: &str, archive: &Path) -> Result<Vec<u8>> {
-        let mut digest = digest::Context::new(&digest::SHA384);
-        let mut file = File::open(archive)?;
-        let mut buffer = [0; 32 * 1024];
-        loop {
-            let count = file.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            digest.update(&buffer[..count]);
-        }
-        let digest = hex(digest.finish().as_ref());
-        let payload = format!("vigilo/evaluator-publication/v1\n{evaluator}\n{digest}\n");
+        let mut digest = blake3::Hasher::new();
+        std::io::copy(&mut File::open(archive)?, &mut digest)?;
+        let digest = digest.finalize().to_hex();
+        let payload = format!("vigilo/evaluator-publication/v2\n{evaluator}\n{digest}\n");
         let mut bytes = vec![0; 4627];
         let length = self
             .key
