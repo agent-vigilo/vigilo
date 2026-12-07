@@ -152,6 +152,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
     let _ = prepared_run;
     let _ = prepared_dataset;
     let _ = prepared_package;
+    let _ = publisher_compromise;
 
     let dataset = client.datasets(STORAGE).unwrap();
     dataset_operations(&dataset, &cancel);
@@ -266,7 +267,20 @@ fn evaluator_operations(client: &evaluators::EvaluatorClient, cancel: &Cancellat
     operation::<()>(client.set_state(&id, evaluators::State::Deprecated, None));
     operation::<evaluators::PreparedPackage>(client.prepare_package(&b""[..], cancel));
     operation::<Option<evaluators::PublicationEvidence>>(client.publication_evidence(&id));
-    operation::<Option<evaluators::SignedOfficialManifest>>(client.official_publication_manifest(&id));
+    operation::<Option<evaluators::SignedOfficialManifest>>(
+        client.official_publication_manifest(&id),
+    );
+}
+fn publisher_compromise(
+    trust: &evaluators::PublisherTrust,
+    key_id: &str,
+    affected: &[evaluators::EvaluatorId],
+) {
+    operation::<evaluators::PublisherCompromise>(trust.contain_compromise(
+        key_id,
+        evaluators::CompromiseScope::Versions(affected),
+        "publisher key compromised",
+    ));
 }
 fn prepared_package(
     client: &evaluators::EvaluatorClient,

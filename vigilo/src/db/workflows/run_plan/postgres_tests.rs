@@ -157,6 +157,16 @@ impl Fixture {
         segment_cases: usize,
         page_entries: usize,
     ) -> Self {
+        Self::with_evaluator(db, case_count, segment_cases, page_entries, None).await
+    }
+
+    async fn with_evaluator(
+        db: &PgPool,
+        case_count: usize,
+        segment_cases: usize,
+        page_entries: usize,
+        evaluator: Option<crate::contracts::evaluator_abi::ResolvedEvaluator>,
+    ) -> Self {
         let file = tempfile::NamedTempFile::new().unwrap();
         let dataset_id = Uuid::now_v7();
         let mut source = format!(
@@ -224,10 +234,24 @@ impl Fixture {
         // This fixture tests persistence/planning, not evaluator resolution. The
         // CLI tier resolves registry metadata; the distributed runtime tier
         // separately executes real Wasm fixtures.
-        let execution = EvaluatorExecutionPlan::new("3".repeat(64), Vec::new());
+        let execution =
+            EvaluatorExecutionPlan::new("3".repeat(64), evaluator.into_iter().collect());
         let id = Uuid::now_v7();
         let identity = &upload.identity;
-        let snapshot = json!({"dataset_ref":identity.0,"dataset_manifest":catalog.manifest.0,"dataset_version_id":identity.dataset_version_id,"dataset_hash":identity.dataset_hash,"profile_version_id":"fixture/1","profile_hash":hash_serialized_json(&payload).unwrap(),"aggregation_policy_hash":execution.aggregation_policy_hash,"execution_plan_hash":execution.hash().unwrap(),"storage_binding_hash":upload.binding_hash,"chunk_size":100});
+        let mut snapshot = json!({"dataset_ref":identity.0,"dataset_manifest":catalog.manifest.0,"dataset_version_id":identity.dataset_version_id,"dataset_hash":identity.dataset_hash,"profile_version_id":"fixture/1","profile_hash":hash_serialized_json(&payload).unwrap(),"aggregation_policy_hash":execution.aggregation_policy_hash,"execution_plan_hash":execution.hash().unwrap(),"storage_binding_hash":upload.binding_hash,"chunk_size":100});
+        if let Some(evaluator) = execution.evaluators.first() {
+            use crate::contracts::case_storage::HashScheme;
+            let object = ObjectRef {
+                storage_alias: "cases".into(),
+                key: "fixture/evaluator.wasm".into(),
+                schema: StorageFormat::EvaluatorWasm,
+                hash_scheme: HashScheme::Blake3,
+                digest: evaluator.content_hash.clone(),
+                byte_count: evaluator.wasm_size_bytes as u64,
+                revision: None,
+            };
+            snapshot["staged_evaluators"] = json!({(evaluator.content_hash.clone()): object});
+        }
         let draft = RunDraft {
             run_key: id.to_string(),
             name: None,

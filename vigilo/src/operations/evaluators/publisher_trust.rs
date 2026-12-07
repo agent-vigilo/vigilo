@@ -4,6 +4,8 @@
 //! Caller-bound publishing operations never derive this authority. Registration
 //! is replayable and revocation preserves the public key and its history.
 
+use std::collections::BTreeSet;
+
 use aws_lc_rs::{
     encoding::AsDer,
     signature::{
@@ -32,6 +34,7 @@ use sqlx::{
 use super::{
     Database,
     Error,
+    EvaluatorId,
     bounded,
     namespace,
 };
@@ -39,6 +42,7 @@ use crate::context::Context;
 
 pub(crate) const MAX_PUBLIC_KEY_PEM_BYTES: u64 = 4096;
 const PAGE_ROWS: usize = 64;
+const MAX_COMPROMISE_VERSIONS: usize = 64;
 
 /// Metadata for an authorized publisher key, including any revocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, FromRow)]
@@ -57,6 +61,23 @@ pub struct PublisherKeyPage {
     pub keys: Vec<PublisherKey>,
     /// Pass this fingerprint to `PublisherTrust::list` for the next page.
     pub next: Option<String>,
+}
+
+/// The exact publication scope of a confirmed or suspected key compromise.
+#[derive(Debug, Clone, Copy)]
+pub enum CompromiseScope<'a> {
+    /// Contain every version published with this key in its namespace.
+    AllVersions,
+    /// Contain up to 64 distinct versions verified against the same key.
+    Versions(&'a [EvaluatorId]),
+}
+
+/// Result of revoking the key and recording containment on the affected versions.
+#[derive(Debug, Serialize)]
+pub struct PublisherCompromise {
+    pub key: PublisherKey,
+    /// Versions marked by this call. Prior containment and removals are preserved.
+    pub newly_contained_versions: u64,
 }
 
 /// Operator authority to manage publisher keys in one evaluator namespace.
@@ -148,23 +169,118 @@ impl PublisherTrust {
     /// revocation time. Unknown keys and keys from other namespaces fail.
     pub async fn revoke(&self, key_id: &str) -> Result<PublisherKey, Error> {
         validate_id(key_id)?;
+        bounded(async { self.revoke_on(self.database.pool().await?, key_id).await }).await
+    }
+
+    /// Revoke the key and permanently disable affected versions in one transaction.
+    /// The selected versions must be visible and signed by this namespace key.
+    /// Whole-key scope requires an operator with complete release and evaluator
+    /// visibility. Established reasons and accepted runs retain their records.
+    pub async fn contain_compromise(
+        &self,
+        key_id: &str,
+        scope: CompromiseScope<'_>,
+        reason: &str,
+    ) -> Result<PublisherCompromise, Error> {
+        validate_id(key_id)?;
+        if reason.len() > 64 * 1024 || reason.trim().is_empty() {
+            return Err(Error::InvalidInput(
+                "compromise reason must contain text within 64 KiB",
+            ));
+        }
+        let (names, versions) = match scope {
+            CompromiseScope::AllVersions => (None, None),
+            CompromiseScope::Versions(ids) => {
+                if ids.is_empty() || ids.len() > MAX_COMPROMISE_VERSIONS {
+                    return Err(Error::InvalidInput(
+                        "select between 1 and 64 evaluator versions",
+                    ));
+                }
+                let mut distinct = BTreeSet::new();
+                for id in ids {
+                    if id.namespace() != self.namespace
+                        || !distinct.insert((id.name(), id.version()))
+                    {
+                        return Err(Error::InvalidInput(
+                            "select distinct evaluator versions in the publisher namespace",
+                        ));
+                    }
+                }
+                let (names, versions): (Vec<_>, Vec<_>) = distinct.into_iter().unzip();
+                (Some(names), Some(versions))
+            }
+        };
+
         bounded(async {
-            let pool = self.database.pool().await?;
-            let row = sqlx::query_as::<_, PublisherKey>(
-                "UPDATE evaluator_publisher_keys
-                 SET revoked_at=COALESCE(revoked_at,GREATEST(registered_at,clock_timestamp()))
-                 WHERE namespace=$1 AND key_id=$2
-                 RETURNING namespace,key_id,registered_at,revoked_at",
+            let mut tx = self.database.pool().await?.begin().await?;
+            let key = self.revoke_on(&mut *tx, key_id).await?;
+            if names.is_none() {
+                // PostgreSQL aborts instead of silently filtering an all-version incident.
+                sqlx::query("SET LOCAL row_security = off").execute(&mut *tx).await?;
+            }
+            let changed = sqlx::query(
+                "WITH affected AS MATERIALIZED (
+                   SELECT e.id FROM evaluator_package_releases r JOIN evaluators e
+                     ON e.id=r.attempt_id AND (e.namespace,e.name,e.version)=(r.namespace,r.name,r.version)
+                   WHERE r.namespace=$1 AND r.publisher_key_id=$2
+                     AND ($3::text[] IS NULL OR (r.name,r.version) IN (SELECT * FROM unnest($3,$4::text[])))
+                     AND e.publisher_compromised_at IS NULL AND e.state <> 'removed'
+                   ORDER BY e.id FOR NO KEY UPDATE OF e
+                 )
+                 UPDATE evaluators e SET state='disabled', state_reason=$5,
+                     publisher_compromised_at=statement_timestamp(), updated_at=statement_timestamp()
+                 FROM affected WHERE e.id=affected.id",
             )
             .bind(&self.namespace)
             .bind(key_id)
-            .fetch_optional(pool)
+            .bind(&names)
+            .bind(&versions)
+            .bind(reason)
+            .execute(&mut *tx)
             .await?;
-            Ok(row.ok_or(Error::InvalidInput(
-                "publisher key is not registered in this namespace",
-            ))?)
+            let (matched, covered): (i64, i64) = sqlx::query_as(
+                "SELECT count(*), count(*) FILTER (WHERE e.publisher_compromised_at IS NOT NULL OR e.state='removed')
+                 FROM evaluator_package_releases r LEFT JOIN evaluators e
+                   ON e.id=r.attempt_id AND (e.namespace,e.name,e.version)=(r.namespace,r.name,r.version)
+                 WHERE r.namespace=$1 AND r.publisher_key_id=$2
+                   AND ($3::text[] IS NULL OR (r.name,r.version) IN (SELECT * FROM unnest($3,$4::text[])))",
+            )
+            .bind(&self.namespace)
+            .bind(key_id)
+            .bind(&names)
+            .bind(&versions)
+            .fetch_one(&mut *tx)
+            .await?;
+            if names.as_ref().is_some_and(|names| matched != names.len() as i64) {
+                return Err(Error::InvalidInput("selected versions must be published by this key in this namespace").into());
+            }
+            if covered != matched {
+                return Err(Error::Conflict("publisher compromise could not cover every affected version").into());
+            }
+            tx.commit().await?;
+            Ok(PublisherCompromise { key, newly_contained_versions: changed.rows_affected() })
         })
         .await
+    }
+
+    async fn revoke_on<'e>(
+        &self,
+        db: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+        key_id: &str,
+    ) -> anyhow::Result<PublisherKey> {
+        let row = sqlx::query_as::<_, PublisherKey>(
+            "UPDATE evaluator_publisher_keys
+             SET revoked_at=COALESCE(revoked_at,GREATEST(registered_at,clock_timestamp()))
+             WHERE namespace=$1 AND key_id=$2
+             RETURNING namespace,key_id,registered_at,revoked_at",
+        )
+        .bind(&self.namespace)
+        .bind(key_id)
+        .fetch_optional(db)
+        .await?;
+        Ok(row.ok_or(Error::InvalidInput(
+            "publisher key is not registered in this namespace",
+        ))?)
     }
 }
 

@@ -228,7 +228,7 @@ pub(crate) async fn select_evaluator_by_content_hash<
     Ok(evaluator)
 }
 
-/// Updates an evaluator lifecycle state unless it has already been removed.
+/// Updates lifecycle state and preserves the reason on a contained version.
 pub(crate) async fn update_evaluator_state<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
     db: E,
     namespace: &str,
@@ -240,10 +240,11 @@ pub(crate) async fn update_evaluator_state<'e, E: sqlx::Executor<'e, Database = 
         r#"
         UPDATE evaluators
         SET state = $3,
-            state_reason = $4,
+            state_reason = CASE WHEN publisher_compromised_at IS NULL THEN $4 ELSE state_reason END,
             updated_at = now()
         WHERE namespace = $1 AND name = $2 AND version = $5
           AND state <> 'removed'::evaluator_state
+          AND (publisher_compromised_at IS NULL OR $3 IN ('disabled', 'removed'))
         "#,
     )
     .bind(namespace)

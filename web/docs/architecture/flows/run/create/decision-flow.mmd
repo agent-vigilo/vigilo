@@ -7,7 +7,7 @@ flowchart TD
     Stage --> Prepare[Verify cases and publish immutable configuration and plan]
     Prepare --> Hold{Prepare only?}
     Hold -- Yes --> Held([Creating run with held ready plan])
-    Hold -- No --> Accept{Exact published plan accepted?}
+    Hold -- No --> Accept{Exact published plan accepted with no contained evaluator?}
     Accept -- Yes --> Seed[Claim system admission and seed bounded metadata pages]
     Accept -- No --> Error
     Seed --> Verify{Exact local chunk coverage?}

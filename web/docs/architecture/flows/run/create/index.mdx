@@ -33,8 +33,10 @@ holds a ready plan without requesting execution. Retry with the same `--run-id`
 and inputs, omitting that flag, to admit it.
 
 Every evaluator reference is frozen to an exact registry ID, artifact hash, ABI,
-host adapter, and runtime version. Workers verify the immutable configuration and
-assigned case membership before execution. See
+host adapter, and runtime version. First acceptance locks the frozen evaluator
+rows and rejects any version disabled for publisher key compromise. An operator
+can separately cancel work that already has durable acceptance. Workers verify
+the immutable configuration and assigned case membership before execution. See
 [Run Preparation](/docs/architecture/case-storage/run-preparation) for storage
 configuration, limits, ownership, cancellation, and recovery.
 

@@ -32,6 +32,8 @@ pub use publication_signatures::{
     SignedOfficialManifest,
 };
 pub use publisher_trust::{
+    CompromiseScope,
+    PublisherCompromise,
     PublisherKey,
     PublisherKeyPage,
     PublisherTrust,
@@ -453,7 +455,7 @@ impl EvaluatorClient {
         .await
     }
     /// Changes lifecycle fields only. Removed is terminal; reasons are at most
-    /// 64 KiB. Hidden, missing and terminal versions return no successful mutation.
+    /// 64 KiB. A version disabled for key compromise can only stay disabled or be removed.
     pub async fn set_state(
         &self,
         id: &EvaluatorId,
@@ -478,7 +480,7 @@ impl EvaluatorClient {
             .await?;
             anyhow::ensure!(
                 changed == 1,
-                "evaluator is absent, inaccessible or permanently removed"
+                "evaluator state change is unavailable for this version"
             );
             c.finish().await?;
             Ok(())

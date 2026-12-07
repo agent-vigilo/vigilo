@@ -1,0 +1,20 @@
+sequenceDiagram
+    actor Operator
+    participant Trust as Publisher Trust
+    participant Control as Control Database
+    participant Run as Run Acceptance
+    Operator->>Trust: Contain compromise with key, scope and reason
+    Trust->>Control: Lock and revoke namespace key in transaction
+    Trust->>Control: Lock affected versions and record containment
+    alt Scope verified and updates authorized
+        Trust->>Control: Commit revocation and disablement
+        Control-->>Trust: Return key status and count
+    else Scope or database check fails
+        Trust->>Control: Roll back the transaction
+    end
+    Run->>Control: First acceptance checks frozen evaluator IDs under shared locks
+    alt A version is contained
+        Control-->>Run: Reject acceptance
+    else Frozen versions pass the check
+        Control-->>Run: Continue exact manifest acceptance
+    end

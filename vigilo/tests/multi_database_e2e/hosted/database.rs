@@ -144,7 +144,25 @@ impl Databases {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT SELECT ON database_placements TO {scheduler},{execution},{user}; GRANT SELECT,UPDATE ON database_placements TO {owner}; GRANT SELECT ON evaluators TO {execution},{user},{owner}"))).execute(pool).await?;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE POLICY official_releases ON evaluator_package_releases TO {user} USING (tenant_id IS NULL)"))).execute(pool).await?;
         let functions: Vec<(String,String)> = sqlx::query_as("SELECT p.proname,p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prosecdef AND p.prorettype<>'trigger'::regtype ORDER BY p.proname").fetch_all(pool).await?;
+        let (publisher_functions, functions): (Vec<_>, Vec<_>) = functions
+            .into_iter()
+            .partition(|(name, _)| name == "vigilo_lock_evaluator_publisher_key");
         anyhow::ensure!(functions.len() == 17, "unexpected function installation");
+        let [(_, publisher_lock)] = publisher_functions.as_slice() else {
+            anyhow::bail!("expected one publisher key locking function");
+        };
+        let runtime_can_lock_publisher: bool = sqlx::query_scalar(
+            "SELECT bool_or(has_function_privilege(role_name,$2,'EXECUTE'))
+             FROM unnest($1::text[]) AS roles(role_name)",
+        )
+        .bind([scheduler.as_str(), execution.as_str(), user.as_str()])
+        .bind(publisher_lock)
+        .fetch_one(pool)
+        .await?;
+        anyhow::ensure!(
+            !runtime_can_lock_publisher,
+            "runtime roles must not have publisher key locking authority"
+        );
         for (name, signature) in functions {
             sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "ALTER FUNCTION {signature} OWNER TO {owner}"

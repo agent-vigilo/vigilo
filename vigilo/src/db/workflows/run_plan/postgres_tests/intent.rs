@@ -116,6 +116,80 @@ async fn acceptance_binds_exact_root_and_survives_replay_without_replacement(db:
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
+async fn acceptance_fences_compromised_versions_without_revoking_existing_approval(db: PgPool) {
+    let abi = crate::evaluator_abi::current_identity();
+    let evaluator_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint)
+         VALUES('vigilo','sentiment-basic-en','0.1.0',$1,1,$2,$3,$4,$5,$6,'wasmtime','test','test') RETURNING id",
+    )
+    .bind("a".repeat(64)).bind(format!("{}/{}", abi.package, abi.interface)).bind(&abi.version)
+    .bind(&abi.world).bind(&abi.contract_hash).bind(&abi.adapter).fetch_one(&db).await.unwrap();
+    let evaluator = crate::contracts::evaluator_abi::ResolvedEvaluator {
+        http_rules: vec![],
+        evaluator_ref: "vigilo/sentiment-basic-en:0.1.0".into(),
+        evaluator_id,
+        content_hash: "a".repeat(64),
+        wasm_size_bytes: 1,
+        abi,
+        runtime: "wasmtime".into(),
+        runtime_version: "test".into(),
+        runtime_fingerprint: "test".into(),
+    };
+    let earlier = Fixture::with_evaluator(&db, 2, 2, 2, Some(evaluator.clone())).await;
+    let waiting = Fixture::with_evaluator(&db, 2, 2, 2, Some(evaluator)).await;
+    let earlier_root = earlier
+        .prepare(&db, claim(&db, earlier.plan.run_id).await.unwrap())
+        .await
+        .unwrap();
+    let waiting_root = waiting
+        .prepare(&db, claim(&db, waiting.plan.run_id).await.unwrap())
+        .await
+        .unwrap();
+    admission::accept(&db, earlier.plan.run_id, &earlier_root)
+        .await
+        .unwrap();
+
+    let mut containment = db.begin().await.unwrap();
+    sqlx::query("UPDATE evaluators SET state='disabled',state_reason='compromise fixture',publisher_compromised_at=now() WHERE id=$1")
+        .bind(evaluator_id).execute(&mut *containment).await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *containment)
+        .await
+        .unwrap();
+    let pool = db.clone();
+    let id = waiting.plan.run_id;
+    let accept = tokio::spawn(async move { admission::accept(&pool, id, &waiting_root).await });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(blocker)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("acceptance must wait on the evaluator being contained");
+    containment.commit().await.unwrap();
+    assert!(
+        format!("{:#}", accept.await.unwrap().unwrap_err())
+            .contains("disabled after publisher key compromise")
+    );
+    assert!(admission::claim(&db, id).await.is_err());
+    admission::accept(&db, earlier.plan.run_id, &earlier_root)
+        .await
+        .unwrap();
+    assert!(admission::claim(&db, earlier.plan.run_id).await.is_ok());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
 async fn acceptance_rechecks_cancellation_after_waiting_for_run_lock(db: PgPool) {
     let f = Fixture::with_size(&db, 2, 2, 2).await;
     let owner = claim(&db, f.plan.run_id).await.unwrap();

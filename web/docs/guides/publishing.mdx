@@ -135,6 +135,26 @@ record. List results include revoked keys and return a `next` fingerprint for
 replacement and then revoking the old key. A revoked key cannot be registered
 again in the same namespace.
 
+Use `contain-compromise` for a suspected or confirmed key compromise. It
+revokes the key and disables affected versions for new runs in one transaction.
+
+```bash
+vigilo evaluator publisher-keys --namespace acme contain-compromise "$KEY_ID" \
+  --all-versions --reason "Publisher key compromise"
+```
+
+Use `--all-versions` when the scope is unknown. When the scope is known,
+repeat `--version acme/my-evaluator:0.1.0` for up to 64 distinct affected
+versions. Vigilo verifies that each selected version was signed by that key.
+It retains the incident reason, published archives, and signature evidence.
+A contained version cannot return to a runnable state. Publish a trusted
+replacement as a new version.
+
+First acceptance checks even previously prepared runs for contained versions.
+Use the run cancellation operation explicitly for affected runs that were
+already accepted. Embedding hosts expose the same workflow through
+`PublisherTrust::contain_compromise`.
+
 ## Portable Packages
 
 For host-managed uploads and standalone cleanup, see the

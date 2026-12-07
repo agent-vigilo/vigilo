@@ -437,7 +437,7 @@ mod tests {
         assert_eq!(visible_subcommands(cleanup), ["once", "removed", "start"]);
         assert_eq!(
             visible_subcommands(publisher_keys),
-            ["register", "list", "revoke"]
+            ["register", "list", "revoke", "contain-compromise"]
         );
         assert_eq!(
             visible_subcommands(run_shard),

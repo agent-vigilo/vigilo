@@ -10,6 +10,7 @@ import cleanupFlow from './cleanup.mmd';
 import cellLifecycle from './cell-wasm.mmd';
 import assetFlow from './assets.mmd';
 import retentionFlow from './retention.mmd';
+import compromiseFlow from './compromise.mmd';
 
 # Package registry
 
@@ -34,6 +35,25 @@ handle scoped to one namespace and an operator-owned control database pool.
 Embedding hosts authorize key management before granting that handle.
 The control database stores public keys and their registration and revocation
 timestamps. Retaining revoked keys preserves the namespace's trust history.
+
+## Publisher Key Compromise
+
+`PublisherTrust::revoke` closes new publication for a key.
+`PublisherTrust::contain_compromise` additionally disables the affected
+versions and records the incident reason. The operator supplies either the
+verified affected identities or the whole key scope. Whole-key containment
+requires an operator database role with complete visibility into the affected
+releases and evaluator rows. PostgreSQL rejects a row-filtered whole-key
+operation.
+
+Containment takes the same publisher key lock used at publication commit.
+It locks affected evaluator rows in ID order and commits revocation and
+disablement together. First run acceptance checks those rows under shared
+locks using the frozen evaluator IDs. Previously accepted runs continue under
+their existing execution control. Operators explicitly cancel affected runs.
+The registry retains publication evidence for contained versions.
+
+<Mermaid value={compromiseFlow} />
 
 ## Publication
 

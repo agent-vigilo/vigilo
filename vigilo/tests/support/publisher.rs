@@ -51,6 +51,10 @@ impl Signer {
         })
     }
 
+    pub fn key_id(&self) -> &str {
+        &self.id
+    }
+
     pub fn attach(&self, prepared: PreparedPackage) -> Result<PreparedPackage> {
         let id = EvaluatorId::parse(&format!(
             "{}/{}:{}",
