@@ -318,9 +318,10 @@ test agent dependencies described above. Configure the repository secret
 Publishing a GitHub release tagged `vX.Y.Z` runs **Publish Vigilo Crate**.
 The workflow checks out the release commit, verifies the tag against
 `vigilo/Cargo.toml`, and requires a successful **Build** workflow for that exact
-commit (a push or manual run). It publishes only the `vigilo` crate with Cargo's
-package verification enabled. Evaluator collection releases do not trigger crate
-publication.
+commit (a push or manual run). It publishes or reuses a signed core evaluator
+collection, verifies that setup from the packaged CLI installs that collection
+into a clean registry, and publishes the `vigilo` crate. The release run records
+the collection it verified.
 
 Configure the GitHub environment `crates-io` with the required reviewers and
 release-tag deployment restrictions for your repository. Add the secret
@@ -342,8 +343,8 @@ Rerunning the job skips a version already present on crates.io. Registry errors
 fail the job instead of being treated as an absent version. To verify locally
 without uploading, run `cargo publish -p vigilo --dry-run --locked`.
 
-Official evaluator collections have their own **Release Core Evaluators** workflow;
-see [Publishing Evaluators](https://agentvigilo.com/docs/guides/publishing#core-evaluators).
+The crate workflow calls **Release Core Evaluators** to build and sign the
+collection. [Publishing Evaluators](https://agentvigilo.com/docs/guides/publishing#core-evaluators).
 
 ## Project Status
 

@@ -7,15 +7,17 @@ from an extracted temporary directory outside the checkout. No publication occur
 """
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
 import tomllib
 
 
-def verify(root, allow_dirty=False):
+def verify(root, allow_dirty=False, binary_output=None):
     """Use the package itself as the boundary; always remove extracted sources."""
     target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
     if not target.is_absolute():
@@ -36,6 +38,21 @@ def verify(root, allow_dirty=False):
         arguments = ["cargo", "test", "--locked", "--offline", "--target-dir", str(target)]
         subprocess.run([*arguments, "--lib", "--bins"], cwd=source, check=True)
         subprocess.run([*arguments, "--doc", "operations"], cwd=source, check=True)
+        if binary_output is not None:
+            result = subprocess.run(
+                ["cargo", "build", "--locked", "--offline", "--target-dir", str(target),
+                 "--bin", "vigilo", "--message-format=json-render-diagnostics"],
+                cwd=source, check=True, text=True, stdout=subprocess.PIPE,
+            )
+            executables = [
+                message["executable"]
+                for message in map(json.loads, result.stdout.splitlines())
+                if message["reason"] == "compiler-artifact" and message.get("executable")
+                and message["target"]["name"] == "vigilo" and message["target"]["kind"] == ["bin"]
+            ]
+            if len(executables) != 1:
+                raise ValueError("expected one executable built from the packaged crate")
+            shutil.copy2(executables[0], binary_output)
     return artifact
 
 
@@ -45,8 +62,11 @@ def main():
                         help="permit packaging local uncommitted changes")
     parser.add_argument("--checksum-output", type=Path,
                         help="write the verified crate's SHA-256 checksum")
+    parser.add_argument("--binary-output", type=Path,
+                        help="copy the CLI built from the packaged crate to this path")
     arguments = parser.parse_args()
-    artifact = verify(Path(__file__).resolve().parents[2], arguments.allow_dirty)
+    artifact = verify(Path(__file__).resolve().parents[2], arguments.allow_dirty,
+                      arguments.binary_output)
     if arguments.checksum_output:
         with artifact.open("rb") as package:
             checksum = hashlib.file_digest(package, "sha256").hexdigest()

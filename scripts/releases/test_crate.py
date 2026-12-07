@@ -1,12 +1,15 @@
 """Service-free checks for the crate release identity boundary."""
 import hashlib
+import json
 from pathlib import Path
+import tarfile
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from crate import validate_tag
-from verify_package import main as verify_package
+from verify_package import main as verify_package, verify
 
 
 class CrateReleaseTests(unittest.TestCase):
@@ -43,6 +46,36 @@ class CrateReleaseTests(unittest.TestCase):
                 verify_package()
 
             self.assertEqual(checksum.read_text().strip(), hashlib.sha256(contents).hexdigest())
+
+    def test_release_verifier_builds_cli_from_packaged_sources(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = root / "vigilo" / "Cargo.toml"
+            manifest.parent.mkdir()
+            manifest.write_text('[package]\nname = "vigilo"\nversion = "1.0.0"\n')
+            package_dir = root / "target" / "package"
+            package_dir.mkdir(parents=True)
+            archive = package_dir / "vigilo-1.0.0.crate"
+            with tarfile.open(archive, "w:gz") as package:
+                package.add(manifest, arcname="vigilo-1.0.0/Cargo.toml")
+            output = root / "copied-vigilo"
+
+            def cargo(command, cwd, **_):
+                if command[1] == "build":
+                    self.assertNotEqual(cwd, manifest.parent)
+                    self.assertEqual((cwd / "Cargo.toml").read_text(), manifest.read_text())
+                    binary = cwd / "vigilo"
+                    binary.write_bytes(b"packaged executable")
+                    return SimpleNamespace(stdout=json.dumps(
+                        {"reason": "compiler-artifact", "executable": str(binary),
+                         "target": {"name": "vigilo", "kind": ["bin"]}}
+                    ))
+
+            with patch("verify_package.subprocess.run", side_effect=cargo), patch.dict(
+                "verify_package.os.environ", {"CARGO_TARGET_DIR": str(root / "target")}
+            ):
+                self.assertEqual(verify(root, binary_output=output), archive)
+            self.assertEqual(output.read_bytes(), b"packaged executable")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Service-free release policy tests; no builds, network, tags, or publication."""
 import unittest
-from core_evaluators import collection_key, compare
+from core_evaluators import collection_key, compare, release_notes
 
 
 class ReleasePolicyTests(unittest.TestCase):
@@ -22,6 +22,79 @@ class ReleasePolicyTests(unittest.TestCase):
             compare([dict(entry, version="0.0.9")], [entry])
         with self.assertRaisesRegex(ValueError, "duplicate"):
             compare([entry, entry], [])
+
+    def test_notes_list_added_updated_and_removed_versions(self):
+        retained = dict(name="unchanged", version="1.0.0")
+        previous = [retained, dict(name="updated", version="1.0.0"),
+                    dict(name="removed", version="1.1.0")]
+        current = [dict(name="added", version="2.0.0"), retained,
+                   dict(name="updated", version="1.0.1")]
+        notes = release_notes(compare(current, previous))
+        self.assertIn("## Added\n\n- `vigilo/added:2.0.0`", notes)
+        self.assertIn("## Updated\n\n- `vigilo/updated` from `1.0.0` to `1.0.1`", notes)
+        self.assertIn("## Removed\n\n- `vigilo/removed:1.1.0`", notes)
+        self.assertNotIn("vigilo/unchanged", notes)
+        self.assertIn("versions are unchanged", release_notes(compare(current, current)))
+
+    def test_matching_packages_reuse_a_signed_collection_or_publish_the_first_signature(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from core_evaluators import FORMAT, REPO, SIGNATURE, SIGNED_CATALOG, main, write_catalog
+
+        entry = dict(name="sentiment", version="1.0.0", asset="sentiment-1.0.0.tar.gz",
+                     sha256="digest", sha384="sha384")
+        collection = "2026.10.28.1"
+        release = dict(tag_name=f"evaluators/{collection}", draft=False, prerelease=False,
+                       assets=[{"name": SIGNED_CATALOG}, {"name": SIGNATURE}])
+
+        def command(*args):
+            if args[:2] == ("git", "status"):
+                return ""
+            if args[:3] == ("gh", "release", "download"):
+                destination = Path(args[args.index("--dir") + 1])
+                write_catalog(destination, "catalog.json", FORMAT, collection, [entry], "sha384")
+                return ""
+            if args[:2] == ("git", "rev-parse"):
+                return "a" * 40
+            if args[:3] in (("gh", "release", "create"), ("gh", "release", "upload"),
+                            ("gh", "release", "edit")):
+                return ""
+            self.fail(f"unexpected release command {args[0:3]}")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            license_path = root / "evaluators" / "LICENSE"
+            license_path.parent.mkdir()
+            license_path.write_text("fixture license")
+            signer = root / "vigilo" / "trust" / "vigilo-evaluators-signer.pem"
+            signer.parent.mkdir(parents=True)
+            signer.write_text("fixture public key")
+            script = root / "scripts" / "releases" / "core_evaluators.py"
+            with patch("core_evaluators.__file__", str(script)), patch("core_evaluators.os.chdir"), patch(
+                "core_evaluators.copy_prepared", return_value=[entry]
+            ), patch("core_evaluators.releases", return_value=[release]), patch(
+                "core_evaluators.command", side_effect=command
+            ) as git, patch("core_evaluators.sign_catalog", return_value="fixture signature") as sign, patch(
+                "builtins.print"
+            ):
+                def publish(output):
+                    with patch("sys.argv", ["core_evaluators", "--prepared", temporary,
+                                            "--output", str(root / output)]), patch.dict(
+                        "core_evaluators.os.environ", {"VIGILO_CORE_EVALUATOR_SIGNING_KEY": "fixture"}
+                    ):
+                        return main()
+
+                self.assertEqual(publish("out"), collection)
+                self.assertEqual(git.call_count, 2)
+                sign.assert_not_called()
+
+                release["assets"] = []
+                signed_collection = publish("signed")
+                self.assertNotEqual(signed_collection, collection)
+                sign.assert_called_once()
+                git.assert_called_with("gh", "release", "edit", f"evaluators/{signed_collection}",
+                                       "--repo", REPO, "--draft=false", "--latest=false")
 
 
 class ArchiveCatalogTests(unittest.TestCase):

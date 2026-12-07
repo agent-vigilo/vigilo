@@ -101,9 +101,10 @@ def sign_catalog(body, private_key, public_keys):
 
 
 def compare(entries, previous):
-    """Reject changed bytes under an existing version; detect empty releases."""
+    """Validate version transitions and return changed package entries in name order."""
     old = {e["name"]: e for e in previous}
-    if len({e["name"] for e in entries}) != len(entries):
+    current = {e["name"]: e for e in entries}
+    if len(current) != len(entries):
         raise ValueError("duplicate evaluator name")
     for entry in entries:
         prior = old.get(entry["name"])
@@ -116,7 +117,29 @@ def compare(entries, previous):
             raise ValueError(f'{entry["name"]}: evaluator version cannot decrease')
         if prior and prior["version"] == entry["version"] and prior != entry:
             raise ValueError(f'{entry["name"]}: changed package requires a version bump')
-    return sorted(entries, key=lambda e: e["name"]) != sorted(previous, key=lambda e: e["name"])
+    return [(name, old.get(name), current.get(name))
+            for name in sorted(old.keys() | current.keys())
+            if old.get(name) != current.get(name)]
+
+
+def release_notes(changes):
+    """Describe the difference from the previous collection for release readers."""
+    sections = {"Added": [], "Updated": [], "Removed": []}
+    for name, before, after in changes:
+        if before is None:
+            sections["Added"].append(f'- `vigilo/{name}:{after["version"]}`')
+        elif after is None:
+            sections["Removed"].append(f'- `vigilo/{name}:{before["version"]}`')
+        else:
+            sections["Updated"].append(
+                f'- `vigilo/{name}` from `{before["version"]}` to `{after["version"]}`')
+
+    notes = [f'## {heading}\n\n' + "\n".join(items)
+             for heading, items in sections.items() if items]
+    if not notes:
+        notes.append("Evaluator versions are unchanged. This collection adds a signed setup manifest.")
+    notes.append("See `catalog.v2.json` for the full collection, archive digests, and source commit.")
+    return "\n\n".join(notes)
 
 
 def releases():
@@ -220,10 +243,12 @@ def main():
             previous = catalog["evaluators"]
     previous_signed = bool(published and {SIGNED_CATALOG, SIGNATURE}.issubset(
         {asset["name"] for asset in published[0]["assets"]}))
-    if not compare([{k: v for k, v in entry.items() if k != "sha384"} for entry in entries],
-                   previous) and previous_signed:
-        print("No evaluator changes; no tag or release created.")
-        return
+    changes = compare([{k: v for k, v in entry.items() if k != "sha384"} for entry in entries],
+                      previous)
+    if not changes and previous_signed:
+        collection = published[0]["tag_name"].removeprefix("evaluators/")
+        print(f"No evaluator changes. Reusing evaluators/{collection}.")
+        return collection
     # Include drafts when reserving the next sequence: never overwrite a failed release.
     today = datetime.datetime.now(datetime.timezone.utc).date()
     sequence = 1
@@ -245,13 +270,17 @@ def main():
     tag = f"evaluators/{collection}"
     command("gh", "release", "create", tag, "--repo", REPO, "--target", sha, "--draft",
             "--latest=false", "--title", f"Core Evaluators {collection}",
-            "--notes", "Official core evaluator collection. See catalog.json for exact versions and ABI identities.")
+            "--notes", release_notes(changes))
     # Upload bounded groups; a failure leaves a hidden draft for operator inspection.
     for asset in sorted(args.output.iterdir()):
         command("gh", "release", "upload", tag, str(asset), "--repo", REPO)
     command("gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest=false")
     print(f"Published {tag} at {sha}")
+    return collection
 
 
 if __name__ == "__main__":
-    main()
+    collection = main()
+    if collection and (output := os.environ.get("GITHUB_OUTPUT")):
+        with open(output, "a", encoding="utf-8") as file:
+            file.write(f"collection={collection}\n")

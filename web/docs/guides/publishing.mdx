@@ -78,22 +78,17 @@ collection pinned when resuming a specific installation.
 
 ### Releasing A Collection
 
-Automatic `vigilo setup` requires a published compatible collection. Publish that
-collection before the crate release that uses it. `--skip-evaluators` selects
-database-only setup.
-
-Maintainers run the **Release Core Evaluators** workflow independently of CLI
-releases. It tests and builds core evaluator crates, creates validated portable
-packages, and compares them with the latest published collection. Unchanged
-collections produce no tag or release. Changed package bytes or metadata require
-an evaluator version bump. Core releases use stable semantic versions and reject
-version decreases. Archive generation is deterministic; unchanged
-packages retain identical checksums. Compiler or dependency changes that alter
+Publishing the versioned Vigilo GitHub release starts the crate release
+workflow. After the release commit passes CI, the workflow calls **Release
+Core Evaluators** to test and build the evaluator packages and compare
+them with the latest published collection. A collection release lists
+added, updated, and removed evaluator versions in its release notes.
+Unchanged signed collections are reused. Changed package bytes or metadata
+require an evaluator version bump. Core releases use stable semantic versions
+and reject version decreases. Compiler or dependency changes that alter
 package bytes also require a version bump.
 
-The first signed collection can carry the same evaluator versions as the
-previous unsigned collection. Publish it before shipping the installer that
-requires signatures. Put the official signer public PEM in
+Put the official signer public PEM in
 `vigilo/trust/vigilo-evaluators-signer.pem`. Configure the private signing key
 as the `VIGILO_CORE_EVALUATOR_SIGNING_KEY` secret in the
 `core-evaluator-release` GitHub Actions environment. The release workflow
@@ -104,6 +99,9 @@ public keys before creating a draft.
 Assets are uploaded to a draft release before publication. Upload failure leaves
 a draft for inspection; setup ignores it. Published tags and assets are immutable.
 A workflow retry reserves another sequence rather than overwriting a draft.
+Before publishing the crate to crates.io, the release workflow uses the CLI
+built from the packaged crate to install the exact signed collection in a clean
+registry. The Actions run records the verified collection tag.
 
 To inspect built assets without publishing:
 

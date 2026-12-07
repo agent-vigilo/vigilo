@@ -1,7 +1,11 @@
 name: Release Core Evaluators
 
 on:
-  workflow_dispatch:
+  workflow_call:
+    outputs:
+      collection:
+        description: Published or reused evaluator collection identifier
+        value: ${{ jobs.release.outputs.collection }}
 
 permissions:
   contents: read
@@ -17,6 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -44,9 +49,12 @@ jobs:
     environment: core-evaluator-release
     permissions:
       contents: write
+    outputs:
+      collection: ${{ steps.sign.outputs.collection }}
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -56,6 +64,7 @@ jobs:
           name: prepared-core-evaluators
           path: ${{ runner.temp }}/prepared-evaluators
       - name: Verify, sign, and publish changed collection
+        id: sign
         env:
           GH_TOKEN: ${{ github.token }}
           VIGILO_CORE_EVALUATOR_SIGNING_KEY: ${{ secrets.VIGILO_CORE_EVALUATOR_SIGNING_KEY }}
