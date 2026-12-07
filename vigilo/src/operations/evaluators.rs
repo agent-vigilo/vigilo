@@ -168,11 +168,11 @@ impl PreparedPackage {
     pub(crate) fn with_official_manifest(
         mut self,
         manifest: Arc<VerifiedOfficialManifest>,
-        archive_sha384: String,
+        archive_blake3: String,
     ) -> Self {
         self.authorization = Some(publication_signatures::Authorization::Official(
             manifest,
-            archive_sha384,
+            archive_blake3,
         ));
         self
     }

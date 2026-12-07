@@ -121,7 +121,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
         client,
         &setup::EvaluatorCollectionPin {
             collection: "2026.10.28.1".into(),
-            catalog_sha256: "0".repeat(64),
+            catalog_blake3: "0".repeat(64),
         },
         None,
     ));

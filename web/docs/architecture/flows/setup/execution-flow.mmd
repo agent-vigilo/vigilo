@@ -17,14 +17,14 @@ sequenceDiagram
     end
     opt Evaluators enabled
         Setup->>GitHub: Read release metadata, bounded catalog and detached signature
-        Setup->>Setup: Verify ML-DSA-87 signature, library catalog pin and ABI set
+        Setup->>Setup: Verify ML-DSA-87 signature, BLAKE3 catalog pin and ABI set
         Setup->>DB: Batch read installed version metadata and official evidence
         loop Each evaluator (sequential)
             alt Installed version has matching archive evidence and ABI
                 Setup->>Setup: Skip download and preserve lifecycle state
             else Version absent
                 Setup->>GitHub: Stream archive into owned temporary file
-                Setup->>Setup: Verify size and SHA-384
+                Setup->>Setup: Verify size and BLAKE3 archive digest
                 Setup->>Host: Validate portable package, compile, typed-link ABI
                 Host-->>Setup: Prepared artifact
                 Setup->>Setup: Match prepared artifact to catalog

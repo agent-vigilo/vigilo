@@ -44,20 +44,19 @@ performs database-only setup and cannot be combined with a collection pin.
 Collections use `evaluators/YYYY.MM.DD.N` tags: a UTC date and a sequence starting
 at 1. CLI releases use `vX.Y.Z`. Each evaluator retains its own semantic
 version; a collection groups exact versions without coupling them to CLI releases.
-Setup searches published, non-prerelease collection tags, orders them by date and
-sequence, and selects the newest collection whose complete ABI set is supported.
-It never uses GitHub's generic latest-release pointer. A pinned incompatible
-collection fails instead of silently selecting another.
+Setup searches published, non-prerelease collection tags, orders them by date
+and sequence, and selects the newest collection with a supported manifest
+generation and complete ABI set. A pinned collection must satisfy both checks.
 
-Each release contains the signed setup manifest `catalog.v2.json` and its
-detached ML-DSA-87 signature `catalog.v2.jws`. The manifest records the source
-commit, exact evaluator versions, archive names and sizes, SHA-384 archive
+Each release contains the signed setup manifest `catalog.v3.json` and its
+detached ML-DSA-87 signature `catalog.v3.jws`. The manifest records the source
+commit, exact evaluator versions, archive names and sizes, BLAKE3-256 archive
 digests, BLAKE3 Wasm hashes, and WIT identities. Setup verifies the signature
 with the public keys bundled with Vigilo before trusting the manifest. It
 verifies each archive, embedded package identity, and exact host ABI before
-publishing. The release carries the archives, Apache-2.0 `LICENSE`,
-`catalog.json`, `SHA256SUMS`, and `BLAKE3SUMS`. To check a download
-manually, put the archives and `BLAKE3SUMS` in the same directory and run
+publishing. The release carries the archives, Apache-2.0 `LICENSE`, and
+`BLAKE3SUMS`. To check a download manually, put the archives and
+`BLAKE3SUMS` in the same directory and run
 `b3sum --check BLAKE3SUMS`.
 
 Downloads are sequential and streamed into temporary files. Catalogs are limited
@@ -116,7 +115,7 @@ cargo build -p vigilo --locked --release
 python3 scripts/releases/core_evaluators.py --prepare-only --output /tmp/core-evaluators
 ```
 
-This requires Python 3.11+, the Rust `wasm32-wasip2` target, and a new output
+This requires Python 3.11+, `b3sum`, the Rust `wasm32-wasip2` target, and a new output
 directory. The preview catalog has a placeholder collection ID. Actual release
 publication also requires GitHub CLI authentication and repository write access.
 

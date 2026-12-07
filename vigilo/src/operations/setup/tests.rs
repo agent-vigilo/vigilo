@@ -8,12 +8,12 @@ use crate::operations::Config;
 #[tokio::test]
 async fn malformed_pins_fail_before_connecting() {
     let client = Client::new(Config::new("postgresql://localhost:1/vigilo".into())).unwrap();
-    for (collection, catalog_sha256) in
+    for (collection, catalog_blake3) in
         [("latest", "0".repeat(64)), ("2026.10.28.1", "0".repeat(63))]
     {
         let pin = EvaluatorCollectionPin {
             collection: collection.into(),
-            catalog_sha256,
+            catalog_blake3,
         };
         assert!(matches!(
             install_official_evaluators(&client, &pin, None).await,

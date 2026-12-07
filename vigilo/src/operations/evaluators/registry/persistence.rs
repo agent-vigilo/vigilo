@@ -73,7 +73,7 @@ impl PackageRegistry {
             }
             let evidence = authorization.verify(&mut tx, &EvaluatorId::parse(&format!(
                 "{}/{}:{}", release.evaluator.namespace, release.evaluator.name, release.evaluator.version
-            ))?, archive_sha384).await?;
+            ))?, archive_sha384, &release.archive.blake3).await?;
             let (publisher_key, manifest) = match &evidence {
                 PublicationEvidence::Publisher { key_id, .. } => (Some(key_id), None),
                 PublicationEvidence::Official { manifest_digest, .. } => (None, Some(manifest_digest)),

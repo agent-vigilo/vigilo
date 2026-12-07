@@ -8,7 +8,6 @@ Use --prepare-only to build and inspect assets without any GitHub mutation.
 import argparse
 import base64
 import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,14 +17,14 @@ import subprocess
 import tempfile
 import tomllib
 
-from checksums import BLAKE3SUMS, write_blake3sums
+from checksums import BLAKE3SUMS, blake3_digest
 
 REPO = "agent-vigilo/vigilo"
-FORMAT = "vigilo/core-evaluators/v1"
-SIGNED_FORMAT = "vigilo/core-evaluators/v2"
-SIGNED_CATALOG = "catalog.v2.json"
-SIGNATURE = "catalog.v2.jws"
-SIGNATURE_TYPE = "vigilo-evaluator-catalog-v2+json"
+FORMAT = "vigilo/core-evaluators/v3"
+PREPARED_CATALOG = "catalog.json"
+SIGNED_CATALOG = "catalog.v3.json"
+SIGNATURE = "catalog.v3.jws"
+SIGNATURE_TYPE = "vigilo-evaluator-catalog-v3+json"
 SIGNING_SECRET = "VIGILO_CORE_EVALUATOR_SIGNING_KEY"
 
 
@@ -48,19 +47,13 @@ def describe(path, package):
     asset = f'{package["name"]}-{package["version"]}.tar.gz'
     if path.name != asset:
         raise ValueError("archive filename disagrees with manifest")
-    sha256, sha384 = hashlib.sha256(), hashlib.sha384()
-    with path.open("rb") as file:
-        while chunk := file.read(128 * 1024):
-            sha256.update(chunk)
-            sha384.update(chunk)
     return dict(name=package["name"], version=package["version"], asset=asset,
-                size_bytes=size, sha256=sha256.hexdigest(), sha384=sha384.hexdigest(),
+                size_bytes=size, archive_blake3=blake3_digest(path),
                 artifact_blake3=package["artifact_blake3"], wit=package["wit"])
 
 
-def write_catalog(output, filename, format_name, collection, entries, omit, **metadata):
-    catalog = dict(format=format_name, collection=collection, **metadata,
-                   evaluators=[{k: v for k, v in entry.items() if k != omit} for entry in entries])
+def write_catalog(output, filename, collection, entries, **metadata):
+    catalog = dict(format=FORMAT, collection=collection, **metadata, evaluators=entries)
     body = (json.dumps(catalog, indent=2) + "\n").encode()
     if len(body) > 4 * 1024 * 1024:
         raise ValueError("catalog exceeds byte limit")
@@ -140,7 +133,7 @@ def release_notes(changes):
              for heading, items in sections.items() if items]
     if not notes:
         notes.append("Evaluator versions are unchanged. This collection updates the verification assets.")
-    notes.append("See `catalog.v2.json` for the full collection, archive digests, and source commit.")
+    notes.append(f"See `{SIGNED_CATALOG}` for the full collection, archive digests, and source commit.")
     return "\n\n".join(notes)
 
 
@@ -177,7 +170,7 @@ def build(root, output, binary):
 
 def copy_prepared(source, output):
     """Admit only catalogued archives from the separate build job."""
-    path = source / "catalog.json"
+    path = source / PREPARED_CATALOG
     if path.stat().st_size > 4 * 1024 * 1024:
         raise ValueError("prepared catalog exceeds byte limit")
     catalog = json.loads(path.read_bytes())
@@ -197,7 +190,7 @@ def copy_prepared(source, output):
             raise ValueError("invalid prepared evaluator archive")
         shutil.copyfile(archive, target)
         copy = describe(target, entry)
-        if {k: v for k, v in copy.items() if k != "sha384"} != entry:
+        if copy != entry:
             raise ValueError("prepared evaluator archive changed before signing")
         result.append(copy)
     return result
@@ -224,7 +217,7 @@ def main():
                else copy_prepared(args.prepared, args.output))
     (args.output / "LICENSE").write_bytes((root / "evaluators" / "LICENSE").read_bytes())
     if args.prepare_only:
-        write_catalog(args.output, "catalog.json", FORMAT, "1970.01.01.1", entries, "sha384")
+        write_catalog(args.output, PREPARED_CATALOG, "1970.01.01.1", entries)
         print("Prepared assets only; catalog uses a placeholder collection. Nothing published.")
         return
     all_releases = releases()
@@ -235,8 +228,8 @@ def main():
     if published:
         with tempfile.TemporaryDirectory() as directory:
             command("gh", "release", "download", published[0]["tag_name"], "--repo", REPO,
-                    "--pattern", "catalog.json", "--dir", directory)
-            path = Path(directory) / "catalog.json"
+                    "--pattern", SIGNED_CATALOG, "--dir", directory)
+            path = Path(directory) / SIGNED_CATALOG
             if path.stat().st_size > 4 * 1024 * 1024:
                 raise ValueError("catalog exceeds byte limit")
             catalog = json.loads(path.read_text())
@@ -245,8 +238,7 @@ def main():
             previous = catalog["evaluators"]
     previous_complete = bool(published and {SIGNED_CATALOG, SIGNATURE, BLAKE3SUMS}.issubset(
         {asset["name"] for asset in published[0]["assets"]}))
-    changes = compare([{k: v for k, v in entry.items() if k != "sha384"} for entry in entries],
-                      previous)
+    changes = compare(entries, previous)
     if not changes and previous_complete:
         collection = published[0]["tag_name"].removeprefix("evaluators/")
         print(f"No evaluator changes. Reusing evaluators/{collection}.")
@@ -262,14 +254,12 @@ def main():
     collection = f'{today:%Y.%m.%d}.{sequence}'
     collection_key(collection)
     sha = command("git", "rev-parse", "HEAD")
-    write_blake3sums(args.output / BLAKE3SUMS, [args.output / entry["asset"] for entry in entries])
-    write_catalog(args.output, "catalog.json", FORMAT, collection, entries, "sha384")
-    manifest = write_catalog(args.output, SIGNED_CATALOG, SIGNED_FORMAT, collection, entries,
-                             "sha256", source_commit=sha)
+    manifest = write_catalog(args.output, SIGNED_CATALOG, collection, entries, source_commit=sha)
     public_keys = (root / "vigilo/trust/vigilo-evaluators-signer.pem").read_bytes()
     (args.output / SIGNATURE).write_text(sign_catalog(manifest, signing_key, public_keys))
-    checksums = "".join(f'{e["sha256"]}  {e["asset"]}\n' for e in entries)
-    (args.output / "SHA256SUMS").write_text(checksums)
+    checksums = "".join(f'{entry["archive_blake3"]}  {entry["asset"]}\n'
+                        for entry in sorted(entries, key=lambda entry: entry["asset"]))
+    (args.output / BLAKE3SUMS).write_text(checksums, encoding="utf-8", newline="\n")
     tag = f"evaluators/{collection}"
     command("gh", "release", "create", tag, "--repo", REPO, "--target", sha, "--draft",
             "--latest=false", "--title", f"Core Evaluators {collection}",

@@ -31,6 +31,10 @@ jobs:
           python-version: '3.12'
       - name: Test release policy
         run: python3 -m unittest discover -s scripts/releases -p 'test_*.py'
+      - name: Install b3sum
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends b3sum
       - name: Build evaluator packager
         run: cargo build -p vigilo --locked --release
       - name: Prepare portable packages

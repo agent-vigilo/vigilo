@@ -124,8 +124,8 @@ pub async fn validate_placements(
 pub struct EvaluatorCollectionPin {
     /// Canonical collection identifier `YYYY.MM.DD.N` without the `evaluators/` prefix.
     pub collection: String,
-    /// Lowercase hexadecimal SHA-256 of the unmodified `catalog.v2.json` release asset.
-    pub catalog_sha256: String,
+    /// Lowercase hexadecimal BLAKE3-256 of the unmodified `catalog.v3.json` release asset.
+    pub catalog_blake3: String,
 }
 
 /// Installs the pinned official collection into the client's control database.
@@ -154,15 +154,15 @@ pub async fn install_official_evaluators_with_limits(
         .map_err(|_| Error::InvalidConfiguration("invalid evaluator package limits"))?;
     core_evaluators::parse_collection(&pin.collection)
         .map_err(|_| Error::InvalidInput("invalid official evaluator collection identifier"))?;
-    if !core_evaluators::valid_hash(&pin.catalog_sha256) {
+    if !core_evaluators::valid_hash(&pin.catalog_blake3) {
         return Err(Error::InvalidInput(
-            "invalid official evaluator catalog SHA-256",
+            "invalid official evaluator catalog BLAKE3-256",
         ));
     }
     core_evaluators::install(
         &client.context(),
         Some(&pin.collection),
-        Some(&pin.catalog_sha256),
+        Some(&pin.catalog_blake3),
         github_token,
         limits,
     )

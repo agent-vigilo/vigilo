@@ -1,5 +1,6 @@
 """Service-free release policy tests; no builds, network, tags, or publication."""
 import unittest
+from unittest.mock import patch
 from core_evaluators import collection_key, compare, release_notes
 
 
@@ -11,13 +12,13 @@ class ReleasePolicyTests(unittest.TestCase):
                 collection_key(invalid)
 
     def test_unchanged_is_not_a_release_and_changed_bytes_require_version(self):
-        entry = dict(name="sentiment", version="0.1.0", sha256="a")
+        entry = dict(name="sentiment", version="0.1.0", archive_blake3="a")
         self.assertFalse(compare([entry], [dict(entry)]))
         self.assertTrue(compare([entry], []))
         self.assertTrue(compare([], [entry]))
         with self.assertRaisesRegex(ValueError, "version bump"):
-            compare([dict(entry, sha256="b")], [entry])
-        self.assertTrue(compare([dict(entry, version="0.2.0", sha256="b")], [entry]))
+            compare([dict(entry, archive_blake3="b")], [entry])
+        self.assertTrue(compare([dict(entry, version="0.2.0", archive_blake3="b")], [entry]))
         with self.assertRaisesRegex(ValueError, "cannot decrease"):
             compare([dict(entry, version="0.0.9")], [entry])
         with self.assertRaisesRegex(ValueError, "duplicate"):
@@ -37,14 +38,14 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertIn("versions are unchanged", release_notes(compare(current, current)))
 
     def test_matching_packages_reuse_a_collection_with_all_verification_assets(self):
+        import json
         import tempfile
         from pathlib import Path
-        from unittest.mock import patch
         from checksums import BLAKE3SUMS
         from core_evaluators import FORMAT, REPO, SIGNATURE, SIGNED_CATALOG, main, write_catalog
 
         entry = dict(name="sentiment", version="1.0.0", asset="sentiment-1.0.0.tar.gz",
-                     sha256="digest", sha384="sha384")
+                     archive_blake3="a" * 64)
         collection = "2026.10.28.1"
         release = dict(tag_name=f"evaluators/{collection}", draft=False, prerelease=False,
                        assets=[{"name": name} for name in (SIGNED_CATALOG, SIGNATURE, BLAKE3SUMS)])
@@ -58,7 +59,8 @@ class ReleasePolicyTests(unittest.TestCase):
                 return ""
             if args[:3] == ("gh", "release", "download"):
                 destination = Path(args[args.index("--dir") + 1])
-                write_catalog(destination, "catalog.json", FORMAT, collection, [entry], "sha384")
+                self.assertEqual(args[args.index("--pattern") + 1], SIGNED_CATALOG)
+                write_catalog(destination, SIGNED_CATALOG, collection, [entry], source_commit="a" * 40)
                 return ""
             if args[:2] == ("git", "rev-parse"):
                 return "a" * 40
@@ -82,9 +84,7 @@ class ReleasePolicyTests(unittest.TestCase):
                 "core_evaluators.command", side_effect=command
             ) as git, patch("core_evaluators.sign_catalog", return_value="fixture signature") as sign, patch(
                 "builtins.print"
-            ), patch(
-                "checksums.subprocess.check_output", return_value="a" * 64 + "\n"
-            ) as b3sum:
+            ):
                 def publish(output):
                     with patch("sys.argv", ["core_evaluators", "--prepared", temporary,
                                             "--output", str(root / output)]), patch.dict(
@@ -95,18 +95,19 @@ class ReleasePolicyTests(unittest.TestCase):
                 self.assertEqual(publish("out"), collection)
                 self.assertEqual(git.call_count, 2)
                 sign.assert_not_called()
-                b3sum.assert_not_called()
 
                 release["assets"].pop()
                 signed_collection = publish("signed")
                 self.assertNotEqual(signed_collection, collection)
                 sign.assert_called_once()
-                b3sum.assert_called_once_with(
-                    ["b3sum", "--no-mmap", "--no-names", "--", str(root / "signed" / entry["asset"])],
-                    text=True,
-                )
+                manifest = (root / "signed" / SIGNED_CATALOG).read_bytes()
+                self.assertEqual(sign.call_args.args[0], manifest)
+                self.assertEqual(json.loads(manifest)["format"], FORMAT)
+                self.assertEqual(json.loads(manifest)["evaluators"], [entry])
                 self.assertEqual((root / "signed" / BLAKE3SUMS).read_text(),
                                  f'{"a" * 64}  {entry["asset"]}\n')
+                self.assertFalse((root / "signed" / "catalog.json").exists())
+                self.assertFalse((root / "signed" / "SHA256SUMS").exists())
                 git.assert_any_call("gh", "release", "upload", f"evaluators/{signed_collection}",
                                     str(root / "signed" / BLAKE3SUMS), "--repo", REPO)
                 git.assert_called_with("gh", "release", "edit", f"evaluators/{signed_collection}",
@@ -115,7 +116,6 @@ class ReleasePolicyTests(unittest.TestCase):
 
 class ArchiveCatalogTests(unittest.TestCase):
     def test_catalog_describes_exact_archive_without_extracting(self):
-        import hashlib
         from pathlib import Path
         import tempfile
         from core_evaluators import describe
@@ -124,10 +124,13 @@ class ArchiveCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "test-0.1.0.tar.gz"
             path.write_bytes(b"exact bytes from the verified packager")
-            entry = describe(path, package)
+            with patch("checksums.subprocess.check_output", return_value="a" * 64 + "\n") as b3sum:
+                entry = describe(path, package)
+            b3sum.assert_called_once_with(
+                ["b3sum", "--no-mmap", "--no-names", "--", str(path)], text=True,
+            )
             self.assertEqual(entry["size_bytes"], path.stat().st_size)
-            self.assertEqual(entry["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
-            self.assertEqual(entry["sha384"], hashlib.sha384(path.read_bytes()).hexdigest())
+            self.assertEqual(entry["archive_blake3"], "a" * 64)
             self.assertEqual(entry["name"], "test")
             self.assertEqual(entry["artifact_blake3"], "content")
             self.assertEqual(list(Path(directory).iterdir()), [path])
@@ -141,7 +144,6 @@ class ArchiveCatalogTests(unittest.TestCase):
         from pathlib import Path
         import subprocess
         import tempfile
-        from unittest.mock import patch
         from core_evaluators import build
 
         with tempfile.TemporaryDirectory() as directory:
@@ -156,7 +158,8 @@ class ArchiveCatalogTests(unittest.TestCase):
                 "name": "example", "version": "0.1.0", "artifact_blake3": "content",
                 "wit": {}, "files": {"README.md": "digest", "docs/data.json": "digest"},
             }})
-            with patch("core_evaluators.command", side_effect=["", "", description, ""]) as command:
+            with patch("core_evaluators.command", side_effect=["", "", description, ""]) as command, \
+                 patch("core_evaluators.blake3_digest", return_value="a" * 64):
                 self.assertEqual(build(root, root, Path("vigilo"))[0]["asset"], archive.name)
                 command.assert_called_with(
                     "git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--",
@@ -171,7 +174,7 @@ class ArchiveCatalogTests(unittest.TestCase):
     def test_signing_job_rehashes_prepared_archives(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from core_evaluators import FORMAT, copy_prepared, describe, write_catalog
+        from core_evaluators import PREPARED_CATALOG, copy_prepared, describe, write_catalog
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -180,12 +183,17 @@ class ArchiveCatalogTests(unittest.TestCase):
                 path.mkdir()
             archive = prepared / "fixture-1.0.0.tar.gz"
             archive.write_bytes(b"original")
-            entry = describe(archive, dict(name="fixture", version="1.0.0", artifact_blake3="wasm", wit={}))
-            write_catalog(prepared, "catalog.json", FORMAT, "1970.01.01.1", [entry], "sha384")
-            self.assertEqual(copy_prepared(prepared, output), [entry])
-            archive.write_bytes(b"tampered")
-            with self.assertRaisesRegex(ValueError, "changed before signing"):
-                copy_prepared(prepared, rejected)
+            def digest(path):
+                return ("a" if path.read_bytes() == b"original" else "b") * 64
+
+            package = dict(name="fixture", version="1.0.0", artifact_blake3="wasm", wit={})
+            with patch("core_evaluators.blake3_digest", side_effect=digest):
+                entry = describe(archive, package)
+                write_catalog(prepared, PREPARED_CATALOG, "1970.01.01.1", [entry])
+                self.assertEqual(copy_prepared(prepared, output), [entry])
+                archive.write_bytes(b"tampered")
+                with self.assertRaisesRegex(ValueError, "changed before signing"):
+                    copy_prepared(prepared, rejected)
 
 
 class LicensePackagingTests(unittest.TestCase):

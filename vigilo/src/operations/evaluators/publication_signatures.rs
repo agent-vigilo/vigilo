@@ -113,8 +113,8 @@ pub enum PublicationEvidence {
     Official {
         /// SHA-384 digest of the signed manifest.
         manifest_digest: String,
-        /// SHA-384 digest of the exact archive from the signed manifest.
-        archive_sha384: String,
+        /// BLAKE3-256 digest of the exact archive from the signed manifest.
+        archive_blake3: String,
     },
 }
 
@@ -124,6 +124,7 @@ impl Authorization {
         connection: &mut sqlx::PgConnection,
         evaluator: &EvaluatorId,
         archive_sha384: &[u8; 48],
+        archive_blake3: &str,
     ) -> anyhow::Result<PublicationEvidence> {
         match self {
             Self::Publisher(proof) => {
@@ -149,7 +150,7 @@ impl Authorization {
                 })
             }
             Self::Official(manifest, expected) => {
-                if expected != &digest_hex(archive_sha384) || evaluator.namespace() != "vigilo" {
+                if expected != archive_blake3 || evaluator.namespace() != "vigilo" {
                     return Err(Error::InvalidInput(
                         "official evaluator archive differs from signed manifest",
                     )
@@ -166,7 +167,7 @@ impl Authorization {
                 .await?;
                 Ok(PublicationEvidence::Official {
                     manifest_digest: manifest.digest.clone(),
-                    archive_sha384: expected.clone(),
+                    archive_blake3: expected.clone(),
                 })
             }
         }
@@ -256,6 +257,7 @@ mod tests {
         let registered = trust.register(pem.as_bytes()).await.unwrap();
         let id = EvaluatorId::parse("acme/score:1.0.0").unwrap();
         let digest: [u8; 48] = Sha384::digest(b"fixture archive").into();
+        let archive_blake3 = blake3::hash(b"fixture archive").to_hex();
         let mut signature = [0; 4627];
         key.sign(
             &PublisherSignature::signing_payload(&id, &digest),
@@ -267,13 +269,19 @@ mod tests {
         );
 
         let mut invalid = pool.begin().await.unwrap();
-        assert!(proof.verify(&mut invalid, &id, &[0; 48]).await.is_err());
+        assert!(
+            proof
+                .verify(&mut invalid, &id, &[0; 48], archive_blake3.as_str())
+                .await
+                .is_err()
+        );
         assert!(
             proof
                 .verify(
                     &mut invalid,
                     &EvaluatorId::parse("acme/score:2.0.0").unwrap(),
-                    &digest
+                    &digest,
+                    archive_blake3.as_str(),
                 )
                 .await
                 .is_err()
@@ -283,7 +291,8 @@ mod tests {
                 .verify(
                     &mut invalid,
                     &EvaluatorId::parse("other/score:1.0.0").unwrap(),
-                    &digest
+                    &digest,
+                    archive_blake3.as_str(),
                 )
                 .await
                 .is_err()
@@ -292,7 +301,10 @@ mod tests {
 
         let mut publication = pool.begin().await.unwrap();
         assert!(matches!(
-            proof.verify(&mut publication, &id, &digest).await.unwrap(),
+            proof
+                .verify(&mut publication, &id, &digest, archive_blake3.as_str())
+                .await
+                .unwrap(),
             PublicationEvidence::Publisher { .. }
         ));
         let publisher_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -328,7 +340,12 @@ mod tests {
         let mut later_publication = pool.begin().await.unwrap();
         assert!(
             proof
-                .verify(&mut later_publication, &id, &digest)
+                .verify(
+                    &mut later_publication,
+                    &id,
+                    &digest,
+                    archive_blake3.as_str()
+                )
                 .await
                 .is_err()
         );

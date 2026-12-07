@@ -159,7 +159,7 @@ async fn release_downloader_keeps_the_api_token_on_its_https_origin() -> anyhow:
     let api = Peer::bind(aws_lc_rs::kx_group::X25519).await?;
     let assets = Peer::bind(aws_lc_rs::kx_group::X25519).await?;
     let api_url = format!("https://{}/releases", api.addr()?).parse()?;
-    let asset_url = format!("https://{}/catalog.v2.json", assets.addr()?);
+    let asset_url = format!("https://{}/catalog.v3.json", assets.addr()?);
     let client = http::client_builder()
         .no_proxy()
         .add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(fixture(
@@ -191,7 +191,7 @@ async fn release_downloader_keeps_the_api_token_on_its_https_origin() -> anyhow:
     };
     let asset = assets.respond("fixture manifest", |headers| {
         ensure!(
-            headers.starts_with("GET /catalog.v2.json HTTP/1.1\r\n")
+            headers.starts_with("GET /catalog.v3.json HTTP/1.1\r\n")
                 && authorization(headers).is_none(),
             "the download origin must receive a GET without the bearer token"
         );
