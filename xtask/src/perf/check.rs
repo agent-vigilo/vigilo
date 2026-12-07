@@ -503,7 +503,7 @@ fn validate_profile_implementation_contract(
 
 /// Checks fixture cardinalities and Compose isolation markers without starting services.
 fn validate_service_configuration(root: &Path) -> Result<()> {
-    let fixture = fixture::load(root, "mvp-v2")?;
+    let fixture = fixture::load(root, "mvp-v1")?;
     if fixture.coordinator.chunks != 512
         || fixture.run_create.cases != 1001
         || fixture.lifecycle.cases == 0

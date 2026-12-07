@@ -2186,7 +2186,7 @@ mod tests {
             target_utilization: 0.70,
             bootstrap_resamples: 100,
             bootstrap_seed: 7,
-            capacity_fixture: "mvp-v2".into(),
+            capacity_fixture: "mvp-v1".into(),
             workload: WorkloadMix {
                 peak_case_rate: 20.0,
                 duty_cycle: 0.5,

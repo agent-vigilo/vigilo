@@ -50,7 +50,7 @@ requires them. Their setup remains outside the measured process boundary.
 - `performance/environments/*.toml` describe hosts on which results may be
   considered comparable.
 - `performance/fixtures/*.toml` define deterministic logical input shapes.
-  The `mvp-v2` fixture derives dataset and case UUIDv8 identifiers from BLAKE3.
+  The `mvp-v1` fixture derives dataset and case UUIDv8 identifiers from BLAKE3.
 - `performance/deployments/*.toml` define named workload mixes, topology,
   amplification assumptions, boundedness, and independently sourced limits.
 - `performance/suppressions-v1.toml` is the only suppression registry. Entries

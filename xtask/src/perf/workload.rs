@@ -4511,7 +4511,7 @@ mod tests {
     #[test]
     fn completed_workload_shapes_resolve_and_unknown_shapes_fail_closed() {
         let root = crate::perf::artifact::workspace_root().unwrap();
-        let fixture = load(&root, "mvp-v2").unwrap();
+        let fixture = load(&root, "mvp-v1").unwrap();
 
         assert_eq!(
             workload_shape(&fixture, "run.create.v1", "cases-1001").unwrap(),

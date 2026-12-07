@@ -4,7 +4,7 @@ description = "Illustrative single-placement workload; replace operator-declared
 target_utilization = 0.70
 bootstrap_resamples = 2000
 bootstrap_seed = 1414676817
-capacity_fixture = "mvp-v2"
+capacity_fixture = "mvp-v1"
 
 [workload]
 peak_case_rate = 100.0
