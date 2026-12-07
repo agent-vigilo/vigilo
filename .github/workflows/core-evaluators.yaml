@@ -63,6 +63,10 @@ jobs:
         with:
           name: prepared-core-evaluators
           path: ${{ runner.temp }}/prepared-evaluators
+      - name: Install b3sum
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends b3sum
       - name: Verify, sign, and publish changed collection
         id: sign
         env:

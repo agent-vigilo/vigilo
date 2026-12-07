@@ -61,6 +61,8 @@ jobs:
     runs-on: ubuntu-latest
     environment: crates-io
     timeout-minutes: 45
+    outputs:
+      blake3sums: ${{ steps.package.outputs.blake3sums }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -70,6 +72,10 @@ jobs:
         with:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install b3sum
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends b3sum
       - name: Fetch locked build dependencies
         run: cargo fetch --locked
       - name: Verify the packaged crate outside the workspace
@@ -77,8 +83,10 @@ jobs:
         run: |
           python3 scripts/releases/verify_package.py \
             --checksum-output "$RUNNER_TEMP/vigilo-checksum" \
+            --blake3-sums-output "$RUNNER_TEMP/BLAKE3SUMS" \
             --binary-output "$RUNNER_TEMP/vigilo-packaged"
           echo "checksum=$(cat "$RUNNER_TEMP/vigilo-checksum")" >> "$GITHUB_OUTPUT"
+          echo "blake3sums=$(cat "$RUNNER_TEMP/BLAKE3SUMS")" >> "$GITHUB_OUTPUT"
       - name: Install the signed evaluator collection into a clean registry
         env:
           EVALUATOR_COLLECTION: ${{ needs.publish-evaluators.outputs.collection }}
@@ -115,9 +123,34 @@ jobs:
           CHECKSUM: ${{ steps.package.outputs.checksum }}
         run: python3 scripts/releases/registry.py --version "$CRATE_VERSION" --checksum "$CHECKSUM" --wait
 
+  publish-checksum:
+    name: Attach the verified crate's BLAKE3SUMS
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish or verify the checksum asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          BLAKE3SUMS: ${{ needs.publish.outputs.blake3sums }}
+        run: |
+          test -n "$BLAKE3SUMS"
+          checksum="$RUNNER_TEMP/BLAKE3SUMS"
+          printf '%s\n' "$BLAKE3SUMS" > "$checksum"
+          existing="$(gh release view "$RELEASE_TAG" --json assets --jq '[.assets[] | select(.name == "BLAKE3SUMS")] | length')"
+          if [[ "$existing" == 0 ]]; then
+            gh release upload "$RELEASE_TAG" "$checksum"
+          else
+            gh release download "$RELEASE_TAG" --pattern BLAKE3SUMS --output "$RUNNER_TEMP/published-sums"
+            cmp "$checksum" "$RUNNER_TEMP/published-sums"
+          fi
+
   deploy-docs:
     name: Deploy Vigilo release docs
-    needs: publish
+    needs: publish-checksum
     permissions:
       contents: read
       id-token: write

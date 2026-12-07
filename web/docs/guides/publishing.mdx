@@ -56,7 +56,9 @@ digests, BLAKE3 Wasm hashes, and WIT identities. Setup verifies the signature
 with the public keys bundled with Vigilo before trusting the manifest. It
 verifies each archive, embedded package identity, and exact host ABI before
 publishing. The release carries the archives, Apache-2.0 `LICENSE`,
-`catalog.json`, and `SHA256SUMS`.
+`catalog.json`, `SHA256SUMS`, and `BLAKE3SUMS`. To check a download
+manually, put the archives and `BLAKE3SUMS` in the same directory and run
+`b3sum --check BLAKE3SUMS`.
 
 Downloads are sequential and streamed into temporary files. Catalogs are limited
 to 4 MiB and 1,000 evaluators. Setup enforces the same
@@ -83,7 +85,7 @@ workflow. After the release commit passes CI, the workflow calls **Release
 Core Evaluators** to test and build the evaluator packages and compare
 them with the latest published collection. A collection release lists
 added, updated, and removed evaluator versions in its release notes.
-Unchanged signed collections are reused. Changed package bytes or metadata
+Unchanged signed collections with `BLAKE3SUMS` are reused. Changed package bytes or metadata
 require an evaluator version bump. Core releases use stable semantic versions
 and reject version decreases. Compiler or dependency changes that alter
 package bytes also require a version bump.
@@ -102,6 +104,10 @@ A workflow retry reserves another sequence rather than overwriting a draft.
 Before publishing the crate to crates.io, the release workflow uses the CLI
 built from the packaged crate to install the exact signed collection in a clean
 registry. The Actions run records the verified collection tag.
+After crates.io confirms the published archive's SHA-256, the workflow
+attaches the crate's `BLAKE3SUMS` to the versioned Vigilo GitHub release.
+Download the matching `.crate` from crates.io and run the same check beside
+that release's checksum file.
 
 To inspect built assets without publishing:
 

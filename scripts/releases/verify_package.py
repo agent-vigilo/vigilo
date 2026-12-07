@@ -16,6 +16,8 @@ import tarfile
 import tempfile
 import tomllib
 
+from checksums import write_blake3sums
+
 
 def verify(root, allow_dirty=False, binary_output=None):
     """Use the package itself as the boundary; always remove extracted sources."""
@@ -62,6 +64,8 @@ def main():
                         help="permit packaging local uncommitted changes")
     parser.add_argument("--checksum-output", type=Path,
                         help="write the verified crate's SHA-256 checksum")
+    parser.add_argument("--blake3-sums-output", type=Path,
+                        help="write a BLAKE3SUMS entry for the verified crate")
     parser.add_argument("--binary-output", type=Path,
                         help="copy the CLI built from the packaged crate to this path")
     arguments = parser.parse_args()
@@ -71,6 +75,8 @@ def main():
         with artifact.open("rb") as package:
             checksum = hashlib.file_digest(package, "sha256").hexdigest()
         arguments.checksum_output.write_text(f"{checksum}\n")
+    if arguments.blake3_sums_output:
+        write_blake3sums(arguments.blake3_sums_output, [artifact])
 
 
 if __name__ == "__main__":

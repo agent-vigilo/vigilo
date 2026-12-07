@@ -36,17 +36,22 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertNotIn("vigilo/unchanged", notes)
         self.assertIn("versions are unchanged", release_notes(compare(current, current)))
 
-    def test_matching_packages_reuse_a_signed_collection_or_publish_the_first_signature(self):
+    def test_matching_packages_reuse_a_collection_with_all_verification_assets(self):
         import tempfile
         from pathlib import Path
         from unittest.mock import patch
+        from checksums import BLAKE3SUMS
         from core_evaluators import FORMAT, REPO, SIGNATURE, SIGNED_CATALOG, main, write_catalog
 
         entry = dict(name="sentiment", version="1.0.0", asset="sentiment-1.0.0.tar.gz",
                      sha256="digest", sha384="sha384")
         collection = "2026.10.28.1"
         release = dict(tag_name=f"evaluators/{collection}", draft=False, prerelease=False,
-                       assets=[{"name": SIGNED_CATALOG}, {"name": SIGNATURE}])
+                       assets=[{"name": name} for name in (SIGNED_CATALOG, SIGNATURE, BLAKE3SUMS)])
+
+        def prepare(_source, output):
+            (output / entry["asset"]).write_bytes(b"verified archive")
+            return [entry]
 
         def command(*args):
             if args[:2] == ("git", "status"):
@@ -72,12 +77,14 @@ class ReleasePolicyTests(unittest.TestCase):
             signer.write_text("fixture public key")
             script = root / "scripts" / "releases" / "core_evaluators.py"
             with patch("core_evaluators.__file__", str(script)), patch("core_evaluators.os.chdir"), patch(
-                "core_evaluators.copy_prepared", return_value=[entry]
+                "core_evaluators.copy_prepared", side_effect=prepare
             ), patch("core_evaluators.releases", return_value=[release]), patch(
                 "core_evaluators.command", side_effect=command
             ) as git, patch("core_evaluators.sign_catalog", return_value="fixture signature") as sign, patch(
                 "builtins.print"
-            ):
+            ), patch(
+                "checksums.subprocess.check_output", return_value="a" * 64 + "\n"
+            ) as b3sum:
                 def publish(output):
                     with patch("sys.argv", ["core_evaluators", "--prepared", temporary,
                                             "--output", str(root / output)]), patch.dict(
@@ -88,11 +95,20 @@ class ReleasePolicyTests(unittest.TestCase):
                 self.assertEqual(publish("out"), collection)
                 self.assertEqual(git.call_count, 2)
                 sign.assert_not_called()
+                b3sum.assert_not_called()
 
-                release["assets"] = []
+                release["assets"].pop()
                 signed_collection = publish("signed")
                 self.assertNotEqual(signed_collection, collection)
                 sign.assert_called_once()
+                b3sum.assert_called_once_with(
+                    ["b3sum", "--no-mmap", "--no-names", "--", str(root / "signed" / entry["asset"])],
+                    text=True,
+                )
+                self.assertEqual((root / "signed" / BLAKE3SUMS).read_text(),
+                                 f'{"a" * 64}  {entry["asset"]}\n')
+                git.assert_any_call("gh", "release", "upload", f"evaluators/{signed_collection}",
+                                    str(root / "signed" / BLAKE3SUMS), "--repo", REPO)
                 git.assert_called_with("gh", "release", "edit", f"evaluators/{signed_collection}",
                                        "--repo", REPO, "--draft=false", "--latest=false")
 

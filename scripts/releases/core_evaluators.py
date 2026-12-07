@@ -18,6 +18,8 @@ import subprocess
 import tempfile
 import tomllib
 
+from checksums import BLAKE3SUMS, write_blake3sums
+
 REPO = "agent-vigilo/vigilo"
 FORMAT = "vigilo/core-evaluators/v1"
 SIGNED_FORMAT = "vigilo/core-evaluators/v2"
@@ -137,7 +139,7 @@ def release_notes(changes):
     notes = [f'## {heading}\n\n' + "\n".join(items)
              for heading, items in sections.items() if items]
     if not notes:
-        notes.append("Evaluator versions are unchanged. This collection adds a signed setup manifest.")
+        notes.append("Evaluator versions are unchanged. This collection updates the verification assets.")
     notes.append("See `catalog.v2.json` for the full collection, archive digests, and source commit.")
     return "\n\n".join(notes)
 
@@ -241,11 +243,11 @@ def main():
             if catalog["format"] != FORMAT or catalog["collection"] != published[0]["tag_name"].removeprefix("evaluators/"):
                 raise ValueError("published catalog identity mismatch")
             previous = catalog["evaluators"]
-    previous_signed = bool(published and {SIGNED_CATALOG, SIGNATURE}.issubset(
+    previous_complete = bool(published and {SIGNED_CATALOG, SIGNATURE, BLAKE3SUMS}.issubset(
         {asset["name"] for asset in published[0]["assets"]}))
     changes = compare([{k: v for k, v in entry.items() if k != "sha384"} for entry in entries],
                       previous)
-    if not changes and previous_signed:
+    if not changes and previous_complete:
         collection = published[0]["tag_name"].removeprefix("evaluators/")
         print(f"No evaluator changes. Reusing evaluators/{collection}.")
         return collection
@@ -260,6 +262,7 @@ def main():
     collection = f'{today:%Y.%m.%d}.{sequence}'
     collection_key(collection)
     sha = command("git", "rev-parse", "HEAD")
+    write_blake3sums(args.output / BLAKE3SUMS, [args.output / entry["asset"] for entry in entries])
     write_catalog(args.output, "catalog.json", FORMAT, collection, entries, "sha384")
     manifest = write_catalog(args.output, SIGNED_CATALOG, SIGNED_FORMAT, collection, entries,
                              "sha256", source_commit=sha)
