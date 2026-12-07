@@ -63,6 +63,7 @@ and the [library boundary and example](https://agentvigilo.com/docs/architecture
 - [CLI reference](https://agentvigilo.com/docs/guides/cli-reference)
 - [Create evaluators](https://agentvigilo.com/docs/guides/creating-evaluators)
 - [Publish evaluators](https://agentvigilo.com/docs/guides/publishing)
+- [Post-quantum deployment and verification](https://agentvigilo.com/docs/guides/post-quantum)
 - [Architecture](https://agentvigilo.com/docs/architecture/structure/)
 - [Report an issue](https://github.com/agent-vigilo/vigilo/issues)
 

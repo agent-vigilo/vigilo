@@ -50,7 +50,10 @@ function HomepageHeader() {
             How it works
           </Link>
         </div>
-        <p className={styles.projectDetails}>Source available. Self-hosted.</p>
+        <p className={styles.projectDetails}>
+          Source available. Self-hosted.{' '}
+          <Link to="/docs/guides/post-quantum">See the verified post-quantum deployment profile</Link>.
+        </p>
       </div>
     </header>
   );
