@@ -184,6 +184,10 @@ async fn exercise_assets(
     .bind(release.id)
     .fetch_one(db)
     .await?;
+    assert_eq!(
+        descriptor["archive"]["blake3"].as_str(),
+        Some(blake3::hash(&archive_v1).to_hex().as_str())
+    );
     let object_key = |object: &serde_json::Value| {
         format!(
             "{}/{}",

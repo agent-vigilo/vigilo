@@ -57,6 +57,10 @@ The registry retains publication evidence for contained versions.
 
 ## Publication
 
+Direct publication computes the archive's BLAKE3 digest while receiving it
+into private scratch. The registry verifies the stored archive against that
+digest before committing the release.
+
 `begin_upload` looks up the version with one indexed query. A matching
 fingerprint returns the committed release. A mismatch returns a conflict.
 For a new version with presigned uploads enabled, the service records a private marker and issues a 15-minute
@@ -64,11 +68,12 @@ PUT URL signed for the declared compressed length and conditional creation.
 Send every returned header and keep the URL private. Use the original
 preflight request to recover the outcome after an uncertain response.
 
-`finish_upload` takes the publisher signature and verifies the archive, logical fingerprint, embedded identity,
-and supported ABI. It verifies each extracted object before committing the
+`finish_upload` computes the archive's BLAKE3 digest while reading the uploaded
+bytes. It verifies the archive, logical fingerprint, embedded identity, and
+supported ABI. It verifies each extracted object before committing the
 release, signature evidence, and attempt claim in one transaction. The commit
 locks the active publisher key while verifying the signature against the exact
-archive digest. A hosted publishing role needs explicit `EXECUTE` on
+archive's SHA-384 digest. A hosted publishing role needs explicit `EXECUTE` on
 `vigilo_lock_evaluator_publisher_key(text,text)`. The version becomes visible
 at commit. The publication window is one hour.
 

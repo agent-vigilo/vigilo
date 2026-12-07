@@ -306,6 +306,8 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     let prepared = evaluator
         .prepare_package(archive.as_slice(), &cancel)
         .await?;
+    let archive_digest = blake3::hash(&archive);
+    assert_eq!(prepared.archive_blake3(), archive_digest.as_bytes());
     let mut request = PackageUploadRequest {
         evaluator: EvaluatorId::parse("vigilo/registry-fixture:0.1.0")?,
         fingerprint: prepared.package_fingerprint().into(),
@@ -393,10 +395,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         evaluator.publication_evidence(&request.evaluator).await?,
         Some(vigilo::operations::evaluators::PublicationEvidence::Publisher { .. })
     ));
-    assert_eq!(
-        a.archive.blake3,
-        blake3::hash(&archive).to_hex().to_string()
-    );
+    assert_eq!(a.archive.blake3, archive_digest.to_hex().to_string());
     assert_eq!(a.archive.bytes, archive.len() as u64);
     let archive_key = format!("{}/{}", storage.prefix, a.archive.key);
     assert_eq!(storage.read(&archive_key).await?, archive);

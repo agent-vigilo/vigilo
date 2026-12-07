@@ -142,12 +142,18 @@ pub struct PreparedPackage {
     file: tempfile::NamedTempFile,
     files: crate::evaluator_package::Files,
     archive_bytes: u64,
+    archive_blake3: blake3::Hash,
     archive_sha384: [u8; 48],
     authorization: Option<publication_signatures::Authorization>,
     package_fingerprint: String,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl PreparedPackage {
+    /// BLAKE3-256 digest of the exact compressed archive received by preparation.
+    pub fn archive_blake3(&self) -> &[u8; 32] {
+        self.archive_blake3.as_bytes()
+    }
+
     /// SHA-384 digest of the exact prepared archive.
     pub fn archive_sha384(&self) -> &[u8; 48] {
         &self.archive_sha384
@@ -370,7 +376,8 @@ impl EvaluatorClient {
         let mut reader = reader.take(limits.archive_bytes + 1);
         let receipt = async {
             use sha2::Digest as _;
-            let mut digest = sha2::Sha384::new();
+            let mut archive_blake3 = blake3::Hasher::new();
+            let mut archive_sha384 = sha2::Sha384::new();
             let mut buffer = vec![0; 32 * 1024];
             let mut length = 0u64;
             loop {
@@ -379,12 +386,17 @@ impl EvaluatorClient {
                     break;
                 }
                 out.write_all(&buffer[..read]).await?;
-                digest.update(&buffer[..read]);
+                archive_blake3.update(&buffer[..read]);
+                archive_sha384.update(&buffer[..read]);
                 length += read as u64;
             }
-            Ok::<_, std::io::Error>((length, digest.finalize().into()))
+            Ok::<_, std::io::Error>((
+                length,
+                archive_blake3.finalize(),
+                archive_sha384.finalize().into(),
+            ))
         };
-        let (length, archive_sha384) = tokio::select! {
+        let (length, archive_blake3, archive_sha384) = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(Error::Cancelled),
             result = receipt => result.map_err(|error| Error::Dependency(error.into()))?,
@@ -406,6 +418,7 @@ impl EvaluatorClient {
                 file,
                 files,
                 archive_bytes: length,
+                archive_blake3,
                 archive_sha384,
                 authorization: None,
                 package_fingerprint: verified.summary.fingerprint,

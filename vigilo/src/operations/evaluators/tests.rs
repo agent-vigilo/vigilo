@@ -2,6 +2,11 @@
 use serde_json::json;
 
 use super::*;
+
+#[cfg(feature = "evaluator-abi-fixtures")]
+#[path = "../../../tests/support/evaluator_package.rs"]
+mod archive_fixture;
+
 fn root() -> super::super::Client {
     super::super::Client::new(super::super::Config::new(
         "postgres://unused@127.0.0.1:1/unused".into(),
@@ -39,6 +44,92 @@ async fn invalid_configuration_and_cancelled_receipt_do_not_open_services() {
             .await,
         Err(Error::Cancelled)
     ));
+}
+
+#[tokio::test]
+async fn failed_and_cancelled_archive_receipt_releases_admission() {
+    use std::time::Duration;
+
+    use tokio::io::AsyncWriteExt;
+    use tokio_util::io::StreamReader;
+
+    let client = root()
+        .evaluators(
+            "vigilo",
+            Options {
+                package_limits: PackageLimits {
+                    archive_bytes: 16,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let failed = StreamReader::new(futures_util::stream::iter([
+        Ok(bytes::Bytes::from_static(b"partial")),
+        Err(std::io::Error::other("archive source failed")),
+    ]));
+    assert!(matches!(
+        client.prepare_package(failed, &cancel).await,
+        Err(Error::Dependency(error)) if error.to_string() == "archive source failed"
+    ));
+
+    let (reader, mut writer) = tokio::io::duplex(4);
+    let receipt = client.prepare_package(reader, &cancel);
+    tokio::pin!(receipt);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            written = writer.write_all(b"partial") => written.unwrap(),
+            _ = &mut receipt => panic!("archive receipt ended before cancellation"),
+        }
+        cancel.cancel();
+        assert!(matches!(receipt.await, Err(Error::Cancelled)));
+    })
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            client.prepare_package([0u8; 17].as_slice(), &CancellationToken::new())
+        )
+        .await
+        .unwrap(),
+        Err(Error::InvalidInput(
+            "evaluator package exceeds compressed archive limit"
+        ))
+    ));
+}
+
+#[cfg(feature = "evaluator-abi-fixtures")]
+#[tokio::test]
+async fn prepared_digest_tracks_exact_archive_bytes_across_gzip_headers() {
+    let archive = archive_fixture::fixture("archive-receipt", "http_request_fixture.wasm").unwrap();
+    let client = root().evaluators("vigilo", Options::default()).unwrap();
+    let cancel = CancellationToken::new();
+    let prepared = client
+        .prepare_package(archive.as_slice(), &cancel)
+        .await
+        .unwrap();
+    let digest = *prepared.archive_blake3();
+    assert_eq!(digest, *blake3::hash(&archive).as_bytes());
+    let fingerprint = prepared.package_fingerprint().to_owned();
+    drop(prepared);
+
+    // Change the gzip timestamp while preserving the compressed payload.
+    let mut reframed = archive;
+    reframed[4] ^= 1;
+    let prepared = client
+        .prepare_package(reframed.as_slice(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(prepared.package_fingerprint(), fingerprint);
+    assert_eq!(
+        prepared.archive_blake3(),
+        blake3::hash(&reframed).as_bytes()
+    );
+    assert_ne!(prepared.archive_blake3(), &digest);
 }
 #[test]
 fn ids_limits_and_response_fixtures_preserve_explicit_semantics() {

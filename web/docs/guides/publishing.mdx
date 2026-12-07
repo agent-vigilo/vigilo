@@ -205,6 +205,10 @@ the signature and current key authorization before the version becomes visible.
 A presigned publisher supplies the same detached signature to
 `finish_upload`. The private signing key stays with the publisher.
 
+For library callers, `PreparedPackage::archive_blake3()` returns the
+BLAKE3-256 digest of the exact compressed bytes. Use `package_fingerprint()`
+for logical package identity across equivalent archives.
+
 ### Create a Package
 
 From an evaluator source checkout, build the Wasm and create the release archive:

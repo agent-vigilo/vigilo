@@ -558,31 +558,20 @@ impl PackageRegistry {
                 file,
                 component,
                 files,
+                archive_blake3,
                 _permit,
                 ..
             } = prepared;
-            let (file, digest) = tokio::task::spawn_blocking(move || {
-                let mut hasher = blake3::Hasher::new();
-                let length = std::io::copy(&mut file.reopen()?, &mut hasher)?;
-                anyhow::ensure!(
-                    length == marker.archive_bytes,
-                    "prepared evaluator archive length changed"
-                );
-                Ok::<_, anyhow::Error>((file, hasher.finalize()))
-            })
-            .await
-            .map_err(|error| Error::Dependency(error.into()))?
-            .map_err(Error::Dependency)?;
             registry
                 .storage
                 .s3
-                .registry_put_file(&key, file.path(), request.archive_bytes, digest)
+                .registry_put_file(&key, file.path(), request.archive_bytes, archive_blake3)
                 .await
                 .map_err(Error::Dependency)?;
             let archive = PackageObject {
                 key,
                 bytes: request.archive_bytes,
-                blake3: digest.to_hex().to_string(),
+                blake3: archive_blake3.to_hex().to_string(),
                 media_type: "application/gzip".into(),
             };
             let release = registry
