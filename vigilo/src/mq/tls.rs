@@ -280,6 +280,40 @@ mod tests {
     const SERVER_KEY: &[u8] = include_bytes!("../../tests/fixtures/broker-tls/server-key.pem");
 
     #[tokio::test]
+    async fn protected_broker_profiles_disable_session_resumption() {
+        use crate::tls::{
+            ServerCertificate,
+            resumption_tests,
+        };
+
+        for (profile, certificate, group) in [
+            (
+                BrokerTlsProfile::Standard,
+                None,
+                aws_lc_rs::kx_group::X25519MLKEM768,
+            ),
+            (
+                BrokerTlsProfile::PostQuantum,
+                None,
+                aws_lc_rs::kx_group::X25519MLKEM768,
+            ),
+            (
+                BrokerTlsProfile::Cnsa2,
+                None,
+                aws_lc_rs::kx_group::MLKEM1024,
+            ),
+            (
+                BrokerTlsProfile::Classical13,
+                Some(ServerCertificate::MlDsa87),
+                aws_lc_rs::kx_group::X25519MLKEM768,
+            ),
+        ] {
+            let client = client_config(profile, resumption_tests::roots(), certificate).unwrap();
+            resumption_tests::full_reconnects(client, group).await;
+        }
+    }
+
+    #[tokio::test]
     async fn broker_cnsa2_verifies_the_peer_and_requires_standalone_mlkem1024() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/broker-tls/test-root.pem");

@@ -4,6 +4,10 @@
 //! protocols and algorithms with an explicit Rustls provider, and observes the
 //! authenticated TLS session without exporting certificates or key material.
 
+#[cfg(test)]
+#[path = "tls/resumption_tests.rs"]
+pub(crate) mod resumption_tests;
+
 use std::{
     cell::Cell,
     future::Future,
