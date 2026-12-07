@@ -123,10 +123,23 @@ pub fn execute(spec: &ProcessSpec<'_>) -> Result<ProcessOutcome> {
     RunningProcess::spawn(spec)?.wait(spec.timeout)
 }
 
+/// Starts a bounded process with only the explicitly supplied environment.
+#[cfg(target_os = "linux")]
+pub(crate) fn execute_isolated(spec: &ProcessSpec<'_>) -> Result<ProcessOutcome> {
+    RunningProcess::spawn_with_environment(spec, true)?.wait(spec.timeout)
+}
+
 impl RunningProcess {
     /// Starts a process tree while immediately draining its bounded output streams.
     pub fn spawn(spec: &ProcessSpec<'_>) -> Result<Self> {
+        Self::spawn_with_environment(spec, false)
+    }
+
+    fn spawn_with_environment(spec: &ProcessSpec<'_>, clear_environment: bool) -> Result<Self> {
         let mut command = Command::new(spec.program);
+        if clear_environment {
+            command.env_clear();
+        }
         command
             .args(spec.args)
             .envs(spec.env.iter().map(|(key, value)| (key, value)))

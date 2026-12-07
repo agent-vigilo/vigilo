@@ -26,6 +26,7 @@ jobs:
       - clippy
       - unit-tests
       - performance-service-integration-tests
+      - local-bootstrap-integration-tests
       - database-integration-tests
       - migration-tests
       - end-to-end-tests
@@ -161,6 +162,14 @@ jobs:
           path: lcov-performance-services.info
           if-no-files-found: error
           retention-days: 1
+
+  local-bootstrap-integration-tests:
+    name: Local Bootstrap Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - run: bash scripts/testing/local-bootstrap.sh
 
   database-integration-tests:
     name: Database Integration Tests

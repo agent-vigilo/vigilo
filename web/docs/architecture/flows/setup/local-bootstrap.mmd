@@ -1,0 +1,14 @@
+flowchart TD
+    Setup[Apply standard migrations] --> Provision[Provision bootstrap capability over the Compose Unix socket]
+    Provision --> Check{Peer role and capability verified?}
+    Check -->|No| Stop[Stop before packaging or upload]
+    Check -->|Yes| Package[Package the local evaluator]
+    Package --> Existing{Existing version?}
+    Existing -->|Matching| Reuse[Reuse installed version]
+    Existing -->|Conflicting| StopConflict[Reject changed content]
+    Existing -->|Absent| Sign[Generate disposable key and sign the archive]
+    Sign --> Upload[Upload through signed evaluator publication]
+    Upload --> Verify[Register public key and verify the signature in the registry transaction]
+    Verify --> Commit[Record the release and revoke the key in the same transaction]
+    Verify -. Verification failure .-> Rollback[Roll back key and release records]
+    Commit -. Transaction failure .-> Rollback

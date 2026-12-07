@@ -22,7 +22,6 @@ use std::{
     },
     error::Error,
     fmt,
-    io::Read,
     path::{
         Path,
         PathBuf,
@@ -38,15 +37,6 @@ use anyhow::{
     Result,
     bail,
     ensure,
-};
-use aws_lc_rs::{
-    digest,
-    encoding::AsDer,
-    signature::{
-        KeyPair as _,
-        ML_DSA_87_SIGNING,
-        PqdsaKeyPair,
-    },
 };
 use base64::{
     Engine as _,
@@ -2478,17 +2468,12 @@ fn sign_frozen_evaluator(
         ),
         "package frozen evaluator",
     )?;
-    let signer = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING)
-        .map_err(|_| anyhow::anyhow!("generate disposable evaluator signer"))?;
-    let public_der = signer
-        .public_key()
-        .as_der()
-        .map_err(|_| anyhow::anyhow!("encode disposable evaluator public key"))?;
+    let signer = crate::evaluator_signing::Signer::generate()?;
     std::fs::write(
         &public,
         format!(
             "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
-            STANDARD.encode(public_der.as_ref())
+            STANDARD.encode(&signer.public_der)
         ),
     )?;
     let registered = run(
@@ -2511,28 +2496,8 @@ fn sign_frozen_evaluator(
     let version = metadata["data"]["version"]
         .as_str()
         .context("packed evaluator version")?;
-    let mut digest = digest::Context::new(&digest::SHA384);
-    let mut file = std::fs::File::open(&archive)?;
-    let mut buffer = [0; 32 * 1024];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
-    let digest: String = digest
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let payload = format!("vigilo/evaluator-publication/v1\nvigilo/{name}:{version}\n{digest}\n");
-    let mut bytes = [0; 4627];
-    let length = signer
-        .sign(payload.as_bytes(), &mut bytes)
-        .map_err(|_| anyhow::anyhow!("sign fixture archive"))?;
-    std::fs::write(&signature, &bytes[..length])?;
+    let bytes = signer.sign(&format!("vigilo/{name}:{version}"), &archive)?;
+    std::fs::write(&signature, bytes)?;
     let fingerprint = registered["data"]["key_id"]
         .as_str()
         .context("fixture publisher fingerprint")?;

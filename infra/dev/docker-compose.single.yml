@@ -51,6 +51,7 @@ services:
 
   postgres:
     image: postgres:16-alpine
+    command: ["postgres", "-c", "hba_file=/opt/vigilo-bootstrap/pg_hba.conf", "-c", "ident_file=/opt/vigilo-bootstrap/pg_ident.conf"]
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: password
@@ -59,10 +60,12 @@ services:
       - "5432:5432"
     volumes:
       - agent_vigilo_db_data:/var/lib/postgresql/data
+      - agent_vigilo_db_socket:/var/run/postgresql
+      - ./bootstrap:/opt/vigilo-bootstrap:ro
     networks:
       - agent_vigilo_network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d agent_vigilo"]
+      test: ["CMD-SHELL", "PGPASSWORD=$$POSTGRES_PASSWORD pg_isready -h 127.0.0.1 -U postgres -d agent_vigilo"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -116,6 +119,52 @@ services:
         condition: service_healthy
     restart: "no"
 
+  local-bootstrap-provision:
+    image: postgres:16-alpine
+    profiles: [local-bootstrap]
+    user: postgres
+    network_mode: none
+    entrypoint: ["psql", "-X", "-h", "/var/run/postgresql", "-U", "postgres", "-d", "agent_vigilo", "-f", "/opt/vigilo-bootstrap/install.sql"]
+    environment:
+      PGCONNECT_TIMEOUT: "5"
+      PGOPTIONS: "-c lock_timeout=5s -c statement_timeout=30s"
+    volumes:
+      - agent_vigilo_db_socket:/var/run/postgresql:ro
+      - ./bootstrap/install.sql:/opt/vigilo-bootstrap/install.sql:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  local-bootstrap:
+    <<: *vigilo-rust-service
+    profiles: [local-bootstrap]
+    user: "0:0"
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        rustup target add wasm32-wasip2
+        cargo build --locked -p sentiment-basic-en --target wasm32-wasip2 --release
+        cargo build --locked -p vigilo --bin vigilo
+        cargo build --locked -p xtask --bin xtask
+        exec target/debug/xtask __local-bootstrap
+    environment:
+      DEV_S3_ACCESS_KEY_ID: ${DEV_S3_ACCESS_KEY_ID:?Set DEV_S3_ACCESS_KEY_ID in the selected env file}
+      DEV_S3_SECRET_ACCESS_KEY: ${DEV_S3_SECRET_ACCESS_KEY:?Set DEV_S3_SECRET_ACCESS_KEY in the selected env file}
+    volumes:
+      - ../../:/workspace:ro
+      - agent_vigilo_cargo_registry:/usr/local/cargo/registry
+      - agent_vigilo_cargo_git:/usr/local/cargo/git
+      - agent_vigilo_target:/workspace/target
+      - agent_vigilo_db_socket:/var/run/postgresql:ro
+    depends_on:
+      local-bootstrap-provision:
+        condition: service_completed_successfully
+      ceph:
+        condition: service_healthy
+    restart: "no"
+
   coordinator:
     <<: *vigilo-rust-service
     command: ["cargo", "run", "-p", "vigilo", "--", "coordinator", "start"]
@@ -161,6 +210,7 @@ services:
 volumes:
   agent_vigilo_ceph_data:
   agent_vigilo_db_data:
+  agent_vigilo_db_socket:
   agent_vigilo_mq_data:
   agent_vigilo_cargo_registry:
   agent_vigilo_cargo_git:

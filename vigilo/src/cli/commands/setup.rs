@@ -116,6 +116,14 @@ mod tests {
     }
 
     #[test]
+    fn setup_rejects_local_bootstrap_options() {
+        let error = Arguments::try_parse_from(["setup", "--local-evaluator", "fixture"])
+            .err()
+            .expect("setup must reject bootstrap options");
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
     fn explicit_migration_directory_is_validated() {
         let dir = tempfile::tempdir().unwrap();
         let args = Arguments::try_parse_from([

@@ -185,30 +185,28 @@ file. Objects persist in a named volume. See
 [Case Storage](/docs/architecture/case-storage/) for batch, manifest, and
 publication behavior.
 
-Initialize the database:
+Initialize the local database and publish the evaluator used by the example:
 
 ```bash
-cargo run -p vigilo -- setup
+cargo run -p vigilo -- setup --skip-evaluators
+docker compose --env-file infra/dev/.env.single \
+  -f infra/dev/docker-compose.single.yml run --rm local-bootstrap
 ```
 
-Setup applies embedded migrations, validates database placement, and installs the
-latest compatible [core evaluator collection](./publishing.mdx#core-evaluators)
-into the `vigilo` namespace. It runs without a source checkout or Rust toolchain.
-Repeating setup applies pending migrations and skips matching evaluator versions.
-Changed checksums in applied migrations are rejected. `--migrations-dir` explicitly
-replaces the embedded migration source with a directory of SQL files.
+For the sharded stack, use its Compose files and environment file for the
+bootstrap command. The dev Compose service publishes
+`local/sentiment-basic-en:0.1.0` using the local control database and object
+storage. See the [development infrastructure guide](https://github.com/agent-vigilo/vigilo/blob/main/infra/dev/README.md#local-evaluator-bootstrap).
 
-For database-only setup, including offline environments and shard databases:
-
-```bash
-vigilo setup --skip-evaluators
-```
-
-Use `--evaluators YYYY.MM.DD.N` to select an exact published evaluator
-collection. Installation needs GitHub access; migration success is retained if
-installation fails. Rerun setup to retry. Development Compose uses
-`--skip-evaluators`; publish a local evaluator as described in the
-[development infrastructure guide](https://github.com/agent-vigilo/vigilo/blob/main/infra/dev/README.md).
+Plain `vigilo setup` applies migrations, validates placement, and installs the
+latest compatible signed [core evaluator collection](./publishing.mdx#core-evaluators)
+into the `vigilo` namespace. This command runs without a source checkout or Rust
+toolchain and needs GitHub access for evaluator installation. Use
+`--evaluators YYYY.MM.DD.N` to select an exact published collection. Repeating
+setup applies pending migrations and reuses matching installed versions.
+Completed migrations remain applied if evaluator installation fails.
+`--migrations-dir` selects an explicit SQL directory in place of embedded
+migrations. Setup rejects changes to the checksums of applied migrations.
 
 ## Validate The Example
 

@@ -7,6 +7,7 @@ description: Database setup and installation of official core evaluator collecti
 import Mermaid from '@theme/Mermaid';
 import execution from './execution-flow.mmd';
 import decision from './decision-flow.mmd';
+import localBootstrap from './local-bootstrap.mmd';
 
 # Setup
 
@@ -50,3 +51,15 @@ release naming, limits, and retry behavior.
 ## Decision Flow
 
 <Mermaid value={decision} />
+
+## Dev Compose Bootstrap
+
+The repository's optional `local-bootstrap` service publishes the example
+evaluator in the `local` namespace. The provisioning service installs a
+database capability over the Compose Unix socket after database setup. The
+signing process uses its own peer-authenticated role and checks the capability
+before preparing or uploading an archive. The registry transaction registers
+the disposable public key, verifies the signature, records the release, and
+revokes the key before the release becomes visible.
+
+<Mermaid value={localBootstrap} />

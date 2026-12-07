@@ -62,10 +62,8 @@ docker compose --env-file infra/dev/.env.single \
   up setup
 ```
 
-Compose passes `--skip-evaluators`, so its setup jobs initialize the database.
-Before running evaluations, follow the [example evaluator setup](../../example/README.md#evaluator)
-to build, sign, and publish an evaluator. Use the host URL for the control
-database in either topology.
+Compose passes `--skip-evaluators` to its database setup jobs. To prepare the
+example after database setup, run the [local evaluator bootstrap](#local-evaluator-bootstrap).
 
 Start the full single-database runtime:
 
@@ -82,6 +80,32 @@ export DATABASE_URL=postgresql://postgres:password@localhost:5432/agent_vigilo
 export MESSAGING_URL=amqp://guest:guest@localhost:5672
 export VIGILO_SYSTEM_CONFIG="$PWD/System.toml"
 ```
+
+## Local Evaluator Bootstrap
+
+After the Compose `setup` service succeeds, build and publish the example evaluator.
+
+```bash
+docker compose --env-file infra/dev/.env.single \
+  -f infra/dev/docker-compose.single.yml run --rm local-bootstrap
+```
+
+Use the sharded stack's Compose files and environment file for that topology.
+The bootstrap writes `local/sentiment-basic-en:0.1.0` to the control database
+and the Compose Ceph registry. Repeating it reuses a version with matching
+content.
+
+The provisioning service reaches PostgreSQL through the Compose volume's Unix
+socket. It installs a capability for a passwordless, peer-authenticated login
+that is restricted to publishing in `local`. The bootstrap signs an archive
+with an in-memory ML-DSA-87 key. The publication transaction registers its
+public key, verifies the signature, records the release, and revokes the key.
+The regular `vigilo setup` command verifies official evaluator releases using
+its bundled public key. See the [publishing guide](../../web/docs/guides/publishing.mdx#sign-and-publish-an-archive)
+for operator-managed publisher keys.
+
+Run `bash scripts/testing/local-bootstrap.sh` to exercise the bootstrap boundary
+against disposable PostgreSQL and Ceph containers.
 
 ## Sharded Database
 
