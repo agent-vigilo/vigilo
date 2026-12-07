@@ -24,7 +24,7 @@ It focuses on the parts of AI evaluation that become hard as systems grow: idemp
 - **Run evaluations like infrastructure**: Immutable datasets and run plans in object storage, PostgreSQL-backed state, RabbitMQ work distribution, and Rust workers.
 - **Ship versioned evaluators**: publish WASI Preview 2 WebAssembly evaluators with strict WIT contracts.
 - **Protect the runtime**: Wasmtime fuel, memory, timeout, log, and concurrency limits isolate evaluator execution.
-- **Protect evaluation traffic** with post-quantum TLS on supported standalone connections. [Verified connections](web/docs/guides/post-quantum.mdx#verified-connections).
+- **Protect evaluation traffic** with post-quantum TLS on supported standalone connections. [Verified connections](web/docs/security.mdx#verified-connections).
 - **Avoid lost events**: durable outbox ledger plus hot delivery queue, RabbitMQ publisher confirms, and idempotency keys.
 - **Gate deployments**: turn evaluator measurements and host-owned profile policy into dimension scores, total aggregate scores, and auditable release decisions.
 

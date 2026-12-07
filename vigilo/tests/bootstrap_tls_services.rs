@@ -1,7 +1,8 @@
 //! Qualifies release downloads and SDK credential discovery against TLS 1.3 peers.
 //!
 //! Restricting each listener to one group isolates key-exchange support from
-//! certificate verification. The SDK test exercises real credential discovery
+//! certificate verification. Release redirects exercise the actual downloader's
+//! origin and HTTPS boundaries. The SDK test exercises real credential discovery
 //! in a subprocess with its own environment and verifies the resulting signature.
 
 use std::{
@@ -95,6 +96,21 @@ impl Peer {
         body: &str,
         verify: impl FnOnce(&str) -> anyhow::Result<()>,
     ) -> anyhow::Result<bool> {
+        self.reply(
+            &format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+            verify,
+        )
+        .await
+    }
+
+    async fn reply(
+        &self,
+        reply: &str,
+        verify: impl FnOnce(&str) -> anyhow::Result<()>,
+    ) -> anyhow::Result<bool> {
         let (tcp, _) = self.listener.accept().await?;
         let mut socket = match self.acceptor.accept(tcp).await {
             Ok(socket) => socket,
@@ -123,19 +139,110 @@ impl Peer {
             headers.push(socket.read_u8().await?);
         }
         verify(std::str::from_utf8(&headers)?)?;
-        socket
-            .write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            )
-            .await?;
+        socket.write_all(reply.as_bytes()).await?;
         socket.shutdown().await?;
         println!("{:?}: TLS 1.3 request accepted", self.group);
         Ok(true)
     }
+}
+
+fn authorization(headers: &str) -> Option<&str> {
+    headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("authorization")
+            .then(|| value.trim())
+    })
+}
+
+#[tokio::test]
+async fn release_downloader_keeps_the_api_token_on_its_https_origin() -> anyhow::Result<()> {
+    let api = Peer::bind(aws_lc_rs::kx_group::X25519).await?;
+    let assets = Peer::bind(aws_lc_rs::kx_group::X25519).await?;
+    let api_url = format!("https://{}/releases", api.addr()?).parse()?;
+    let asset_url = format!("https://{}/catalog.v2.json", assets.addr()?);
+    let client = http::client_builder()
+        .no_proxy()
+        .add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(fixture(
+            "evaluator-http-tls/test-root.pem",
+        ))?)?)
+        .build()?;
+
+    let api_redirects = async {
+        let verify_bearer = |headers: &str| {
+            ensure!(
+                authorization(headers) == Some("Bearer fixture-token"),
+                "the API origin did not receive its test token"
+            );
+            Ok(())
+        };
+        let relative_redirect = "HTTP/1.1 302 Found\r\nLocation: /redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        assert!(api.reply(relative_redirect, verify_bearer).await?);
+        let asset_redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {asset_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        assert!(api.reply(&asset_redirect, verify_bearer).await?);
+        anyhow::Ok(())
+    };
+    let download = async {
+        let response = http::response(&client, api_url, Some("fixture-token")).await?;
+        assert_eq!(response.url().as_str(), asset_url);
+        assert_eq!(response.text().await?, "fixture manifest");
+        anyhow::Ok(())
+    };
+    let asset = assets.respond("fixture manifest", |headers| {
+        ensure!(
+            headers.starts_with("GET /catalog.v2.json HTTP/1.1\r\n")
+                && authorization(headers).is_none(),
+            "the download origin must receive a GET without the bearer token"
+        );
+        Ok(())
+    });
+    let (_, _, served) = timeout(DEADLINE, async {
+        tokio::try_join!(download, api_redirects, asset)
+    })
+    .await??;
+    assert!(served);
+    Ok(())
+}
+
+#[tokio::test]
+async fn release_downloader_rejects_redirect_to_plain_http() -> anyhow::Result<()> {
+    let api = Peer::bind(aws_lc_rs::kx_group::X25519).await?;
+    let plaintext = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("https://{}/releases", api.addr()?).parse()?;
+    let client = http::client_builder()
+        .no_proxy()
+        .add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(fixture(
+            "evaluator-http-tls/test-root.pem",
+        ))?)?)
+        .build()?;
+    let response = format!(
+        "HTTP/1.1 302 Found\r\nLocation: http://{}/asset\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        plaintext.local_addr()?
+    );
+    let reject = async {
+        let error = http::response(&client, url, Some("fixture-token"))
+            .await
+            .expect_err("the HTTPS client must reject an HTTP redirect");
+        ensure!(
+            error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_redirect),
+            "{error:#}"
+        );
+        Ok(())
+    };
+    let (_, served) = timeout(DEADLINE, async {
+        tokio::try_join!(reject, api.reply(&response, |_| Ok(())))
+    })
+    .await??;
+    assert!(served);
+    assert!(
+        timeout(Duration::from_millis(100), plaintext.accept())
+            .await
+            .is_err()
+    );
+    Ok(())
 }
 
 #[tokio::test]
