@@ -81,6 +81,13 @@ ownership lookup. Exceptional stale-route refresh carries the locally verified
 identity into a scoped control read; existing cold registry and policy metadata
 reads remain separate.
 
+Each worker runtime admits one cold evaluator load at a time. Warmup and
+execution use the same prepared-component cache. Requests for the same pinned
+artifact share the load, including compilation and typed linking on a blocking
+thread. Requests for other artifacts wait before reading their Wasm. An expired
+chunk lease stops the worker waiting in warmup. The runtime keeps ownership of
+the admitted load until it finishes.
+
 ## Related
 
 - [Structure overview](../..)

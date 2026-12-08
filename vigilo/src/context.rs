@@ -357,7 +357,7 @@ impl Context {
 
     pub async fn reg(
         &self,
-    ) -> anyhow::Result<&moka::future::Cache<String, crate::evaluator_abi::PreparedEvaluator>> {
+    ) -> anyhow::Result<&Arc<registry::Registry<crate::evaluator_abi::PreparedEvaluator>>> {
         self.0.reg.get().await
     }
 

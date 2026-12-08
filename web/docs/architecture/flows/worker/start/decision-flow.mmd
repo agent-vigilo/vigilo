@@ -20,7 +20,7 @@ flowchart TD
     Paused{Verified local work paused?}
     DelayPaused[Delay message without spending retry budget]
     Context[Bind verified resources and load run context]
-    Warm[Verify cell Wasm and warm evaluator components]
+    Warm[Reuse prepared evaluators or admit one verified cold load at a time]
     Cases[Read exact immutable bytes from bounded cache or storage; verify complete files and membership]
     Limits[Validate and serialize request within byte ceilings]
     Credentials{Credential absent or trusted resolution succeeds?}

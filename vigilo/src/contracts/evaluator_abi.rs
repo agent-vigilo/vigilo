@@ -22,6 +22,9 @@ use super::case_storage::{
     validate_digest,
 };
 
+/// Maximum size of an evaluator Wasm object accepted for registry and cell use.
+pub(crate) const MAX_WASM_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Complete identity of one supported evaluator component contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +68,7 @@ pub(crate) fn artifact_identities(
     for evaluator in evaluators {
         validate_digest(&evaluator.content_hash)?;
         ensure!(
-            (1..=64 * 1024 * 1024).contains(&evaluator.wasm_size_bytes),
+            (1..=MAX_WASM_ARTIFACT_BYTES as i64).contains(&evaluator.wasm_size_bytes),
             "invalid pinned Wasm size"
         );
         if let Some((_, size)) = unique.insert(

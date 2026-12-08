@@ -1245,10 +1245,12 @@ async fn run_worker_message_admitted(
     // --- Warm evaluator components ---
     // Warmup failures are treated as recoverable worker failures because no
     // case state has been advanced yet.
-    match evaluator_loader
-        .warm_catalog(&run_context.evaluator_catalog)
-        .await
-    {
+    let warmup = tokio::select! {
+        biased;
+        _ = heartbeat.cancel.cancelled() => Err(anyhow::anyhow!("chunk authority lost during evaluator warmup")),
+        result = evaluator_loader.warm_catalog(&run_context.evaluator_catalog) => result,
+    };
+    match warmup {
         Ok(stats) => {
             debug!(
                 run_id = %chunk.run_id,

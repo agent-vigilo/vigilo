@@ -476,6 +476,14 @@ valid evaluators cannot exhaust host resources. These flags are scoped to
 | `--wasm-max-log-message-bytes` | `VIGILO_WASM_MAX_LOG_MESSAGE_BYTES` | `4096` | Maximum bytes retained from each evaluator host log message. |
 | `--wasm-max-log-messages` | `VIGILO_WASM_MAX_LOG_MESSAGES` | `128` | Maximum evaluator host log messages per invocation. |
 
+### Cold evaluator loading
+
+A worker runtime reads and compiles at most one cold evaluator at a time. The
+admitted load can read up to 64 MiB of verified Wasm. Calls waiting for admission
+hold no artifact buffers. Compilation runs on Tokio's blocking pool. Matching requests
+share its result and cached evaluators stay available during cold loads.
+The concurrent evaluation limit above applies to evaluator invocations.
+
 ## Sizing
 
 Set `VIGILO_WASM_MAX_CONCURRENT_EVALUATIONS` from available CPU and memory, not from queue depth. A worker's evaluator memory exposure is approximately:
@@ -484,7 +492,9 @@ Set `VIGILO_WASM_MAX_CONCURRENT_EVALUATIONS` from available CPU and memory, not 
 wasm_max_concurrent_evaluations * wasm_max_memory_bytes
 ```
 
-plus Wasmtime/runtime overhead and non-evaluator worker memory.
+plus the prepared component cache, the admitted Wasm input, Wasmtime compiler
+working memory, and other worker memory. The 64 MiB input limit bounds the Wasm
+bytes a load may retain. Wasmtime compilation has separate memory costs.
 
 For example, the defaults allow up to 8 active evaluator invocations at 64 MiB each, or about 512 MiB of evaluator linear memory exposure per worker process.
 

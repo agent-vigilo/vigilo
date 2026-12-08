@@ -61,10 +61,13 @@ sequenceDiagram
                 end
                 Vigilo->>Vigilo: Verify bytes and retain eligible files within shared cache bounds
                 Vigilo->>Vigilo: Verify complete files and exact assigned case membership
-                Vigilo->>Objects: Read and verify pinned cell Wasm on cache miss
-                ControlDB-->>Vigilo: Exact artifact and ABI records
-                Vigilo->>WASM: Warm evaluator components
-                WASM-->>Vigilo: Warmup result
+                Vigilo->>Vigilo: Look up prepared evaluator by pinned artifact and ABI
+                opt Cold evaluator
+                    Vigilo->>Vigilo: Join matching load or wait for the worker runtime's cold-load slot
+                    Vigilo->>Objects: Admitted load reads and verifies one pinned Wasm
+                    Vigilo->>WASM: Compile and link on a blocking thread
+                    WASM-->>Vigilo: Share prepared evaluator or load error
+                end
                 Vigilo->>Queue: Hold delivery unacked while chunk is owned
                 opt Inline harness invocation
                     Vigilo->>Vigilo: Validate profile byte limits against worker ceilings

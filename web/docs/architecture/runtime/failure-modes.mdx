@@ -136,6 +136,14 @@ and seals only verified membership. Workers never wait for this claim. Invalid
 policy, membership, or seal data defers that candidate while other runs continue.
 See [settlement and partial results](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).
 
+## Cold evaluator load failure
+
+An admitted cold load publishes the same read or compilation error to callers
+waiting for that artifact. It then releases the worker runtime's slot so a
+later request can retry. If a chunk loses its lease during warmup, it stops
+waiting and the existing lease recovery path handles the work. The cold load
+continues under the runtime's admission until it completes.
+
 ## Evaluator resource exhaustion
 
 Each Wasm evaluator invocation runs in a fresh Wasmtime store with memory, table, instance, fuel, timeout, and log-message limits. A worker-wide semaphore caps active evaluator invocations so aggregate Wasm memory and CPU exposure stay bounded. If an evaluator exceeds its budget, the worker records an evaluator runtime error and continues through the normal result persistence path.
