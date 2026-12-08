@@ -84,10 +84,13 @@ workflow. After the release commit passes CI, the workflow calls **Release
 Core Evaluators** to test and build the evaluator packages and compare
 them with the latest published collection. A collection release lists
 added, updated, and removed evaluator versions in its release notes.
-Unchanged signed collections with `BLAKE3SUMS` are reused. Changed package bytes or metadata
-require an evaluator version bump. Core releases use stable semantic versions
-and reject version decreases. Compiler or dependency changes that alter
-package bytes also require a version bump.
+The workflow reuses an unchanged collection when it has `BLAKE3SUMS` and its
+manifest signature verifies against a public key bundled with the new CLI.
+After the old signer leaves the bundled trust list, the workflow publishes a
+new collection signed by a currently trusted key and keeps the unchanged
+evaluator versions. Changed package bytes or metadata require an evaluator
+version bump, including changes caused by the compiler or dependencies. Core
+releases use stable semantic versions and reject version decreases.
 
 Put the official signer public PEM in
 `vigilo/trust/vigilo-evaluators-signer.pem`. Configure the private signing key

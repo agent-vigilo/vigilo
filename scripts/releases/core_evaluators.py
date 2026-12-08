@@ -25,6 +25,8 @@ PREPARED_CATALOG = "catalog.json"
 SIGNED_CATALOG = "catalog.v3.json"
 SIGNATURE = "catalog.v3.jws"
 SIGNATURE_TYPE = "vigilo-evaluator-catalog-v3+json"
+MAX_SIGNATURE_BYTES = 8 * 1024
+ML_DSA_87_SIGNATURE_BYTES = 4627
 SIGNING_SECRET = "VIGILO_CORE_EVALUATOR_SIGNING_KEY"
 
 
@@ -61,28 +63,46 @@ def write_catalog(output, filename, collection, entries, **metadata):
     return body
 
 
-def sign_catalog(body, private_key, public_keys):
-    """Sign exact catalog bytes and check the signature against shipped trust."""
-    def b64(value):
-        return base64.urlsafe_b64encode(value).rstrip(b"=")
+def base64url(value):
+    return base64.urlsafe_b64encode(value).rstrip(b"=")
 
-    protected = b64(json.dumps({"alg": "ML-DSA-87", "typ": SIGNATURE_TYPE}).encode())
-    signing_input = protected + b"." + b64(body)
+
+PROTECTED_HEADER = base64url(json.dumps({"alg": "ML-DSA-87", "typ": SIGNATURE_TYPE}).encode())
+
+
+def verify_catalog_signature(body, document, public_keys):
+    """Check the release script's detached JWS over the original catalog bytes."""
     keys = re.findall(rb"-----BEGIN PUBLIC KEY-----\s+[A-Za-z0-9+/=\s]+?-----END PUBLIC KEY-----", public_keys)
     if not 1 <= len(keys) <= 8 or len(public_keys) > 32 * 1024:
         raise ValueError("expected 1..=8 trusted evaluator signer public keys")
-    with tempfile.TemporaryDirectory(prefix="vigilo-evaluator-signing-") as directory:
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("duplicate signature document fields")
+        return fields
+
+    if len(document) > MAX_SIGNATURE_BYTES:
+        return False
+    try:
+        envelope = json.loads(document.decode("utf-8"), object_pairs_hook=unique_fields)
+        if (not isinstance(envelope, dict) or envelope.keys() != {"protected", "signature"}
+                or envelope["protected"] != PROTECTED_HEADER.decode()
+                or not isinstance(envelope["signature"], str)):
+            return False
+        encoded = envelope["signature"].encode("ascii")
+        raw = base64.b64decode(encoded + b"=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
+    except (ValueError, RecursionError):
+        return False
+    if len(raw) != ML_DSA_87_SIGNATURE_BYTES or base64url(raw) != encoded:
+        return False
+
+    with tempfile.TemporaryDirectory(prefix="vigilo-evaluator-verification-") as directory:
         scratch = Path(directory)
-        with os.fdopen(os.open(scratch / "private.pem", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
-            file.write(private_key.encode())
         message = scratch / "input"
         signature = scratch / "signature"
-        message.write_bytes(signing_input)
-        command("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(scratch / "private.pem"),
-                "-in", str(message), "-out", str(signature))
-        raw = signature.read_bytes()
-        if len(raw) != 4627:
-            raise ValueError("official evaluator signature must use ML-DSA-87")
+        message.write_bytes(PROTECTED_HEADER + b"." + base64url(body))
+        signature.write_bytes(raw)
         public = scratch / "public.pem"
         for key in keys:
             public.write_bytes(key + b"\n")
@@ -91,8 +111,29 @@ def sign_catalog(body, private_key, public_keys):
                  "-in", str(message), "-sigfile", str(signature)],
                 capture_output=True, check=False)
             if result.returncode == 0:
-                return json.dumps({"protected": protected.decode(), "signature": b64(raw).decode()}) + "\n"
-    raise ValueError("signing key is not trusted by the shipped evaluator verifier")
+                return True
+    return False
+
+
+def sign_catalog(body, private_key, public_keys):
+    """Sign exact catalog bytes and check the signature against shipped trust."""
+    with tempfile.TemporaryDirectory(prefix="vigilo-evaluator-signing-") as directory:
+        scratch = Path(directory)
+        private = scratch / "private.pem"
+        with os.fdopen(os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+            file.write(private_key.encode())
+        message = scratch / "input"
+        signature = scratch / "signature"
+        message.write_bytes(PROTECTED_HEADER + b"." + base64url(body))
+        command("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(private),
+                "-in", str(message), "-out", str(signature))
+        raw = signature.read_bytes()
+    if len(raw) != ML_DSA_87_SIGNATURE_BYTES:
+        raise ValueError("official evaluator signature must use ML-DSA-87")
+    document = json.dumps({"protected": PROTECTED_HEADER.decode(), "signature": base64url(raw).decode()}) + "\n"
+    if not verify_catalog_signature(body, document.encode(), public_keys):
+        raise ValueError("signing key is not trusted by the shipped evaluator verifier")
+    return document
 
 
 def compare(entries, previous):
@@ -115,6 +156,31 @@ def compare(entries, previous):
     return [(name, old.get(name), current.get(name))
             for name in sorted(old.keys() | current.keys())
             if old.get(name) != current.get(name)]
+
+
+def compare_published(entries, release, public_keys):
+    """Reuse an unchanged collection only if its original signature still verifies."""
+    tag = release["tag_name"]
+    with tempfile.TemporaryDirectory() as directory:
+        command("gh", "release", "download", tag, "--repo", REPO,
+                "--pattern", SIGNED_CATALOG, "--dir", directory)
+        path = Path(directory) / SIGNED_CATALOG
+        if path.stat().st_size > 4 * 1024 * 1024:
+            raise ValueError("catalog exceeds byte limit")
+        body = path.read_bytes()
+        catalog = json.loads(body)
+        if catalog["format"] != FORMAT or catalog["collection"] != tag.removeprefix("evaluators/"):
+            raise ValueError("published catalog identity mismatch")
+        changes = compare(entries, catalog["evaluators"])
+        assets = {asset["name"]: asset for asset in release["assets"]}
+        if (changes or not {SIGNED_CATALOG, SIGNATURE, BLAKE3SUMS}.issubset(assets)
+                or not 0 < assets[SIGNATURE]["size"] <= MAX_SIGNATURE_BYTES):
+            return changes, False
+        command("gh", "release", "download", tag, "--repo", REPO,
+                "--pattern", SIGNATURE, "--dir", directory)
+        with (Path(directory) / SIGNATURE).open("rb") as file:
+            signature = file.read(MAX_SIGNATURE_BYTES + 1)
+        return changes, verify_catalog_signature(body, signature, public_keys)
 
 
 def release_notes(changes):
@@ -224,25 +290,15 @@ def main():
     published = sorted((r for r in all_releases if not r["draft"] and not r["prerelease"]
                         and r["tag_name"].startswith("evaluators/")),
                        key=lambda r: collection_key(r["tag_name"].removeprefix("evaluators/")), reverse=True)
-    previous = []
+    public_keys = (root / "vigilo/trust/vigilo-evaluators-signer.pem").read_bytes()
     if published:
-        with tempfile.TemporaryDirectory() as directory:
-            command("gh", "release", "download", published[0]["tag_name"], "--repo", REPO,
-                    "--pattern", SIGNED_CATALOG, "--dir", directory)
-            path = Path(directory) / SIGNED_CATALOG
-            if path.stat().st_size > 4 * 1024 * 1024:
-                raise ValueError("catalog exceeds byte limit")
-            catalog = json.loads(path.read_text())
-            if catalog["format"] != FORMAT or catalog["collection"] != published[0]["tag_name"].removeprefix("evaluators/"):
-                raise ValueError("published catalog identity mismatch")
-            previous = catalog["evaluators"]
-    previous_complete = bool(published and {SIGNED_CATALOG, SIGNATURE, BLAKE3SUMS}.issubset(
-        {asset["name"] for asset in published[0]["assets"]}))
-    changes = compare(entries, previous)
-    if not changes and previous_complete:
-        collection = published[0]["tag_name"].removeprefix("evaluators/")
-        print(f"No evaluator changes. Reusing evaluators/{collection}.")
-        return collection
+        changes, reusable = compare_published(entries, published[0], public_keys)
+        if reusable:
+            collection = published[0]["tag_name"].removeprefix("evaluators/")
+            print(f"No evaluator changes. Reusing evaluators/{collection}.")
+            return collection
+    else:
+        changes = compare(entries, [])
     # Include drafts when reserving the next sequence: never overwrite a failed release.
     today = datetime.datetime.now(datetime.timezone.utc).date()
     sequence = 1
@@ -255,7 +311,6 @@ def main():
     collection_key(collection)
     sha = command("git", "rev-parse", "HEAD")
     manifest = write_catalog(args.output, SIGNED_CATALOG, collection, entries, source_commit=sha)
-    public_keys = (root / "vigilo/trust/vigilo-evaluators-signer.pem").read_bytes()
     (args.output / SIGNATURE).write_text(sign_catalog(manifest, signing_key, public_keys))
     checksums = "".join(f'{entry["archive_blake3"]}  {entry["asset"]}\n'
                         for entry in sorted(entries, key=lambda entry: entry["asset"]))
