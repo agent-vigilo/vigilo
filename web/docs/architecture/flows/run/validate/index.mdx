@@ -17,7 +17,15 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 # Validate
 
-How `vigilo run validate` validates run inputs and evaluator executability without creating run records.
+Run `vigilo run validate` before creating a run. It parses the profile and
+dataset, checks the case groups and scorecard selectors, and looks up the
+referenced evaluators in the control database. Every case must match a group
+with a runnable evaluator. Callback completion requires a host and is rejected
+by the standalone CLI.
+
+A successful response includes the parsed inputs in `data` and expected case
+and evaluator invocation counts in `meta.executability`. Validation leaves the
+database untouched and makes no agent calls.
 
 ## Execution Flow
 
@@ -29,8 +37,5 @@ How `vigilo run validate` validates run inputs and evaluator executability witho
 
 ## Related
 
-- [Run create flow](/docs/architecture/flows/run/create/)
-- [Run watch flow](/docs/architecture/flows/run/watch/)
-- [Evaluator search flow](/docs/architecture/flows/evaluators/search/)
-- [Structure overview](/docs/architecture/structure/)
-- [Container view](/docs/architecture/structure/containers/)
+- [Create a run](../create/index.mdx)
+- [Configure a run profile](../../../../configuration/run-profile.mdx)

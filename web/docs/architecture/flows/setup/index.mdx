@@ -54,8 +54,9 @@ release naming, limits, and retry behavior.
 
 ## Dev Compose Bootstrap
 
-The repository's optional `local-bootstrap` service publishes the example
-evaluator in the `local` namespace. The provisioning service installs a
+The optional Compose `local-bootstrap` service exercises publication in the
+`local` namespace. Evaluation runs in the quickstart use the official
+`vigilo` collection installed by `setup`. The provisioning service installs a
 database capability over the Compose Unix socket after database setup. The
 signing process uses its own peer-authenticated role and checks the capability
 before preparing or uploading an archive. The registry transaction stages the

@@ -51,11 +51,15 @@ $env:VIGILO_SYSTEM_CONFIG = (Resolve-Path System.toml).Path
 
 </details>
 
-Start the services. Compose runs database setup before starting the coordinator and worker. Then build and register the signed `local/sentiment-basic-en:0.1.0` evaluator used by the example.
+Start the services and wait for PostgreSQL and Ceph to be ready. Compose applies
+the database migrations. Run setup with evaluators enabled to install the signed
+official collection from GitHub Releases. The example uses
+`vigilo/sentiment-basic-en:0.1.0`.
 
 ```bash
+docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml up -d --wait postgres ceph
+cargo run -p vigilo -- setup
 docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml up -d
-docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml run --rm local-bootstrap
 ```
 
 ## Validate the example
@@ -64,9 +68,9 @@ docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.sing
 cargo run -p vigilo -- run validate --profile-file example/profile.yaml --dataset-file example/dataset.yaml
 ```
 
-Validation checks the inputs and evaluator references before creating any work.
+Validation checks that each case matches a profile group and that its evaluator is available in the registry.
 
-## Run the system
+## Create a run and read its result
 
 ```bash
 cargo run -p vigilo -- run create --profile-file example/profile.yaml --dataset-file example/dataset.yaml
@@ -98,5 +102,5 @@ docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.sing
 ## Next steps
 
 - [Create an evaluator](./creating-evaluators.mdx) to measure a criterion of your own.
-- [Install official evaluators](./publishing.mdx#core-evaluators) to use the signed `vigilo` collection in another deployment.
+- [Pin an official collection](./publishing.mdx#core-evaluators) when you need to reproduce an installation.
 - [Development infrastructure](https://github.com/agent-vigilo/vigilo/blob/main/infra/dev/README.md) covers the sharded stack and service-specific setup.

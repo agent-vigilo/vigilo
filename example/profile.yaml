@@ -72,7 +72,7 @@ case_groups:
 
     evaluators:
       - id: sentiment_score
-        ref: local/sentiment-basic-en:0.1.0
+        ref: vigilo/sentiment-basic-en:0.1.0
         # Required bindings must return one valid measurement before aggregation.
         required: true
         # Profile-owned aggregation bucket.

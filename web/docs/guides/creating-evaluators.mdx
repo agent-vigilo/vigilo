@@ -91,11 +91,13 @@ Implement the current contract at `vigilo/wit/evaluator/v1.0.0/evaluator.wit`.
   thresholds, weights, blocking behavior, or pass/fail policy.
 - Return `evaluator-error` when execution fails. Errors and abstentions from a
   required binding make the execution incomplete and withhold authoritative scores.
-- Use evaluator metadata in `output.evaluator`
-- Keep invocation metadata in `output.metadata_json`
+- Return the registry namespace, name, and version in `output.evaluator`.
+  For the example below, the identity is `acme/my-evaluator:0.1.0`. The worker
+  and `evaluator test` reject an output whose identity differs from the binding.
+- Keep invocation metadata in `output.metadata_json`.
 
-The evaluator ABI is `vigilo:evaluator@1.0.0`. Rebuild and republish
-evaluators when their implementation changes. The ABI version identifies the host adapter used to execute the component. See
+Use ABI `vigilo:evaluator@1.0.0`. When you change a published evaluator, bump
+its package version before rebuilding and signing it. See
 [Evaluator Compatibility](./evaluator-compatibility.mdx).
 
 Evaluators can return raw `binary`, `numeric`, or `ordinal` measurements. See
@@ -118,7 +120,7 @@ Package the release artifact, then [sign and publish it](./publishing.mdx#sign-a
 vigilo evaluator package ./evaluators/my-evaluator --release --output my-evaluator-0.1.0.tar.gz
 ```
 
-After publishing to the `acme` namespace in the signing example, test that exact version with a sample input:
+Test the published version with its sample input:
 
 ```bash
 vigilo evaluator test 'acme/my-evaluator:0.1.0' --input-file evaluators/my-evaluator/example-input.json
@@ -175,6 +177,6 @@ When generating an evaluator, point Codex to `vigilo/wit/evaluator/v1.0.0/evalua
 - **WIT metadata mismatch**: the manifest declaration and referenced WIT file disagree.
 - **`configured wasm artifact was not found`**: build the selected profile first, or fix the profile path in `Vigilo.toml`.
 - **`evaluation manifest was modified after wasm build`**: rebuild the evaluator after changing `Cargo.toml`.
-- **Existing evaluator with a different content hash**: bump the evaluator version before publishing changed content.
+- **Existing version with a different package fingerprint**: bump the evaluator version before publishing changed content.
 - **No evaluator trace/debug output**: run with appropriate log level filters so debug logs are visible.
 - **Evaluator not found**: use a fully qualified identifier: `<namespace>/<name>:<version>`.

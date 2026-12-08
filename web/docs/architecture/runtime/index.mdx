@@ -14,340 +14,123 @@ keywords:
 
 # Runtime Model
 
-Agent Vigilo creates durable runs, distributes case evaluation, retains partial
-results, and publishes gate decisions after exact settlement.
-
----
+A run answers two questions. Did the planned cases finish, and did their results
+meet the profile’s release policy? Workers record evidence for individual cases.
+The coordinator settles the planned work and publishes the run’s gate decision.
+A run can finish with a failed gate, including when some cases have no result.
+
+## Harness and evaluator boundary
+
+The <GlossaryTerm term="evaluation-harness">harness</GlossaryTerm> determines who
+owns the target session. A **Direct Probe** calls the target. A **Delegated
+Trial** calls a service that manages the session and reports which target it
+used. Completion can be inline, polled, or delivered by callback, subject to
+the [supported combinations](../../configuration/run-profile.mdx#harness).
+
+Evaluators measure the resulting evidence. A **Deterministic (Code Scorer)**
+can classify sentiment with a lexicon. A **Model-as-a-Judge** can request a
+model assessment through host-authorized HTTP. Both return a measurement or
+abstention through the same evaluator ABI. The run profile defines how to
+normalize the measurement and when it counts as a pass.
+
+## Run creation
+
+A run begins in `creating` with `gate_status: unknown`. The profile selects
+the agent, evaluator bindings, and scoring policy. The dataset supplies one
+expected execution per case. Cases are grouped into chunks, and each chunk
+belongs to one of 128 logical shards. Several shards can share a database.
+
+Preparation freezes the evaluator registry IDs, Wasm hashes, ABI, host
+adapters, runtime version, and scoring policy. It stages the exact Wasm in cell
+storage and records the case membership and expected gate counts for each
+shard. First acceptance checks that the pinned evaluator versions have not been
+disabled for a publisher key compromise.
+
+Admission seeds the execution databases and verifies each shard’s planned
+chunks. The control database then publishes the routes and dispatch cursors
+together and moves the run to `pending`. Use `--prepare-only` to hold the
+prepared plan before admission. [Run creation](../flows/run/create/index.mdx)
+covers how to resume it.
+
+## Dispatch and agent invocation
+
+The coordinator dispatches a bounded window of chunks from a shard. A
+`run.chunk.ready` outbox record identifies each chunk. Workers consume the
+RabbitMQ message, claim the chunk, read its verified case data, and allocate
+an attempt for each execution that is due.
+
+An explicit dataset `case_group` selects the matching profile group by ID.
+Otherwise, the case’s task and tags select matching groups. The execution
+records the selected groups, evaluator bindings, and expected invocation count.
+Workers use the frozen run configuration throughout the run.
+[Case group resolution](../../configuration/run-profile.mdx#evaluation-plan-resolution)
+describes matching and conflict handling.
+
+The worker calls the endpoint in `harness.http`. The completion method
+determines when evaluation can start.
+
+| Completion | What happens to the attempt |
+| --- | --- |
+| Inline | The worker captures the response and applies the profile’s response mapping. |
+| Polling | Vigilo records submission intent. After the remote service accepts the request, the worker can release the chunk. The coordinator discovers due polls on the owning execution placement. |
+| Callback | The embedding application authenticates the delivery and supplies its verified route. The execution shard checks the attempt and commits the outcome. The host schedules recovery and publishes ready work. |
+
+Deferred work can wait in `awaiting_agent` without a worker lease. When an
+outcome or deadline makes the attempt ready, the execution moves to
+`awaiting_evaluators`. A worker resumes the **same attempt** to score the saved
+response or settle the failure. [Execution lifecycle](../state/execution-lifecycle/index.mdx)
+shows these transitions and their ownership checks.
+
+## Evaluation and retries
+
+Vigilo maps the response once per attempt. It checks each evaluator’s evidence
+requirements and runs its pinned component in a fresh, resource-limited Wasm
+store. Evaluators read the original bytes or the mapped evidence their contract
+declares. [Response mapping](../../configuration/run-profile.mdx#explicit-response-contracts)
+defines what the evaluator sees.
+
+Each required binding must return one valid measurement. An error or abstention
+from a required binding leaves the execution without an authoritative numeric
+score. Optional bindings and diagnostics can explain a result. Only required
+measurements contribute to scores and gates. The host records the bindings,
+results, diagnostics, and aggregate under the profile’s
+[persistence policy](../../configuration/run-profile.mdx#persistence).
+
+A retry keeps the execution ID and creates a new attempt when its
+`retry_after` time arrives. The worker renews both chunk and attempt leases.
+Worker-owned terminal writes require a live chunk and a matching current
+attempt, owner, and lease. A superseded attempt can retain evidence even though
+it can no longer settle the execution.
+
+The profile bounds retries with `defaults.max_attempts`. A permanent failure
+or exhausted attempt budget ends the execution with an operational error.
+Waiting for a planned retry does not consume the broker’s worker-failure retry
+budget. [Failure modes](./failure-modes.mdx) covers expired leases, redelivery,
+and recovery.
+
+## Settlement and the gate
+
+Each terminal chunk commits a receipt. The coordinator processes receipts in
+bounded pages and seals a shard only after verifying its exact planned
+membership. An open chunk or an unsealed shard keeps the run open. Other runs
+can still finalize while that shard catches up.
+
+Once every planned shard is sealed, the coordinator verifies the frozen policy,
+merges the shard counts and scores, and applies the run-level gates. Missing or
+unresolved cases remain visible and fail the gate. For example, a run with
+900 results for 1,000 planned cases can finish with all 900 results available
+for inspection. [Settlement and partial results](../state/run-lifecycle/index.mdx#settlement-and-partial-results)
+explains the counts.
 
-For recovery behavior after a worker crash, duplicate delivery, or database outage, see [Failure Modes](./failure-modes.mdx).
-
-## Harness And Evaluator Boundary
+## Event publication
 
-The worker uses the configured harness to obtain evidence. A
-<GlossaryTerm term="direct-probe">Direct Probe</GlossaryTerm> calls the target. A
-<GlossaryTerm term="delegated-trial">Delegated Trial</GlossaryTerm> calls the
-service that orchestrates the target session and verifies its reported target. Evaluators consume
-that evidence and return measurements or abstentions; host policy owns
-normalization, aggregation and gates.
+The control database commits the final scorecard, `completed` status, gate
+outcome, and completion event together. The outbox publisher claims unfinished
+deliveries and waits for RabbitMQ confirmation. A confirmed publish clears the
+delivery row. The event stays in the ledger. A retry can deliver it again.
 
-A <GlossaryTerm term="code-scorer">Deterministic (Code Scorer)</GlossaryTerm>
-measures through repeatable code. A
-<GlossaryTerm term="model-as-a-judge">Model-as-a-Judge</GlossaryTerm> obtains a
-model assessment through permitted evaluator HTTP and interprets it in evaluator
-code. Both use the same versioned `input`/`output` ABI. The target invocation and
-a judge request have different ownership and permissions even when both use HTTP.
-
-The [glossary](/docs/glossary#harnesses-and-evaluators) defines session ownership
-and separates harness type from synchronous or asynchronous completion.
-
-## Overview
-
-At a high level, the system follows a fan-out / fan-in pattern:
-
-1. A <GlossaryTerm term="run">**run**</GlossaryTerm> is created
-2. Dataset cases are grouped into shard-local <GlossaryTerm term="chunk">**chunks**</GlossaryTerm>
-3. The coordinator dispatches chunks through <GlossaryTerm term="outbox-event-record">outbox event records</GlossaryTerm> and RabbitMQ
-4. Workers process case <GlossaryTerm term="execution">**executions**</GlossaryTerm> through <GlossaryTerm term="attempt">**attempts**</GlossaryTerm>
-5. Evaluators return one primary measurement or abstention plus optional diagnostics
-6. Required <GlossaryTerm term="evaluator-completeness">evaluator completeness</GlossaryTerm> is verified
-7. Complete host-normalized binding results are aggregated
-8. The **run** is finalized
-9. Its completion event record is published as a <GlossaryTerm term="broker-message">broker message</GlossaryTerm>
+### Run completion message
 
----
-
-## Evaluation Counts And Relationships
-
-The runtime uses the following <GlossaryTerm term="cardinality">cardinalities</GlossaryTerm>:
-
-```text
-one run
-  -> many chunks
-       -> many dataset cases
-            -> one expected execution per case
-                 -> one or more attempts over time
-  -> one or more used run shards
-       -> one shard placement per used shard
-       -> one dispatch cursor per used shard
-       -> many chunk dispatch windows over time
-            -> one run.chunk.ready outbox record per selected chunk
-
-one run.started outbox record per run
-one broker message per publish attempt, with possible redelivery
-```
-
-Multiple run shards can share one database alias. A coordinator pass can report
-counts for several aliases even though each routed operation targets one
-database at a time. See [Scaling](../scaling/index.mdx) for routing and placement
-details.
-
----
-
-## End-to-End Flow
-
-### 1. Run Creation
-
-A run is created with:
-
-- dataset
-- run profile
-- aggregation policy
-- agent configuration (versioned target)
-
-At creation, every evaluator reference is resolved to an immutable
-<GlossaryTerm term="evaluator-execution-plan">evaluator execution plan</GlossaryTerm>.
-The plan pins registry id, artifact hash, evaluator ABI, host adapter, runtime
-version, and the complete scoring-policy hash. Preparation stages the exact
-Wasm in cell storage and pins it before publishing the ready plan. Execution
-placements retain the verified run configuration reference, and workers
-verify it before reading the cell artifacts.
-
-Reference formats:
-
-- [Run Profile Configuration](../../configuration/run-profile.mdx)
-- [Dataset Format](../../configuration/dataset-format.mdx)
-
-```text
-run.status = creating
-run.gate_status = unknown
-```
-
-Dataset ingestion publishes immutable case segments. Preparation publishes run
-configuration, chunk membership, and expected gate counts. Admission seeds
-compact execution metadata and verifies exact local coverage before atomically
-publishing routes and dispatch cursors and changing the run to `pending`.
-`--prepare-only` holds a ready plan in `creating` until execution is requested.
-
-Chunks receive a stable `run_shard` from the 128 logical shard range. Workers
-read their cases from verified object storage and allocate executions when work
-is due:
-
-```text
-run_chunk.status = pending
-run_chunk.run_shard = 0..127
-```
-
-### 2. Execution Dispatch
-
-The coordinator selects a bounded chunk dispatch window from one run shard and
-inserts one `run.chunk.ready` outbox event record per selected chunk. The outbox
-publisher turns those records into RabbitMQ messages carrying `run_id`,
-`run_shard`, and `chunk_id`. Workers consume the broker messages, claim the
-identified chunks, and allocate due executions:
-
-```text
-run_chunk.status = leased
-execution.status = running
-execution_attempt.status = running
-```
-
-Each attempt is associated with:
-
-- a worker
-- an attempt lease and heartbeat
-- an internal queue message UUID plus the broker message id, when available
-- an attempt number
-
-For each loaded case, workers resolve the evaluation plan from the run profile. An explicit dataset `case_group` selects the profile group with the same id. When `case_group` is omitted, workers use the profile group's `applies_to` task and tag rules.
-
-The resolved evaluation plan is stored on the execution before the attempt runs:
-
-- `profile_group_id`: the selected profile group id, or a deterministic comma-separated id list for multiple automatic matches
-- `evaluator_manifest`: the resolved evaluator bindings and, when `persistence.mode: full`, evaluator configs
-- `expected_evaluator_count`: the number of evaluator invocations expected for the execution
-
-The dataset `case_group` value is part of immutable case content. It is loaded from verified case segments, passed into evaluator input, and affects the case hash because changing it changes evaluator routing.
-
-### 3. Agent Invocation
-
-The worker invokes the configured agent target:
-
-- may be a single model call
-- may run an internal multi-step workflow within the HTTP response deadline
-- is invoked directly or through a Delegated Trial service at `harness.http`
-
-The native invocation envelope carries a schema version, invocation ID, deadline,
-requested agent and case input, with optional case context and callback details.
-An inline Direct Probe can also use the Vigilo case request with run, execution
-and attempt IDs, or Chat Completions with `model` and `messages`. Requests carry
-attempt correlation. The worker preserves the complete evidence body and applies the profile
-[response mapping](/docs/configuration/run-profile#explicit-response-contracts)
-once per attempt before evaluation. Evaluators consume `input.response-evidence`;
-Vigilo does not infer an answer from familiar response fields.
-
-If the agent call fails:
-
-```text
-attempt.status = failed_agent_call
-execution.status = retry_scheduled (if retryable)
-```
-
-For polling completion, the worker commits submission intent, stores the
-receipt, and releases the chunk when no cases are ready. The coordinator
-discovers due invocations on the execution placement. Poll claims, deadlines and
-outcomes stay on that placement. A committed outcome records scoring readiness.
-A worker resumes the original attempt from the saved result when the chunk can
-run. Remote cancellation follows local settlement.
-
-For callback completion, the application authenticates the delivery and supplies
-the verified invocation route. The library accepts eligible outcomes in the
-same execution-shard transaction and coalesces scoring wakeups by chunk.
-The application schedules invocation recovery and publishes ready work from the
-owning placement. See [callback completion](/docs/configuration/run-profile#callback-completion).
-
-### 4. Evaluation Phase
-
-After a successful agent response:
-
-- evaluators are executed
-- each pinned evaluator artifact and ABI identity is verified before its
-  version-specific host adapter is selected
-- Wasm evaluator invocations acquire a worker-local semaphore permit
-- each evaluator runs in a fresh Wasmtime store with memory, table, instance, fuel, timeout, and log-message limits
-- the profile binding normalizes a completed measurement and derives its judgment
-- one invocation row is appended to `evaluator_results`; diagnostics are appended to `evaluator_diagnostics`
-
-After all invocations settle, the worker compares their outcomes with the
-resolved evaluator manifest. Every required binding must have exactly one valid
-measurement and must not error or abstain. Optional bindings are diagnostic and
-do not participate in completeness, scores, or gates.
-
-Each evaluator invocation result records:
-
-- stable binding id and evaluator identity
-- execution outcome (completed / error / abstained)
-- host-derived judgment (passed / failed) for completed measurements
-- profile aggregation dimension
-- typed raw measurement (`binary`, `numeric`, or `ordinal`), normalized score,
-  normalization policy hash, host threshold, weight, and blocking policy
-- raw evaluator output according to `persistence.persist_raw_outputs`
-
-Each diagnostic records severity, category, reason, tags, and evidence. It has
-no dimension, score, judgment, weight, or blocking authority.
-
-When `persistence.mode: summary`, execution-level case payload snapshots and evaluator binding config are replaced with redaction markers. Immutable dataset case segments remain durable in object storage for retries and reproducibility.
-When `persistence.persist_evaluator_evidence: false`, raw evaluator output is also redacted because raw output may contain embedded evidence.
-
-If evaluation fails:
-
-```text
-attempt.status = failed_evaluation
-execution.status = retry_scheduled (if retryable)
-```
-
-### 5. Execution Completion
-
-Once all evaluator invocations settle:
-
-- evaluator completeness is recorded in `execution_aggregates.summary`
-- incomplete required output produces `overall_status = error` with no dimension or aggregate score
-- complete required output is aggregated with the matching run profile policy
-- invocation results, diagnostics, and the resulting aggregate are persisted together
-- execution is marked terminal
-
-```text
-attempt.status = completed
-execution.status = completed | failed | timed_out
-```
-
-### 6. Retry Flow
-
-If an execution fails, its failure policy permits retries, and attempts remain:
-
-```text
-execution.status = retry_scheduled
-execution.retry_after = latest(local backoff with bounded jitter, accepted server retry advice)
-```
-
-Agent invocation failures carry typed retry policy and retain diagnostics in the
-attempt summary. Non-retryable or exhausted failures become terminal operational
-errors without a numeric score. See [agent retry policy](/docs/configuration/run-profile#agent-invocation-failures-and-retries).
-
-The worker finishes the current chunk pass, summarizes the chunk's execution state from the database, and releases the chunk back to `pending` when any cases are still waiting for retry. The chunk-ready broker message is delayed until the next retry window instead of being treated as a worker failure.
-
-When the message returns, the worker reloads the chunk cases and the execution allocation query decides which cases should run:
-
-```text
-attempt.status = pending → running
-```
-
-Cases whose `retry_after` is still in the future are skipped for that pass and keep the chunk open. Cases whose retry window is due receive the next authoritative attempt.
-
-Older attempts may become:
-
-```text
-attempt.status = stale
-```
-
-This occurs when:
-
-- a worker loses its lease
-- a newer attempt supersedes it
-
-Workers renew the chunk lease and the running attempt leases while processing. Terminal execution transitions are accepted only from the current attempt owner with a live attempt lease, except for retry-budget exhaustion closures after recovery.
-
-Retries are bounded by `defaults.max_attempts`. When the current attempt number has reached that limit, the worker closes the execution as failed instead of scheduling another attempt. Planned retry waits do not consume the worker-message failure retry budget; actual worker processing failures still use bounded RabbitMQ retry buckets and are quarantined or fail the chunk after exhaustion.
-
-### 7. Run Finalization
-
-Before finalization, the coordinator recovers expired chunk leases for running runs. Recoverable chunks are reset to `pending`, their current running attempts are marked `stale`, and they receive a recovery-scoped `run.chunk.ready` outbox event record. Chunks that exceed the recovery limit are marked `failed`.
-
-The coordinator checks a bounded number of candidates per cycle:
-
-> Does every planned shard have a valid sealed summary?
-
-`pending` or `leased` chunks keep a run out of finalization, including chunks waiting on execution retry windows. Terminal chunk transactions record immutable receipts. Coordinators consume bounded pages and seal only exact planned membership; [partial results remain valid evidence](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).
-
-A candidate with missing, unsealed, or invalid shard summaries is recorded as
-checked and rotated behind unchecked candidates. The coordinator continues to
-later candidates in the same cycle, preventing one slow shard from blocking
-unrelated ready runs.
-
-After exact shard settlement:
-
-```text
-run.status = finalizing
-```
-
-The system:
-
-- verifies every shard scorecard uses the frozen policy hash and gate set
-- merges counts and score sums without scanning execution rows centrally
-- applies run-level dimension or evaluator gates
-- atomically stores the final scorecard and `gate_status`
-
-```text
-run.status = completed
-run.gate_status = pass | fail
-```
-
-### 8. Event Publication (Outbox Pattern)
-
-A `run.completed` outbox event record is inserted into the durable outbox ledger:
-
-```text
-outbox_events.status = pending
-```
-
-The database creates a matching hot delivery row in the same transaction:
-
-```text
-outbox_delivery_queue.available_at = now()
-```
-
-The coordinator's outbox publisher claims delivery rows, publishes each joined
-event payload as a RabbitMQ message, and waits for broker confirmation:
-
-```text
-delivery row claimed -> confirmed publish -> delete delivery row
-                     -> publish failure   -> retry delivery row later
-```
-
-The ledger row is retained for idempotency, audit, and replay. The delivery queue only contains unfinished publish work.
-
-#### Run completion message
-
-The control transaction commits the completed run, scorecard, and event together.
 The coordinator publishes UTF-8 JSON with content type `application/json`,
 routing key `run.completed`, and AMQP message ID `run:<run_id>:completed` on
 the configured event exchange. The message is persistent. Rust consumers can
@@ -366,100 +149,3 @@ The event identifies committed work for a trusted subscriber. The host supplies
 independently authorized caller context to `UserClient::run_results`. The read
 uses current policy and depends on the execution stores that hold its summaries.
 Handle dependency failures before acknowledging a delivery that needs those results.
-
-## State Machines
-
-### Run Lifecycle
-
-```text
-creating → pending → running → finalizing → completed (gate pass or fail)
-    └─ immutable admission conflict → failed
-open run → cancellation → cancelled
-```
-
-Completion requires exact settlement, not a successful result for every case.
-Missing or unresolved results remain explicit and fail the gate. See the
-[Run Lifecycle](../state/run-lifecycle/index.mdx) for guarded transitions and recovery.
-
-### Execution Lifecycle
-
-```text
-pending → running → completed
-                  ↘ retry_scheduled → running
-                  ↘ failed
-                  ↘ timed_out
-                  ↘ cancelled
-```
-
-### Attempt Lifecycle
-
-```text
-pending → running → completed
-                  ↘ failed_agent_call
-                  ↘ failed_evaluation
-                  ↘ timed_out
-                  ↘ cancelled
-                  ↘ stale
-```
-
-## Key Design Properties
-
-### 1. Append-only evaluator results
-
-Evaluator invocation results and diagnostics are never updated, only inserted. This provides:
-
-- auditability
-- reproducibility
-- traceability
-
-### 2. Separation of state vs evidence
-
-- state tables (runs, executions, attempts) are mutable
-- evaluator invocation results and diagnostics are immutable facts, with evidence/raw-output fields governed by the run profile persistence policy
-
-### 3. Idempotent finalization
-
-Multiple coordinators may attempt to finalize a run.
-
-The system ensures:
-
-- only one finalization succeeds
-- duplicate attempts are safe
-
-### 4. Retry-safe execution
-
-Executions may have multiple attempts.
-
-Only the most recent non-stale attempt is authoritative.
-
-### 5. Reliable event delivery
-
-The outbox pattern ensures:
-
-- no lost events
-- retryable publishing
-- eventual consistency
-- a bounded hot delivery table separate from event history
-
-## Design Philosophy
-
-Agent Vigilo evaluates the behavior of a target system, not just a model.
-
-An "agent" may represent:
-
-- a single model call
-- a prompt pipeline
-- a multi-step workflow
-- a deployed HTTP service
-
-The evaluation system treats all targets uniformly via a versioned invocation interface.
-
-## Summary
-
-The system is designed to:
-
-- handle distributed execution safely
-- tolerate worker failure and retries
-- preserve evaluation evidence according to the configured persistence policy
-- produce deterministic, policy-driven outcomes
-- reliably signal completion to downstream systems

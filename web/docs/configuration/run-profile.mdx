@@ -13,53 +13,32 @@ keywords:
 
 # Run Profile
 
-A <GlossaryTerm term="run-profile">run profile</GlossaryTerm> defines how
-evaluation is performed across task types and
-<GlossaryTerm term="case-group">case groups</GlossaryTerm>.
-
-Start with the [example profile](#full-example) or find a setting in [Top-Level Fields](#top-level-fields). Validate it against a dataset before creating a run:
-
-```bash
-vigilo run validate --profile-file <profile.yaml> --dataset-file <dataset.yaml>
-```
+A <GlossaryTerm term="run-profile">run profile</GlossaryTerm> identifies the
+agent to call, the evidence to extract from its response, and the evaluators
+and gates that measure that evidence. The [dataset](./dataset-format.mdx)
+supplies the individual cases.
 
 ## File Format
 
-Use YAML or JSON. This excerpt shows the top-level shape of a profile:
+Use YAML or JSON. The [full example](#full-example) is a working YAML profile.
+After [setting up the example registry](../guides/getting-started.mdx), validate
+the profile and dataset together from the repository root:
 
-```yaml
-profile_id: mixed_agent_release
-profile_version: 1.0.0
-description: Release-grade run profile for mixed generative AI agent tasks.
-defaults: {}
-persistence: {}
-agent:
-  provider: llama.cpp
-  name: qwen2.5-0.5b-instruct
-  model: qwen2.5-0.5b-instruct-q4_k_m.gguf
-  config:
-    request_format: openai_compatible_chat_completions
-  version: "1.0.0"
-harness:
-  kind: direct_probe
-  completion:
-    kind: inline
-  http:
-    url: http://agent:8080/v1/chat/completions
-case_groups: []
+```bash
+vigilo run validate --profile-file example/profile.yaml --dataset-file example/dataset.yaml
 ```
 
 ## Top-Level Fields
 
-- `profile_id` (string): stable identifier for this profile.
-- `profile_version` (string): profile version, independent of evaluator versions.
-- `description` (string): human-readable profile summary.
-- `defaults` (object): run-level behavior defaults.
-- `persistence` (object): persistence policy controls.
-- `scorecard` (object): run-level dimension and evaluator gates.
-- `agent` (object): required identity and configuration of the target.
-- `harness` (object): required harness kind, invocation endpoint and completion method.
-- `case_groups` (array): per-task evaluator and aggregation definitions.
+| Field | What it controls |
+| --- | --- |
+| `profile_id`, `profile_version`, `description` | The identity, version, and purpose of this profile. |
+| [`defaults`](#defaults) | Required attempt limit, request timeout, blocking policy, and minimum execution score. |
+| [`agent`](#agent) | The target identity, request format, and response interpretation. |
+| [`harness`](#harness) | Who owns the target session, which HTTP endpoint to call, and how completion arrives. |
+| [`case_groups`](#case_groups) | Which evaluators apply to each case and how their measurements combine. |
+| [`scorecard`](#scorecardgates) | Optional run-level gates over dimensions or evaluator bindings. |
+| [`persistence`](#persistence) | How much case data, raw evaluator output, and diagnostic evidence to retain. |
 
 ## `defaults`
 
@@ -71,8 +50,8 @@ defaults:
   min_execution_score: 0.85
 ```
 
-- `max_attempts` (u32): hard limit for case execution attempts. Failed attempts below this limit are retried with bounded backoff; once the limit is reached, the execution is failed.
-- `request_timeout_secs` (u32)
+- `max_attempts` (u32): hard limit for case execution attempts. Eligible failures retry with bounded backoff while attempts remain. A permanent failure can end the execution on the first attempt.
+- `request_timeout_secs` (u32): default request timeout in seconds.
 - `fail_on_any_blocking_failure` (bool): when `true`, any host-derived blocking failure fails the execution even if the total `aggregate_score` is above the threshold. Errors and abstentions from required bindings always make evaluator completeness fail.
 - `min_execution_score` (f64): finite value from `0.0` to `1.0`. This is the overall score gate for the total execution `aggregate_score`; it does not set per-dimension thresholds.
 

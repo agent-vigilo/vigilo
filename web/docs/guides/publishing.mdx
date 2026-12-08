@@ -14,50 +14,29 @@ keywords:
 
 # Publishing Evaluators
 
-To publish your own evaluator, [register a public key](#publisher-keys) for its namespace, [create a package](#create-a-package), then [sign and publish the archive](#sign-and-publish-an-archive). Recipients of a portable archive can publish it with the CLI and the publisher's signature.
+This walkthrough publishes `acme/my-evaluator:0.1.0` from the crate in
+[Creating Evaluators](./creating-evaluators.mdx). Use your own namespace, crate
+name, and version consistently in the evaluator output, signing statement, and
+registry commands. To install the official collection instead, go to
+[Core Evaluators](#core-evaluators).
 
-For standalone publication, configure the control database and the registry storage binding in [System.toml](../configuration/system-toml.mdx). Without a registry binding in that file, set `VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG` to the registry storage TOML.
-
-To install the official evaluators that ship with Vigilo, see [Core Evaluators](#core-evaluators).
+For standalone publication, configure the control database and registry storage
+in [System.toml](../configuration/system-toml.mdx). You can also supply the
+registry binding file through `VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG`.
 
 ## Publisher Keys
 
-Registry operators manage ML-DSA-87 public keys for each evaluator namespace.
-Export the public key as a single PEM `PUBLIC KEY` block and keep the private
-key in the publisher's signing system.
+The publisher keeps the private ML-DSA-87 key in their signing system. A
+registry operator registers its public half in the namespace that will own the
+evaluator. Supply one PEM `PUBLIC KEY` block.
 
 ```bash
 vigilo evaluator publisher-keys --namespace acme register publisher-public.pem
-vigilo evaluator publisher-keys --namespace acme list
-vigilo evaluator publisher-keys --namespace acme revoke "$KEY_ID"
 ```
 
-The key ID is the lowercase BLAKE3-256 fingerprint of the public key's
-SubjectPublicKeyInfo DER. Registering an active key again returns its existing
-record. List results include revoked keys and return a `next` fingerprint for
-`list --after` when another page is available. Rotate by registering the
-replacement and then revoking the old key. A revoked key cannot be registered
-again in the same namespace.
-
-Use `contain-compromise` for a suspected or confirmed key compromise. It
-revokes the key and disables affected versions for new runs in one transaction.
-
-```bash
-vigilo evaluator publisher-keys --namespace acme contain-compromise "$KEY_ID" \
-  --all-versions --reason "Publisher key compromise"
-```
-
-Use `--all-versions` when the scope is unknown. When the scope is known,
-repeat `--version acme/my-evaluator:0.1.0` for up to 64 distinct affected
-versions. Vigilo verifies that each selected version was signed by that key.
-It retains the incident reason, published archives, and signature evidence.
-A contained version cannot return to a runnable state. Publish a trusted
-replacement as a new version.
-
-First acceptance checks even previously prepared runs for contained versions.
-Use the run cancellation operation explicitly for affected runs that were
-already accepted. Embedding hosts expose the same workflow through
-`PublisherTrust::contain_compromise`.
+Set `KEY_ID` in your signing shell to the `data.key_id` returned by that
+command. It is the lowercase BLAKE3-256 fingerprint of the public key’s
+SubjectPublicKeyInfo DER. Registering an active key again returns the same ID.
 
 ## Portable Packages
 
@@ -69,7 +48,7 @@ source has a root README, the packager includes it and the local files it links
 to at their original relative paths.
 
 ```text
-sentiment-basic-en-0.1.0.tar.gz
+my-evaluator-0.1.0.tar.gz
 ├── Vigilo.toml
 ├── evaluator.wasm
 ├── README.md
@@ -83,25 +62,22 @@ supported ABI identity and WIT contract hash. See the
 
 ### Create a Package
 
-From an evaluator source checkout, build the Wasm and create the release archive:
+From the workspace root, build the crate and package the resulting Wasm. Choose a new path for the archive.
 
 ```bash
-cargo build -p sentiment-basic-en --target wasm32-wasip2 --release
-vigilo evaluator package evaluators/sentiment-basic-en --release \
-  --output sentiment-basic-en-0.1.0.tar.gz
+cargo build --manifest-path evaluators/my-evaluator/Cargo.toml --target wasm32-wasip2 --release
+vigilo evaluator package evaluators/my-evaluator --release \
+  --output my-evaluator-0.1.0.tar.gz
 ```
 
-Packaging requires Cargo and the source manifest but no database connection or
-`DATABASE_URL`. It validates the component, embeds its package identity, and
-writes a deterministic archive. Output includes the package fingerprint and
-the bundled file digests. The archive is installed atomically at a new output
-path. Publishing the archive preserves the exact Wasm bytes and registry
-content hash produced by source publication.
+Packaging runs locally with Cargo and the source manifest. Vigilo verifies the WIT
+contract and component, embeds the package identity, and writes a deterministic
+archive. The command reports the logical package fingerprint and bundled file digests.
 
 Use CommonMark links or images to reference supporting files. Relative paths
 resolve from the evaluator directory, with URL escapes decoded once. Heading
-anchors and HTTPS URLs stay external to package discovery. Supported supporting
-files include PNG, JPEG, WebP, GIF, SVG, Markdown, text, JSON, CSV, TSV, YAML,
+anchors and HTTPS URLs stay external to package discovery. You can bundle
+PNG, JPEG, WebP, GIF, SVG, Markdown, text, JSON, CSV, TSV, YAML,
 TOML, and PDF. Raw HTML, unsafe URL schemes, missing files, symlinks, and paths
 that escape the evaluator directory fail packaging. Rendered READMEs and their
 files are served at [versioned package URLs](../architecture/flows/evaluators/package-registry/index.mdx#versioned-package-assets).
@@ -110,16 +86,12 @@ Official collection publication uses a clean Git checkout and verifies that
 the bundled documentation is tracked. Bump the evaluator version and rebuild
 its Wasm before publishing a README or supporting-file change.
 
-`--release` and `--profile` select source artifacts. Portable packages contain
-one artifact; source-profile selection does not change it.
-
 ### Sign and Publish an Archive
 
-Register a public key for the namespace before publishing. Sign the exact
-archive with pure ML-DSA-87 using an empty context. The signed message is
-three UTF-8 lines, each ending in LF. It contains
-`vigilo/evaluator-publication/v2`, the fully qualified evaluator ID, and the
-lowercase hexadecimal BLAKE3-256 digest of the compressed archive bytes.
+Use `b3sum` and an OpenSSL build with ML-DSA-87 support. Sign three LF-terminated
+UTF-8 lines with pure ML-DSA-87 and an empty context. The lines identify the
+signing protocol, the fully qualified evaluator, and the BLAKE3-256 digest of
+the compressed archive. Run these commands where your signing key is available.
 
 ```bash
 archive=my-evaluator-0.1.0.tar.gz
@@ -131,11 +103,14 @@ vigilo evaluator publish "$archive" --namespace acme \
   --publisher-key "$KEY_ID" --signature evaluator.sig
 ```
 
-Set `KEY_ID` to the fingerprint returned by key registration. Use
-`DATABASE_URL` or `--database-url` for publication. The registry verifies
-the signature and current key authorization before the version becomes visible.
-A presigned publisher supplies the same detached signature to
-`finish_upload`. The private signing key stays with the publisher.
+The registry verifies the signature and the namespace key’s active status before
+committing a new version. For a presigned upload, supply the detached signature
+to `finish_upload`. To inspect and exercise the published version, run:
+
+```bash
+vigilo evaluator show 'acme/my-evaluator:0.1.0'
+vigilo evaluator test 'acme/my-evaluator:0.1.0' --input-file evaluators/my-evaluator/example-input.json
+```
 
 For library callers, pass `PreparedPackage::archive_blake3()` and the
 evaluator ID to `PublisherSignature::signing_payload` to build the signed
@@ -160,187 +135,66 @@ own limits as it is read.
 
 ## Source Packages
 
-### Prerequisites
+Each evaluator crate declares its name and version in `Cargo.toml`. Its
+[`Vigilo.toml`](../configuration/vigilo-toml.mdx) selects the WIT contract,
+publish metadata, and a compiled Wasm path relative to Cargo’s target directory.
+Build each crate for `wasm32-wasip2`. If you edit `Cargo.toml` after building,
+rebuild before packaging.
 
-Install `vigilo` via Cargo:
+The CLI can also publish a source or portable directory. It first creates a
+canonical archive, which must reproduce the archive you signed. For a source
+directory, `--release` selects the release artifact and `--profile <name>`
+selects a named profile. Publishing the signed archive directly avoids a rebuild
+between signing and publication.
 
-```bash
-cargo install vigilo
-```
-
-Verify the installation:
-
-```bash
-vigilo --version
-```
-
-Source-package publishing reads package identity from `Cargo.toml`,
-validates the declared WIT contract, and expects a prebuilt
-<GlossaryTerm term="evaluator-artifact">WASI 0.2 (Preview 2) WebAssembly component artifact</GlossaryTerm>.
-
----
-
-### Source Manifest
-
-Each source package requires a [`Vigilo.toml`](../configuration/vigilo-toml.mdx) file at the evaluator crate root alongside `Cargo.toml`.
-
-At minimum:
-
-```toml
-[package]
-manifest = "Cargo.toml"
-
-[wit]
-path = "../../vigilo/wit/evaluator/v1.0.0/evaluator.wit"
-world = "evaluator-world"
-package = "vigilo:evaluator"
-version = "1.0.0"
-interface = "evaluator"
-strict = true
-
-[profile.dev]
-wasm = "wasm32-wasip2/debug/my_evaluator.wasm"
-
-[profile.release]
-wasm = "wasm32-wasip2/release/my_evaluator.wasm"
-```
-
-See the [`Vigilo.toml` reference](../configuration/vigilo-toml.mdx) for all fields.
-
----
-
-## Build
-
-Build the evaluator for
-<GlossaryTerm term="wasi-preview-2">WASI 0.2 (Preview 2)</GlossaryTerm>:
-
-```bash
-cargo build --manifest-path evaluators/my-evaluator/Cargo.toml --target wasm32-wasip2 --release
-```
-
-The `wasm` path in `Vigilo.toml` is resolved relative to Cargo's target
-directory for the evaluator package. The selected
-<GlossaryTerm term="build-profile">build profile</GlossaryTerm> chooses this
-path. For the default Cargo target directory, a release artifact normally lives
-under:
-
-```text
-target/wasm32-wasip2/release/<crate_name_with_underscores>.wasm
-```
-
-If your package uses a custom target directory, keep the configured profile path aligned with the actual artifact location.
-
----
-
-## Publish
-
-Package the selected build profile, then
-[sign and publish the archive](#sign-and-publish-an-archive).
-`evaluator package --release` selects the release profile, and
-`--profile <PROFILE>` selects a named profile.
-
-## What Happens at Publish Time
-
-For source packages, publication performs these checks:
-
-1. `Vigilo.toml` is read from the evaluator directory.
-2. The selected `[profile.<name>]` resolves the compiled wasm artifact path.
-3. `name`, `version`, description, keywords, and optional `package.metadata.vigilo` are read from `Cargo.toml`.
-4. Optional `[package]` fields in `Vigilo.toml` override description, tags, and registry metadata.
-5. Required `[wit]` settings select a supported versioned ABI; the referenced
-   WIT declaration and compiled component are both verified against its host adapter.
-6. The wasm artifact timestamp is compared with the Cargo manifest timestamp to catch stale builds.
-7. The wasm component is tagged with embedded package metadata, compiled with
-   Wasmtime, hashed, and stored with its WIT contract hash and adapter identity.
-
-Publication never guesses compatibility from a version string. Typed component
-linking must succeed for the declared adapter. See
-[Evaluator Compatibility](./evaluator-compatibility.mdx).
-
-The published registry identity uses the strict
-<GlossaryTerm term="evaluator-identifier">evaluator identifier</GlossaryTerm>
-format:
-
-```text
-<namespace>/<name>:<version>
-```
-
-The CLI defaults to the `vigilo` namespace. Set `--namespace` to publish under the namespace where your public key is registered.
-
----
+Each workspace evaluator has its own manifest and version. CI can package,
+sign, and publish independent versions in parallel.
 
 ## Duplicate Handling
 
-Publishing is idempotent only when the existing registry row has the same identity and the same content hash.
+A retry with the same evaluator ID and logical package fingerprint returns the
+committed release and its original publication evidence. The fingerprint covers
+the canonical manifest, including metadata, the Wasm digest, and the digests
+of bundled files. Changing only the tar or gzip framing leaves the fingerprint
+intact. A publisher signature still authenticates one exact compressed archive.
 
-- Same `<namespace>/<name>:<version>` and same content hash: skipped.
-- Same `<namespace>/<name>:<version>` and different content hash: rejected.
-- Different identity but duplicate content hash in the same namespace: rejected.
+Changing the Wasm, bundled README, or other package contents under a published
+ID causes a conflict. Bump the crate version, rebuild, and sign the new archive.
+The registry also requires Wasm content hashes to be unique within a namespace.
 
-There is no `--force` overwrite flag. To publish changed evaluator content, bump the evaluator version in `Cargo.toml`, rebuild, and publish the new version.
+## Key rotation and compromise
 
----
-
-## Stale Build Detection
-
-`vigilo` checks whether the wasm output is older than the package manifest before publishing. This catches the common mistake of changing `Cargo.toml` without rebuilding.
-
-If a stale build is detected, rebuild and publish again:
-
-```bash
-cargo build --manifest-path evaluators/my-evaluator/Cargo.toml --target wasm32-wasip2 --release
-vigilo evaluator package ./evaluators/my-evaluator --release --output my-evaluator-0.1.0.tar.gz
-```
-
----
-
-## Workspaces and Multiple Evaluators
-
-Each evaluator in a workspace has its own `Vigilo.toml` and is published independently:
-
-```text
-my-workspace/
-  Cargo.toml
-  evaluators/
-    core/
-      Cargo.toml
-      Vigilo.toml
-    sentiment/
-      Cargo.toml
-      Vigilo.toml
-```
-
-Build and package each evaluator independently, then sign and publish each
-archive. CI can publish independent versions in parallel using its registered
-namespace key.
-
-## Reference
-
-### `vigilo evaluator publish`
-
-```text
-vigilo evaluator publish <evaluator-path> --publisher-key <KEY_ID> --signature <FILE> [--namespace <NAMESPACE>] [--release | --profile <PROFILE>]
-```
-
-Arguments:
-
-- `<evaluator-path>`: exact portable archive or source path that reproduces the signed archive
-
-Options:
-
-- `--publisher-key`: registered publisher key fingerprint
-- `--signature`: file containing the raw detached ML-DSA-87 signature
-- `--namespace`: publication namespace, defaulting to `vigilo`
-- `--release`: select the `release` profile from `Vigilo.toml`
-- `--profile <PROFILE>`: select a named profile from `Vigilo.toml`
-
-### Related Commands
+Register the replacement key in the same namespace and switch your publisher
+to its fingerprint. Once the replacement is in use, revoke the old fingerprint.
 
 ```bash
-vigilo evaluator test 'acme/my-evaluator:0.1.0' --input-file evaluators/my-evaluator/example-input.json
-vigilo evaluator show 'acme/my-evaluator:0.1.0'
-vigilo evaluator search --namespace acme my-evaluator
+vigilo evaluator publisher-keys --namespace acme list
+vigilo evaluator publisher-keys --namespace acme revoke "$OLD_KEY_ID"
 ```
+
+The list includes revoked keys. Pass its `next` fingerprint to `list --after`
+to read the next page. Revocation blocks new publications with that key and is
+permanent within the namespace.
+
+Use `contain-compromise` for a suspected or confirmed key compromise. It
+revokes the key and disables affected versions for new runs in one transaction.
+
+```bash
+vigilo evaluator publisher-keys --namespace acme contain-compromise "$KEY_ID" \
+  --all-versions --reason "Publisher key compromise"
+```
+
+Use `--all-versions` when the scope is unknown. When the scope is known,
+repeat `--version acme/my-evaluator:0.1.0` for up to 64 distinct affected
+versions. Vigilo verifies that each selected version was signed by that key.
+It retains the incident reason, published archives, and signature evidence.
+A contained version cannot return to a runnable state. Publish a trusted
+replacement as a new version.
+
+First acceptance checks even previously prepared runs for contained versions.
+Use the run cancellation operation explicitly for affected runs that were
+already accepted. Embedding hosts expose the same workflow through
+`PublisherTrust::contain_compromise`.
 
 ## Core Evaluators
 
