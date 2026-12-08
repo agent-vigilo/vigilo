@@ -16,23 +16,18 @@ import overviewDiagram from './overview.mmd';
 
 # Command Flows
 
-Step-by-step <GlossaryTerm term="command-flow">command flows</GlossaryTerm>
-show how Vigilo commands move through runtime decisions and persistence
-boundaries.
+Follow a command to see which service owns each step, what it persists, and where it can fail.
 
-For lifecycle and database guard views, see [State Management](/docs/architecture/state/).
-
-A <GlossaryTerm term="coordinator-cycle">coordinator cycle</GlossaryTerm> is
-split into bounded <GlossaryTerm term="coordinator-pass">passes</GlossaryTerm>.
-State changes create
-<GlossaryTerm term="outbox-event-record">outbox event records</GlossaryTerm>
-that publish as <GlossaryTerm term="broker-message">broker messages</GlossaryTerm>;
-each <GlossaryTerm term="worker-delivery">worker delivery</GlossaryTerm>
-identifies a chunk to claim.
-
-[Setup](./setup/index.mdx) covers migrations, core collection discovery, and
-idempotent evaluator installation.
+| Command group | What to trace |
+| --- | --- |
+| [Setup](./setup/index.mdx) | Database migrations and installation of signed core evaluators. |
+| [Evaluators](./evaluators/index.mdx) | Publishing, testing, and finding a versioned evaluator. |
+| [Run](./run/index.mdx) | Validating inputs, creating a run, watching the gate, and exporting evidence. |
+| [Coordinator](./coordinator/index.mdx) | Dispatch, lease recovery, aggregation, and outbox publication. |
+| [Worker](./worker/index.mdx) | Claiming a chunk, invoking the agent and evaluators, and recording results. |
 
 ## Overview
 
 <Mermaid value={overviewDiagram} />
+
+For the command syntax, see the [CLI Reference](../../guides/cli-reference.mdx). For the rules governing each transition, see [State](../state/index.mdx).

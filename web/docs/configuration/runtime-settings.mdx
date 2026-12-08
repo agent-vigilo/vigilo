@@ -1,5 +1,6 @@
 ---
-title: Runtime Limits
+sidebar_position: 6
+title: Runtime Settings
 description: Operational limits for Agent Vigilo agent HTTP bodies, database and messaging resilience, Wasm evaluator isolation, and worker concurrency.
 keywords:
   - Agent Vigilo runtime limits
@@ -8,97 +9,13 @@ keywords:
   - Wasmtime sandbox
 ---
 
-# Runtime Limits
+# Runtime Settings
 
-These settings bound agent HTTP bodies, database, messaging, and evaluator resource use.
-Set deployment values in `System.toml` or supply the corresponding CLI flags
-and environment variables.
-
-`setup --skip-evaluators` does not download or compile evaluators. Default setup
-uses the host's default Wasm limits when validating downloaded packages. See
-[core evaluator installation](../guides/publishing.mdx#core-evaluators) for download
-limits, collection pins, and GitHub authentication.
+Use this reference to look up transport policies, service limits, and their CLI flags and environment variables.
 
 ## System.toml
 
-Select the operator-owned file with `vigilo --config /etc/vigilo/System.toml …`
-or `VIGILO_SYSTEM_CONFIG`. Use the same file for setup, workers, and
-coordinators in the deployment. The stack minimum defaults to `post-quantum`.
-
-| Section | Settings |
-| --- | --- |
-| `stack` | `tls_minimum` for outbound HTTPS, messaging, and storage. |
-| `services.database` | Connection URL environment reference, pool limits, placement, and circuit breaker. |
-| `services.messaging` | Connection URL environment reference, namespace, circuit breaker, and binding-specific TLS policy. |
-| `services.storage.runs`, `services.storage.registry` | Paths to the independent storage bindings. The registry also controls presigned upload issuance. |
-| `runtime.worker`, `runtime.coordinator`, `runtime.run_creation` | Worker and coordinator limits, worker Wasm settings, and run creation budgets. |
-| `runtime.agent.http`, `runtime.agent.credentials` | Agent HTTP limits, trust bundle, and agent credential provider settings. |
-| `runtime.evaluator.http` | Evaluator HTTP limits and credential bindings. |
-
-```toml
-[stack]
-tls_minimum = "post-quantum"
-
-[services.database]
-url_env = "DATABASE_URL"
-max_connections = 5
-
-[services.messaging]
-url_env = "MESSAGING_URL"
-
-[services.storage.runs]
-binding_file = "storage.toml"
-
-[services.storage.registry]
-binding_file = "registry-storage.toml"
-presigned_uploads = "disabled"
-
-[runtime.worker]
-max_inflight_chunks = 1
-
-[runtime.coordinator]
-tick_seconds = 5
-
-[runtime.agent.http]
-max_request_bytes = 4194304
-max_response_bytes = 4194304
-
-[runtime.agent.credentials]
-version = 1
-
-[runtime.agent.credentials.provider]
-type = "local"
-
-[runtime.agent.credentials.provider.bindings.agent-api]
-source = { type = "env", name = "AGENT_API_TOKEN" }
-allowed_origin = "https://agent.example.com"
-header = "Authorization"
-prefix = "Bearer "
-
-[runtime.evaluator.http]
-requests = 8
-concurrency = 64
-```
-
-Resolve relative `binding_file` paths from the directory containing
-`System.toml`. The binding files hold adapter-specific settings. The
-repository’s root `System.toml` selects `classical12` explicitly for the
-local development stack and points to the local Ceph gateway.
-Connection URL variables and credential sources supply
-secret values at runtime. Run profiles still select agent endpoints and
-declare run-specific evaluator authorization.
-
-An explicit CLI scalar option takes precedence over its file setting. TLS
-flags can raise the configured minimum. A file setting takes precedence over
-its environment variable. An
-explicit `--storage-config` selects an owner for that command. Otherwise
-the command uses its role's binding in `System.toml`. Embedded agent
-credentials and evaluator HTTP tables take precedence over the standalone
-JSON file selectors.
-
-The messaging binding can set its own minimum with an expiring exception.
-See [RabbitMQ TLS](#rabbitmq-tls) and [PostgreSQL TLS](#postgresql-tls) for
-each service's enforcement boundary.
+Select deployment-wide settings in [System.toml](./system-toml.mdx). The file reference includes a [post-quantum example](./system-toml.mdx#post-quantum-example). [Security](../architecture/security.mdx) explains which connections enforce those settings and how to verify them.
 
 ### Embedded runtime configuration
 
@@ -130,7 +47,7 @@ Omitted values use the executing worker's ceilings. A worker rejects zero or
 above-ceiling overrides before sending a request; it does not silently clamp them.
 Use consistent ceilings across workers serving the same workload.
 
-The [response evidence contract](/docs/architecture/response-evidence#retention-and-limits)
+The [response evidence contract](/docs/architecture/state/response-evidence#retention-and-limits)
 supports at most 4 MiB of original response bytes. Workers reject a larger effective
 response limit before invocation. When the process ceiling is higher, set an explicit
 profile response limit of 4 MiB or less; increasing a transport ceiling does not
@@ -231,10 +148,6 @@ for the issuance policy.
 
 ## Agent HTTP Destination Policy
 
-Outbound HTTPS for agents, evaluators, and credential services offers HTTP/2
-first and supports HTTP/1.1 for older endpoints. The client and server select
-the HTTP version during the TLS handshake before sending a request.
-
 Library hosts can install an `AgentDestinationPolicy` through
 `Resolver::agent_destination_policy` when constructing their runtime. The
 policy receives the verified tenant and run IDs, the original HTTP origin, and
@@ -265,8 +178,7 @@ at the listener.
 On HTTPS, messaging, and storage bindings that require ML-DSA-87, Vigilo
 checks the TLS handshake signature and each certificate signature on the
 validated path below the trust anchor before sending application data.
-For a standalone example and per-hop verification evidence, see
-[Post-quantum deployment](../security.mdx#post-quantum-deployment).
+See the [standalone configuration example](./system-toml.mdx#post-quantum-example) and [verified connections](../architecture/security.mdx#verified-connections).
 
 ### PostgreSQL TLS
 
@@ -312,7 +224,7 @@ In hosted library deployments, set `BrokerConfig::tls_profile` and
 `BrokerConfig::tls_ca_file`. Use `standard` with an explicit `amqp://` URL for
 a plaintext development broker.
 
-:::caution Classical RabbitMQ TLS exception
+:::warning[Classical RabbitMQ TLS exception]
 
 Classical-only brokers need an explicit exception for their AMQPS binding.
 Record the credential-free endpoint, owner, reason, and expiration in
@@ -537,6 +449,9 @@ wasm_max_concurrent_evaluations <= CPU and memory budget
 ```
 
 ## Wasm Evaluator Isolation
+
+Default setup uses the host's Wasm limits when validating downloaded packages. `setup --skip-evaluators` skips download and compilation. See [core evaluator installation](../guides/publishing.mdx#core-evaluators) for download limits, collection pins, and GitHub authentication.
+
 
 Each evaluator invocation runs in a fresh
 <GlossaryTerm term="wasm-store">Wasmtime store</GlossaryTerm> with CPU, memory,

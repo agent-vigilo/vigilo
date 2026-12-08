@@ -1,4 +1,5 @@
 ---
+sidebar_position: 1
 sidebar_label: Run Profile
 title: Run Profile
 description: Reference for the run profile YAML/JSON format used by `vigilo run validate`.
@@ -16,64 +17,15 @@ A <GlossaryTerm term="run-profile">run profile</GlossaryTerm> defines how
 evaluation is performed across task types and
 <GlossaryTerm term="case-group">case groups</GlossaryTerm>.
 
-Use this profile with:
+Start with the [example profile](#full-example) or find a setting in [Top-Level Fields](#top-level-fields). Validate it against a dataset before creating a run:
 
 ```bash
 vigilo run validate --profile-file <profile.yaml> --dataset-file <dataset.yaml>
 ```
 
-## Result Calculation
-
-```text
-evaluator outcome -> binding normalization and judgment -> evaluator completeness -> dimension_scores -> aggregate_score -> execution status -> run gate_status
-```
-
-<GlossaryTerm term="dimension-score">`dimension_scores`</GlossaryTerm> are
-per-dimension scores. <GlossaryTerm term="aggregate-score">`aggregate_score`</GlossaryTerm>
-is one total score for a single execution across all scored dimensions.
-
-The <GlossaryTerm term="evaluator-binding">evaluator binding</GlossaryTerm>
-owns the dimension, normalization method, pass threshold, requiredness, weight,
-and blocking behavior. Evaluators return measurements and diagnostics; they do
-not participate in release policy.
-
-Dimension scores are calculated with:
-
-- `weighted_mean`: weighted average of completed binding scores in that profile dimension.
-- `min_score`: lowest completed binding score in that profile dimension.
-
-Before calculating either score, Vigilo checks
-<GlossaryTerm term="evaluator-completeness">evaluator completeness</GlossaryTerm>.
-Every required evaluator binding must return exactly one valid measurement that
-the host can normalize. Missing, duplicate, errored, abstained, or invalid output is incomplete. Incomplete
-required output produces `overall_status: error` and withholds both
-`dimension_scores` and `aggregate_score`, preventing the remaining weights from
-being renormalized into a misleading score.
-
-`aggregate_score` is the weighted average of `dimension_scores` using dimension weights. `defaults.min_execution_score` is an overall score gate for that total; it is not a per-dimension threshold. Dimensions with `weight: 0.0` do not affect `aggregate_score`, but can still block when `blocking: true`.
-
-An execution passes when:
-
-- `aggregate_score >= defaults.min_execution_score`
-- evaluator completeness is satisfied
-- when `defaults.fail_on_any_blocking_failure` is `true`, no host-derived blocking result fails
-- at least one required binding has a valid normalized score
-
-A run passes when every expected execution has an aggregate, no chunk failed or
-was cancelled, no execution failed or errored, and every configured scorecard
-gate passes. Check both `runs.status` for
-operational lifecycle and <GlossaryTerm term="gate-status">`runs.gate_status`</GlossaryTerm>
-for policy outcome; a terminal run is not necessarily a passing run.
-
 ## File Format
 
-The CLI accepts YAML or JSON.
-
-Recommended filename:
-
-- `profile.yaml`
-
-Top-level shape:
+Use YAML or JSON. This excerpt shows the top-level shape of a profile:
 
 ```yaml
 profile_id: mixed_agent_release
@@ -93,7 +45,7 @@ harness:
   completion:
     kind: inline
   http:
-    url: http://agent_vigilo_agent:8080/v1/chat/completions
+    url: http://agent:8080/v1/chat/completions
 case_groups: []
 ```
 
@@ -138,7 +90,7 @@ persistence:
 - `persist_evaluator_evidence` (bool, default `true`): controls `evaluator_diagnostics.evidence`. When `false`, diagnostic evidence and raw evaluator output are redacted.
 
 Omitting `persistence` or individual settings selects these defaults. The
-[response evidence persistence contract](/docs/architecture/response-evidence/)
+[response evidence persistence contract](/docs/architecture/state/response-evidence/)
 uses the same full/summary distinction.
 
 These settings affect execution/result artifact retention. Dataset case blobs and dataset-version membership remain durable so workers can execute retries and runs remain reproducible by content hash. The run profile snapshot is also retained because workers load it to invoke the configured agent and evaluators.
@@ -176,7 +128,7 @@ harness:
     kind: inline
   http:
     method: POST
-    url: http://agent_vigilo_agent:8080/v1/chat/completions
+    url: http://agent:8080/v1/chat/completions
     timeout_secs: 120
 ```
 
@@ -209,7 +161,7 @@ harness:
 These fields limit the serialized request and the evidence body. Omission
 uses the worker ceiling. Zero is invalid; a value above the executing worker's
 ceiling fails before HTTP invocation. Run validation cannot determine every worker's
-local ceiling. See [runtime limits](./runtime-limits.mdx#agent-http-bodies) for flags,
+local ceiling. See [runtime limits](./runtime-settings.mdx#agent-http-bodies) for flags,
 defaults, and failure behavior.
 
 ## `harness`
@@ -650,18 +602,6 @@ Resolution order:
 
 The resolved plan is snapshotted on the execution through `evaluator_manifest`, `expected_evaluator_count`, and `profile_group_id`. The manifest retains each binding's `required` policy even in summary persistence mode. Dataset `case_group` is also retained in evaluator input so evaluators can inspect the original routing label.
 
-## Full Example
-
-See the repository example profile:
-
-- `example/profile.yaml`
-
-## Related
-
-- [Dataset format](./dataset-format.mdx)
-- [Glossary](/docs/glossary)
-- Repository example: `example/README.md`
-
 ## Explicit Response Contracts
 
 The `vigilo::response` library module defines independently versioned response
@@ -839,5 +779,57 @@ The host checks destination authorization before resolving host-owned credential
 validates every resolved address, and pins permitted addresses for the connection.
 Redirects and ambient proxies cannot bypass the grant. Evaluators receive bounded
 status, filtered headers and body bytes, including non-success HTTP statuses.
-See [evaluator HTTP limits](./runtime-limits.mdx#evaluator-http) and
+See [evaluator HTTP limits](./runtime-settings.mdx#evaluator-http) and
 [credential bindings](./agent-credentials.mdx#evaluator-credentials).
+
+## Result Calculation
+
+```text
+evaluator outcome -> binding normalization and judgment -> evaluator completeness -> dimension_scores -> aggregate_score -> execution status -> run gate_status
+```
+
+<GlossaryTerm term="dimension-score">`dimension_scores`</GlossaryTerm> are
+per-dimension scores. <GlossaryTerm term="aggregate-score">`aggregate_score`</GlossaryTerm>
+is one total score for a single execution across all scored dimensions.
+
+The <GlossaryTerm term="evaluator-binding">evaluator binding</GlossaryTerm>
+owns the dimension, normalization method, pass threshold, requiredness, weight,
+and blocking behavior. Evaluators return measurements and diagnostics; they do
+not participate in release policy.
+
+Dimension scores are calculated with:
+
+- `weighted_mean`: weighted average of completed binding scores in that profile dimension.
+- `min_score`: lowest completed binding score in that profile dimension.
+
+Before calculating either score, Vigilo checks
+<GlossaryTerm term="evaluator-completeness">evaluator completeness</GlossaryTerm>.
+Every required evaluator binding must return exactly one valid measurement that
+the host can normalize. Missing, duplicate, errored, abstained, or invalid output is incomplete. Incomplete
+required output produces `overall_status: error` and withholds both
+`dimension_scores` and `aggregate_score`, preventing the remaining weights from
+being renormalized into a misleading score.
+
+`aggregate_score` is the weighted average of `dimension_scores` using dimension weights. `defaults.min_execution_score` is an overall score gate for that total; it is not a per-dimension threshold. Dimensions with `weight: 0.0` do not affect `aggregate_score`, but can still block when `blocking: true`.
+
+An execution passes when:
+
+- `aggregate_score >= defaults.min_execution_score`
+- evaluator completeness is satisfied
+- when `defaults.fail_on_any_blocking_failure` is `true`, no host-derived blocking result fails
+- at least one required binding has a valid normalized score
+
+A run passes when every expected execution has an aggregate, no chunk failed or
+was cancelled, no execution failed or errored, and every configured scorecard
+gate passes. Check both `runs.status` for
+operational lifecycle and <GlossaryTerm term="gate-status">`runs.gate_status`</GlossaryTerm>
+for policy outcome; a terminal run is not necessarily a passing run.
+
+## Full Example
+
+The [example profile](https://github.com/agent-vigilo/vigilo/blob/main/example/profile.yaml) connects the local agent, sentiment evaluator, and scorecard gate. [Getting Started](../guides/getting-started.mdx) runs it with the [example dataset](https://github.com/agent-vigilo/vigilo/blob/main/example/dataset.yaml).
+
+## Related
+
+- [Dataset Format](./dataset-format.mdx)
+- [Glossary](/docs/glossary)

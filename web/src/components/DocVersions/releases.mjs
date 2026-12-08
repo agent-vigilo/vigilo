@@ -3,6 +3,15 @@ export const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 export const docsHome = '/docs/guides/';
 export const manifestPath = '/docs-versions.json';
 export const releaseMetaName = 'vigilo-docs-version';
+// Shared by the static redirects and the picker for immutable release snapshots.
+export const docsRedirects = [
+  {from: '/docs/security', to: '/docs/architecture/security'},
+  {from: '/docs/configuration/runtime-limits', to: '/docs/configuration/runtime-settings'},
+  {from: '/docs/architecture/flow', to: '/docs/architecture/runtime'},
+  {from: '/docs/architecture/failure-modes', to: '/docs/architecture/runtime/failure-modes'},
+  {from: '/docs/architecture/response-evidence', to: '/docs/architecture/state/response-evidence'},
+  {from: '/docs/architecture/performance-testing', to: '/docs/architecture/scaling/performance-testing'},
+];
 
 export function releaseLine(version) {
   const [major, minor] = version.split('.');
@@ -50,6 +59,9 @@ export function docsPath(pathname, baseUrl) {
 }
 
 export function destination(base, path, routes, fragment = '') {
-  const matched = routes.includes(path);
-  return base + (matched ? path + '/' + fragment : docsHome);
+  const canonical = docsRedirects.find(rule => rule.from === path)?.to ?? path;
+  const target = routes.includes(canonical)
+    ? canonical
+    : docsRedirects.find(rule => rule.to === canonical && routes.includes(rule.from))?.from;
+  return base + (target ? target + '/' + fragment : docsHome);
 }

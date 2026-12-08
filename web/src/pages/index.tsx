@@ -52,7 +52,7 @@ function HomepageHeader() {
         </div>
         <p className={styles.projectDetails}>
           Source available. Self-hosted.{' '}
-          <Link to="/docs/security#post-quantum-deployment">See the verified post-quantum deployment profile</Link>.
+          <Link to="/docs/architecture/security#post-quantum-deployment">See the verified post-quantum deployment profile</Link>.
         </p>
       </div>
     </header>

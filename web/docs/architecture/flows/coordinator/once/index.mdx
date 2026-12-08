@@ -1,5 +1,5 @@
 ---
-title: Once
+title: vigilo coordinator once
 sidebar_label: Once
 sidebar_position: 1
 description: Flow diagrams for one bounded Agent Vigilo coordinator cycle that recovers creation, dispatches, finalizes, publishes, and exits.
@@ -15,17 +15,9 @@ import Mermaid from '@theme/Mermaid';
 import executionFlowDiagram from './execution-flow.mmd';
 import decisionFlowDiagram from './decision-flow.mmd';
 
-# Once
+# `vigilo coordinator once`
 
-How `vigilo coordinator once` executes one configurable bounded orchestration
-cycle and exits. It first delivers pending execution controls and retries quiescent cancellation cleanup.
-It then resumes accepted `creating` runs with execution enabled and an available lease, followed by chunk
-lease recovery, dispatch, receipt aggregation, finalization, and outbox publication. Dispatch work is
-claimed through a `run_id + run_shard` cursor, and each operation selects a
-partition-local chunk window before inserting one outbox event record per chunk.
-The scoped snapshot statement also reads the routing records; pool selection
-reuses them without another control-database borrow. Execution admission retains
-the ownership fence.
+The coordinator executes one bounded cycle and exits. It delivers pending execution controls and retries cancellation cleanup before recovering accepted runs and expired leases. See [Inside a cycle](../index.mdx#inside-a-cycle) for dispatch, aggregation, and database failure handling.
 
 ## Execution Flow
 
@@ -35,36 +27,4 @@ the ownership fence.
 
 <Mermaid value={decisionFlowDiagram} />
 
-Receipt aggregation visits ready shards in fair rounds, revisiting shards with
-remaining ready work within separate per-database page and scheduling-time budgets. Independent
-shards and databases advance with bounded concurrency. Each page has its own
-transaction and ownership claim; expiry of the scheduling budget stops additional
-page admission while in-flight work remains subject to the database deadline.
-See the [aggregation controls](/docs/architecture/structure/components/coordinator/#receipt-aggregation-controls).
-
-Finalization has its own candidate limit and reads summaries in one batch per
-execution database without advancing receipt aggregation. Unavailable, open, or
-invalid shard summaries defer only their candidate; other runs continue. See the
-[settlement contract](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).
-
-The coordinator bounds execution connection waits and defers aliases that
-encounter connection failures from lease recovery through outbox publication
-for the rest of the cycle. Deferred invocation database operations share each
-placement's pool capacity across polling and expiry. HTTP requests run
-outside that limit and use the [agent TLS policy](/docs/configuration/runtime-limits/#agent-https-tls-policy). When configured, the
-[agent destination policy](/docs/configuration/runtime-limits/#agent-http-destination-policy)
-checks addresses before each deferred resubmission, status poll, and cancellation.
-Dispatch excludes deferred aliases before claiming a
-cursor, and finalization waits for every required shard. See the
-[database runtime limits](/docs/configuration/runtime-limits/).
-
-## Related
-
-- [Coordinator start flow](/docs/architecture/flows/coordinator/start/)
-- [Worker start flow](/docs/architecture/flows/worker/start/)
-- [Worker once flow](/docs/architecture/flows/worker/once/)
-- [Run create flow](/docs/architecture/flows/run/create/)
-- [Run watch flow](/docs/architecture/flows/run/watch/)
-- [Coordinator component](/docs/architecture/structure/components/coordinator/)
-- [Container view](/docs/architecture/structure/containers/agent-vigilo/)
-- [Glossary](/docs/glossary)
+See the [coordinator components](/docs/architecture/structure/components/coordinator/) for the responsibilities of each pass.

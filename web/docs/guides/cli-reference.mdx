@@ -1,6 +1,6 @@
 ---
 title: CLI Reference
-sidebar_position: 4
+sidebar_position: 5
 description: Canonical Agent Vigilo command hierarchy and routing administration workflow.
 keywords:
   - Agent Vigilo CLI
@@ -26,7 +26,10 @@ vigilo
 |-- evaluator
 |   |-- list
 |   |-- package <path> --output <archive>
-|   |-- publish <path>
+|   |-- publish <path> --publisher-key <key_id> --signature <file> [--namespace <name>]
+|   |-- publisher-keys --namespace <name> <register|list|revoke|contain-compromise>
+|   |-- cleanup <once|start|removed> [--storage-config <file>]
+|   |-- evict [--storage-config <file>]
 |   |-- show <evaluator>
 |   |-- search [query]
 |   |-- test <evaluator>
@@ -71,6 +74,8 @@ vigilo
     `-- once
 ```
 
+See [Publishing Evaluators](./publishing.mdx#publisher-keys) for signing and key rotation, and the [package registry](../architecture/flows/evaluators/package-registry/index.mdx#cleanup) for registry maintenance.
+
 Registering a database creates a non-routable `provisioning` placement;
 `database activate` verifies readiness before it can receive ownership. Use
 `run shard assign` only for an empty or new shard, and use `run shard move` when
@@ -90,7 +95,7 @@ for finalized uploads. Both paths publish immutable plans and admit compact
 execution metadata. Complete admission returns `pending`; interrupted admission
 returns `creating` with recovery progress. Use the same
 `[services.storage.runs]` binding in
-[System.toml](../configuration/runtime-limits.mdx#systemtoml) for run
+[System.toml](../configuration/system-toml.mdx) for run
 creation, coordinators, and workers. Standalone deployments can also supply
 a separate owner TOML through `--storage-config` or `VIGILO_STORAGE_CONFIG`.
 

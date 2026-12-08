@@ -13,16 +13,17 @@ keywords:
 
 # Worker
 
-Command flows for consuming run chunks, executing evaluator work, and persisting case results.
-
-These flows cover the worker process that claims ready chunks, allocates only due case attempts, executes cases with bounded chunk-local parallelism, runs Wasm evaluators behind sandbox and semaphore limits, writes case results, and releases, delays, or completes work according to persisted state guards. The worker owns execution progress and retry scheduling, while run-level orchestration remains with the coordinator.
-
-Each command page includes:
-
-- an execution flow that shows claim, execute, persist, and response boundaries
-- a decision flow that shows message availability, lease handling, retry, completion, and error paths
+Workers claim ready chunks, call the agent, run the assigned evaluators, and record case results. Choose a mode to see its execution and decision diagrams.
 
 ## Commands
 
-- [Once](./once/) processes at most one chunk-ready broker message and exits.
-- [Start](./start/) runs the worker loop until shutdown.
+- [`vigilo worker once`](./once/index.mdx) handles at most one chunk-ready message and exits.
+- [`vigilo worker start`](./start/index.mdx) consumes messages continuously and reconnects after transient broker interruptions.
+
+## Processing a chunk
+
+Workers verify cached case segments and exact chunk membership before writing execution evidence. A cache miss reads immutable objects through the storage adapter. [Run preparation and storage ownership](/docs/architecture/case-storage/run-preparation).
+
+Before an agent call, the worker checks any host destination policy and resolves credentials. Credential-bearing requests disable redirects. The worker enforces its TLS policy and body limits, including on HTTP error responses. Transient failures can schedule a bounded retry with Retry-After advice. Evaluator HTTP uses the attempt's frozen permission snapshot, host credential bindings, and limits on bytes, time, and request count. [Agent HTTP limits](/docs/configuration/runtime-settings#agent-http-bodies), [destination policy](/docs/configuration/runtime-settings#agent-http-destination-policy), [credential handling](/docs/configuration/agent-credentials).
+
+The worker acknowledges a terminal chunk after its local settlement receipt commits. The coordinator aggregates receipts and finalizes the run asynchronously. [Settlement and partial results](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).

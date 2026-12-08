@@ -1,4 +1,5 @@
 ---
+sidebar_position: 4
 sidebar_label: Vigilo.toml
 title: Vigilo.toml
 description: Complete reference for the Vigilo.toml manifest file used to configure wasm component publishing.
@@ -246,7 +247,7 @@ Published evaluators use the strict identifier format:
 <namespace>/<name>:<version>
 ```
 
-CLI publishing inserts into the built-in `vigilo` namespace. Source packages read
+Set `--namespace` when publishing to select the namespace where your public key is registered. The CLI default is `vigilo`. Source packages read
 `name` and `version` from `Cargo.toml`; portable packages declare them in
 `Vigilo.toml` and must match the embedded Wasm identity.
 

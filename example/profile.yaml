@@ -62,7 +62,7 @@ harness:
     kind: inline
   http:
     method: POST
-    url: http://agent_vigilo_agent:8080/v1/chat/completions
+    url: http://agent:8080/v1/chat/completions
     timeout_secs: 120
 case_groups:
   - id: sentiment_classification

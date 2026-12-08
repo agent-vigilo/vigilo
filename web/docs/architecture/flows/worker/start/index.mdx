@@ -1,5 +1,5 @@
 ---
-title: Start
+title: vigilo worker start
 sidebar_label: Start
 sidebar_position: 2
 description: Flow diagrams for the long-running Agent Vigilo worker loop that processes chunks and persists evaluator results.
@@ -15,9 +15,9 @@ import Mermaid from '@theme/Mermaid';
 import executionFlowDiagram from './execution-flow.mmd';
 import decisionFlowDiagram from './decision-flow.mmd';
 
-# Start
+# `vigilo worker start`
 
-How `vigilo worker start` runs a long-lived worker consumer that processes chunk-ready broker messages until shutdown, reopening the broker consumer after transient RabbitMQ interruptions.
+`vigilo worker start` consumes chunk-ready messages until shutdown. It reopens the consumer after a transient RabbitMQ interruption.
 
 Chunk-ready broker messages carry `run_id`, `run_shard`, `chunk_id`,
 `database_alias`, and `write_epoch`. The worker resolves the hinted pool and
@@ -29,15 +29,7 @@ By default, one worker process keeps one chunk in flight at a time. Set `--max-i
 
 Each worker process uses a stable `worker_id` for attempts it allocates. While processing a chunk, it renews the chunk lease and the running attempt leases; terminal transitions require the current attempt tokens and a live attempt lease for that worker.
 
-Workers read assigned case segments through a shared, bounded immutable-byte cache
-and fetch misses through the [storage adapter](/docs/architecture/case-storage/).
-Every use verifies complete files and exact membership before execution evidence
-is persisted in the routed database. [Run Preparation](/docs/architecture/case-storage/run-preparation)
-describes cache ownership, limits and failure handling.
-
-Evaluator HTTP uses the attempt's frozen permission snapshot and host-owned
-credential bindings. The host bounds request count, bytes and time; cancellation
-releases pending HTTP work. No per-request database query is required.
+Both worker modes use the same [chunk processing and settlement rules](../index.mdx#processing-a-chunk).
 
 ## Execution Flow
 
@@ -47,24 +39,4 @@ releases pending HTTP work. No per-request database query is required.
 
 <Mermaid value={decisionFlowDiagram} />
 
-Workers acknowledge terminal chunks after their local settlement receipt commits. Coordinator aggregation and run finalization proceed asynchronously; [committed partial evidence is retained](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).
-
-## Related
-
-- [Worker once flow](/docs/architecture/flows/worker/once/)
-- [Coordinator start flow](/docs/architecture/flows/coordinator/start/)
-- [Run create flow](/docs/architecture/flows/run/create/)
-- [Run watch flow](/docs/architecture/flows/run/watch/)
-- [Worker component](/docs/architecture/structure/components/worker/)
-- [Container view](/docs/architecture/structure/containers/agent-vigilo/)
-
-Agent calls enforce worker byte ceilings and optional lower profile limits before
-sending requests. Response reads stop on byte-limit overflow, including HTTP error
-responses; typed invocation failures either settle immediately or schedule a durable retry
-with bounded backoff and accepted Retry-After advice. See
-[agent HTTP limits](../../../../configuration/runtime-limits.mdx#agent-http-bodies). The [shared TLS policy](/docs/configuration/runtime-limits#agent-https-tls-policy) applies before the HTTP request is sent.
-
-Credential references resolve through the operator-configured local or service
-provider before the agent call. Resolved headers are transient; provider failures
-follow typed terminal or durable retry policy. Credential-bearing calls disable
-redirects. See [Agent Credentials](/docs/configuration/agent-credentials).
+See the [worker components](/docs/architecture/structure/components/worker/) for lease ownership, message settlement, and storage access.

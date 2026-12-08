@@ -1,0 +1,168 @@
+---
+title: Security
+sidebar_position: 7
+description: Review Agent Vigilo's cryptographic usage, transport exceptions, and verified post-quantum deployment profile.
+---
+
+# Security
+
+The verified standalone profile protects agent calls, evaluator HTTP, credential-service requests, RabbitMQ, PostgreSQL, and object storage with post-quantum (PQ) key exchange. For the client settings, see [System.toml](../configuration/system-toml.mdx#post-quantum-example). To check the negotiated connection on each listener, see [Verify a deployment](#verify-a-deployment).
+
+:::warning[Classical bootstrap connections]
+
+Official evaluator setup used classical HTTPS in the verified configuration. Setup verifies the downloaded manifest's ML-DSA-87 signature. If every setup connection must use PQ, run `vigilo setup --skip-evaluators` and [publish approved signed archives](../guides/publishing.mdx#sign-and-publish-an-archive) from local files. Configure explicit storage credentials to avoid the SDK's separate discovery connection.
+
+The bundled development stack also uses plaintext. Its `System.toml` selects `classical12` so PostgreSQL, RabbitMQ, Ceph, and the local agent can run without certificates.
+
+:::
+
+## Cryptographic usage
+
+### Network connections
+
+**☑ Required** means the binding enforces PQ key exchange in the verified profile. The `post-quantum` minimum accepts TLS 1.3 with standalone `MLKEM1024` or hybrid `X25519MLKEM768`. Server authentication is a separate check. The strict `cnsa2` profile requires standalone `MLKEM1024`, `TLS_AES_256_GCM_SHA384`, and ML-DSA-87 server authentication. [Runtime TLS settings](../configuration/runtime-settings.mdx#post-quantum-transport).
+
+| Connection | PQ key exchange | What enforces it |
+| --- | --- | --- |
+| Vigilo → agent or harness | ☑ Required | The HTTPS policy covers inline calls, deferred submissions, polling, and cancellation. Set `server_certificate = "ml-dsa-87"` to require PQ server authentication under the hybrid policy. |
+| Vigilo → evaluator HTTP endpoint | ☑ Required | The host makes authorized requests using the shared HTTPS policy and its server certificate requirement. |
+| Vigilo → standalone credential service | ☑ Required | The client verifies the certificate and hostname before transmitting credentials. **Plaintext exception.** Only `classical12` with explicit `allow_http_loopback` permits HTTP to a literal loopback IP. File and environment credentials are read locally. |
+| Vigilo → RabbitMQ | ☑ Required | The AMQPS binding supports hybrid TLS with ML-DSA-87 or strict `cnsa2`. A classical binding requires an [explicit, expiring exception](../configuration/runtime-settings.mdx#rabbitmq-tls). |
+| Vigilo → PostgreSQL control database and shards | ☑ Required by listener | Configure each listener to require hybrid key exchange and ML-DSA-87. Set `sslmode=verify-full` to verify the CA and hostname. A shard can also require an ML-DSA-87 client certificate. **Plaintext risk.** The stack floor does not configure SQLx. Its default `sslmode=prefer` permits plaintext when a listener declines TLS. |
+| Vigilo → run and registry storage | ☑ Required | The HTTPS binding covers reads, writes, alternate read routes, and the upload probe. Ceph RGW passed both hybrid TLS with ML-DSA-87 and strict `cnsa2`. |
+
+### Classical and deployment-controlled connections
+
+**☐** marks a connection where Vigilo cannot guarantee PQ key exchange. For hosted components, check each connection beyond the TLS terminator separately.
+
+| Connection | PQ key exchange | What to check |
+| --- | --- | --- |
+| `vigilo setup` → GitHub | ☐ Classical in verification | Release discovery and initial downloads negotiated TLS 1.3 with X25519. A public release CDN download used P-384. Only discovery receives the optional GitHub token. |
+| Storage SDK → credential discovery | ☐ Classical fallback or plaintext | The SDK has its own transport. The HTTPS container-credentials fixture accepted hybrid and classical X25519. Link-local metadata providers can use HTTP. |
+| Presigned uploader → registry storage | ☐ Uploader and listener controlled | The uploader opens its own connection. A PQ-required registry disables issuance by default. Enable it only when the listener enforces the policy for every uploader. |
+| Vigilo → optional agent proxy | ☐ Proxy dependent | An HTTPS proxy uses the client TLS policy. An HTTP proxy can carry a TLS tunnel while exposing the destination and proxy credentials on the outer connection. |
+| Callback sender → hosted listener | ☐ Host controlled | The host owns ingress TLS, caller authentication, and onward connections. |
+| Host-injected credential provider → remote service | ☐ Host controlled | The embedding application owns TLS and authentication for its provider. |
+| Vigilo → DNS resolver | ☐ Host controlled | The OS or container selects the resolver and transport. |
+| Bundled development stack | ☐ Plaintext | The example uses PostgreSQL over TCP, AMQP, and HTTP for Ceph and the agent. |
+
+### Evaluator signatures and digests
+
+| Use | Cryptographic protection |
+| --- | --- |
+| Official evaluator collection | Setup verifies the detached ML-DSA-87 signature against public keys bundled with the crate. BLAKE3-256 identifies the exact manifest bytes and verifies each downloaded archive against its signed digest. [Official collections](../guides/publishing.mdx#core-evaluators). |
+| Independent evaluator publication | The registry verifies an ML-DSA-87 publisher signature bound to the evaluator identity and exact archive BLAKE3-256 digest. The control database stores trusted public keys for each namespace. A BLAKE3-256 fingerprint of the canonical public key identifies each key. [Publisher keys and signing](../guides/publishing.mdx#publisher-keys). |
+| Wasm identity and stored evaluation data | Vigilo uses BLAKE3-256 for Wasm hashes and for the exact bytes referenced by case-storage objects. [Package format](../guides/publishing.mdx#portable-packages), [case-storage format](./case-storage/formats.mdx). |
+| Release checksums and exact collection pin | Evaluator and crate releases provide `BLAKE3SUMS` for manual verification. The crate release also verifies its SHA-256 checksum against crates.io. The library can pin the exact signed manifest by BLAKE3-256. Manifest authentication uses the bundled ML-DSA-87 trust keys. [Release verification](../guides/publishing.mdx#releasing-a-collection). |
+
+## Post-quantum deployment
+
+The verified standalone profile combines TLS 1.3 post-quantum key exchange
+with ML-DSA-87 server authentication. The example uses hybrid key
+exchange for PostgreSQL and the agent, and the strict `cnsa2` suite
+for RabbitMQ and Ceph. [RFC 10024](https://www.rfc-editor.org/info/rfc10024/),
+[CNSA 2.0 TLS Internet-Draft](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/).
+
+### Configure the standalone runtime
+
+Place the listener certificates and private keys on their respective
+services. Give Vigilo a PEM bundle of the issuing trust anchors for each
+connection. Use the service DNS names in the connection URLs and the
+certificates.
+
+Apply the [post-quantum example in System.toml](../configuration/system-toml.mdx#post-quantum-example) and configure the corresponding listeners:
+
+- **PostgreSQL** relies on each control and shard listener to enforce the
+  key exchange and signature requirements. Set `ssl_min_protocol_version`
+  to `TLSv1.3` and `ssl_groups` to `X25519MLKEM768`. Configure an ML-DSA-87
+  server chain, restrict the OpenSSL signature algorithms to `mldsa87`, and
+  restrict remote database access to `hostssl` rules. For mutual TLS, add
+  `clientcert=verify-full` to the applicable SCRAM rule and supply
+  `sslcert` and `sslkey` in that binding's URL.
+  [PostgreSQL TLS settings](../configuration/runtime-settings.mdx#postgresql-tls),
+  [PostgreSQL server TLS](https://www.postgresql.org/docs/18/ssl-tcp.html).
+- **RabbitMQ and Ceph** use TLS 1.3, `MLKEM1024`,
+  `TLS_AES_256_GCM_SHA384`, and an ML-DSA-87 server chain in the strict
+  profile. Set the listener and client policies together. For a hybrid
+  listener, restrict the server to `X25519MLKEM768` and use
+  `post-quantum` with explicit `ml-dsa-87` authentication on the binding.
+  [RabbitMQ TLS settings](../configuration/runtime-settings.mdx#rabbitmq-tls),
+  [Storage TLS settings](../configuration/runtime-settings.mdx#storage-tls-policy).
+
+### Verified connections
+
+The native cross-shard run processed 101 cases and verified the JSONL
+export. The runtime connections used Rustls 0.23.48 and
+`TLS_AES_256_GCM_SHA384`. Dedicated listener probes and loopback tests
+checked additional profiles and rejection behavior.
+
+- **PostgreSQL 18.6, OpenSSL 3.5.7, SQLx 0.9.1.** Both database listeners
+  passed setup and the cross-shard run with hybrid key exchange and
+  ML-DSA-87 server authentication. The shard verified the ML-DSA-87 client
+  certificate and database user identity. Probes rejected classical key
+  exchange, plaintext, a wrong hostname, and an untrusted CA. The shard
+  rejected an omitted client certificate. SQLx failed against the
+  `MLKEM1024`-only listener.
+- **RabbitMQ 4.4.1, Erlang/OTP 29.1.3, OpenSSL 3.5.10.** An AMQPS worker
+  connected with both strict `cnsa2` and hybrid TLS with ML-DSA-87.
+  Probes rejected incompatible key exchange, a wrong hostname, and an
+  untrusted CA. The strict verifier rejected a classically signed chain.
+- **Ceph RGW 20.2.4, OpenSSL 3.5.7.** Signed object operations passed with
+  strict `cnsa2` and with hybrid TLS and ML-DSA-87. Probes rejected
+  classical key exchange, a wrong hostname, and an untrusted CA.
+- **Agent, evaluator, and credential-service HTTPS.** Loopback tests
+  verified hybrid and standalone ML-KEM with ML-DSA-87 and rejected
+  incompatible peers before HTTP. New connections used full handshakes
+  even when the test server issued session tickets.
+- **Presigned uploads.** A qualified client uploaded and finalized on
+  strict TLS with ML-DSA-87 and on hybrid TLS with an ECDSA certificate.
+  The listeners rejected an X25519-only uploader. [Presigned upload policy](./flows/evaluators/package-registry/index.mdx#publication).
+
+### Verify a deployment
+
+Start with an OpenSSL build that supports the profile's groups and
+signatures. Probe each listener with its issuing CA and DNS name. This
+example checks the database listener. Use `MLKEM1024` for the strict
+broker and storage listeners, and omit `-starttls postgres` for those
+listeners and HTTPS. Add `-cert` and `-key` for a database listener that
+requires mutual TLS.
+
+```bash
+openssl s_client -brief -tls1_3 -starttls postgres \
+  -connect db.example.net:5432 -servername db.example.net \
+  -verify_hostname db.example.net -verify_return_error \
+  -CAfile /etc/vigilo/ca/database.pem -no-CApath -no-CAstore \
+  -groups X25519MLKEM768 \
+  -ciphersuites TLS_AES_256_GCM_SHA384 -sigalgs mldsa87 </dev/null
+```
+
+Record the endpoint, peer and client versions, policy, TLS version, group,
+cipher, and server signature. On a disposable or staging listener, repeat
+the probe with `-groups X25519`, with
+`-sigalgs ecdsa_secp384r1_sha384`, with an incorrect verification hostname,
+and with an unrelated CA. Change one input at a time and confirm each
+rejection. At a mutual TLS database listener, also confirm that a database
+login without the client certificate fails.
+
+Then run the actual application clients using the operator file. On a
+database prepared for setup, `vigilo setup --skip-evaluators` checks
+database connectivity and applies migrations. Run a representative
+evaluation that exercises the configured broker, storage, and HTTPS
+endpoints. Use `vigilo -v` for RabbitMQ negotiation logs and for deferred,
+evaluator, and credential-service TLS logs. Inline agent response
+diagnostics include the negotiated group and signature. Confirm the
+completed run and exported results alongside the listener evidence.
+Verify onward connections separately across any TLS terminator. Qualify
+certificate distribution, rotation, and revocation on the deployed peers.
+[Evaluation walkthrough](../guides/getting-started.mdx).
+
+To reproduce the standalone cross-shard check from a source checkout, run
+the native deployment fixture. It starts disposable local listeners and
+stores evidence under `target/tls-qualification/`. The README lists the
+requirements and individual service checks.
+
+```bash
+bash scripts/testing/native-tls-qualification.sh deployment
+```
+
+[Native service TLS qualification](https://github.com/agent-vigilo/vigilo#native-service-tls-qualification).

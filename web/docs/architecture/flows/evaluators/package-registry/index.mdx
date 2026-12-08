@@ -15,7 +15,7 @@ import compromiseFlow from './compromise.mmd';
 # Package registry
 
 CLI publication and setup store packages in the object-backed registry.
-Configure `VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG` for standalone commands,
+Configure `services.storage.registry` in [System.toml](../../../../configuration/system-toml.mdx) for standalone commands,
 or supply an explicit `RegistryBinding` to library operations. Embedding
 hosts can also open a presigned-upload publisher through
 `EvaluatorService::package_registry` in `vigilo::operations::evaluators`.

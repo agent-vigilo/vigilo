@@ -22,10 +22,20 @@ The development server reloads pages as they change. Open a docs page and use
 the **Unreleased** version control next to the breadcrumbs. Published docs
 display the exact release and load available choices from the release manifest.
 
-Keep page titles, sidebar
-labels, and visible headings consistent. Document behavior in present tense and
-update paired diagrams when flows or ownership change. Repository READMEs link
-to the canonical guides instead of duplicating them.
+Put walkthroughs in Guides, operator settings and file examples in Configuration,
+and runtime design and security guarantees in Architecture. Link settings to
+their security implications. When a published page moves, use its new path in
+links and register the previous URL in `docsRedirects` in
+`src/components/DocVersions/releases.mjs`. The production build generates
+static redirects for both the live site and the versioned snapshot.
+
+Use distinct page titles for commands that share a name, such as
+`vigilo worker start` and `vigilo coordinator start`. The sidebar can use
+`Start` within each command group. For titled warnings, use
+`:::warning[Title]` and check the rendered callout.
+
+Describe behavior in present tense. Update paired diagrams when flows or
+ownership change. Link repository READMEs to the canonical guides.
 
 ## Brand Assets
 

@@ -24,7 +24,8 @@ A minimal evaluator crate should:
 
 - implement the evaluator <GlossaryTerm term="wit-world">world</GlossaryTerm>
   from the canonical <GlossaryTerm term="wit">WIT</GlossaryTerm> contract
-- expose one evaluator entrypoint (`evaluate`)
+- export `requirements` to declare the response evidence the evaluator reads
+  and `evaluate` to measure that evidence
 - accept the canonical evaluator `input`
 - return the canonical evaluator `output`
 - build as a `cdylib` for
@@ -93,15 +94,15 @@ Implement the current contract at `vigilo/wit/evaluator/v1.0.0/evaluator.wit`.
 - Use evaluator metadata in `output.evaluator`
 - Keep invocation metadata in `output.metadata_json`
 
-The first-release contract is `vigilo:evaluator@1.0.0`. Rebuild and republish
-evaluators when their implementation changes. Once released, a breaking WIT
-change receives a new ABI version; existing evaluator binaries remain assigned
-to their original host adapter. See
+The evaluator ABI is `vigilo:evaluator@1.0.0`. Rebuild and republish
+evaluators when their implementation changes. The ABI version identifies the host adapter used to execute the component. See
 [Evaluator Compatibility](./evaluator-compatibility.mdx).
 
 Evaluators can return raw `binary`, `numeric`, or `ordinal` measurements. See
 [Measurement Normalization](/docs/configuration/measurement-normalization) for
 copyable evaluator returns and the matching profile policy for every type.
+
+Declare the response evidence your evaluator reads in `requirements`. The host checks availability before calling `evaluate`. See the [response evidence contract](./evaluator-compatibility.mdx#response-evidence-contract).
 
 ## Build and Test Loop
 
@@ -117,10 +118,10 @@ Package the release artifact, then [sign and publish it](./publishing.mdx#sign-a
 vigilo evaluator package ./evaluators/my-evaluator --release --output my-evaluator-0.1.0.tar.gz
 ```
 
-Run a focused evaluator test against the published version using the sample input:
+After publishing to the `acme` namespace in the signing example, test that exact version with a sample input:
 
 ```bash
-vigilo evaluator test 'vigilo/my-evaluator:0.1.0' --input-file evaluators/my-evaluator/example-input.json
+vigilo evaluator test 'acme/my-evaluator:0.1.0' --input-file evaluators/my-evaluator/example-input.json
 ```
 
 For response-aware evaluators, the input file may include a `response` fixture:
@@ -161,40 +162,12 @@ fresh resource handles. A mapping failure remains available to raw-only evaluato
 and fails mapped consumers. No agent is contacted and fixture JSON cannot supply
 live handles. Binary resource behavior is covered by the Wasm compatibility fixture.
 
-The quoted value is the published
-<GlossaryTerm term="evaluator-identifier">evaluator identifier</GlossaryTerm>.
-
 If publication reports an ABI error, confirm the manifest points to the same
 frozen WIT version used to build the component.
 
-## Publish
-
-After validating behavior locally:
-
-```bash
-vigilo evaluator package ./evaluators/my-evaluator --release --output my-evaluator-0.1.0.tar.gz
-```
-
-For complete publish workflow details, see [Publishing Evaluators](./publishing.mdx).
-
 ## Using Codex
 
-Codex works best when you keep prompts constrained to the project contract and crate shape.
-
-Recommended prompt constraints:
-
-- "Create one Rust evaluator crate with one evaluator entrypoint."
-- "Follow `vigilo/wit/evaluator/v1.0.0/evaluator.wit` input/output contract exactly."
-- "Use `evaluators/sentiment-basic-en` as the style reference."
-- "Add `example-input.json` and include build/test commands."
-
-Recommended validation checklist:
-
-1. Confirm the generated evaluator builds for `wasm32-wasip2`.
-2. Confirm signed publication publishes or reuses the expected version.
-3. Confirm `vigilo evaluator test ... --input-file ...` succeeds.
-4. Confirm identifiers and output fields use the canonical naming (`input`/`output`).
-5. Bump evaluator version and republish after any contract-shape or behavior change.
+When generating an evaluator, point Codex to `vigilo/wit/evaluator/v1.0.0/evaluator.wit` and the `evaluators/sentiment-basic-en` implementation. Ask for one crate with both interface exports and an `example-input.json` fixture. Use the same build, signing, and published-version test steps above to check the result.
 
 ## Troubleshooting
 
@@ -205,15 +178,3 @@ Recommended validation checklist:
 - **Existing evaluator with a different content hash**: bump the evaluator version before publishing changed content.
 - **No evaluator trace/debug output**: run with appropriate log level filters so debug logs are visible.
 - **Evaluator not found**: use a fully qualified identifier: `<namespace>/<name>:<version>`.
-
-## Distribute A Portable Package
-
-Use `vigilo evaluator package` to turn the prebuilt source package into a
-self-contained release archive. Recipients publish it without a Rust toolchain
-or source checkout. See [Publishing Evaluators](./publishing.mdx#portable-packages)
-for the package command, validation rules, and registration workflow.
-
-The evaluator interface also exports `requirements`, returning an
-`evidence-requirements` record. Declare evidence actually consumed by the evaluator;
-see [Response Evidence Contract](./evaluator-compatibility.mdx#response-evidence-contract)
-for availability and host enforcement.

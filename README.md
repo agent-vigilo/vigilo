@@ -24,7 +24,7 @@ It focuses on the parts of AI evaluation that become hard as systems grow: idemp
 - **Run evaluations like infrastructure**: Immutable datasets and run plans in object storage, PostgreSQL-backed state, RabbitMQ work distribution, and Rust workers.
 - **Ship versioned evaluators**: publish WASI Preview 2 WebAssembly evaluators with strict WIT contracts.
 - **Protect the runtime**: Wasmtime fuel, memory, timeout, log, and concurrency limits isolate evaluator execution.
-- **Protect evaluation traffic** with post-quantum TLS on supported standalone connections. [Verified connections](web/docs/security.mdx#verified-connections).
+- **Protect evaluation traffic** with post-quantum TLS on supported standalone connections. [Verified connections](web/docs/architecture/security.mdx#verified-connections).
 - **Avoid lost events**: durable outbox ledger plus hot delivery queue, RabbitMQ publisher confirms, and idempotency keys.
 - **Gate deployments**: turn evaluator measurements and host-owned profile policy into dimension scores, total aggregate scores, and auditable release decisions.
 
@@ -57,7 +57,7 @@ A run completes after exact chunk settlement, including when retained results ar
 - [Architecture overview](https://agentvigilo.com/docs/architecture/structure/): containers, components, flows, and state diagrams.
 - [Scale-out and shard migration](https://agentvigilo.com/docs/architecture/scaling): 128 logical run shards and expansion guidance.
 - [Worker runtime](https://agentvigilo.com/docs/architecture/structure/components/worker/): chunk claiming, evaluator execution, and result persistence.
-- [Runtime limits](https://agentvigilo.com/docs/configuration/runtime-limits): Wasm evaluator sandbox and worker concurrency controls.
+- [Runtime settings](https://agentvigilo.com/docs/configuration/runtime-settings): service connections, TLS policy, and worker limits.
 - [Outbox lifecycle](https://agentvigilo.com/docs/architecture/state/outbox-lifecycle/): durable event publication and retry behavior.
 - [Publishing evaluators](https://agentvigilo.com/docs/guides/publishing): build and publish versioned WASM evaluators.
 - [Evaluator compatibility](https://agentvigilo.com/docs/guides/evaluator-compatibility): versioned WIT ABIs, host adapters, and immutable run pinning.

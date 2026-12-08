@@ -3,7 +3,7 @@ import path from 'node:path';
 import {themes as prismThemes} from 'prism-react-renderer';
 import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
-import {archiveBase, versionPattern} from './src/components/DocVersions/releases.mjs';
+import {archiveBase, docsRedirects, versionPattern} from './src/components/DocVersions/releases.mjs';
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
@@ -76,9 +76,7 @@ const config: Config = {
       {
         docs: {
           sidebarPath: './sidebars.ts',
-          // Please change this to your repo.
-          // Remove this to remove the "edit this page" links.
-          editUrl: archive ? undefined : 'https://github.com/agent-vigilo/vigilo/tree/main/web/docs/',
+          editUrl: archive ? undefined : 'https://github.com/agent-vigilo/vigilo/tree/main/web/',
         },
         blog: false,
         pages: archive ? {exclude: ['index.tsx']} : {},
@@ -109,6 +107,7 @@ const config: Config = {
   ],
 
   plugins: [
+    ['@docusaurus/plugin-client-redirects', {redirects: docsRedirects}],
     function mermaidSourceLoader() {
       return {
         name: 'mermaid-source-loader',
@@ -162,7 +161,7 @@ const config: Config = {
           type: 'docSidebar',
           sidebarId: 'tutorialSidebar',
           position: 'left',
-          label: 'Guides',
+          label: 'Docs',
         },
         {
           to: '/docs/glossary',
@@ -188,7 +187,7 @@ const config: Config = {
             },
             {
               label: 'Architecture',
-              to: '/docs/architecture/structure/context/',
+              to: '/docs/architecture/',
             },
             {
               label: 'Glossary',

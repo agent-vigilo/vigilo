@@ -32,8 +32,7 @@ HTTP permissions; they are separate from the harness call to the target.
 
 ## Notes
 
-- Standalone workers use `VIGILO_STORAGE_CONFIG`; hosted workers use the injected
-  resource resolver to resolve the frozen storage owner. They read
+- Standalone workers read `services.storage.runs` from [System.toml](/docs/configuration/system-toml) or use `VIGILO_STORAGE_CONFIG`. Hosted workers resolve the frozen storage owner through their injected resolver. They read
   configuration and assigned case segments through a shared, bounded immutable-byte
   cache, and fetch misses through the provider-neutral adapter. Every use verifies
   complete files and exact chunk membership before execution. Large assignments
@@ -55,7 +54,7 @@ HTTP permissions; they are separate from the harness call to the target.
 - Workers fetch each evaluator from its pinned cell object on a cache miss,
   verify the exact bytes and compile for the plan's ABI. Registry lifecycle
   changes affect newly prepared runs.
-- Workers use pooled HTTP transport and a shared [agent TLS policy](/docs/configuration/runtime-limits#agent-https-tls-policy). They run chunk cases with bounded chunk-local parallelism before persisting results in batch.
+- Workers use pooled HTTP transport and a shared [agent TLS policy](/docs/configuration/runtime-settings#agent-https-tls-policy). They run chunk cases with bounded chunk-local parallelism before persisting results in batch.
 - For deferred completion, the worker stores submission intent on the execution
   shard before calling the harness. It can release the chunk while waiting and
   reclaim the same attempt when a saved outcome is ready. See
@@ -89,9 +88,9 @@ reads remain separate.
 - [Worker flows](../../../flows/worker)
 - [Chunk lifecycle](../../../state/chunk-lifecycle)
 - [Execution lifecycle](../../../state/execution-lifecycle)
-- [Runtime limits](/docs/configuration/runtime-limits)
+- [Runtime limits](/docs/configuration/runtime-settings)
 - [State ownership](../../../state/ownership)
-- [Failure modes](../../../failure-modes)
+- [Failure modes](../../../runtime/failure-modes.mdx)
 - [Scale-out and shard migration](../../../scaling)
 - [Vigilo components](../vigilo)
 - [Coordinator components](../coordinator)
@@ -150,7 +149,7 @@ revision IDs accompany the existing terminal update. Cache expiry requires a
 successful refresh before new authorization. No policy database call occurs inside
 Wasm HTTP imports. The import checks permission and pins approved DNS addresses
 before resolving host-owned credentials. The async transport enforces the
-[shared TLS minimum](/docs/configuration/runtime-limits#agent-https-tls-policy)
+[shared TLS minimum](/docs/configuration/runtime-settings#agent-https-tls-policy)
 and logs the actual negotiation while Wasm executes on a blocking thread.
 The invocation owns credential caching and cancellation; a worker-wide semaphore
 bounds concurrent requests. Warm cache hits add no SQL. A refresh adds transaction

@@ -19,6 +19,8 @@ results, and publishes gate decisions after exact settlement.
 
 ---
 
+For recovery behavior after a worker crash, duplicate delivery, or database outage, see [Failure Modes](./failure-modes.mdx).
+
 ## Harness And Evaluator Boundary
 
 The worker uses the configured harness to obtain evidence. A
@@ -76,7 +78,7 @@ one broker message per publish attempt, with possible redelivery
 
 Multiple run shards can share one database alias. A coordinator pass can report
 counts for several aliases even though each routed operation targets one
-database at a time. See [Scaling](./scaling/index.mdx) for routing and placement
+database at a time. See [Scaling](../scaling/index.mdx) for routing and placement
 details.
 
 ---
@@ -102,8 +104,8 @@ verify it before reading the cell artifacts.
 
 Reference formats:
 
-- [Run Profile Configuration](../configuration/run-profile.mdx)
-- [Dataset Format](../configuration/dataset-format.mdx)
+- [Run Profile Configuration](../../configuration/run-profile.mdx)
+- [Dataset Format](../../configuration/dataset-format.mdx)
 
 ```text
 run.status = creating
@@ -377,7 +379,7 @@ open run → cancellation → cancelled
 
 Completion requires exact settlement, not a successful result for every case.
 Missing or unresolved results remain explicit and fail the gate. See the
-[Run Lifecycle](./state/run-lifecycle/index.mdx) for guarded transitions and recovery.
+[Run Lifecycle](../state/run-lifecycle/index.mdx) for guarded transitions and recovery.
 
 ### Execution Lifecycle
 
