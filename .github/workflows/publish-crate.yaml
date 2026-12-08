@@ -54,6 +54,8 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/core-evaluators.yaml
+    secrets:
+      VIGILO_CORE_EVALUATOR_SIGNING_KEY: ${{ secrets.VIGILO_CORE_EVALUATOR_SIGNING_KEY }}
 
   publish:
     name: Verify setup and publish Vigilo to crates.io
