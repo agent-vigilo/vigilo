@@ -2,6 +2,9 @@ name: Release Core Evaluators
 
 on:
   workflow_call:
+    secrets:
+      VIGILO_CORE_EVALUATOR_SIGNING_KEY:
+        required: true
     outputs:
       collection:
         description: Published or reused evaluator collection identifier
