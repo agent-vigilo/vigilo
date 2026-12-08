@@ -5,6 +5,45 @@ from core_evaluators import collection_key, compare, release_notes
 
 
 class ReleasePolicyTests(unittest.TestCase):
+    def test_signing_entry_point_preserves_checkout_cleanliness(self):
+        import os
+        from pathlib import Path
+        import shutil
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+
+        root = Path(__file__).resolve().parents[2]
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "PYTHONDONTWRITEBYTECODE",
+                     "PYTHONPYCACHEPREFIX", "VIGILO_CORE_EVALUATOR_SIGNING_KEY"):
+            env.pop(name, None)
+        with TemporaryDirectory() as temporary:
+            scratch = Path(temporary)
+            checkout = scratch / "checkout"
+            scripts = checkout / "scripts/releases"
+            scripts.mkdir(parents=True)
+            subprocess.run(["git", "init", "--quiet", "--template="], cwd=checkout, env=env, check=True)
+            # The copied source files represent tracked inputs in this fixture.
+            files = [".gitignore", "scripts/releases/core_evaluators.py", "scripts/releases/checksums.py"]
+            exclude = checkout / ".git/info/exclude"
+            exclude.parent.mkdir(exist_ok=True)
+            exclude.write_text("".join(f"/{file}\n" for file in files))
+            for file in files:
+                shutil.copyfile(root / file, checkout / file)
+
+            command = [sys.executable, str(scripts / "core_evaluators.py"),
+                       "--prepared", str(scratch / "prepared"), "--output", str(scratch / "signed")]
+            clean = subprocess.run(command, cwd=checkout, env=env, capture_output=True, text=True)
+            self.assertNotEqual(clean.returncode, 0)
+            self.assertIn("configure VIGILO_CORE_EVALUATOR_SIGNING_KEY", clean.stderr)
+
+            (checkout / "unexpected-source.txt").touch()
+            dirty = subprocess.run(command, cwd=checkout, env=env, capture_output=True, text=True)
+            self.assertNotEqual(dirty.returncode, 0)
+            self.assertIn("official evaluator releases require a clean source checkout", dirty.stderr)
+            self.assertFalse((scratch / "signed").exists())
+
     def test_numeric_sequence(self):
         self.assertGreater(collection_key("2026.10.28.10"), collection_key("2026.10.28.2"))
         for invalid in ["latest", "2026.02.29.1", "2026.1.01.1", "2026.10.28.0", "2026.10.28.01"]:
