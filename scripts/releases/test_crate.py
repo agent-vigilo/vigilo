@@ -67,6 +67,8 @@ class CrateReleaseTests(unittest.TestCase):
     def test_release_verifier_builds_cli_from_packaged_sources(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
+            # Windows temporary directories can use a different spelling from the resolved path.
+            root = root / ".." / root.name
             manifest = root / "vigilo" / "Cargo.toml"
             manifest.parent.mkdir()
             manifest.write_text('[package]\nname = "vigilo"\nversion = "1.0.0"\n')
@@ -91,7 +93,8 @@ class CrateReleaseTests(unittest.TestCase):
             with patch("verify_package.subprocess.run", side_effect=cargo), patch.dict(
                 "verify_package.os.environ", {"CARGO_TARGET_DIR": str(root / "target")}
             ):
-                self.assertEqual(verify(root, binary_output=output), archive)
+                verified = verify(root, binary_output=output)
+                self.assertTrue(verified.samefile(archive), f"{verified} differs from {archive}")
             self.assertEqual(output.read_bytes(), b"packaged executable")
 
 

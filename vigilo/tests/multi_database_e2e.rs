@@ -2283,7 +2283,21 @@ fn vigilo_command(
     default_execution_alias: &str,
     shard_assignment_policy: &str,
 ) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_vigilo"));
+    vigilo_command_with_binary(
+        env!("CARGO_BIN_EXE_vigilo"),
+        config,
+        default_execution_alias,
+        shard_assignment_policy,
+    )
+}
+
+fn vigilo_command_with_binary(
+    binary: &str,
+    config: &IntegrationConfig,
+    default_execution_alias: &str,
+    shard_assignment_policy: &str,
+) -> Command {
+    let mut command = Command::new(binary);
     command
         .env_remove("VIGILO_SYSTEM_CONFIG")
         .env(PRIMARY_DATABASE_URL_ENV, &config.primary_url)
