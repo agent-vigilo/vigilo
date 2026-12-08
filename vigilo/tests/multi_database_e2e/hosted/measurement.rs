@@ -198,7 +198,30 @@ impl Fixture {
             loop {
                 for child in &mut self.children {anyhow::ensure!(child.try_wait()?.is_none(),"resident child exited before completing work");}
                 let (status,gate):(String,String)=sqlx::query_as("SELECT status::text,gate_status::text FROM runs WHERE id=$1").bind(run).fetch_one(&self.db.admin[0]).await?;
-                if status=="completed" {anyhow::ensure!(gate=="pass","measured run failed its gate");break;}
+                if status == "completed" {
+                    if gate != "pass" {
+                        let failures = sqlx::query_scalar::<_, Value>(
+                            "SELECT jsonb_build_object(
+                                 'case_id', e.case_id, 'status', e.status,
+                                 'execution_error', left(e.last_error_message, 300),
+                                 'evaluator_outcome', r.outcome, 'evaluator_judgment', r.judgment,
+                                 'evaluator_error', left(r.error_message, 300))
+                             FROM executions e
+                             LEFT JOIN evaluator_results r ON r.run_id = e.run_id
+                                 AND r.run_shard = e.run_shard AND r.execution_id = e.id
+                                 AND r.attempt_id = e.current_attempt_id
+                             WHERE e.run_id = $1 AND (e.status <> 'completed'
+                                 OR r.outcome IS DISTINCT FROM 'completed'
+                                 OR r.judgment IS DISTINCT FROM 'passed')
+                             ORDER BY e.case_id, r.binding_id LIMIT 8",
+                        )
+                        .bind(run)
+                        .fetch_all(&self.db.admin[1])
+                        .await;
+                        anyhow::bail!("measured run {run} ended with gate {gate}; case failures: {failures:?}");
+                    }
+                    break;
+                }
                 anyhow::ensure!(!matches!(status.as_str(),"failed"|"cancelled"),"measured run was {status}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
