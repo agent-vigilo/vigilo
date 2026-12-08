@@ -107,6 +107,7 @@ pub(super) async fn resolve(
     resolver: &dyn TestResolver,
     request: TestRequest,
     limits: evaluator_http::transport::Limits,
+    tls: Option<&Arc<crate::tls::ClientPolicy>>,
     permits: Arc<tokio::sync::Semaphore>,
     cancel: &CancellationToken,
 ) -> Result<(Arc<evaluator_http::Snapshot>, Arc<dyn BlockingTransport>), Error> {
@@ -119,9 +120,12 @@ pub(super) async fn resolve(
             "test authority identity mismatch",
         ));
     }
-    let session = Session::new(authority.policy.clone(), request.evaluator_id, limits)
+    let mut session = Session::new(authority.policy.clone(), request.evaluator_id, limits)
         .map_err(Error::InvalidConfiguration)?
         .with_concurrency(permits);
+    if let Some(tls) = tls {
+        session = session.with_tls(tls.clone());
+    }
     Ok((
         authority.policy,
         Arc::new(Bridge {
@@ -203,6 +207,7 @@ mod tests {
             host.as_ref(),
             request(),
             Default::default(),
+            None,
             permits.clone(),
             &token,
         )
@@ -216,6 +221,7 @@ mod tests {
                     host.as_ref(),
                     request(),
                     Default::default(),
+                    None,
                     permits.clone(),
                     &token
                 )
@@ -231,6 +237,7 @@ mod tests {
                 host.as_ref(),
                 request(),
                 Default::default(),
+                None,
                 permits.clone(),
                 &token
             )
@@ -245,6 +252,7 @@ mod tests {
                 host.as_ref(),
                 request(),
                 Default::default(),
+                None,
                 permits.clone(),
                 &cancel
             )

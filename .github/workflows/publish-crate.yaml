@@ -13,12 +13,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Publish Vigilo to crates.io
+  verify-release:
+    name: Verify Vigilo release commit
     if: startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
-    environment: crates-io
-    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -34,6 +34,8 @@ jobs:
         run: |
           version="$(python3 scripts/releases/crate.py --tag "$RELEASE_TAG")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Require the official evaluator verification keys
+        run: test -s vigilo/trust/vigilo-evaluators-signer.pem
       - name: Require successful CI for the release commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,18 +48,57 @@ jobs:
             echo "The Build workflow must pass for $GITHUB_SHA before publication. Rerun this job after CI succeeds." >&2
             exit 1
           fi
+
+  publish-evaluators:
+    needs: verify-release
+    permissions:
+      contents: write
+    uses: ./.github/workflows/core-evaluators.yaml
+
+  publish:
+    name: Verify setup and publish Vigilo to crates.io
+    needs: [verify-release, publish-evaluators]
+    runs-on: ubuntu-latest
+    environment: crates-io
+    timeout-minutes: 45
+    outputs:
+      blake3sums: ${{ steps.package.outputs.blake3sums }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install b3sum
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends b3sum
       - name: Fetch locked build dependencies
         run: cargo fetch --locked
       - name: Verify the packaged crate outside the workspace
         id: package
         run: |
-          python3 scripts/releases/verify_package.py --checksum-output "$RUNNER_TEMP/vigilo-checksum"
+          python3 scripts/releases/verify_package.py \
+            --checksum-output "$RUNNER_TEMP/vigilo-checksum" \
+            --blake3-sums-output "$RUNNER_TEMP/BLAKE3SUMS" \
+            --binary-output "$RUNNER_TEMP/vigilo-packaged"
           echo "checksum=$(cat "$RUNNER_TEMP/vigilo-checksum")" >> "$GITHUB_OUTPUT"
+          echo "blake3sums=$(cat "$RUNNER_TEMP/BLAKE3SUMS")" >> "$GITHUB_OUTPUT"
+      - name: Install the signed evaluator collection into a clean registry
+        env:
+          EVALUATOR_COLLECTION: ${{ needs.publish-evaluators.outputs.collection }}
+          VIGILO_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/testing/official-evaluator-setup.sh "$RUNNER_TEMP/vigilo-packaged" "$EVALUATOR_COLLECTION"
+          printf 'Verified setup with [evaluators/%s](https://github.com/%s/releases/tag/evaluators/%s).\n' \
+            "$EVALUATOR_COLLECTION" "$GITHUB_REPOSITORY" "$EVALUATOR_COLLECTION" >> "$GITHUB_STEP_SUMMARY"
       - name: Check for an identical published crate
         id: registry
         env:
-          CRATE_VERSION: ${{ steps.version.outputs.version }}
+          CRATE_VERSION: ${{ needs.verify-release.outputs.version }}
           CHECKSUM: ${{ steps.package.outputs.checksum }}
         run: |
           published="$(python3 scripts/releases/registry.py --version "$CRATE_VERSION" --checksum "$CHECKSUM")"
@@ -78,13 +119,38 @@ jobs:
       - name: Verify publication on crates.io
         if: steps.registry.outputs.published != 'true'
         env:
-          CRATE_VERSION: ${{ steps.version.outputs.version }}
+          CRATE_VERSION: ${{ needs.verify-release.outputs.version }}
           CHECKSUM: ${{ steps.package.outputs.checksum }}
         run: python3 scripts/releases/registry.py --version "$CRATE_VERSION" --checksum "$CHECKSUM" --wait
 
+  publish-checksum:
+    name: Attach the verified crate's BLAKE3SUMS
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish or verify the checksum asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          BLAKE3SUMS: ${{ needs.publish.outputs.blake3sums }}
+        run: |
+          test -n "$BLAKE3SUMS"
+          checksum="$RUNNER_TEMP/BLAKE3SUMS"
+          printf '%s\n' "$BLAKE3SUMS" > "$checksum"
+          existing="$(gh release view "$RELEASE_TAG" --json assets --jq '[.assets[] | select(.name == "BLAKE3SUMS")] | length')"
+          if [[ "$existing" == 0 ]]; then
+            gh release upload "$RELEASE_TAG" "$checksum"
+          else
+            gh release download "$RELEASE_TAG" --pattern BLAKE3SUMS --output "$RUNNER_TEMP/published-sums"
+            cmp "$checksum" "$RUNNER_TEMP/published-sums"
+          fi
+
   deploy-docs:
     name: Deploy Vigilo release docs
-    needs: publish
+    needs: publish-checksum
     permissions:
       contents: read
       id-token: write

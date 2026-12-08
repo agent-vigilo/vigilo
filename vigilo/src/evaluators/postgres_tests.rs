@@ -4,6 +4,9 @@ use sqlx::{
     PgPool,
 };
 
+#[path = "../../tests/support/publisher.rs"]
+mod publisher_fixture;
+
 use super::*;
 use crate::{
     context::{
@@ -61,15 +64,37 @@ async fn portable_publication_matches_source_and_preserves_conflict_guards(pool:
         Default::default(),
     )
     .unwrap();
-    let original = publish_vigilo_evaluator(&context, source, "release".into(), Default::default())
+    let signer = publisher_fixture::Signer::register(&pool, "vigilo")
         .await
         .unwrap();
+    let id = crate::operations::evaluators::EvaluatorId::parse(&format!(
+        "vigilo/{}:{}",
+        prepared.name, prepared.version
+    ))
+    .unwrap();
+    let signature = signer.sign(&id, &std::fs::read(&archive).unwrap()).unwrap();
+    let original = publish_vigilo_evaluator(
+        &context,
+        source,
+        "release".into(),
+        Default::default(),
+        "vigilo",
+        signature.clone(),
+    )
+    .await
+    .unwrap();
     assert!(!original.reused);
     for _ in 0..2 {
-        let replay =
-            publish_vigilo_evaluator(&context, archive.clone(), "dev".into(), Default::default())
-                .await
-                .unwrap();
+        let replay = publish_vigilo_evaluator(
+            &context,
+            archive.clone(),
+            "dev".into(),
+            Default::default(),
+            "vigilo",
+            signature.clone(),
+        )
+        .await
+        .unwrap();
         assert!(replay.reused);
         assert_eq!(replay.evaluator.id, original.evaluator.id);
         assert_eq!(replay.evaluator.content_hash, prepared.wasm_hash);
@@ -87,9 +112,19 @@ async fn portable_publication_matches_source_and_preserves_conflict_guards(pool:
     changed.extend_from_slice(&[0, 2, 1, b'x']);
     let conflict = dir.path().join("conflict.tar.gz");
     evaluator_package::write(&conflict, input(changed), files, Default::default()).unwrap();
-    let error = publish_vigilo_evaluator(&context, conflict, "dev".into(), Default::default())
-        .await
-        .unwrap_err();
+    let signature = signer
+        .sign(&id, &std::fs::read(&conflict).unwrap())
+        .unwrap();
+    let error = publish_vigilo_evaluator(
+        &context,
+        conflict,
+        "dev".into(),
+        Default::default(),
+        "vigilo",
+        signature,
+    )
+    .await
+    .unwrap_err();
     assert!(error.to_string().contains("different package"));
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluators")
         .fetch_one(&pool)

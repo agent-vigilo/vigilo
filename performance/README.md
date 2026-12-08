@@ -50,6 +50,7 @@ requires them. Their setup remains outside the measured process boundary.
 - `performance/environments/*.toml` describe hosts on which results may be
   considered comparable.
 - `performance/fixtures/*.toml` define deterministic logical input shapes.
+  The `mvp-v1` fixture derives dataset and case UUIDv8 identifiers from BLAKE3.
 - `performance/deployments/*.toml` define named workload mixes, topology,
   amplification assumptions, boundedness, and independently sourced limits.
 - `performance/suppressions-v1.toml` is the only suppression registry. Entries
@@ -435,6 +436,8 @@ never enter `ABBA`/`BAAB` comparison statistics:
 ```bash
 cargo perf run --profile recovery-v1 \
   --bin <vigilo-binary> --build-manifest <build-manifest.json>
+cargo perf run --profile recovery-v1 --rabbitmq-tls \
+  --bin <vigilo-binary> --build-manifest <build-manifest.json>
 cargo perf run --profile soak-v1 \
   --bin <vigilo-binary> --build-manifest <build-manifest.json>
 ```
@@ -456,6 +459,11 @@ amplification fails.
 `reliability.md` is its derived operator view. The absolute resource ceilings
 are safety bounds, not reviewed regression budgets; trend-based leak budgets
 remain subject to canonical repeatability evidence.
+
+Pass `--rabbitmq-tls` to run recovery on a native TLS 1.3 listener restricted
+to X25519MLKEM768. Once the exact recovery checks pass, the harness records 12
+fresh, verified TLS handshakes in `rabbitmq-tls.json`. It starts each handshake
+timer after TCP connects and measures recovery separately.
 
 ## GitHub Actions
 
@@ -630,6 +638,7 @@ Run output is written only below `target/perf/runs`. Each directory contains:
 - `diagnostics.md` after `cargo perf diagnose`
 - `projections.json` and `projection.md` after `cargo perf project`
 - `reliability/*.json` and `reliability.md` for soak or recovery evidence
+- `rabbitmq-tls.json` for fresh handshake samples with `--rabbitmq-tls`
 
 Use `cargo perf report --run-dir <run-directory>` to regenerate the terminal and
 Markdown views from `report.json` and, when present, `projections.json` and

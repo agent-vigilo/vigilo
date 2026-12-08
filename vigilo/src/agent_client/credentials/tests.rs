@@ -188,7 +188,11 @@ async fn config_loading_is_versioned_strict_bounded_and_diagnostic_safe() {
     tokio::fs::write(&path, serde_json::to_vec(&valid).unwrap())
         .await
         .unwrap();
-    Provider::load(&path).await.unwrap();
+    Provider::load(&path, async {
+        panic!("local providers do not load TLS policy")
+    })
+    .await
+    .unwrap();
     for value in [
         serde_json::json!({"version":2,"provider":{"type":"local","bindings":{}}}),
         serde_json::json!({"version":1,"provider":{"type":"local","bindings":{}},"typo":"canary"}),
@@ -196,13 +200,24 @@ async fn config_loading_is_versioned_strict_bounded_and_diagnostic_safe() {
         tokio::fs::write(&path, serde_json::to_vec(&value).unwrap())
             .await
             .unwrap();
-        let err = Provider::load(&path).await.err().unwrap();
+        let err = Provider::load(&path, async {
+            panic!("local providers do not load TLS policy")
+        })
+        .await
+        .err()
+        .unwrap();
         assert!(!err.to_string().contains("canary"));
     }
     tokio::fs::write(&path, vec![b'x'; MAX_CONFIG_BYTES + 1])
         .await
         .unwrap();
-    assert!(Provider::load(&path).await.is_err());
+    assert!(
+        Provider::load(&path, async {
+            panic!("local providers do not load TLS policy")
+        })
+        .await
+        .is_err()
+    );
 }
 
 #[test]

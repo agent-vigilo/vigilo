@@ -76,7 +76,7 @@ flowchart TD
     CredentialSources["<b>Operator Secret Sources</b><br/>Environment or mounted files"]:::external
     CredentialService["<b>Credential Service</b><br/>External authorization and secret management"]:::external
     Credentials -->|"Local provider"| CredentialSources
-    Credentials -->|"Service provider: authenticated versioned HTTP"| CredentialService
+    Credentials -->|"Service provider enforces shared TLS policy before authenticated POST"| CredentialService
 
     %% edges
     HostedWorker["Typed worker handle<br/>Explicit identity, retained caches and host cancellation"]:::component
@@ -91,7 +91,8 @@ flowchart TD
     CommandFacade -->|"Creates shared access through"| RuntimeContext
     WorkerConsumer -->|"Uses messaging client from"| RuntimeContext
     MessageHandler -->|"Uses database and messaging clients from"| RuntimeContext
-    AgentClient -->|"Uses ordinary HTTP client from"| RuntimeContext
+    AgentClient -->|"Uses the pooled agent transport and TLS minimum from"| RuntimeContext
+    DeferredInvocation -->|"Uses the same agent transport policy from"| RuntimeContext
     EvaluatorLoader -->|"Uses registry cache and Wasm runtime from"| RuntimeContext
     EvaluatorExecutor -->|"Uses Wasm runtime from"| RuntimeContext
 
@@ -161,7 +162,7 @@ flowchart TD
     ExecutionProcessor -->|"Freeze evaluator snapshots per attempt"| HttpPolicyCache
     HttpPolicyCache -->|"Owner-scoped transaction; one bounded policy batch"| PolicyStore
 
-    EvaluatorHttp["Bounded evaluator HTTP<br/>Pinned DNS, deadlines and cancellation"]:::component
+    EvaluatorHttp["Bounded evaluator HTTP<br/>Pinned DNS, shared TLS policy, deadlines and cancellation"]:::component
     EvaluatorCredentials["Host credential provider<br/>Invocation-scoped cache"]:::component
     EvaluatorExecutor -->|"Authorized requests under frozen snapshot"| EvaluatorHttp
     EvaluatorHttp -->|"Resolve bound credential within budget"| EvaluatorCredentials

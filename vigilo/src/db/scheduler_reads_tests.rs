@@ -53,23 +53,23 @@ async fn scheduler_reads_require_explicit_grants_without_table_access(pool: PgPo
     let role = format!("scheduler_reader_{}", Uuid::new_v4().simple());
     let owner = format!("scheduler_read_owner_{}", Uuid::new_v4().simple());
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} NOLOGIN; GRANT USAGE ON SCHEMA public TO {role}; SET LOCAL ROLE {role};"
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
     for function in FUNCTIONS {
-        sqlx::raw_sql(&format!("DO $$ BEGIN BEGIN PERFORM * FROM public.{function}(); RAISE EXCEPTION 'unexpected access'; EXCEPTION WHEN insufficient_privilege THEN NULL; END; END $$;"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DO $$ BEGIN BEGIN PERFORM * FROM public.{function}(); RAISE EXCEPTION 'unexpected access'; EXCEPTION WHEN insufficient_privilege THEN NULL; END; END $$;")))
             .execute(&mut *tx).await.unwrap();
     }
-    sqlx::raw_sql(&format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT ON public.runs,public.run_shard_dispatch_cursors,public.shard_placements,public.database_placements,public.outbox_delivery_queue TO {owner};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT ON public.runs,public.run_shard_dispatch_cursors,public.shard_placements,public.database_placements,public.outbox_delivery_queue TO {owner};")))
         .execute(&mut *tx).await.unwrap();
     for function in FUNCTIONS {
-        sqlx::raw_sql(&format!("ALTER FUNCTION public.{function}() OWNER TO {owner}; GRANT EXECUTE ON FUNCTION public.{function}() TO {role};"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER FUNCTION public.{function}() OWNER TO {owner}; GRANT EXECUTE ON FUNCTION public.{function}() TO {role};")))
             .execute(&mut *tx).await.unwrap();
     }
-    sqlx::raw_sql(&format!("SET LOCAL ROLE {role};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {role};")))
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -99,9 +99,11 @@ async fn scheduler_reads_require_explicit_grants_without_table_access(pool: PgPo
         ("vigilo_unserviceable_routes", serde_json::json!(0)),
     ] {
         let sql = format!("SELECT to_jsonb(v) FROM public.{function}() v");
-        let (actual, calls) =
-            record_queries(sqlx::query_scalar::<_, serde_json::Value>(&sql).fetch_one(&mut *tx))
-                .await;
+        let (actual, calls) = record_queries(
+            sqlx::query_scalar::<_, serde_json::Value>(sqlx::AssertSqlSafe(sql))
+                .fetch_one(&mut *tx),
+        )
+        .await;
         assert_eq!(actual.unwrap(), expected);
         assert_eq!(calls.len(), 1);
     }

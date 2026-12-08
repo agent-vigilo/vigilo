@@ -24,6 +24,10 @@ use crate::{
     },
 };
 
+fn loopback_tls() -> Arc<vigilo::tls::ClientPolicy> {
+    Arc::new(vigilo::tls::ClientPolicy::new(vigilo::tls::Minimum::Classical12, None).unwrap())
+}
+
 fn execution() -> Execution {
     Execution {
         resources: None,
@@ -101,7 +105,12 @@ async fn wasm_returns_http_errors_and_preserves_sequential_budget() {
     })
     .unwrap();
     let (invocation, _guard) = service
-        .invocation(policy.clone(), Arc::new(Provider::default()), execution())
+        .invocation(
+            policy.clone(),
+            Arc::new(Provider::default()),
+            execution(),
+            Some(loopback_tls()),
+        )
         .unwrap();
     let output = execute(invocation, policy, json!([{"uri":uri},{"uri":uri}])).await;
     assert_eq!(output[0]["status"], 503);
@@ -112,13 +121,41 @@ async fn wasm_returns_http_errors_and_preserves_sequential_budget() {
 }
 
 #[tokio::test]
+async fn wasm_http_uses_the_host_tls_minimum() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("http://{}/judge", listener.local_addr().unwrap());
+    let policy = policy(Uuid::new_v4(), &uri, true);
+    let tls = vigilo::tls::ClientPolicy::new(vigilo::tls::Minimum::PostQuantum, None).unwrap();
+    let (invocation, _guard) = Service::default()
+        .invocation(
+            policy.clone(),
+            Arc::new(Provider::default()),
+            execution(),
+            Some(Arc::new(tls)),
+        )
+        .unwrap();
+    let output = execute(invocation, policy, json!([{"uri":uri}])).await;
+    assert_eq!(output[0]["error"], "evaluator TLS minimum requires HTTPS");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn wasm_policy_denial_and_cancelled_invocations_never_connect() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}/judge", listener.local_addr().unwrap());
     for deny in [true, false] {
         let policy = policy(Uuid::new_v4(), &uri, !deny);
         let (invocation, guard) = Service::default()
-            .invocation(policy.clone(), Arc::new(Provider::default()), execution())
+            .invocation(
+                policy.clone(),
+                Arc::new(Provider::default()),
+                execution(),
+                Some(loopback_tls()),
+            )
             .unwrap();
         if deny {
             let output = execute(invocation, policy, json!([{"uri":uri}])).await;
@@ -157,7 +194,12 @@ async fn wasm_timeout_exhausts_budget_and_releases_shared_permit() {
     })
     .unwrap();
     let (invocation, _guard) = service
-        .invocation(policy.clone(), Arc::new(Provider::default()), execution())
+        .invocation(
+            policy.clone(),
+            Arc::new(Provider::default()),
+            execution(),
+            Some(loopback_tls()),
+        )
         .unwrap();
     let output = execute(invocation, policy, json!([{"uri":uri},{"uri":uri}])).await;
     assert_eq!(output[0]["error"], "evaluator HTTP deadline exceeded");
@@ -185,7 +227,12 @@ async fn wasm_large_response_is_an_error_not_partial_evidence() {
     })
     .unwrap();
     let (invocation, _guard) = service
-        .invocation(policy.clone(), Arc::new(Provider::default()), execution())
+        .invocation(
+            policy.clone(),
+            Arc::new(Provider::default()),
+            execution(),
+            Some(loopback_tls()),
+        )
         .unwrap();
     let output = execute(invocation, policy, json!([{"uri":uri}])).await;
     assert_eq!(output[0]["error"], "evaluator HTTP response limit exceeded");
@@ -246,7 +293,12 @@ async fn wasm_host_injects_credentials_caches_per_invocation_and_rejects_overrid
     let service = credential_service(policy.evaluator_id(), &uri);
     let provider = local_provider(&uri, &secret);
     let (invocation, _guard) = service
-        .invocation(policy.clone(), provider.clone(), execution())
+        .invocation(
+            policy.clone(),
+            provider.clone(),
+            execution(),
+            Some(loopback_tls()),
+        )
         .unwrap();
     let output = execute(
         invocation,
@@ -262,7 +314,7 @@ async fn wasm_host_injects_credentials_caches_per_invocation_and_rejects_overrid
     );
     assert!(!output.to_string().contains("secret"));
     let (invocation, _guard) = service
-        .invocation(policy.clone(), provider, execution())
+        .invocation(policy.clone(), provider, execution(), Some(loopback_tls()))
         .unwrap();
     assert_eq!(
         execute(invocation, policy, json!([{"uri":uri}])).await[0]["status"],
@@ -278,7 +330,12 @@ async fn wasm_missing_credential_fails_closed_and_wrong_evaluator_has_no_binding
     let policy = policy(Uuid::new_v4(), &uri, true);
     let service = credential_service(policy.evaluator_id(), &uri);
     let (invocation, _guard) = service
-        .invocation(policy.clone(), Arc::new(Provider::default()), execution())
+        .invocation(
+            policy.clone(),
+            Arc::new(Provider::default()),
+            execution(),
+            Some(loopback_tls()),
+        )
         .unwrap();
     assert_eq!(
         execute(invocation, policy, json!([{"uri":uri}])).await[0]["error"],
@@ -286,7 +343,12 @@ async fn wasm_missing_credential_fails_closed_and_wrong_evaluator_has_no_binding
     );
     let foreign = policy_fn(Uuid::new_v4(), &uri);
     let (invocation, _guard) = service
-        .invocation(foreign, Arc::new(Provider::default()), execution())
+        .invocation(
+            foreign,
+            Arc::new(Provider::default()),
+            execution(),
+            Some(loopback_tls()),
+        )
         .unwrap();
     assert!(
         invocation
@@ -359,9 +421,18 @@ async fn service_v1_receives_evaluator_authority_and_expired_cache_refresh_fails
             }
         }
     });
-    let provider = Arc::new(Provider::new(serde_json::from_value(json!({"version":1,"allow_http_loopback":true,"provider":{"type":"service","endpoint":endpoint,"token":{"type":"file","path":secret},"grants_directory":files.0}})).unwrap()).unwrap());
+    let config = serde_json::from_value(json!({"version":1,"allow_http_loopback":true,"provider":{"type":"service","endpoint":endpoint,"token":{"type":"file","path":secret},"grants_directory":files.0}})).unwrap();
+    let provider = Arc::new(
+        Provider::from_config(config, async {
+            crate::tls::ClientPolicy::new(crate::tls::Minimum::Classical12, None).map(Arc::new)
+        })
+        .await
+        .unwrap(),
+    );
     let service = credential_service(expected_id, "https://judge.example.test/judge");
-    let (invocation, _guard) = service.invocation(policy, provider, execution).unwrap();
+    let (invocation, _guard) = service
+        .invocation(policy, provider, execution, None)
+        .unwrap();
     let headers = invocation
         .resolver
         .headers("POST", "https://judge.example.test/judge")
@@ -408,7 +479,12 @@ async fn cancellation_interrupts_wasm_host_io_and_releases_permit() {
     })
     .unwrap();
     let (invocation, guard) = service
-        .invocation(policy.clone(), Arc::new(Provider::default()), execution())
+        .invocation(
+            policy.clone(),
+            Arc::new(Provider::default()),
+            execution(),
+            Some(loopback_tls()),
+        )
         .unwrap();
     let work = tokio::spawn(execute(invocation, policy, json!([{"uri":uri}])));
     let (mut socket, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
@@ -479,10 +555,15 @@ async fn binding_views_isolate_same_evaluator_credentials_and_share_process_limi
         .bind_to(&base)
     };
     let (alpha, _alpha_guard) = view("alpha")
-        .invocation(policy.clone(), provider.clone(), execution())
+        .invocation(
+            policy.clone(),
+            provider.clone(),
+            execution(),
+            Some(loopback_tls()),
+        )
         .unwrap();
     let (beta, _beta_guard) = view("beta")
-        .invocation(policy, provider, execution())
+        .invocation(policy, provider, execution(), Some(loopback_tls()))
         .unwrap();
     let request = || Request {
         method: "POST".into(),

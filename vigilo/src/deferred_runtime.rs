@@ -284,6 +284,7 @@ async fn submit(
         return Ok(());
     }
     let response = http::send(
+        context.http().await?,
         context.agent_credentials(),
         context.agent_destination(),
         key.tenant_id,
@@ -370,6 +371,7 @@ async fn poll(context: &Context, db: Database<'_>, job: Job) -> Result<()> {
             .await;
     }
     let response = http::send(
+        context.http().await?,
         context.agent_credentials(),
         context.agent_destination(),
         job.key.tenant_id,
@@ -475,6 +477,7 @@ async fn cancel(context: &Context, db: Database<'_>, job: Job) -> Result<()> {
         provider_reference: claim.reference,
     })?;
     let response = http::send(
+        context.http().await?,
         context.agent_credentials(),
         context.agent_destination(),
         job.key.tenant_id,

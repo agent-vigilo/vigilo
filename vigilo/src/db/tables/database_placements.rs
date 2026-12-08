@@ -80,12 +80,13 @@ pub(crate) async fn list_active_database_placements(
 pub(crate) async fn list_serviceable_database_placements(
     db: &PgPool,
 ) -> anyhow::Result<Vec<DatabasePlacement>> {
-    list_activation_peers(db, None).await
+    list_activation_peers(db, None, None).await
 }
 
 /// Reads the live peer set from either control or the activation transaction.
 pub(crate) async fn list_activation_peers<'e>(
     db: impl Executor<'e, Database = Postgres>,
+    excluded_alias: Option<&str>,
     limit: Option<i64>,
 ) -> anyhow::Result<Vec<DatabasePlacement>> {
     let placements = sqlx::query_as::<_, DatabasePlacement>(
@@ -93,10 +94,12 @@ pub(crate) async fn list_activation_peers<'e>(
         SELECT alias, database_url_env, role, status, created_at, updated_at
         FROM database_placements
         WHERE status IN ('active', 'draining')
+          AND alias IS DISTINCT FROM $1
         ORDER BY alias
-        LIMIT $1
+        LIMIT $2
         "#,
     )
+    .bind(excluded_alias)
     .bind(limit)
     .fetch_all(db)
     .await?;
@@ -440,6 +443,24 @@ mod tests {
             aliases,
             vec!["primary".to_string(), "shard_001".to_string()]
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    #[ignore = "requires a PostgreSQL DATABASE_URL for sqlx placement tests"]
+    async fn list_activation_peers_excludes_target_before_limiting(pool: PgPool) {
+        sqlx::query(
+            "INSERT INTO database_placements (alias, database_url_env, role, status)
+             VALUES ('shard_001', 'VIGILO_SHARD_001_DATABASE_URL', 'shard', 'active')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let peers = list_activation_peers(&pool, Some("primary"), Some(1))
+            .await
+            .unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].alias, "shard_001");
     }
 
     #[sqlx::test(migrations = "./migrations")]

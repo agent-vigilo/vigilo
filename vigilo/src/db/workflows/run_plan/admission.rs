@@ -89,9 +89,9 @@ pub(crate) async fn try_claim(
 }
 async fn guard(tx: &mut Transaction<'_, Postgres>, lease: Lease) -> Result<()> {
     lease.lock(tx).await?;
-    let n = sqlx::query(
-        &queries::RENEW_RUN.replace("'preparing'", "'ready' AND accepted_manifest = manifest"),
-    )
+    let n = sqlx::query(sqlx::AssertSqlSafe(
+        queries::RENEW_RUN.replace("'preparing'", "'ready' AND accepted_manifest = manifest"),
+    ))
     .bind(lease.run_id)
     .bind(lease.owner)
     .bind(lease.generation)
@@ -186,7 +186,9 @@ pub(crate) async fn load(db: &PgPool, lease: Lease) -> Result<Option<super::Plan
             crate::db::scope::system_settings(lease.tenant_id, lease.run_id),
             queries::SELECT_PLAN.replace("$1", &format!("'{}'::uuid", lease.run_id))
         );
-        let row = sqlx::Executor::fetch_optional(&mut *tx, sql.as_str()).await?;
+        let row = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .fetch_optional(&mut *tx)
+            .await?;
         let plan = row
             .as_ref()
             .map(<super::Plan as sqlx::FromRow<_>>::from_row)
@@ -206,7 +208,9 @@ pub(crate) async fn draft(db: &PgPool, lease: Lease) -> Result<crate::models::ru
             crate::db::scope::system_settings(lease.tenant_id, lease.run_id),
             lease.run_id
         );
-        let row = sqlx::Executor::fetch_one(&mut *tx, sql.as_str()).await?;
+        let row = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&mut *tx)
+            .await?;
         let draft = sqlx::FromRow::from_row(&row)?;
         tx.commit().await?;
         Ok(draft)

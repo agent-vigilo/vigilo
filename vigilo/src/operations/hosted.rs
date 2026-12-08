@@ -6,6 +6,7 @@
 //! obtained separately by the trusted host. No CLI parsing, process signals,
 //! tracing subscriber, credential environment lookup or policy installation occurs.
 use std::{
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -33,6 +34,10 @@ pub use crate::{
         run_creation::Config as CreationOptions,
         run_shard_summary::AggregationConfig as AggregationOptions,
     },
+    mq::{
+        BrokerTlsException,
+        BrokerTlsProfile,
+    },
 };
 use crate::{
     cli::commands::{
@@ -57,12 +62,21 @@ pub use scheduled::{
 pub struct BrokerConfig {
     pub uri: String,
     pub namespace: Option<String>,
+    /// Algorithm policy for AMQPS.
+    pub tls_profile: BrokerTlsProfile,
+    /// PEM CA bundle to trust for AMQPS in place of platform roots.
+    pub tls_ca_file: Option<PathBuf>,
+    /// Explicit permission for a weaker TLS profile on this broker binding.
+    pub tls_exception: Option<BrokerTlsException>,
 }
 impl BrokerConfig {
     pub fn new(uri: String) -> Self {
         Self {
             uri,
             namespace: None,
+            tls_profile: BrokerTlsProfile::default(),
+            tls_ca_file: None,
+            tls_exception: None,
         }
     }
     fn config(&self) -> Result<crate::mq::Config, Error> {
@@ -85,10 +99,14 @@ impl BrokerConfig {
         }) {
             return Err(invalid());
         }
-        Ok(crate::mq::Config::explicit(
-            self.uri.clone(),
-            self.namespace.as_deref(),
-        ))
+        crate::mq::Config::explicit(self.uri.clone(), self.namespace.as_deref())
+            .with_tls(
+                self.tls_profile,
+                self.tls_ca_file.clone(),
+                self.tls_exception.clone(),
+                None,
+            )
+            .map_err(|_| invalid())
     }
 }
 
@@ -105,6 +123,10 @@ pub struct HostedConfig {
     pub coordinator: CoordinatorOptions,
     pub wasm: WasmOptions,
     pub agent_http: AgentHttpLimits,
+    /// Minimum TLS protection for agent and evaluator HTTP.
+    pub agent_tls_minimum: crate::tls::Minimum,
+    /// Operator PEM bundle that defines trust for agent and evaluator HTTPS.
+    pub agent_tls_ca_file: Option<std::path::PathBuf>,
     /// Supplies HTTPS callback addresses and per-invocation completion credentials.
     pub callback_issuer: Option<Arc<dyn super::invocations::CallbackIssuer>>,
     /// Local development only; HTTPS remains required unless explicitly enabled.
@@ -134,6 +156,8 @@ impl HostedConfig {
             coordinator: Default::default(),
             wasm: Default::default(),
             agent_http: Default::default(),
+            agent_tls_minimum: Default::default(),
+            agent_tls_ca_file: None,
             callback_issuer: None,
             agent_credentials_allow_http_loopback: false,
             evaluator_http: Default::default(),
@@ -164,8 +188,17 @@ impl HostedRuntime {
     pub async fn evaluators(
         &self,
         namespace: &str,
-        options: super::evaluators::Options,
+        mut options: super::evaluators::Options,
     ) -> Result<super::evaluators::EvaluatorService, Error> {
+        if options.test_authority.is_some() && options.http_tls.is_none() {
+            options.http_tls = Some(
+                self.0
+                    .user
+                    .outbound_tls()
+                    .await
+                    .map_err(Error::Dependency)?,
+            );
+        }
         self.0
             .databases
             .user_client()
@@ -218,6 +251,7 @@ impl HostedRuntime {
             .with_runtime_dependencies(messaging, config.wasm)
             .with_callback_issuer(config.callback_issuer)
             .with_agent_http_limits(config.agent_http)
+            .with_agent_tls(config.agent_tls_minimum, config.agent_tls_ca_file, None)
             .with_evaluator_http(http)
             .with_http_policy_max_age(config.policy_max_age_seconds)
             .map_err(|_| Error::InvalidConfiguration("invalid policy freshness"))?;
@@ -269,8 +303,7 @@ impl HostedRuntime {
     /// Returns the invocation service for the trusted host's authenticated ingress
     /// and scheduling code. Issuing a completion credential grants no other operation.
     pub fn invocations(&self) -> Option<super::invocations::Service> {
-        self.0.execution.callback_issuer()?;
-        Some(super::invocations::Service::new(self.0.execution.clone()))
+        super::invocations::Service::new(&self.0.execution)
     }
 
     /// Closes the supplied shared pools, including external clones. Stop and join
@@ -348,6 +381,7 @@ pub struct Coordinator {
     options: CoordinatorOptions,
     active: Arc<tokio::sync::Mutex<()>>,
 }
+
 impl Coordinator {
     /// Constructs the scheduler with only scheduler credentials. Validates the
     /// owning control binding. Each execution placement validates its own
@@ -469,6 +503,10 @@ pub struct WorkerConfig {
     pub broker: BrokerConfig,
     pub wasm: WasmOptions,
     pub agent_http: AgentHttpLimits,
+    /// Minimum TLS protection for agent and evaluator HTTP.
+    pub agent_tls_minimum: crate::tls::Minimum,
+    /// Operator PEM bundle that defines trust for agent and evaluator HTTPS.
+    pub agent_tls_ca_file: Option<std::path::PathBuf>,
     /// Supplies callback addresses and per-invocation completion credentials.
     pub callback_issuer: Option<Arc<dyn super::invocations::CallbackIssuer>>,
     /// Allows HTTP credentials only on literal loopback origins for local use.
@@ -492,6 +530,8 @@ impl WorkerConfig {
             broker,
             wasm: Default::default(),
             agent_http: Default::default(),
+            agent_tls_minimum: Default::default(),
+            agent_tls_ca_file: None,
             callback_issuer: None,
             agent_credentials_allow_http_loopback: false,
             evaluator_http: Default::default(),
@@ -560,6 +600,7 @@ impl Worker {
             .with_runtime_dependencies(messaging, config.wasm)
             .with_callback_issuer(config.callback_issuer)
             .with_agent_http_limits(config.agent_http)
+            .with_agent_tls(config.agent_tls_minimum, config.agent_tls_ca_file, None)
             .with_evaluator_http(http)
             .with_http_policy_max_age(config.policy_max_age_seconds)
             .map_err(|_| Error::InvalidConfiguration("invalid policy freshness"))?;
@@ -576,6 +617,13 @@ impl Worker {
             max_inflight,
             active: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// Bind authenticated callback ingress and targeted invocation maintenance
+    /// to this worker's execution role and outbound TLS policy. Requires a
+    /// configured callback issuer. The host owns authentication and wakeups.
+    pub fn invocations(&self) -> Option<super::invocations::Service> {
+        super::invocations::Service::new(self.service.context())
     }
 
     /// Process at most one available broker delivery, including retry/quarantine

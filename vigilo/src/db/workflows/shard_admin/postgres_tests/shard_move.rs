@@ -666,9 +666,10 @@ async fn target_takeover_waits_for_in_flight_mover_write(pool: PgPool) {
         .unwrap()
         .unwrap();
     assert_eq!(installed.move_fence(), Some(second.move_fence));
-    let stale_write = upsert_target_move_rows(&pool, &first, "runs", &["id"], Vec::new()).await;
+    let table = move_shard_table("run_chunks").unwrap();
+    let stale_write = upsert_target_move_rows(&pool, &first, table, Vec::new()).await;
     assert!(stale_write.is_err());
-    upsert_target_move_rows(&pool, &second, "runs", &["id"], Vec::new())
+    upsert_target_move_rows(&pool, &second, table, Vec::new())
         .await
         .unwrap();
 }
@@ -786,7 +787,8 @@ async fn target_activation_clears_mover_authority(pool: PgPool) {
         LocalShardAdmissionState::Open
     );
     assert_eq!(admission.move_fence(), None);
-    let stale_write = upsert_target_move_rows(&pool, &fence, "runs", &["id"], Vec::new()).await;
+    let table = move_shard_table("run_chunks").unwrap();
+    let stale_write = upsert_target_move_rows(&pool, &fence, table, Vec::new()).await;
     assert!(stale_write.is_err());
 }
 
@@ -828,7 +830,10 @@ async fn stale_move_claim_cannot_overwrite_newer_target_data(pool: PgPool) {
         .unwrap();
     let run_id = Uuid::now_v7();
     let row_id = Uuid::now_v7();
-    let keys = &["run_id", "run_shard", "id"];
+    let table = ShardTable {
+        name: "stale_move_target",
+        key_columns: &["run_id", "run_shard", "id"],
+    };
     let move_id = Uuid::now_v7();
     let current_fence = target_fence(run_id, move_id, 2, Uuid::now_v7());
     let stale_fence = target_fence(run_id, move_id, 1, Uuid::now_v7());
@@ -838,8 +843,7 @@ async fn stale_move_claim_cannot_overwrite_newer_target_data(pool: PgPool) {
     upsert_target_move_rows(
         &pool,
         &current_fence,
-        "stale_move_target",
-        keys,
+        table,
         vec![serde_json::json!({"run_id": run_id, "run_shard": 3, "id": row_id, "value": 2})],
     )
     .await
@@ -847,8 +851,7 @@ async fn stale_move_claim_cannot_overwrite_newer_target_data(pool: PgPool) {
     let stale_write = upsert_target_move_rows(
         &pool,
         &stale_fence,
-        "stale_move_target",
-        keys,
+        table,
         vec![serde_json::json!({"run_id": run_id, "run_shard": 3, "id": row_id, "value": 1})],
     )
     .await;
@@ -878,9 +881,10 @@ async fn wrong_token_for_current_generation_cannot_write_target(pool: PgPool) {
         .await
         .unwrap();
 
-    let rejected = upsert_target_move_rows(&pool, &wrong_token, "runs", &["id"], Vec::new()).await;
+    let table = move_shard_table("run_chunks").unwrap();
+    let rejected = upsert_target_move_rows(&pool, &wrong_token, table, Vec::new()).await;
     assert!(rejected.is_err());
-    upsert_target_move_rows(&pool, &current, "runs", &["id"], Vec::new())
+    upsert_target_move_rows(&pool, &current, table, Vec::new())
         .await
         .unwrap();
 }

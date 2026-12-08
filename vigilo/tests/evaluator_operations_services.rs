@@ -1,5 +1,8 @@
 //! Public-library registry and HTTP testing against disposable PostgreSQL and
 //! bounded loopback servers. Real Wasm uses existing fixtures, never private APIs.
+#[path = "support/publisher.rs"]
+mod publisher_fixture;
+
 use std::{
     sync::{
         Arc,
@@ -169,12 +172,38 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     .with_evaluator_registry(registry_binding()?);
     let offline = operator.evaluators("fixture", Options::default())?;
     let package = fixture("http-request", "http_request_fixture.wasm")?;
+    let unsigned = offline.prepare_package(package.as_slice(), &cancel).await?;
+    ensure!(
+        offline.publish(unsigned).await.is_err(),
+        "unsigned evaluator was published"
+    );
     let prepared = offline.prepare_package(package.as_slice(), &cancel).await?;
     let hash = prepared.content_hash().to_owned();
-    let publication = offline.publish(prepared).await?;
+    let signer = publisher_fixture::Signer::register(&pool, "fixture").await?;
     let id = EvaluatorId::parse("fixture/http-request:0.1.0")?;
+    let signature_for_other_bytes = signer.sign(&id, b"other archive bytes")?;
+    ensure!(
+        matches!(
+            offline
+                .publish(prepared.with_signature(signature_for_other_bytes))
+                .await,
+            Err(operations::Error::InvalidInput(
+                "evaluator publisher signature verification failed"
+            ))
+        ),
+        "direct publication accepted a signature for different archive bytes"
+    );
+    let prepared = offline.prepare_package(package.as_slice(), &cancel).await?;
+    let publication = offline.publish(signer.attach(prepared)?).await?;
+    ensure!(
+        matches!(
+            offline.publication_evidence(&id).await?,
+            Some(operations::evaluators::PublicationEvidence::Publisher { .. })
+        ),
+        "published evaluator lost its signature evidence"
+    );
     let replay = offline
-        .publish(offline.prepare_package(package.as_slice(), &cancel).await?)
+        .publish(signer.attach(offline.prepare_package(package.as_slice(), &cancel).await?)?)
         .await?;
     ensure!(
         replay.reused && replay.evaluator.id == publication.evaluator.id,
@@ -199,11 +228,14 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     );
     let official = operator.evaluators("vigilo", Options::default())?;
     let official_package = fixture("sentiment-basic-en", "sentiment_basic_en.wasm")?;
+    let official_signer = publisher_fixture::Signer::register(&pool, "vigilo").await?;
     let published = official
         .publish(
-            official
-                .prepare_package(official_package.as_slice(), &cancel)
-                .await?,
+            official_signer.attach(
+                official
+                    .prepare_package(official_package.as_slice(), &cancel)
+                    .await?,
+            )?,
         )
         .await?;
     ensure!(
@@ -215,7 +247,7 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     *host.role.lock().unwrap() = Some(role.clone());
     let actor = operations::UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
     let other = operations::UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture';GRANT USAGE ON SCHEMA public TO {role};ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;GRANT SELECT,INSERT,UPDATE ON evaluators TO {role};GRANT SELECT ON evaluator_package_registry, evaluator_package_claims, evaluator_package_releases TO {role}; CREATE POLICY replay_claims ON evaluator_package_claims TO {role} USING (false); CREATE POLICY local_release ON evaluator_package_releases TO {role} USING (tenant_id IS NULL); CREATE POLICY caller ON evaluators TO {role} USING(current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}')",actor.actor_id(),actor.tenant_id())).execute(&pool).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture';GRANT USAGE ON SCHEMA public TO {role};ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;GRANT SELECT,INSERT,UPDATE ON evaluators TO {role};GRANT SELECT ON evaluator_package_registry, evaluator_package_claims, evaluator_package_releases TO {role}; CREATE POLICY replay_claims ON evaluator_package_claims TO {role} USING (false); CREATE POLICY local_release ON evaluator_package_releases TO {role} USING (tenant_id IS NULL); CREATE POLICY caller ON evaluators TO {role} USING(current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}')",actor.actor_id(),actor.tenant_id()))).execute(&pool).await?;
     let mut url = pool
         .connect_options()
         .as_ref()
@@ -236,6 +268,10 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
         .evaluators(
             "fixture",
             Options {
+                http_tls: Some(Arc::new(vigilo::tls::ClientPolicy::new(
+                    vigilo::tls::Minimum::Classical12,
+                    None,
+                )?)),
                 test_authority: Some(host.clone()),
                 registry_storage: Some(registry_binding()?),
                 ..Default::default()
@@ -261,13 +297,13 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
             host.seen.lock().unwrap().is_empty(),
             "unauthorized caller reached host"
         );
-        sqlx::raw_sql(&format!("ALTER POLICY caller ON evaluators USING ((current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}') OR (current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}'))",actor.actor_id(),actor.tenant_id(),other.actor_id(),other.tenant_id())).execute(&pool).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY caller ON evaluators USING ((current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}') OR (current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}'))",actor.actor_id(),actor.tenant_id(),other.actor_id(),other.tenant_id()))).execute(&pool).await?;
         let shared=service.user(other).inspect(&id).await?;
         ensure!(shared.id==publication.evaluator.id && shared.content_hash==hash,"shared reference copied or relabelled artifact");
         ensure!(service.user(other).test(&id,input(json!([])),&cancel).await.is_err(),"shared artifact inherited another caller's HTTP grant");
         // Reset observed denied callback before asserting only granted caller work.
         host.seen.lock().unwrap().clear();
-        sqlx::raw_sql(&format!("ALTER POLICY caller ON evaluators USING (current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}')",actor.actor_id(),actor.tenant_id())).execute(&pool).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY caller ON evaluators USING (current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}')",actor.actor_id(),actor.tenant_id()))).execute(&pool).await?;
         let before=host.seen.lock().unwrap().len();
         sqlx::query("UPDATE evaluators SET content_hash=$2 WHERE id=$1").bind(publication.evaluator.id).bind("f".repeat(64)).execute(&pool).await?;
         ensure!(client.test(&id,input(json!([])),&cancel).await.is_err(),"corrupt stored artifact was executed");
@@ -278,8 +314,8 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
         let held=client.prepare_package(package.as_slice(),&cancel).await?;
         let official_caller=service.for_namespace("vigilo")?.user(actor);
         ensure!(tokio::time::timeout(Duration::from_millis(20),official_caller.prepare_package(official_package.as_slice(),&cancel)).await.is_err(),"namespace factory lost shared preparation admission");
-        ensure!(client.publish(held).await?.reused,"scoped replay changed identity");
-        ensure!(official_caller.publish(official_caller.prepare_package(official_package.as_slice(),&cancel).await?).await?.reused,"shared namespace import changed existing artifact");
+        ensure!(client.publish(signer.attach(held)?).await?.reused,"scoped replay changed identity");
+        ensure!(official_caller.publish(official_signer.attach(official_caller.prepare_package(official_package.as_slice(),&cancel).await?)?).await?.reused,"shared namespace import changed existing artifact");
         let tested = client
             .test(&id, input(json!([{"uri":uri}])), &cancel)
             .await?;
@@ -377,9 +413,11 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     drop(client);
     drop(service);
     drop(users);
-    sqlx::raw_sql(&format!("DROP OWNED BY {role};DROP ROLE {role}"))
-        .execute(&pool)
-        .await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role};DROP ROLE {role}"
+    )))
+    .execute(&pool)
+    .await?;
     if result.as_ref().is_err() || result.as_ref().is_ok_and(|r| r.is_err()) {
         server.abort();
         let _ = server.await;
@@ -432,8 +470,9 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
     let client = root.evaluators("fixture", Options::default())?;
     let cancel = CancellationToken::new();
     let package = fixture("http-request", "http_request_fixture.wasm")?;
+    let signer = publisher_fixture::Signer::register(&pool, "fixture").await?;
     let published = client
-        .publish(client.prepare_package(package.as_slice(), &cancel).await?)
+        .publish(signer.attach(client.prepare_package(package.as_slice(), &cancel).await?)?)
         .await?;
     let id = EvaluatorId::parse("fixture/http-request:0.1.0")?;
     let show = cli(&pool, &["evaluator", "show", &id.to_string()]).await?;

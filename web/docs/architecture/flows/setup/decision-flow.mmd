@@ -6,19 +6,19 @@ flowchart TD
     Caller -->|CLI| Schema
     Schema --> Install{Install evaluators?}
     Install -->|No| Done[Success]
-    Install -->|Yes| Select[Verify library tag and catalog digest or select CLI collection]
-    Select --> Valid{Catalog valid and supported?}
+    Install -->|Yes| Select[Verify library tag and BLAKE3 catalog pin or select CLI collection]
+    Select --> Valid{Catalog signature trusted and ABI supported?}
     Valid -->|No| Fail
-    Valid -->|Yes| Load[Read installed evaluator metadata in one batch]
+    Valid -->|Yes| Load[Batch read evaluator metadata and official signature evidence]
     Load --> Next{More evaluators?}
     Next -->|No| Done
     Next -->|Yes| Existing{Installed version?}
-    Existing -->|Matching| Next
-    Existing -->|Conflicting| Fail
-    Existing -->|Absent| Download[Bounded download and checksum verification]
+    Existing -->|Archive evidence and ABI match| Next
+    Existing -->|Evidence or ABI mismatch| Fail
+    Existing -->|Absent| Download[Bounded download and BLAKE3 verification]
     Download --> Verify{Package and host ABI match catalog?}
     Verify -->|No| Fail
-    Verify -->|Yes| Publish[Insert missing version; retain newer and older versions]
+    Verify -->|Yes| Publish[Insert missing version with signed manifest evidence]
     Publish --> Next
     Download -. Request or integrity failure .-> Fail
     Publish -. Database failure .-> Fail

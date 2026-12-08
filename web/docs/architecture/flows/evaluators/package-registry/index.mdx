@@ -10,6 +10,7 @@ import cleanupFlow from './cleanup.mmd';
 import cellLifecycle from './cell-wasm.mmd';
 import assetFlow from './assets.mmd';
 import retentionFlow from './retention.mmd';
+import compromiseFlow from './compromise.mmd';
 
 # Package registry
 
@@ -29,28 +30,78 @@ Standalone processes can use `VIGILO_EVALUATOR_REGISTRY_ENDPOINT` for a
 different network route to the same physical bucket and prefix. The owner
 configuration still defines the durable registry identity.
 
+Publisher key administration uses a separate `PublisherTrust` Operations
+handle scoped to one namespace and an operator-owned control database pool.
+Embedding hosts authorize key management before granting that handle.
+The control database identifies each public key by the BLAKE3-256 digest of
+its canonical DER and stores its registration and revocation timestamps.
+Retaining revoked keys preserves the namespace's trust history.
+
+## Publisher Key Compromise
+
+`PublisherTrust::revoke` closes new publication for a key.
+`PublisherTrust::contain_compromise` additionally disables the affected
+versions and records the incident reason. The operator supplies either the
+verified affected identities or the whole key scope. Whole-key containment
+requires an operator database role with complete visibility into the affected
+releases and evaluator rows. PostgreSQL rejects a row-filtered whole-key
+operation.
+
+Containment takes the same publisher key lock used at publication commit.
+It locks affected evaluator rows in ID order and commits revocation and
+disablement together. First run acceptance checks those rows under shared
+locks using the frozen evaluator IDs. Previously accepted runs continue under
+their existing execution control. Operators explicitly cancel affected runs.
+The registry retains publication evidence for contained versions.
+
+<Mermaid value={compromiseFlow} />
+
 ## Publication
+
+Direct publication computes the archive's BLAKE3 digest while receiving it
+into private scratch. The registry verifies the stored archive against that
+digest before committing the release.
 
 `begin_upload` looks up the version with one indexed query. A matching
 fingerprint returns the committed release. A mismatch returns a conflict.
-For a new version, the service records a private marker and issues a 15-minute
+For a new version with presigned uploads enabled, the service records a private marker and issues a 15-minute
 PUT URL signed for the declared compressed length and conditional creation.
 Send every returned header and keep the URL private. Use the original
 preflight request to recover the outcome after an uncertain response.
 
-`finish_upload` verifies the archive, logical fingerprint, embedded identity,
-and supported ABI. It verifies each extracted object before committing the
-release and the attempt claim in one transaction. The version becomes visible
+`finish_upload` computes the archive's BLAKE3 digest while reading the uploaded
+bytes. It verifies the archive, logical fingerprint, embedded identity, and
+supported ABI. It verifies each extracted object before committing the
+release, signature evidence, and attempt claim in one transaction. The commit
+locks the active publisher key, verifies its fingerprint, and verifies the
+signature against the exact archive's BLAKE3-256 digest. A hosted publishing role needs explicit `EXECUTE` on
+`vigilo_lock_evaluator_publisher_key(text,text)`. The version becomes visible
 at commit. The publication window is one hour.
 
+`EvaluatorClient::publication_evidence` reads the evidence for a visible
+evaluator version. `official_publication_manifest` returns the exact manifest
+and detached signature for a visible official version. A role serving this
+second operation needs read access to `evaluator_official_manifests`.
+
 <Mermaid value={publishFlow} />
+
+Set `presigned_uploads = "disabled"` under `[services.storage.registry]` in
+`System.toml`, or use `UploadPolicy::with_presigned_uploads(PresignedUploads::Disabled)`
+in an embedded host. A registry that requires post-quantum key exchange or
+ML-DSA-87 server authentication requires explicit `enabled` approval to issue
+URLs. Approve it when the upload listener enforces the registry's TLS policy
+for every client. If a deployment
+accepts a temporary classical exception, record its binding, owner, reason,
+and expiry in the deployment's security records and disable issuance at expiry.
+This policy controls new URLs. Server-side publication and finalization of
+previously issued attempts remain available.
 
 Keep the storage prefix exclusive to the registry and the bucket private.
 Configure the endpoint with an enforced upper bound on the total duration of
 an admitted write, including its commit. Supply the bound through
 `UploadPolicy::new`. URL expiry bounds when a write can start. The cleanup
 deadline also includes the write completion bound and a clock-skew margin.
-Publisher startup verifies that the endpoint rejects oversized and duplicate
+When issuance is enabled, publisher startup verifies that the endpoint rejects oversized and duplicate
 PUTs and rejects an unsigned access-control header.
 
 The hosted database role needs read access to the registry identity and

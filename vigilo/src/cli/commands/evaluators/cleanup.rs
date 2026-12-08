@@ -12,7 +12,6 @@ use clap::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    blob_storage::config::OwnerConfig,
     context::Context,
     operations::evaluators::{
         CleanupLimits,
@@ -25,8 +24,8 @@ use crate::{
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     /// Operator-owned evaluator registry storage configuration file
-    #[arg(long)]
-    storage_config: PathBuf,
+    #[arg(long = "storage-config", required = true)]
+    registry_storage_config: Option<PathBuf>,
     #[arg(long, default_value_t = CleanupLimits::DEFAULT_MARKERS, value_parser = clap::value_parser!(u16).range(1..=256))]
     max_markers: u16,
     #[arg(long, default_value_t = CleanupLimits::DEFAULT_DELETES, value_parser = clap::value_parser!(u16).range(2..=1000))]
@@ -65,9 +64,8 @@ impl Command {
             | Self::Start { options, .. } => options,
         };
         let limits = CleanupLimits::new(options.max_markers, options.max_deletes)?;
-        let cleanup =
-            RegistryCleanup::operator(&context, OwnerConfig::load(&options.storage_config)?)
-                .await?;
+        let owner = context.registry_storage_owner(options.registry_storage_config.as_deref())?;
+        let cleanup = RegistryCleanup::operator(&context, owner).await?;
         let cancel = CancellationToken::new();
         match self {
             Self::Once { after, .. } => {

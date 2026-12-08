@@ -98,17 +98,17 @@ async fn observe(
     let binary = std::env::var("VIGILO_WORKER_TRAFFIC_BIN")
         .unwrap_or_else(|_| env!("CARGO_BIN_EXE_vigilo").into());
     let stderr = dir.path().join("worker.log");
-    let mut worker = tokio::process::Command::new(&binary)
+    let mut command = tokio::process::Command::from(vigilo_command_with_binary(
+        &binary,
+        &fixture.config,
+        SHARD_ALIAS,
+        "single-default",
+    ));
+    let mut worker = command
         .kill_on_drop(true)
-        .env(PRIMARY_DATABASE_URL_ENV, &fixture.config.primary_url)
-        .env(SHARD_DATABASE_URL_ENV, &fixture.config.shard_url)
-        .env("MESSAGING_URL", &fixture.config.messaging_url)
-        .env("VIGILO_MQ_NAMESPACE", &fixture.config.mq_namespace)
-        .env("VIGILO_DEFAULT_SHARD_DATABASE_ALIAS", SHARD_ALIAS)
-        .env("VIGILO_SHARD_ASSIGNMENT_POLICY", "single-default")
         .env("VIGILO_STORAGE_CONFIG", &owner_path)
         .env("VIGILO_E2E_WORKER_READ_ENDPOINT", &proxy.endpoint)
-        .args(["-q", "worker", "start", "--max-inflight-chunks", "1"])
+        .args(["worker", "start", "--max-inflight-chunks", "1"])
         .stdout(std::process::Stdio::null())
         .stderr(fs::File::create(&stderr)?)
         .spawn()?;
@@ -166,11 +166,15 @@ async fn observe(
     }
     // Exact persisted IDs, payloads and terminal results prove no missing,
     // duplicated, reordered or substituted case input before reporting traffic.
-    let actual: Vec<(Uuid, Value, i32, String)> = sqlx::query_as(
-        "SELECT case_id,input_payload,(case_metadata->>'ordinal')::int,status::text FROM executions WHERE run_id=$1 ORDER BY (case_metadata->>'ordinal')::int")
-        .bind(run).fetch_all(&fixture.shard).await?;
+    let actual: Vec<(Uuid, Value, i32, String, Option<String>)> = sqlx::query_as(
+        "SELECT case_id, input_payload, (case_metadata->>'ordinal')::int, status::text, last_error_message
+         FROM executions WHERE run_id = $1 ORDER BY (case_metadata->>'ordinal')::int",
+    )
+    .bind(run)
+    .fetch_all(&fixture.shard)
+    .await?;
     assert_eq!(actual.len(), 201);
-    for (ordinal, ((id, input, stored_ordinal, status), expected)) in actual
+    for (ordinal, ((id, input, stored_ordinal, status, error), expected)) in actual
         .iter()
         .zip(source["cases"].as_array().unwrap())
         .enumerate()
@@ -178,7 +182,7 @@ async fn observe(
         assert_eq!(id.to_string(), expected["id"].as_str().unwrap());
         assert_eq!(input, &expected["input"]);
         assert_eq!(*stored_ordinal, ordinal as i32);
-        assert_eq!(status, "completed");
+        assert_eq!(status, "completed", "{name} case {ordinal}: {error:?}");
     }
     assert_eq!(execution_count(&fixture.primary, run).await?, 0);
     let status = drive_run_to_status(

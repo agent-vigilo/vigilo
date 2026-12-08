@@ -7,14 +7,16 @@ sequenceDiagram
     Publisher->>Registry: Indexed version lookup
     alt Version exists
         Publisher-->>Host: Matching release or conflict
-    else Version is available
+    else Presigned uploads disabled
+        Publisher-->>Host: Issuance refused
+    else Version is available and issuance enabled
         Publisher->>Storage: Create pending attempt marker
         Publisher-->>Host: Signed conditional PUT URL
         Host->>Storage: PUT exact archive bytes
-        Host->>Publisher: Finish the attempt
-        Publisher->>Storage: Read and verify archive
+        Host->>Publisher: Finish the attempt with publisher signature
+        Publisher->>Storage: Read archive and compute its BLAKE3 digest
         Publisher->>Storage: Write and verify extracted objects
-        Publisher->>Registry: Commit attempt claim and release metadata
+        Publisher->>Registry: Lock active key, verify fingerprint and signature, then commit claim and evidence
         Publisher->>Storage: Remove marker after confirmed commit
         Publisher-->>Host: Committed release
     end

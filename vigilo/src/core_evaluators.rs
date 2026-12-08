@@ -12,7 +12,7 @@ use std::{
         HashSet,
     },
     future::Future,
-    time::Duration,
+    sync::Arc,
 };
 
 use anyhow::{
@@ -20,10 +20,6 @@ use anyhow::{
     ensure,
 };
 use serde::Deserialize;
-use sha2::{
-    Digest,
-    Sha256,
-};
 use tokio::io::AsyncWriteExt;
 use tracing::info;
 
@@ -40,9 +36,20 @@ use crate::{
     },
 };
 
+mod http;
+mod signing;
+use http::response;
+use signing::{
+    MANIFEST_NAME,
+    MAX_SIGNATURE_BYTES,
+    SIGNATURE_NAME,
+    Trust,
+};
+
 const API: &str = "https://api.github.com/repos/agent-vigilo/vigilo";
 const MAX_CATALOG: u64 = 4 * 1024 * 1024;
 const MAX_RELEASES: u32 = 10;
+const FORMAT: &str = "vigilo/core-evaluators/v3";
 
 /// Validates a canonical UTC-date collection identifier for CLI and release tags.
 pub(crate) fn parse_collection(value: &str) -> Result<String, String> {
@@ -89,7 +96,10 @@ struct Asset {
 struct Catalog {
     format: String,
     collection: String,
+    source_commit: String,
     evaluators: Vec<Entry>,
+    #[serde(skip)]
+    signed: Option<Arc<crate::operations::evaluators::VerifiedOfficialManifest>>,
 }
 
 #[derive(Deserialize)]
@@ -100,13 +110,17 @@ struct Entry {
     version: String,
     asset: String,
     size_bytes: u64,
-    sha256: String,
+    archive_blake3: String,
     artifact_blake3: String,
     wit: Wit,
 }
 
 pub(crate) fn valid_hash(value: &str) -> bool {
-    value.len() == 64
+    valid_hex(value, 64)
+}
+
+fn valid_hex(value: &str, length: usize) -> bool {
+    value.len() == length
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -116,8 +130,12 @@ impl Catalog {
     /// Rejects malformed catalogs before deciding whether their ABI is supported.
     fn validate(&self, collection: &str, archive_bytes: u64) -> anyhow::Result<()> {
         ensure!(
-            self.format == "vigilo/core-evaluators/v1" && self.collection == collection,
+            self.format == FORMAT && self.collection == collection,
             "catalog format or collection mismatch"
+        );
+        ensure!(
+            valid_hex(&self.source_commit, 40),
+            "invalid evaluator source commit"
         );
         ensure!(
             !self.evaluators.is_empty() && self.evaluators.len() <= 1000,
@@ -144,7 +162,7 @@ impl Catalog {
                 "invalid evaluator archive size"
             );
             ensure!(
-                valid_hash(&entry.sha256)
+                valid_hash(&entry.archive_blake3)
                     && valid_hash(&entry.artifact_blake3)
                     && valid_hash(&entry.wit.contract_hash),
                 "invalid catalog checksum"
@@ -177,22 +195,6 @@ fn asset_url(collection: &str, asset: &str) -> anyhow::Result<reqwest::Url> {
         .push(&format!("evaluators/{collection}"))
         .push(asset);
     Ok(url)
-}
-
-async fn response(
-    client: &reqwest::Client,
-    url: reqwest::Url,
-    token: Option<&str>,
-) -> anyhow::Result<reqwest::Response> {
-    let mut request = client.get(url);
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    Ok(request
-        .send()
-        .await
-        .context("request official evaluator release")?
-        .error_for_status()?)
 }
 
 async fn bounded_json<T: serde::de::DeserializeOwned>(
@@ -237,8 +239,9 @@ fn collection_releases(releases: Vec<Release>) -> anyhow::Result<Vec<Release>> {
 /// Resolves release metadata independently of transport so selection stays testable offline.
 async fn discover<F, Fut>(
     pin: Option<&str>,
-    catalog_sha256: Option<&str>,
+    catalog_blake3: Option<&str>,
     archive_bytes: u64,
+    trust: &Trust,
     mut fetch: F,
 ) -> anyhow::Result<Catalog>
 where
@@ -277,40 +280,50 @@ where
             pin.is_none_or(|pin| pin == collection),
             "release tag does not match pin"
         );
-        let assets: Vec<_> = release
-            .assets
-            .iter()
-            .filter(|a| a.name == "catalog.json")
-            .collect();
-        ensure!(
-            assets.len() == 1 && assets[0].size <= MAX_CATALOG,
-            "release must contain one bounded catalog.json"
-        );
+        let has_asset = |name| release.assets.iter().any(|asset| asset.name == name);
+        // A partial current pair is a malformed release even if older assets are present.
+        if !has_asset(MANIFEST_NAME)
+            && !has_asset(SIGNATURE_NAME)
+            && (has_asset("catalog.json")
+                || (has_asset("catalog.v2.json") && has_asset("catalog.v2.jws")))
+        {
+            ensure!(
+                pin.is_none(),
+                "pinned collection uses an older catalog format"
+            );
+            continue;
+        }
+        let manifest_size = asset_size(&release, MANIFEST_NAME, MAX_CATALOG)?;
+        let signature_size = asset_size(&release, SIGNATURE_NAME, MAX_SIGNATURE_BYTES)?;
         let bytes = bounded_bytes(
-            fetch(asset_url(collection, "catalog.json")?, false).await?,
-            MAX_CATALOG,
+            fetch(asset_url(collection, MANIFEST_NAME)?, false).await?,
+            manifest_size,
         )
         .await?;
-        if let Some(expected) = catalog_sha256 {
+        if let Some(expected) = catalog_blake3 {
             ensure!(
-                format!("{:x}", Sha256::digest(&bytes)) == expected,
-                "catalog SHA-256 does not match pin"
+                blake3::hash(&bytes).to_hex().as_str() == expected,
+                "catalog BLAKE3-256 does not match pin"
             );
         }
-        let catalog: Catalog = serde_json::from_slice(&bytes)?;
+        let signature = bounded_bytes(
+            fetch(asset_url(collection, SIGNATURE_NAME)?, false).await?,
+            signature_size,
+        )
+        .await?;
+        trust.verify(&bytes, &signature)?;
+        let mut catalog: Catalog = serde_json::from_slice(&bytes)?;
         catalog.validate(collection, archive_bytes)?;
         for entry in &catalog.evaluators {
             ensure!(
-                release
-                    .assets
-                    .iter()
-                    .filter(|a| a.name == entry.asset && a.size == entry.size_bytes)
-                    .count()
-                    == 1,
-                "catalog archive is missing or has a different size"
+                asset_size(&release, &entry.asset, archive_bytes)? == entry.size_bytes,
+                "catalog archive has a different size"
             );
         }
         if catalog.compatible()? {
+            catalog.signed = Some(Arc::new(
+                crate::operations::evaluators::VerifiedOfficialManifest::verified(bytes, signature),
+            ));
             return Ok(catalog);
         }
         ensure!(
@@ -321,6 +334,18 @@ where
     anyhow::bail!(
         "no compatible official evaluator collection found; use --skip-evaluators for database-only setup"
     )
+}
+
+fn asset_size(release: &Release, name: &str, max_bytes: u64) -> anyhow::Result<u64> {
+    let mut matching = release.assets.iter().filter(|asset| asset.name == name);
+    let asset = matching
+        .next()
+        .with_context(|| format!("release is missing {name}"))?;
+    ensure!(
+        matching.next().is_none() && (1..=max_bytes).contains(&asset.size),
+        "release must contain one bounded {name}"
+    );
+    Ok(asset.size)
 }
 
 /// Summary of a successfully installed official evaluator collection.
@@ -338,18 +363,14 @@ pub struct EvaluatorInstallation {
 pub(crate) async fn install(
     context: &Context,
     pin: Option<&str>,
-    catalog_sha256: Option<&str>,
+    catalog_blake3: Option<&str>,
     github_token: Option<&str>,
     limits: PackageLimits,
 ) -> anyhow::Result<EvaluatorInstallation> {
     limits.validate()?;
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .user_agent(concat!("vigilo/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(120))
-        .build()?;
-    install_from_source(context, pin, catalog_sha256, limits, |url, api| {
+    let trust = Trust::bundled()?;
+    let client = http::client_builder().build()?;
+    install_from_source(context, pin, catalog_blake3, limits, &trust, |url, api| {
         response(&client, url, if api { github_token } else { None })
     })
     .await
@@ -359,15 +380,19 @@ pub(crate) async fn install(
 async fn install_from_source<F, Fut>(
     context: &Context,
     pin: Option<&str>,
-    catalog_sha256: Option<&str>,
+    catalog_blake3: Option<&str>,
     limits: PackageLimits,
+    trust: &Trust,
     mut fetch: F,
 ) -> anyhow::Result<EvaluatorInstallation>
 where
     F: FnMut(reqwest::Url, bool) -> Fut,
     Fut: Future<Output = anyhow::Result<reqwest::Response>>,
 {
-    let catalog = discover(pin, catalog_sha256, limits.archive_bytes, &mut fetch).await?;
+    let catalog = discover(pin, catalog_blake3, limits.archive_bytes, trust, &mut fetch).await?;
+    let signed = catalog
+        .signed
+        .context("official evaluator catalog has no verified signature")?;
     info!(collection = %catalog.collection, "installing official core evaluators");
     let db = context.dbr().await?.control().await?;
     let identities = catalog
@@ -388,6 +413,20 @@ where
             .into_iter()
             .map(|row| (row.name.clone(), row))
             .collect();
+    let mut official_archives = HashMap::new();
+    if !existing.is_empty() {
+        let ids: Vec<_> = existing.values().map(|row| row.id).collect();
+        official_archives.extend(
+            sqlx::query_as::<_, (uuid::Uuid, Option<String>)>(
+                "SELECT attempt_id, descriptor->'publication_evidence'->>'archive_blake3'
+                   FROM evaluator_package_releases
+                  WHERE attempt_id = ANY($1) AND official_manifest_digest IS NOT NULL",
+            )
+            .bind(ids)
+            .fetch_all(db)
+            .await?,
+        );
+    }
     let mut outcome = EvaluatorInstallation {
         collection: catalog.collection,
         installed: 0,
@@ -403,13 +442,17 @@ where
         let installed = async {
             if let Some(row) = existing.remove(&entry.name) {
                 verify_installed(&row, &entry)?;
+                ensure!(
+                    official_archives.get(&row.id).and_then(Option::as_ref) == Some(&entry.archive_blake3),
+                    "installed evaluator lacks matching official publication evidence"
+                );
                 info!(name = %entry.name, version = %entry.version, "core evaluator already installed");
                 return Ok(false);
             }
             let path = tempfile::Builder::new().suffix(".tar.gz").tempfile()?.into_temp_path();
             let response = fetch(asset_url(&outcome.collection, &entry.asset)?, false).await?;
             download(response, &path, &entry).await?;
-            publish_archive(&publisher, path, &entry).await
+            publish_archive(&publisher, path, &entry, signed.clone()).await
         }
         .await
         .with_context(|| format!("install vigilo/{}:{} from {}", entry.name, entry.version, outcome.collection))?;
@@ -449,13 +492,39 @@ async fn publish_archive(
     publisher: &crate::operations::evaluators::EvaluatorClient,
     path: impl AsRef<std::path::Path> + Send + 'static,
     entry: &Entry,
+    signed: Arc<crate::operations::evaluators::VerifiedOfficialManifest>,
 ) -> anyhow::Result<bool> {
     let file = tokio::fs::File::open(path).await?;
     let package = publisher
         .prepare_package(file, &tokio_util::sync::CancellationToken::new())
         .await?;
+    ensure!(
+        blake3::Hash::from_bytes(*package.archive_blake3())
+            .to_hex()
+            .as_str()
+            == entry.archive_blake3,
+        "prepared evaluator archive differs from signed manifest"
+    );
     verify_component(&package.component, entry)?;
-    Ok(!publisher.publish(package).await?.reused)
+    let publication = publisher
+        .publish(package.with_official_manifest(signed, entry.archive_blake3.clone()))
+        .await?;
+    if publication.reused {
+        use crate::operations::evaluators::{
+            EvaluatorId,
+            PublicationEvidence,
+        };
+        let id = EvaluatorId::parse(&format!("vigilo/{}:{}", entry.name, entry.version))?;
+        ensure!(
+            matches!(
+                publisher.publication_evidence(&id).await?,
+                Some(PublicationEvidence::Official { archive_blake3, .. })
+                    if archive_blake3 == entry.archive_blake3
+            ),
+            "installed evaluator lacks matching official publication evidence"
+        );
+    }
+    Ok(!publication.reused)
 }
 
 /// Streams a bounded archive to an owned temporary path and verifies its checksum.
@@ -471,7 +540,7 @@ async fn download(
             .is_none_or(|size| size == entry.size_bytes),
         "archive content length mismatch"
     );
-    let mut digest = Sha256::new();
+    let mut digest = blake3::Hasher::new();
     let mut size = 0u64;
     while let Some(chunk) = response.chunk().await? {
         size = size
@@ -484,7 +553,7 @@ async fn download(
     file.flush().await?;
     drop(file);
     ensure!(
-        size == entry.size_bytes && format!("{:x}", digest.finalize()) == entry.sha256,
+        size == entry.size_bytes && digest.finalize().to_hex().as_str() == entry.archive_blake3,
         "archive checksum or size mismatch"
     );
     Ok(())

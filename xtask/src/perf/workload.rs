@@ -38,6 +38,10 @@ use anyhow::{
     bail,
     ensure,
 };
+use base64::{
+    Engine as _,
+    engine::general_purpose::STANDARD,
+};
 use postgres::{
     Client,
     NoTls,
@@ -171,6 +175,7 @@ pub struct WorkloadRunner {
     root: PathBuf,
     run_dir: PathBuf,
     run_id: String,
+    rabbitmq_tls: bool,
     service: Option<ServiceHarness>,
     fixture: Option<FixtureCatalog>,
     prepared: BTreeMap<String, PreparedDatabase>,
@@ -178,11 +183,12 @@ pub struct WorkloadRunner {
 
 impl WorkloadRunner {
     /// Creates a lazy runner; startup-only campaigns never provision services.
-    pub fn new(root: &Path, run_dir: &Path, run_id: &str) -> Self {
+    pub fn new(root: &Path, run_dir: &Path, run_id: &str, rabbitmq_tls: bool) -> Self {
         Self {
             root: root.to_path_buf(),
             run_dir: run_dir.to_path_buf(),
             run_id: run_id.to_owned(),
+            rabbitmq_tls,
             service: None,
             fixture: None,
             prepared: BTreeMap::new(),
@@ -218,7 +224,7 @@ impl WorkloadRunner {
         let template = service.owned_database_name(&prepared.url)?;
         let database_url = service.clone_database(&template, request.workload_id)?;
         let mut placement_urls = Vec::with_capacity(prepared.placements.len());
-        let mut route_env = service.storage_env();
+        let mut route_env = service.runtime_env();
         for placement in &prepared.placements {
             let template = service.owned_database_name(&placement.url)?;
             let url = service.clone_database(&template, request.workload_id)?;
@@ -273,6 +279,7 @@ impl WorkloadRunner {
             &self.run_id,
             &fixture.agent_response_text,
             fixture.agent_payload_bytes,
+            self.rabbitmq_tls,
         )?;
         self.fixture = Some(fixture);
         self.service = Some(service);
@@ -299,20 +306,52 @@ impl WorkloadRunner {
             .create_database(&format!("template-{}", self.prepared.len()))?;
         let migrations = setup_asset(manifest_path, "setup-assets/migrations")?;
         let evaluator = setup_asset(manifest_path, "setup-assets/evaluators/sentiment-basic-en")?;
+        let mut route_env = self
+            .service
+            .as_ref()
+            .context("service topology was not started")?
+            .runtime_env();
         setup_database(binary, &database_url, &migrations, limits)?;
+        let scratch = tempfile::tempdir()?;
+        let mut publish = base_args(
+            &database_url,
+            [
+                "evaluator".into(),
+                "publish".into(),
+                path_arg(&evaluator)?,
+                "--release".into(),
+            ],
+        );
+        if migrations
+            .join("0047_record_evaluator_publication_signatures.sql")
+            .is_file()
+        {
+            let (archive, key, signature) = sign_frozen_evaluator(
+                binary,
+                &database_url,
+                &evaluator,
+                scratch.path(),
+                &route_env,
+                limits,
+            )?;
+            publish = base_args(
+                &database_url,
+                [
+                    "evaluator".into(),
+                    "publish".into(),
+                    path_arg(&archive)?,
+                    "--publisher-key".into(),
+                    key,
+                    "--signature".into(),
+                    path_arg(&signature)?,
+                ],
+            );
+        }
         require_success(
             invoke(
                 binary,
-                base_args(
-                    &database_url,
-                    [
-                        "evaluator".into(),
-                        "publish".into(),
-                        path_arg(&evaluator)?,
-                        "--release".into(),
-                    ],
-                ),
-                &[],
+                publish,
+                &route_env,
                 Duration::from_secs(120),
                 limits.stdout,
                 limits.stderr,
@@ -328,11 +367,6 @@ impl WorkloadRunner {
         let shape = workload_shape(&fixture, workload_id, tuple)?;
         let route_count = required_routes(workload_id, tuple)?;
         let mut placements = Vec::with_capacity(route_count.saturating_sub(1));
-        let mut route_env = self
-            .service
-            .as_ref()
-            .context("service topology was not started")?
-            .storage_env();
         for index in 1..route_count {
             let alias = format!("perf_{index:02}");
             let env_key = format!("VIGILO_PERF_DATABASE_URL_{index:02}");
@@ -507,6 +541,7 @@ impl WorkloadRunner {
     ) -> Result<WorkloadOutcome> {
         let mut env = route_env.to_vec();
         env.push(("VIGILO_MQ_NAMESPACE".into(), scope.mq_namespace.clone()));
+        env.push(("VIGILO_AGENT_TLS_MINIMUM".into(), "classical12".into()));
         let service = self
             .service
             .as_ref()
@@ -1617,14 +1652,16 @@ impl WorkloadRunner {
             failures: failures.clone(),
         })?;
         product(require_pass(&failures))?;
-        finish(
+        let outcome = finish(
             service,
             scope,
             baseline,
             aggregate(outcomes, started.elapsed()),
             counts,
             ExternalOracle::new(0, run_ids.len() as u64 * cases as u64, &BTreeMap::new()),
-        )
+        )?;
+        service.measure_rabbitmq_tls()?;
+        Ok(outcome)
     }
 
     fn write_reliability_artifact(&self, artifact: ReliabilityArtifact) -> Result<()> {
@@ -2391,6 +2428,80 @@ fn base_args<const N: usize>(database_url: &str, command: [String; N]) -> Vec<St
     ];
     args.extend(command);
     args
+}
+
+/// Sign the benchmark's frozen archive with a disposable key outside measured work.
+fn sign_frozen_evaluator(
+    binary: &Path,
+    database_url: &str,
+    source: &Path,
+    scratch: &Path,
+    env: &[(String, String)],
+    limits: ExecutionLimits,
+) -> Result<(PathBuf, String, PathBuf)> {
+    let run = |args, description| -> Result<Value> {
+        let result = invoke(
+            binary,
+            args,
+            env,
+            Duration::from_secs(120),
+            limits.stdout,
+            limits.stderr,
+        )?;
+        require_success_ref(&result, description)?;
+        Ok(serde_json::from_str(&result.stdout.text())?)
+    };
+    let archive = scratch.join("package.tar.gz");
+    let public = scratch.join("public.pem");
+    let signature = scratch.join("signature");
+    let metadata = run(
+        base_args(
+            database_url,
+            [
+                "evaluator".into(),
+                "package".into(),
+                path_arg(source)?,
+                "--release".into(),
+                "--output".into(),
+                path_arg(&archive)?,
+            ],
+        ),
+        "package frozen evaluator",
+    )?;
+    let signer = crate::evaluator_signing::Signer::generate()?;
+    std::fs::write(
+        &public,
+        format!(
+            "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+            STANDARD.encode(&signer.public_der)
+        ),
+    )?;
+    let registered = run(
+        base_args(
+            database_url,
+            [
+                "evaluator".into(),
+                "publisher-keys".into(),
+                "--namespace".into(),
+                "vigilo".into(),
+                "register".into(),
+                path_arg(&public)?,
+            ],
+        ),
+        "register fixture publisher key",
+    )?;
+    let name = metadata["data"]["name"]
+        .as_str()
+        .context("packed evaluator name")?;
+    let version = metadata["data"]["version"]
+        .as_str()
+        .context("packed evaluator version")?;
+    let bytes = signer.sign(&format!("vigilo/{name}:{version}"), &archive)?;
+    std::fs::write(&signature, bytes)?;
+    let fingerprint = registered["data"]["key_id"]
+        .as_str()
+        .context("fixture publisher fingerprint")?;
+    Ok((archive, fingerprint.into(), signature))
 }
 
 fn setup_database(

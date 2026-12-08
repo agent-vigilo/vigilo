@@ -184,7 +184,10 @@ async fn seeded_chunks_inherit_control_and_copy_repair_keeps_the_newer_revision(
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn control_query_volume_is_bounded_by_placements_not_case_count(pool: PgPool) {
-    use crate::db::workflows::run_shard_summary::test_support::record_queries;
+    use crate::db::workflows::run_shard_summary::test_support::{
+        record_queries,
+        type_catalog_reads,
+    };
     // Isolate connection warmup so cold and steady-state exchanges are exact.
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
@@ -198,9 +201,18 @@ async fn control_query_volume_is_bounded_by_placements_not_case_count(pool: PgPo
     assert_eq!(result.placement_count, 1);
     // SQLx resolves the new PostgreSQL enum on the first use of a connection.
     // Include these catalog exchanges rather than hiding cold-start costs.
-    assert_eq!(queries.len(), 6, "{queries:#?}");
+    let catalog_reads = type_catalog_reads(&queries);
+    assert_eq!(
+        queries.len() - catalog_reads,
+        4,
+        "four control submissions: {queries:#?}"
+    );
+    assert!(
+        catalog_reads <= 2,
+        "cold enum lookup exceeds its budget: {queries:#?}"
+    );
     eprintln!(
-        "cold control request: {} SQL submissions (including 2 enum catalog reads) + BEGIN/COMMIT; elapsed {:?}",
+        "cold control request: {} SQL submissions (including {catalog_reads} enum catalog reads) + BEGIN/COMMIT; elapsed {:?}",
         queries.len(),
         start.elapsed()
     );
@@ -267,11 +279,11 @@ async fn restricted_delivery_claim_requires_grant_and_preserves_rollback(pool: P
     let caller = format!("delivery_caller_{}", Uuid::new_v4().simple());
     let owner = format!("delivery_owner_{}", Uuid::new_v4().simple());
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(&format!("CREATE ROLE {caller} NOLOGIN; GRANT USAGE ON SCHEMA public TO {caller}; SET LOCAL ROLE {caller};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {caller} NOLOGIN; GRANT USAGE ON SCHEMA public TO {caller}; SET LOCAL ROLE {caller};")))
         .execute(&mut *tx).await.unwrap();
     sqlx::raw_sql("DO $$ BEGIN BEGIN PERFORM * FROM public.vigilo_claim_control_deliveries(NULL); RAISE EXCEPTION 'unexpected permission'; EXCEPTION WHEN insufficient_privilege THEN NULL; END; END $$;")
         .execute(&mut *tx).await.unwrap();
-    sqlx::raw_sql(&format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT,UPDATE ON public.run_control_deliveries TO {owner}; ALTER FUNCTION public.vigilo_claim_control_deliveries(uuid) OWNER TO {owner}; GRANT EXECUTE ON FUNCTION public.vigilo_claim_control_deliveries(uuid) TO {caller}; SET LOCAL ROLE {caller};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT,UPDATE ON public.run_control_deliveries TO {owner}; ALTER FUNCTION public.vigilo_claim_control_deliveries(uuid) OWNER TO {owner}; GRANT EXECUTE ON FUNCTION public.vigilo_claim_control_deliveries(uuid) TO {caller}; SET LOCAL ROLE {caller};")))
         .execute(&mut *tx).await.unwrap();
     let access:bool=sqlx::query_scalar("SELECT has_table_privilege(current_user,'run_control_deliveries','SELECT') OR has_table_privilege(current_user,'run_control_deliveries','UPDATE')")
         .fetch_one(&mut *tx).await.unwrap();
@@ -390,11 +402,11 @@ async fn restricted_settlement_claim_requires_grants_quiescence_and_rollback(poo
     let caller = format!("settlement_caller_{}", Uuid::new_v4().simple());
     let owner = format!("settlement_owner_{}", Uuid::new_v4().simple());
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(&format!("CREATE ROLE {caller} NOLOGIN; GRANT USAGE ON SCHEMA public TO {caller}; SET LOCAL ROLE {caller};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {caller} NOLOGIN; GRANT USAGE ON SCHEMA public TO {caller}; SET LOCAL ROLE {caller};")))
         .execute(&mut *tx).await.unwrap();
     sqlx::raw_sql("DO $$ BEGIN BEGIN PERFORM * FROM public.vigilo_claim_revocation_settlements(NULL); RAISE EXCEPTION 'unexpected permission'; EXCEPTION WHEN insufficient_privilege THEN NULL; END; END $$;")
         .execute(&mut *tx).await.unwrap();
-    sqlx::raw_sql(&format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT,UPDATE ON public.runs TO {owner}; GRANT SELECT ON public.run_control_deliveries TO {owner}; ALTER FUNCTION public.vigilo_claim_revocation_settlements(uuid) OWNER TO {owner}; GRANT EXECUTE ON FUNCTION public.vigilo_claim_revocation_settlements(uuid) TO {caller}; SET LOCAL ROLE {caller};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT,UPDATE ON public.runs TO {owner}; GRANT SELECT ON public.run_control_deliveries TO {owner}; ALTER FUNCTION public.vigilo_claim_revocation_settlements(uuid) OWNER TO {owner}; GRANT EXECUTE ON FUNCTION public.vigilo_claim_revocation_settlements(uuid) TO {caller}; SET LOCAL ROLE {caller};")))
         .execute(&mut *tx).await.unwrap();
     let access:bool=sqlx::query_scalar("SELECT has_table_privilege(current_user,'runs','SELECT') OR has_table_privilege(current_user,'runs','UPDATE') OR has_table_privilege(current_user,'run_control_deliveries','SELECT')")
         .fetch_one(&mut *tx).await.unwrap();

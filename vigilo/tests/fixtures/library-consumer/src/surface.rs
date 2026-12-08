@@ -29,7 +29,7 @@ use vigilo::operations::{
 };
 
 const STORAGE: &str =
-    "provider='s3'\nalias='cases'\nbucket='cases'\nprefix='consumer'\nregion='us-east-1'\n";
+    "adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='consumer'\nregion='us-east-1'\n";
 
 /// Drop unpolled I/O while checking the exact output and executor compatibility.
 fn operation<T>(future: impl Future<Output = Result<T, Error>> + Send) {
@@ -121,7 +121,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
         client,
         &setup::EvaluatorCollectionPin {
             collection: "2026.10.28.1".into(),
-            catalog_sha256: "0".repeat(64),
+            catalog_blake3: "0".repeat(64),
         },
         None,
     ));
@@ -152,6 +152,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
     let _ = prepared_run;
     let _ = prepared_dataset;
     let _ = prepared_package;
+    let _ = publisher_compromise;
 
     let dataset = client.datasets(STORAGE).unwrap();
     dataset_operations(&dataset, &cancel);
@@ -265,6 +266,21 @@ fn evaluator_operations(client: &evaluators::EvaluatorClient, cancel: &Cancellat
     operation::<evaluators::Page>(client.search("vigilo", None, Default::default(), None));
     operation::<()>(client.set_state(&id, evaluators::State::Deprecated, None));
     operation::<evaluators::PreparedPackage>(client.prepare_package(&b""[..], cancel));
+    operation::<Option<evaluators::PublicationEvidence>>(client.publication_evidence(&id));
+    operation::<Option<evaluators::SignedOfficialManifest>>(
+        client.official_publication_manifest(&id),
+    );
+}
+fn publisher_compromise(
+    trust: &evaluators::PublisherTrust,
+    key_id: &str,
+    affected: &[evaluators::EvaluatorId],
+) {
+    operation::<evaluators::PublisherCompromise>(trust.contain_compromise(
+        key_id,
+        evaluators::CompromiseScope::Versions(affected),
+        "publisher key compromised",
+    ));
 }
 fn prepared_package(
     client: &evaluators::EvaluatorClient,

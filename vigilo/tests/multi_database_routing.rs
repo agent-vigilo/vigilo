@@ -6,6 +6,8 @@
 
 #[path = "support/evaluator_package.rs"]
 mod evaluator_package;
+#[path = "support/publisher.rs"]
+mod publisher_fixture;
 mod support;
 
 use std::{
@@ -848,7 +850,10 @@ async fn seed_evaluator(database_url: &str) -> anyhow::Result<()> {
             &tokio_util::sync::CancellationToken::new(),
         )
         .await?;
-    publisher.publish(prepared).await?;
+    let signing_pool = connect(database_url).await?;
+    let signer = publisher_fixture::Signer::register(&signing_pool, "test").await?;
+    publisher.publish(signer.attach(prepared)?).await?;
+    signing_pool.close().await;
     Ok(())
 }
 

@@ -12,12 +12,6 @@ use super::{
     LocalShardAdmissionState,
 };
 
-const LOCAL_SHARD_ADMISSION_COLUMNS: &str = r#"
-    run_id, run_shard, database_alias, write_epoch, state,
-    redirect_database_alias, move_id, move_claim_generation,
-    move_claim_token
-"#;
-
 pub(crate) async fn select_local_shard_admission<'e, E>(
     executor: E,
     run_id: Uuid,
@@ -26,14 +20,15 @@ pub(crate) async fn select_local_shard_admission<'e, E>(
 where
     E: Executor<'e, Database = Postgres>,
 {
-    Ok(sqlx::query_as::<_, LocalShardAdmission>(&format!(
+    Ok(sqlx::query_as::<_, LocalShardAdmission>(
         r#"
-        SELECT {LOCAL_SHARD_ADMISSION_COLUMNS}
+        SELECT run_id, run_shard, database_alias, write_epoch, state,
+               redirect_database_alias, move_id, move_claim_generation, move_claim_token
         FROM local_shard_admissions
         WHERE run_id = $1
           AND run_shard = $2
-        "#
-    ))
+        "#,
+    )
     .bind(run_id)
     .bind(run_shard)
     .fetch_optional(executor)

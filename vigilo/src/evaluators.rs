@@ -24,8 +24,6 @@ use crate::{
     },
 };
 
-const EVALUATOR_NAMESPACE: &str = "vigilo";
-
 #[cfg(test)]
 #[derive(Debug)]
 pub(crate) enum PublishEvaluatorOutcome {
@@ -40,9 +38,11 @@ pub(crate) async fn publish_vigilo_evaluator(
     evaluator_path: PathBuf,
     profile: String,
     limits: crate::evaluator_package::PackageLimits,
+    namespace: &str,
+    signature: crate::operations::evaluators::PublisherSignature,
 ) -> anyhow::Result<Publication> {
     let publisher =
-        EvaluatorClient::operator_with_limits(context.clone(), EVALUATOR_NAMESPACE, limits).await?;
+        EvaluatorClient::operator_with_limits(context.clone(), namespace, limits).await?;
     let scratch = tempfile::tempdir()?;
     let path = if evaluator_path.is_dir() {
         let wasm = context.wasm().await?.clone();
@@ -77,7 +77,9 @@ pub(crate) async fn publish_vigilo_evaluator(
     let prepared = publisher
         .prepare_package(file, &tokio_util::sync::CancellationToken::new())
         .await?;
-    Ok(publisher.publish(prepared).await?)
+    Ok(publisher
+        .publish(prepared.with_signature(signature))
+        .await?)
 }
 
 /// Shared immutable publication, scoped by the caller's existing connection.

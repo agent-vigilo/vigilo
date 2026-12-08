@@ -235,7 +235,9 @@ async fn apply_destination_root(
         tenant_id,
         run_id,
     );
-    let row = sqlx::Executor::fetch_optional(&mut **tx, sql.as_str()).await?;
+    let row = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .fetch_optional(&mut **tx)
+        .await?;
     let local = row
         .as_ref()
         .map(<(i64, ExecutionControl) as sqlx::FromRow<_>>::from_row)
@@ -428,7 +430,9 @@ async fn observe_quiescence(pool: &PgPool, delivery: &Delivery) -> anyhow::Resul
         delivery.tenant_id,
         delivery.run_id,
     );
-    let row = sqlx::Executor::fetch_one(&mut *tx, sql.as_str()).await?;
+    let row = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .fetch_one(&mut *tx)
+        .await?;
     let (quiet,) = <(bool,) as sqlx::FromRow<_>>::from_row(&row)?;
     tx.commit().await?;
     Ok(quiet)
@@ -449,11 +453,7 @@ impl Delivery {
     /// SQLx owns the transaction before setup, so cancellation rolls it back.
     async fn begin(&self, pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
         let mut tx = pool.begin().await?;
-        sqlx::Executor::execute(
-            &mut *tx,
-            crate::db::scope::system_settings(self.tenant_id, self.run_id).as_str(),
-        )
-        .await?;
+        crate::db::scope::set_system(&mut tx, self.tenant_id, self.run_id).await?;
         Ok(tx)
     }
 }

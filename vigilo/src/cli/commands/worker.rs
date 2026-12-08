@@ -570,6 +570,10 @@ impl Service {
     pub(crate) async fn once(&self) -> anyhow::Result<usize> {
         run_worker_drain_pass(self.context.clone(), &self.loader, self.runtime.clone(), 1).await
     }
+
+    pub(crate) fn context(&self) -> &Context {
+        &self.context
+    }
     pub(crate) async fn run(
         &self,
         max_inflight: u16,
@@ -621,6 +625,19 @@ pub(crate) struct Command {
     /// Trusted JSON credential provider configuration (never a run-profile input)
     #[arg(long, env = "VIGILO_AGENT_CREDENTIALS")]
     pub(crate) agent_credentials: Option<std::path::PathBuf>,
+
+    /// Minimum TLS protection for outbound agent, evaluator, and credential-service HTTP
+    #[arg(
+        long,
+        env = "VIGILO_AGENT_TLS_MINIMUM",
+        value_enum,
+        default_value = "post-quantum"
+    )]
+    pub(crate) agent_tls_minimum: crate::tls::Minimum,
+
+    /// Operator PEM trust bundle for outbound agent, evaluator, and credential-service HTTPS
+    #[arg(long, env = "VIGILO_AGENT_TLS_CA_FILE")]
+    pub(crate) agent_tls_ca_file: Option<std::path::PathBuf>,
 
     #[command(subcommand)]
     pub command: Option<SubCommand>,

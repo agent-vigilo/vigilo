@@ -10,19 +10,114 @@ keywords:
 
 # Runtime Limits
 
-These settings bound agent HTTP bodies, database, messaging, and evaluator resource use. They can be supplied
-as CLI flags or environment variables. Vigilo parses subsystem settings only
-for commands that consume that subsystem; unrelated configuration cannot block
-a database-only command.
+These settings bound agent HTTP bodies, database, messaging, and evaluator resource use.
+Set deployment values in `System.toml` or supply the corresponding CLI flags
+and environment variables.
 
 `setup --skip-evaluators` does not download or compile evaluators. Default setup
 uses the host's default Wasm limits when validating downloaded packages. See
 [core evaluator installation](../guides/publishing.mdx#core-evaluators) for download
 limits, collection pins, and GitHub authentication.
 
+## System.toml
+
+Select the operator-owned file with `vigilo --config /etc/vigilo/System.toml …`
+or `VIGILO_SYSTEM_CONFIG`. Use the same file for setup, workers, and
+coordinators in the deployment. The stack minimum defaults to `post-quantum`.
+
+| Section | Settings |
+| --- | --- |
+| `stack` | `tls_minimum` for outbound HTTPS, messaging, and storage. |
+| `services.database` | Connection URL environment reference, pool limits, placement, and circuit breaker. |
+| `services.messaging` | Connection URL environment reference, namespace, circuit breaker, and binding-specific TLS policy. |
+| `services.storage.runs`, `services.storage.registry` | Paths to the independent storage bindings. The registry also controls presigned upload issuance. |
+| `runtime.worker`, `runtime.coordinator`, `runtime.run_creation` | Worker and coordinator limits, worker Wasm settings, and run creation budgets. |
+| `runtime.agent.http`, `runtime.agent.credentials` | Agent HTTP limits, trust bundle, and agent credential provider settings. |
+| `runtime.evaluator.http` | Evaluator HTTP limits and credential bindings. |
+
+```toml
+[stack]
+tls_minimum = "post-quantum"
+
+[services.database]
+url_env = "DATABASE_URL"
+max_connections = 5
+
+[services.messaging]
+url_env = "MESSAGING_URL"
+
+[services.storage.runs]
+binding_file = "storage.toml"
+
+[services.storage.registry]
+binding_file = "registry-storage.toml"
+presigned_uploads = "disabled"
+
+[runtime.worker]
+max_inflight_chunks = 1
+
+[runtime.coordinator]
+tick_seconds = 5
+
+[runtime.agent.http]
+max_request_bytes = 4194304
+max_response_bytes = 4194304
+
+[runtime.agent.credentials]
+version = 1
+
+[runtime.agent.credentials.provider]
+type = "local"
+
+[runtime.agent.credentials.provider.bindings.agent-api]
+source = { type = "env", name = "AGENT_API_TOKEN" }
+allowed_origin = "https://agent.example.com"
+header = "Authorization"
+prefix = "Bearer "
+
+[runtime.evaluator.http]
+requests = 8
+concurrency = 64
+```
+
+Resolve relative `binding_file` paths from the directory containing
+`System.toml`. The binding files hold adapter-specific settings. The
+repository’s root `System.toml` selects `classical12` explicitly for the
+local development stack and points to the local Ceph gateway.
+Connection URL variables and credential sources supply
+secret values at runtime. Run profiles still select agent endpoints and
+declare run-specific evaluator authorization.
+
+An explicit CLI scalar option takes precedence over its file setting. TLS
+flags can raise the configured minimum. A file setting takes precedence over
+its environment variable. An
+explicit `--storage-config` selects an owner for that command. Otherwise
+the command uses its role's binding in `System.toml`. Embedded agent
+credentials and evaluator HTTP tables take precedence over the standalone
+JSON file selectors.
+
+The messaging binding can set its own minimum with an expiring exception.
+See [RabbitMQ TLS](#rabbitmq-tls) and [PostgreSQL TLS](#postgresql-tls) for
+each service's enforcement boundary.
+
+### Embedded runtime configuration
+
+An embedding application supplies typed settings through the library. Use
+`HostedConfig` for a composite runtime. For separate roles, use
+`WorkerConfig` and pass database bindings, a resource resolver, `BrokerConfig`,
+and `CoordinatorOptions` to `Coordinator::new`. The host supplies storage and
+credential authority through its resolver and registry binding. See
+[hosted runtime ownership](/docs/architecture/structure/components/vigilo/).
+
+`HostedConfig` shares the agent HTTP limits and TLS minimum across its
+worker and coordinator. `WorkerConfig` supplies the worker's own limits
+and TLS minimum. The role-specific coordinator constructor uses the
+runtime defaults for outbound HTTP limits and TLS.
+
 ## Agent HTTP Bodies
 
-Worker commands accept these process-local ceilings:
+Workers and coordinators use the ceilings in `runtime.agent.http`. The worker
+also accepts these process-local options:
 
 | Flag | Environment variable | Default |
 | --- | --- | --- |
@@ -57,7 +152,88 @@ consume additional memory. Select ceilings alongside worker concurrency. See
 Worker credential resolution has separate source, response, concurrency, and deadline
 limits. See [Agent Credentials](./agent-credentials.mdx).
 
+## Agent HTTPS TLS Policy
+
+The runtime uses one outbound TLS policy for agent, evaluator, and standalone
+credential-service HTTP. Agent exchanges include inline calls, deferred submissions, polls, and
+cancellation requests. Set `stack.tls_minimum` in `System.toml`, or set
+`--agent-tls-minimum` or `VIGILO_AGENT_TLS_MINIMUM` on the worker and coordinator.
+Embedded deployments set `agent_tls_minimum` in `HostedConfig` or
+`WorkerConfig`. Hosted callback retries and cancellations use the execution
+role's policy through `HostedRuntime::invocations` or `Worker::invocations`.
+Polling is available in the standalone runtime.
+
+| Minimum | Accepted connections |
+| --- | --- |
+| `classical12` | TLS 1.3 or TLS 1.2 with ECDHE and AES-GCM. HTTP is allowed where the destination and credential rules permit it. |
+| `classical13` | HTTPS with TLS 1.3. Classical key exchange is allowed. |
+| `post-quantum` (default) | TLS 1.3 with X25519MLKEM768 or standalone ML-KEM-1024. Classical server authentication is allowed. |
+| `cnsa2` | TLS 1.3 with ML-KEM-1024, ML-DSA-87 server authentication and chain signatures, and TLS_AES_256_GCM_SHA384. |
+
+Vigilo offers ML-KEM-1024 first, followed by hybrid X25519MLKEM768 and the
+allowed classical groups. It offers AES-256-GCM with SHA-384 and ML-DSA-87
+first where applicable. The server selects from the allowed combinations.
+Vigilo verifies the certificate and hostname and completes the handshake
+before sending request headers or bodies. An incompatible peer fails the
+exchange under the configured minimum.
+
+Use `--agent-tls-ca-file` or `VIGILO_AGENT_TLS_CA_FILE` for an operator PEM
+trust bundle, or set `agent_tls_ca_file` in an embedded deployment. An
+explicit bundle supplies the trust anchors for these calls. The default
+uses public WebPKI roots. Use a bundle containing the appropriate issuing
+trust anchors for private agents. Set `server_certificate = "ml-dsa-87"` in
+`[runtime.agent.http]` when all endpoints using this shared policy have
+ML-DSA-87 server certificates and chains. The certificate requirement and the
+trust bundle apply to evaluator and standalone credential-service HTTPS as
+well. The certificate requirement also raises the protocol minimum to TLS 1.3.
+Hosted evaluator
+test services inherit the runtime policy with test authority enabled. A host
+can set `evaluators::Options::http_tls` explicitly on a test service.
+
+The client prefers HTTP/2, supports HTTP/1.1, and reuses authenticated
+connections when permitted by the destination policy. A new connection
+uses a full handshake. Inline invocation diagnostics record the negotiated
+TLS version, key exchange group, cipher suite, server signature, and
+policy level from the connection that returned the response. The diagnostic
+reports `cnsa2` only when the connection passes the strict `cnsa2` verifier,
+including its ML-DSA-87 certificate-chain checks. Connections that negotiate
+ML-KEM under a broader policy report `post_quantum`. Deferred, evaluator,
+and standalone credential-service exchanges emit these values at debug level.
+Evaluator TLS details
+stay in host logs and the HTTP response contract exposes status, selected headers,
+and body.
+
+A post-quantum minimum covers the connection to the TLS peer. When a
+gateway terminates TLS, qualify its onward connection independently.
+Deployment-wide claims require evidence for every hop in the deployment
+profile.
+
+## Storage TLS Policy
+
+`stack.tls_minimum` applies to Vigilo's direct connections to run and registry
+storage. A storage binding can raise the floor with `tls_minimum`. Embedded
+hosts set that field on the storage bindings they supply through `operations`.
+Use `post-quantum` for a TLS 1.3 peer supporting ML-KEM key exchange, or
+`cnsa2` where the peer also meets the strict authentication and cipher profile.
+The S3 adapter uses these rules for both Ceph and Amazon S3. It verifies the
+certificate and hostname before sending a request and rejects plaintext when
+the minimum requires TLS, including on alternate storage routes.
+
+HTTPS storage defaults to the post-quantum minimum and verifies public WebPKI
+roots. An
+operator-owned binding file can set `tls_ca_file` to a PEM trust bundle for a
+private listener and `server_certificate = "ml-dsa-87"` to require ML-DSA-87
+authentication on signed reads and writes, including alternate read routes.
+Presigned uploads use the client's independent connection and the storage
+listener's policy.
+See [package publication](../architecture/flows/evaluators/package-registry/index.mdx#publication)
+for the issuance policy.
+
 ## Agent HTTP Destination Policy
+
+Outbound HTTPS for agents, evaluators, and credential services offers HTTP/2
+first and supports HTTP/1.1 for older endpoints. The client and server select
+the HTTP version during the TLS handshake before sending a request.
 
 Library hosts can install an `AgentDestinationPolicy` through
 `Resolver::agent_destination_policy` when constructing their runtime. The
@@ -78,6 +254,92 @@ addresses per lookup. It uses at most ten seconds within the request's
 existing deadline. A denial ends the current operation without connecting.
 DNS or policy unavailability follows the invocation's bounded retry rules and
 requires a new check on retry.
+
+## Post-Quantum Transport
+
+Post-quantum transport protection depends on the key exchange negotiated on
+each TLS connection. The `post-quantum` floor for HTTPS, AMQPS, and object
+storage requires an ML-KEM key exchange. PostgreSQL's TLS floor is enforced
+at the listener.
+
+On HTTPS, messaging, and storage bindings that require ML-DSA-87, Vigilo
+checks the TLS handshake signature and each certificate signature on the
+validated path below the trust anchor before sending application data.
+For a standalone example and per-hop verification evidence, see
+[Post-quantum deployment](../security.mdx#post-quantum-deployment).
+
+### PostgreSQL TLS
+
+The PostgreSQL client offers `X25519MLKEM768` and classical key exchange.
+Use `sslmode=verify-full` in the connection URL to verify the database
+certificate and hostname. Configure the PostgreSQL listener to require
+`X25519MLKEM768` with `ssl_groups` and TLS 1.3 with
+`ssl_min_protocol_version`. Install an ML-DSA-87 certificate and chain on the
+listener and keep the issuing CA available to clients through `sslrootcert`.
+The PostgreSQL driver verifies trust and hostname. For the standalone listener,
+set `SignatureAlgorithms = mldsa87` in the OpenSSL TLS configuration selected
+by `OPENSSL_CONF`. PostgreSQL enforces that server signature policy at the listener.
+
+To require mutual TLS on a PostgreSQL binding, configure the listener's
+`ssl_ca_file` and a matching `hostssl` rule with
+`scram-sha-256 clientcert=verify-full`. Supply the matching client
+certificate and private key through `sslcert` and `sslkey` in the connection
+URL. The listener verifies the certificate and its PostgreSQL user identity
+in addition to SCRAM.
+
+### RabbitMQ TLS
+
+Use an `amqps://` messaging URL to verify the broker certificate and hostname.
+On an AMQPS connection, `standard` and `post-quantum` require TLS 1.3 with
+ML-KEM-1024 or X25519MLKEM768. The `cnsa2` profile requires
+TLS 1.3, standalone ML-KEM-1024, `TLS_AES_256_GCM_SHA384`, and an ML-DSA-87
+server certificate and certificate chain. Each new connection uses the
+configured policy and aborts if the broker cannot negotiate it.
+TCP, TLS, and AMQP connection setup share a 30-second deadline. A positive
+`connection_timeout` below 30000 in the broker URL shortens it. The URL value
+is in milliseconds.
+
+| Coordinator and worker flag | Environment | Default |
+| --- | --- | --- |
+| `--messaging-tls-profile` | `VIGILO_MESSAGING_TLS_PROFILE` | `standard` |
+| `--messaging-tls-ca-file` | `VIGILO_MESSAGING_TLS_CA_FILE` | Platform trust roots |
+
+A CA file replaces the platform roots with the PEM certificates in that file.
+Set `server_certificate = "ml-dsa-87"` in `[services.messaging.tls]` to
+require ML-DSA-87 server authentication. This setting requires AMQPS and
+TLS 1.3.
+In hosted library deployments, set `BrokerConfig::tls_profile` and
+`BrokerConfig::tls_ca_file`. Use `standard` with an explicit `amqp://` URL for
+a plaintext development broker.
+
+:::caution Classical RabbitMQ TLS exception
+
+Classical-only brokers need an explicit exception for their AMQPS binding.
+Record the credential-free endpoint, owner, reason, and expiration in
+`System.toml` or supply a
+`BrokerTlsException` in `BrokerConfig::tls_exception`. Vigilo rejects expired
+exceptions and closes sessions authorized by them at expiry. Other services
+keep their configured TLS minimums.
+
+```toml
+[services.messaging.tls]
+minimum = "classical12"
+endpoint = "amqps://broker.example.com:5671"
+owner = "platform operations"
+reason = "The broker listener supports TLS 1.2 only"
+expires_at = "2027-01-15T18:00:00Z"
+```
+
+:::
+
+For a self-managed broker running RabbitMQ 4.4.1 with Erlang/OTP 29 and
+OpenSSL 3.5 or later, configure the TLS listener for standalone ML-KEM-1024
+and install an ML-DSA-87 certificate chain before selecting `cnsa2`. RabbitMQ
+4.4.1 accepts `{supported_groups, [mlkem1024]}` under `rabbit.ssl_options`
+in `advanced.config`. A
+successful handshake verifies the TLS algorithms. Assess the complete
+deployment against the [CNSA 2.0 TLS profile](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/),
+including certificate status handling.
 
 ## Command Scope
 
@@ -211,7 +473,14 @@ govern processing outcomes, not broker availability.
 flowchart LR
     op["publish or consume operation"] --> circuit{"messaging circuit admits?"}
     circuit -->|open| local["fail locally<br/>preserve durable or queued work"]
-    circuit -->|closed or probe| broker["RabbitMQ operation"]
+    circuit -->|closed or probe| policy{"broker TLS exception expired?"}
+    policy -->|yes| invalid["report configuration error"]
+    policy -->|no| session{"cached session?"}
+    session -->|yes| broker["RabbitMQ operation"]
+    session -->|no| connect["connect using configured broker TLS policy"]
+    connect -->|success| broker
+    connect -->|transport failure| failure
+    connect -->|configuration error| invalid
     broker -->|success or broker response| reset["reset failures or close probe"]
     broker -->|connection / channel / I/O / heartbeat failure| failure["record availability failure"]
     failure --> circuit
@@ -311,8 +580,10 @@ If an evaluator exceeds its sandbox budget, the invocation is recorded as an eva
 ## Evaluator HTTP
 
 Workers execute evaluator HTTP only under an authorized attempt snapshot. Set
-`--evaluator-http-config` or `VIGILO_EVALUATOR_HTTP_CONFIG` to a worker-local JSON
-file for operator ceilings and credential bindings. Omitted fields use these defaults:
+operator ceilings and credential bindings in `[runtime.evaluator.http]` in
+`System.toml`. The `--evaluator-http-config` flag and
+`VIGILO_EVALUATOR_HTTP_CONFIG` also accept a worker-local JSON file. Omitted fields
+use these defaults:
 
 ```json
 {
@@ -361,8 +632,11 @@ accumulating unbounded resolver jobs; it cannot start an HTTP request after
 cancellation. Other transport permits release when I/O is dropped. Wasm fuel and
 epoch limits continue to bound evaluator computation.
 
-The transport validates all resolved addresses and pins them for the connection.
-Redirects, ambient proxies and automatic retries are disabled. Bodies are bounded
+The transport validates all resolved addresses and pins them for the connection
+before looking up credentials. Evaluator HTTPS enforces the
+[shared TLS minimum](#agent-https-tls-policy) before sending credentials or
+request data. Each request uses a fresh connection. Redirects, ambient proxies
+and automatic retries are disabled. Bodies are bounded
 while read, including chunked responses. HTTP 4xx/5xx and redirects return ordinary
 responses; policy, credential, network, timeout and limit failures return host errors.
 An oversized body never becomes a successful partial response.

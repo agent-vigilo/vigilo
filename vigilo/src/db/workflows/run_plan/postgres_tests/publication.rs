@@ -48,10 +48,10 @@ async fn publication_rejects_each_incomplete_ledger_condition_without_exposing_r
         let f = Fixture::with_size(&db, 2, 2, 2).await;
         let lease = claim(&db, f.plan.run_id).await.unwrap();
         // Static SQL fixtures mutate only the run currently publishing its root.
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE OR REPLACE FUNCTION corrupt_publication_evidence() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {mutation}; RETURN NEW; END $$;
              CREATE TRIGGER corrupt_publication_evidence AFTER UPDATE OF acknowledged ON run_plan_objects FOR EACH ROW WHEN (NEW.kind='manifest' AND NEW.acknowledged) EXECUTE FUNCTION corrupt_publication_evidence();"
-        )).execute(&db).await.unwrap();
+        ))).execute(&db).await.unwrap();
         let error = f.prepare(&db, lease).await.unwrap_err();
         assert!(
             format!("{error:#}").contains(expected),

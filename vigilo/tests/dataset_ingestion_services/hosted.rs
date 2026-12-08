@@ -77,9 +77,9 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
     let role = format!("dataset_host_{}", Uuid::now_v7().simple());
     let caller = operations::UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
     let other = operations::UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}"
-    ))
+    )))
     .execute(&db)
     .await?;
     for table in [
@@ -88,11 +88,13 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
         "dataset_segments",
         "dataset_catalog",
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE ON {table} TO {role}; CREATE POLICY caller ON {table} TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='{}')",caller.actor_id())).execute(&db).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE ON {table} TO {role}; CREATE POLICY caller ON {table} TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='{}')",caller.actor_id()))).execute(&db).await?;
     }
-    sqlx::raw_sql(&format!("GRANT DELETE ON dataset_segments TO {role}"))
-        .execute(&db)
-        .await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT DELETE ON dataset_segments TO {role}"
+    )))
+    .execute(&db)
+    .await?;
     use sqlx::ConnectOptions;
     let mut url = db
         .connect_options()
@@ -118,7 +120,7 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
         "requires disposable local Ceph"
     );
     let owner = format!(
-        "provider='s3'\nalias='cases'\nbucket='{}'\nprefix='hosted-dataset/{}'\nregion='us-east-1'\nendpoint='{endpoint}'\nallow_http=true\npath_style=true\n",
+        "adapter='s3'\nalias='cases'\nbucket='{}'\nprefix='hosted-dataset/{}'\nregion='us-east-1'\nendpoint='{endpoint}'\nallow_http=true\npath_style=true\n",
         env("VIGILO_BLOB_TEST_BUCKET")?,
         Uuid::now_v7()
     );
@@ -326,9 +328,11 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
     drop(datasets);
     drop(service);
     drop(client);
-    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role}"))
-        .execute(&db)
-        .await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role}"
+    )))
+    .execute(&db)
+    .await?;
     match outcome {
         Ok(result) => result,
         Err(panic) => std::panic::resume_unwind(panic),

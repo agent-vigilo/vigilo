@@ -54,9 +54,12 @@ impl Databases {
     }
     pub async fn setup(&mut self, restricted: bool) -> anyhow::Result<()> {
         for i in 0..2 {
-            sqlx::raw_sql(&format!("CREATE DATABASE {}", self.names[i]))
-                .execute(&self.bases[i])
-                .await?;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "CREATE DATABASE {}",
+                self.names[i]
+            )))
+            .execute(&self.bases[i])
+            .await?;
             let mut url = self.bases[i].connect_options().to_url_lossy();
             url.set_path(&self.names[i]);
             url.set_query(None);
@@ -82,9 +85,9 @@ impl Databases {
                     .fetch_one(pool)
                     .await?;
                     if !exists {
-                        sqlx::raw_sql(&format!(
+                        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                             "CREATE ROLE {role} LOGIN SUPERUSER PASSWORD 'fixture'"
-                        ))
+                        )))
                         .execute(pool)
                         .await?;
                     }
@@ -101,16 +104,18 @@ impl Databases {
                     .fetch_one(pool)
                     .await?;
             if !exists {
-                sqlx::raw_sql(&format!(
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                     "CREATE ROLE {role} {} PASSWORD 'fixture'",
                     if i == 3 { "NOLOGIN" } else { "LOGIN" }
-                ))
+                )))
                 .execute(pool)
                 .await?;
             }
-            sqlx::raw_sql(&format!("GRANT USAGE ON SCHEMA public TO {role}"))
-                .execute(pool)
-                .await?;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "GRANT USAGE ON SCHEMA public TO {role}"
+            )))
+            .execute(pool)
+            .await?;
         }
         let [scheduler, execution, user, owner] = &self.roles;
         let tables = sqlx::query("SELECT c.relname, EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='run_id' AND NOT a.attisdropped) AS has_run FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p') AND NOT c.relispartition AND EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='tenant_id' AND NOT a.attisdropped)").fetch_all(pool).await?;
@@ -134,16 +139,36 @@ impl Databases {
                 None if table == "outbox_delivery_queue" => "EXISTS(SELECT 1 FROM outbox_events e WHERE e.id=outbox_delivery_queue.event_id AND e.tenant_id=outbox_delivery_queue.tenant_id)".into(),
                 None => scope.into(),
             };
-            sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY user_context ON {table} TO {user} USING ({scope} AND {actor}=tenant_id::text); CREATE POLICY system_context ON {table} TO {scheduler},{execution} USING ({actor}='' AND {exact}); CREATE POLICY discovery ON {table} TO {owner} USING(true); GRANT SELECT,INSERT,UPDATE,DELETE ON {table} TO {scheduler},{execution},{user}; GRANT SELECT,UPDATE ON {table} TO {owner};")).execute(pool).await?;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY user_context ON {table} TO {user} USING ({scope} AND {actor}=tenant_id::text); CREATE POLICY system_context ON {table} TO {scheduler},{execution} USING ({actor}='' AND {exact}); CREATE POLICY discovery ON {table} TO {owner} USING(true); GRANT SELECT,INSERT,UPDATE,DELETE ON {table} TO {scheduler},{execution},{user}; GRANT SELECT,UPDATE ON {table} TO {owner};"))).execute(pool).await?;
         }
-        sqlx::raw_sql(&format!("GRANT SELECT ON database_placements TO {scheduler},{execution},{user}; GRANT SELECT,UPDATE ON database_placements TO {owner}; GRANT SELECT ON evaluators TO {execution},{user},{owner}")).execute(pool).await?;
-        sqlx::raw_sql(&format!("CREATE POLICY official_releases ON evaluator_package_releases TO {user} USING (tenant_id IS NULL)")).execute(pool).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT SELECT ON database_placements TO {scheduler},{execution},{user}; GRANT SELECT,UPDATE ON database_placements TO {owner}; GRANT SELECT ON evaluators TO {execution},{user},{owner}"))).execute(pool).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE POLICY official_releases ON evaluator_package_releases TO {user} USING (tenant_id IS NULL)"))).execute(pool).await?;
         let functions: Vec<(String,String)> = sqlx::query_as("SELECT p.proname,p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prosecdef AND p.prorettype<>'trigger'::regtype ORDER BY p.proname").fetch_all(pool).await?;
+        let (publisher_functions, functions): (Vec<_>, Vec<_>) = functions
+            .into_iter()
+            .partition(|(name, _)| name == "vigilo_lock_evaluator_publisher_key");
         anyhow::ensure!(functions.len() == 17, "unexpected function installation");
+        let [(_, publisher_lock)] = publisher_functions.as_slice() else {
+            anyhow::bail!("expected one publisher key locking function");
+        };
+        let runtime_can_lock_publisher: bool = sqlx::query_scalar(
+            "SELECT bool_or(has_function_privilege(role_name,$2,'EXECUTE'))
+             FROM unnest($1::text[]) AS roles(role_name)",
+        )
+        .bind([scheduler.as_str(), execution.as_str(), user.as_str()])
+        .bind(publisher_lock)
+        .fetch_one(pool)
+        .await?;
+        anyhow::ensure!(
+            !runtime_can_lock_publisher,
+            "runtime roles must not have publisher key locking authority"
+        );
         for (name, signature) in functions {
-            sqlx::raw_sql(&format!("ALTER FUNCTION {signature} OWNER TO {owner}"))
-                .execute(pool)
-                .await?;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "ALTER FUNCTION {signature} OWNER TO {owner}"
+            )))
+            .execute(pool)
+            .await?;
             let shared = matches!(
                 name.as_str(),
                 "vigilo_claim_outbox" | "vigilo_outbox_backlog"
@@ -155,9 +180,11 @@ impl Databases {
             let worker = name == "vigilo_verify_worker_identity";
             if shared || local && !control || !local && !worker && control || worker && !control {
                 let role = if worker { execution } else { scheduler };
-                sqlx::raw_sql(&format!("GRANT EXECUTE ON FUNCTION {signature} TO {role}"))
-                    .execute(pool)
-                    .await?;
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "GRANT EXECUTE ON FUNCTION {signature} TO {role}"
+                )))
+                .execute(pool)
+                .await?;
             }
         }
         Ok(())
@@ -201,16 +228,16 @@ impl Databases {
             pool.close().await;
         }
         for (i, base) in self.bases.iter().enumerate() {
-            sqlx::raw_sql(&format!(
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "DROP DATABASE IF EXISTS {} WITH (FORCE)",
                 self.names[i]
-            ))
+            )))
             .execute(base)
             .await?;
         }
         for base in &self.bases {
             for role in self.roles.iter().chain([&self.operator, &self.submitter]) {
-                sqlx::raw_sql(&format!("DROP ROLE IF EXISTS {role}"))
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP ROLE IF EXISTS {role}")))
                     .execute(base)
                     .await?;
             }

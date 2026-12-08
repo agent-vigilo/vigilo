@@ -124,6 +124,9 @@ pub struct RunArgs {
     /// Override the profile's seed when a reproducible independent schedule is needed.
     #[arg(long)]
     schedule_seed: Option<u64>,
+    /// Use a native hybrid-only AMQPS listener for the RabbitMQ recovery workload.
+    #[arg(long)]
+    rabbitmq_tls: bool,
 }
 
 /// CLI arguments for a counterbalanced baseline/candidate comparison.
@@ -197,6 +200,13 @@ fn run_single_at(root: &Path, args: RunArgs) -> Result<u8> {
     let profile = load_profile(root, &args.profile)?;
     let selected = select_workloads(&profile, &registry, &args.workloads)?;
     require_implemented(&selected)?;
+    if args.rabbitmq_tls
+        && selected
+            .iter()
+            .any(|selection| selection.workload.id != "system.recovery.v1")
+    {
+        bail!("--rabbitmq-tls requires the RabbitMQ recovery workload");
+    }
     let binary = executable_path(&args.binary)?;
     let manifest = load_and_verify_manifest(&args.build_manifest, &binary)?;
     require_capabilities(&selected, &[&manifest])?;
@@ -208,7 +218,7 @@ fn run_single_at(root: &Path, args: RunArgs) -> Result<u8> {
     let _lease = CampaignLease::acquire(root)?;
     let run_dir = create_run_dir(root, args.output.as_deref(), "run")?;
     let id = run_id();
-    let mut workload_runner = WorkloadRunner::new(root, &run_dir, &id);
+    let mut workload_runner = WorkloadRunner::new(root, &run_dir, &id, args.rabbitmq_tls);
     let seed = args.schedule_seed.unwrap_or(profile.schedule_seed);
     atomic_json(&run_dir.join("environment.json"), &environment)?;
     let resolved_profile = resolved_profile(&profile, &selected);
@@ -489,7 +499,7 @@ fn compare_at(root: &Path, args: CompareArgs) -> Result<u8> {
     let _lease = CampaignLease::acquire(root)?;
     let run_dir = create_run_dir(root, args.output.as_deref(), "compare")?;
     let id = run_id();
-    let mut workload_runner = WorkloadRunner::new(root, &run_dir, &id);
+    let mut workload_runner = WorkloadRunner::new(root, &run_dir, &id, false);
     atomic_json(&run_dir.join("environment.json"), &environment)?;
     let resolved_profile = resolved_profile(&profile, &selected);
     let frozen = provenance::freeze(
@@ -2285,6 +2295,7 @@ mod tests {
                 build_manifest: build_manifest.clone(),
                 output: Some(run_dir.clone()),
                 schedule_seed: Some(7),
+                rabbitmq_tls: false,
             },
         )
         .unwrap();
@@ -2312,6 +2323,7 @@ mod tests {
                 build_manifest,
                 output: Some(run_dir.clone()),
                 schedule_seed: None,
+                rabbitmq_tls: false,
             },
         )
         .unwrap();

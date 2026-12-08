@@ -60,7 +60,7 @@ COMMENT ON COLUMN evaluators.id IS
     'Unique identifier for the evaluator.';
 
 COMMENT ON COLUMN evaluators.namespace IS
-    'Logical ownership boundary for evaluators, typically a project, team, or organization namespace.';
+    'Publication scope for the evaluator.';
 
 COMMENT ON COLUMN evaluators.name IS
     'Evaluator name within a namespace. Combined with namespace and version to form a human-readable evaluator identity.';

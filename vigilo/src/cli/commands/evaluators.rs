@@ -37,6 +37,7 @@ use crate::{
 
 mod cleanup;
 mod publish;
+mod publisher_keys;
 mod search;
 mod set_state;
 mod show;
@@ -73,6 +74,15 @@ pub(crate) enum SubCommand {
         /// Source directory, portable package directory, or .tar.gz archive
         #[arg(value_parser = parse_package_path)]
         evaluator_path: PathBuf,
+        /// Evaluator namespace
+        #[arg(long, default_value = DEFAULT_NAMESPACE)]
+        namespace: String,
+        /// Registered publisher key fingerprint
+        #[arg(long, requires = "signature")]
+        publisher_key: Option<String>,
+        /// File containing the raw detached ML-DSA-87 signature
+        #[arg(long, requires = "publisher_key", value_parser = parse_filepath)]
+        signature: Option<PathBuf>,
 
         /// Publish evaluator built in release mode, with optimizations
         #[arg(short, long)]
@@ -104,11 +114,19 @@ pub(crate) enum SubCommand {
         #[command(subcommand)]
         command: cleanup::Command,
     },
+    /// Manage public signing keys for an evaluator namespace
+    PublisherKeys {
+        /// Evaluator namespace
+        #[arg(long)]
+        namespace: String,
+        #[command(subcommand)]
+        command: publisher_keys::Command,
+    },
     /// Reclaim one bounded page of idle Wasm from cell storage
     Evict {
         /// Operator-owned cell storage configuration file
-        #[arg(long)]
-        storage_config: PathBuf,
+        #[arg(long, required = true)]
+        storage_config: Option<PathBuf>,
         #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u16).range(1..=256))]
         limit: u16,
     },
@@ -185,11 +203,14 @@ impl Executable for SubCommand {
         match self {
             SubCommand::List => list(context).await,
             SubCommand::Cleanup { command } => command.exec(context).await,
+            SubCommand::PublisherKeys { namespace, command } => {
+                command.exec(context, &namespace).await
+            }
             SubCommand::Evict {
                 storage_config,
                 limit,
             } => {
-                let owner = crate::blob_storage::config::OwnerConfig::load(&storage_config)?;
+                let owner = context.run_storage_owner(storage_config.as_deref()).await?;
                 let outcome = crate::operations::evaluators::evict_cell(
                     context.dbr().await?.control().await?,
                     &owner,
@@ -207,15 +228,21 @@ impl Executable for SubCommand {
                 wasm: _,
                 package_limits,
                 evaluator_path,
+                namespace,
+                publisher_key,
+                signature,
                 release,
                 profile,
             } => {
+                let signature = publish::read_signature(publisher_key, signature).await?;
                 publish::exec(
                     context,
                     evaluator_path,
                     release,
                     profile,
                     package_limits.limits(),
+                    &namespace,
+                    signature,
                 )
                 .await
             }

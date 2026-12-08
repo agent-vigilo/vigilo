@@ -7,6 +7,7 @@ use std::io::Write;
 use vigilo::invocation::profile::HttpEndpoint;
 
 pub(crate) const DEFAULT_BODY_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_BODY_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Worker ceilings, or effective limits after profile validation.
 #[derive(Debug, Clone, Copy)]

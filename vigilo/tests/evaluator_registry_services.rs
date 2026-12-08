@@ -5,6 +5,9 @@ mod assets;
 #[path = "support/evaluator_package.rs"]
 mod evaluator_package;
 
+#[path = "support/publisher.rs"]
+mod publisher_fixture;
+
 use std::time::Duration;
 
 use anyhow::{
@@ -43,6 +46,7 @@ use vigilo::operations::{
         PackagePreflight,
         PackageUpload,
         PackageUploadRequest,
+        PresignedUploads,
         UploadPolicy,
     },
 };
@@ -52,6 +56,8 @@ struct Storage {
     bucket: String,
     prefix: String,
     toml: String,
+    tls_ca_file: Option<std::path::PathBuf>,
+    strict_tls: bool,
 }
 
 impl Storage {
@@ -81,11 +87,26 @@ impl Storage {
             ))
             .force_path_style(true);
         let mut toml = format!(
-            "provider = 's3'\nalias = 'registry'\nbucket = '{bucket}'\nprefix = '{prefix}'\nregion = '{region}'\nallow_http = true\npath_style = true\n",
+            "adapter = 's3'\nalias = 'registry'\nbucket = '{bucket}'\nprefix = '{prefix}'\nregion = '{region}'\nallow_http = true\npath_style = true\n",
         );
+        let tls_ca_file =
+            std::env::var_os("VIGILO_BLOB_TEST_TLS_CA_FILE").map(std::path::PathBuf::from);
+        let strict_tls = std::env::var("VIGILO_BLOB_TEST_TLS_MINIMUM").as_deref() == Ok("cnsa2");
+        if strict_tls {
+            toml.push_str("tls_minimum = 'cnsa2'\n");
+        }
+        if let Some(path) = &tls_ca_file {
+            let path = path.to_str().context("fixture CA path must be UTF-8")?;
+            toml.push_str(&format!(
+                "tls_ca_file = {}\n",
+                toml::Value::String(path.into())
+            ));
+        }
         if endpoint != "aws" {
             toml.push_str(&format!("endpoint = '{endpoint}'\n"));
-            config = config.endpoint_url(endpoint);
+            config = config.endpoint_url(
+                std::env::var("VIGILO_BLOB_TEST_ORACLE_ENDPOINT").unwrap_or(endpoint),
+            );
         }
         toml.push_str("[credential_variables]\naccess_key = 'VIGILO_BLOB_TEST_ACCESS_KEY_ID'\nsecret_key = 'VIGILO_BLOB_TEST_SECRET_ACCESS_KEY'\n");
         if session_token.is_some() {
@@ -96,7 +117,45 @@ impl Storage {
             bucket,
             prefix,
             toml,
+            tls_ca_file,
+            strict_tls,
         })
+    }
+
+    /// Independent URL consumers share the same trusted root but offer only
+    /// one group so a TLS policy failure cannot be masked by another group.
+    fn upload_client(&self, post_quantum: bool) -> Result<reqwest::Client> {
+        let mut builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(file) = &self.tls_ca_file {
+            use rustls::{
+                crypto::aws_lc_rs,
+                pki_types::{
+                    CertificateDer,
+                    pem::PemObject,
+                },
+            };
+            let mut roots = rustls::RootCertStore::empty();
+            for cert in CertificateDer::pem_file_iter(file)? {
+                roots.add(cert?)?;
+            }
+            let mut provider = aws_lc_rs::default_provider();
+            provider.kx_groups = vec![match (post_quantum, self.strict_tls) {
+                (true, true) => aws_lc_rs::kx_group::MLKEM1024,
+                (true, false) => aws_lc_rs::kx_group::X25519MLKEM768,
+                (false, _) => aws_lc_rs::kx_group::X25519,
+            }];
+            let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            builder = builder
+                .https_only(true)
+                .no_proxy()
+                .use_preconfigured_tls(config);
+        }
+        Ok(builder.build()?)
     }
 
     async fn keys(&self) -> Result<Vec<String>> {
@@ -168,6 +227,11 @@ fn upload(preflight: PackagePreflight) -> PackageUpload {
     }
 }
 
+fn upload_policy() -> Result<UploadPolicy> {
+    Ok(UploadPolicy::new(Duration::from_secs(120))?
+        .with_presigned_uploads(PresignedUploads::Enabled))
+}
+
 async fn send(http: &reqwest::Client, ticket: &PackageUpload, bytes: Vec<u8>) -> Result<u16> {
     let mut request = http.put(&ticket.url);
     for (name, value) in &ticket.headers {
@@ -202,8 +266,21 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     let url = pool.connect_options().to_url_lossy().to_string();
     let client = Client::new(Config::new(url.clone()))?;
     let evaluator = client.evaluators("vigilo", Options::default())?;
+    let before = storage.keys().await?;
+    let disabled = evaluator
+        .package_registry(
+            &storage.toml,
+            UploadPolicy::new(Duration::from_secs(120))?
+                .with_presigned_uploads(PresignedUploads::Disabled),
+        )
+        .await?;
+    assert_eq!(
+        storage.keys().await?,
+        before,
+        "disabled registry ran a signed probe"
+    );
     let registry = evaluator
-        .package_registry(&storage.toml, UploadPolicy::new(Duration::from_secs(120))?)
+        .package_registry(&storage.toml, upload_policy()?)
         .await
         .context("qualify registry upload endpoint")?;
     let cleanup = client.evaluator_registry_cleanup(&storage.toml).await?;
@@ -229,12 +306,26 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     let prepared = evaluator
         .prepare_package(archive.as_slice(), &cancel)
         .await?;
+    let archive_digest = blake3::hash(&archive);
+    assert_eq!(prepared.archive_blake3(), archive_digest.as_bytes());
     let mut request = PackageUploadRequest {
         evaluator: EvaluatorId::parse("vigilo/registry-fixture:0.1.0")?,
         fingerprint: prepared.package_fingerprint().into(),
         archive_bytes: archive.len() as u64,
     };
+    let signer = publisher_fixture::Signer::register(pool, "vigilo").await?;
+    let signature = signer.sign(&request.evaluator, &archive)?;
     drop(prepared);
+    let before = storage.keys().await?;
+    assert!(matches!(
+        disabled.begin_upload(&request).await,
+        Err(Error::Conflict("presigned registry uploads are disabled"))
+    ));
+    assert_eq!(
+        storage.keys().await?,
+        before,
+        "disabled registry created an upload attempt"
+    );
     let first = upload(registry.begin_upload(&request).await?);
     let second = upload(registry.begin_upload(&request).await?);
     assert_ne!(first.attempt, second.attempt);
@@ -247,15 +338,22 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     );
     assert!(matches!(
         registry
-            .finish_upload(&request, first.attempt, &cancel)
+            .finish_upload(&request, first.attempt, &signature, &cancel)
             .await,
         Err(Error::Conflict(_))
     ));
 
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    if storage.tls_ca_file.is_some() {
+        let error = send(&storage.upload_client(false)?, &first, archive.clone())
+            .await
+            .expect_err("the native PQ-only listener accepted a classical uploader");
+        assert!(
+            error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_connect)
+        );
+    }
+    let http = storage.upload_client(true)?;
     let mut oversized = archive.clone();
     oversized.push(0);
     assert!((400..500).contains(&send(&http, &first, oversized).await?));
@@ -264,6 +362,15 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     altered[0] ^= 1;
     assert_eq!(send(&http, &first, altered).await?, 412);
     assert_eq!(send(&http, &second, archive.clone()).await?, 200);
+    let signature_for_other_bytes = signer.sign(&request.evaluator, b"other archive bytes")?;
+    assert!(matches!(
+        disabled
+            .finish_upload(&request, first.attempt, &signature_for_other_bytes, &cancel)
+            .await,
+        Err(Error::InvalidInput(
+            "evaluator publisher signature verification failed"
+        ))
+    ));
 
     let wrong_archive =
         evaluator_package::fixture("wrong-evaluator", "response_resource_fixture.wasm")?;
@@ -276,7 +383,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     assert_eq!(send(&http, &wrong, wrong_archive).await?, 200);
     assert!(matches!(
         registry
-            .finish_upload(&wrong_request, wrong.attempt, &cancel)
+            .finish_upload(&wrong_request, wrong.attempt, &signature, &cancel)
             .await,
         Err(Error::InvalidInput(_))
     ));
@@ -284,19 +391,20 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     // Separate handles model two hosts racing the version constraint.
     let other = Client::new(Config::new(url))?
         .evaluators("vigilo", Options::default())?
-        .package_registry(&storage.toml, UploadPolicy::new(Duration::from_secs(120))?)
+        .package_registry(&storage.toml, upload_policy()?)
         .await?;
     let (a, b) = tokio::join!(
-        registry.finish_upload(&request, first.attempt, &cancel),
-        other.finish_upload(&request, second.attempt, &cancel),
+        disabled.finish_upload(&request, first.attempt, &signature, &cancel),
+        other.finish_upload(&request, second.attempt, &signature, &cancel),
     );
     let a = a?;
     let b = b?;
     assert_eq!(a.evaluator.id, b.evaluator.id);
-    assert_eq!(
-        a.archive.blake3,
-        blake3::hash(&archive).to_hex().to_string()
-    );
+    assert!(matches!(
+        evaluator.publication_evidence(&request.evaluator).await?,
+        Some(vigilo::operations::evaluators::PublicationEvidence::Publisher { .. })
+    ));
+    assert_eq!(a.archive.blake3, archive_digest.to_hex().to_string());
     assert_eq!(a.archive.bytes, archive.len() as u64);
     let archive_key = format!("{}/{}", storage.prefix, a.archive.key);
     assert_eq!(storage.read(&archive_key).await?, archive);
@@ -335,12 +443,12 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         .find(|key| key.ends_with(&format!("/pending/{losing_id}")))
         .context("losing attempt marker")?;
     assert!(matches!(
-        registry.begin_upload(&request).await?,
+        disabled.begin_upload(&request).await?,
         PackagePreflight::Published(_)
     ));
     assert_eq!(
         other
-            .finish_upload(&request, winning_id, &cancel)
+            .finish_upload(&request, winning_id, &signature, &cancel)
             .await?
             .evaluator
             .id,
@@ -431,12 +539,13 @@ async fn hosted_isolation(pool: &PgPool, storage: &Storage) -> Result<()> {
     let role = format!("evaluator_package_{}", Uuid::now_v7().simple());
     let actor = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
     let other = UserContext::new(actor.tenant_id(), Uuid::now_v7()).unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture';
          GRANT USAGE ON SCHEMA public TO {role};
          ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
          GRANT SELECT, INSERT ON evaluators TO {role};
          GRANT SELECT ON evaluator_package_registry TO {role};
+         GRANT EXECUTE ON FUNCTION vigilo_lock_evaluator_publisher_key(text,text) TO {role};
          CREATE POLICY fixture_registry ON evaluators TO {role} USING (namespace = 'caller');
          GRANT SELECT, INSERT ON evaluator_package_claims, evaluator_package_releases TO {role};
          CREATE POLICY fixture_claims ON evaluator_package_claims TO {role} USING
@@ -444,16 +553,18 @@ async fn hosted_isolation(pool: &PgPool, storage: &Storage) -> Result<()> {
             AND actor_id = current_setting('vigilo.actor_id', true)::uuid);
          CREATE POLICY fixture_releases ON evaluator_package_releases TO {role} USING
            (tenant_id = current_setting('vigilo.tenant_id', true)::uuid);"
-    ))
+    )))
     .execute(pool)
     .await?;
     let result = std::panic::AssertUnwindSafe(hosted_publish(pool, &role, storage, actor, other))
         .catch_unwind()
         .await;
-    let cleaned = sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
-        .execute(pool)
-        .await
-        .context("drop registry fixture role");
+    let cleaned = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role};"
+    )))
+    .execute(pool)
+    .await
+    .context("drop registry fixture role");
     match result {
         Ok(result) => result.and(cleaned.map(drop)),
         Err(panic) => std::panic::resume_unwind(panic),
@@ -482,7 +593,7 @@ async fn hosted_publish(
     })?;
     let evaluator = users.evaluators("caller", Options::default()).await?;
     let service = evaluator
-        .package_registry(&storage.toml, UploadPolicy::new(Duration::from_secs(120))?)
+        .package_registry(&storage.toml, upload_policy()?)
         .await?;
     let cancel = CancellationToken::new();
     let archive = evaluator_package::fixture("hosted-fixture", "response_resource_fixture.wasm")?;
@@ -493,22 +604,31 @@ async fn hosted_publish(
         fingerprint: prepared.package_fingerprint().into(),
         archive_bytes: archive.len() as u64,
     };
+    let signer = publisher_fixture::Signer::register(pool, "caller").await?;
+    let signature = signer.sign(&request.evaluator, &archive)?;
     drop(prepared);
     let publisher = service.user(actor);
     let ticket = upload(publisher.begin_upload(&request).await?);
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()?;
+    let http = storage.upload_client(true)?;
     assert_eq!(send(&http, &ticket, archive).await?, 200);
     assert!(matches!(
         service
             .user(other)
-            .finish_upload(&request, ticket.attempt, &cancel)
+            .finish_upload(&request, ticket.attempt, &signature, &cancel)
             .await,
         Err(Error::InvalidInput(_))
     ));
+    let wrong_signature = signer.sign(&request.evaluator, b"different archive")?;
+    assert!(matches!(
+        publisher
+            .finish_upload(&request, ticket.attempt, &wrong_signature, &cancel)
+            .await,
+        Err(Error::InvalidInput(
+            "evaluator publisher signature verification failed"
+        ))
+    ));
     let release = publisher
-        .finish_upload(&request, ticket.attempt, &cancel)
+        .finish_upload(&request, ticket.attempt, &signature, &cancel)
         .await?;
     assert_eq!(release.evaluator.namespace, "caller");
     Ok(())

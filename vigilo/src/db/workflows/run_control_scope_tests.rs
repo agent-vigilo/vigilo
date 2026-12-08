@@ -32,16 +32,16 @@ async fn delivery_followups_use_claimed_identity(pool: PgPool) {
     tenant_pool.close().await;
     sqlx::query("UPDATE run_chunks SET status='leased',lease_token=gen_random_uuid(),leased_until=clock_timestamp()+interval '1 hour' WHERE run_id=$1").bind(run).execute(&pool).await.unwrap();
     let role = format!("control_scope_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT EXECUTE ON FUNCTION vigilo_claim_control_deliveries(uuid) TO {role};")).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT EXECUTE ON FUNCTION vigilo_claim_control_deliveries(uuid) TO {role};"))).execute(&pool).await.unwrap();
     for (table, key) in [
         ("runs", "id"),
         ("run_chunks", "run_id"),
         ("run_control_deliveries", "run_id"),
         ("shard_move_captures", "run_id"),
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)=''); GRANT SELECT,UPDATE ON {table} TO {role};")).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)=''); GRANT SELECT,UPDATE ON {table} TO {role};"))).execute(&pool).await.unwrap();
     }
-    sqlx::raw_sql(&format!("ALTER TABLE shard_move_dirty_keys ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON shard_move_dirty_keys TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND EXISTS(SELECT 1 FROM shard_move_captures c WHERE c.move_id=shard_move_dirty_keys.move_id)); GRANT SELECT,INSERT,UPDATE ON shard_move_dirty_keys TO {role};")).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE shard_move_dirty_keys ENABLE ROW LEVEL SECURITY; CREATE POLICY work_scope ON shard_move_dirty_keys TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND EXISTS(SELECT 1 FROM shard_move_captures c WHERE c.move_id=shard_move_dirty_keys.move_id)); GRANT SELECT,INSERT,UPDATE ON shard_move_dirty_keys TO {role};"))).execute(&pool).await.unwrap();
     let restricted = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -143,10 +143,12 @@ async fn delivery_followups_use_claimed_identity(pool: PgPool) {
                 .is_err()
         );
         // A failure after the root update must roll back that update too.
-        sqlx::raw_sql(&format!("REVOKE UPDATE ON run_chunks FROM {role}"))
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "REVOKE UPDATE ON run_chunks FROM {role}"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
         assert!(
             apply(&restricted, &delivery(run, 3, ExecutionControl::Paused))
                 .await
@@ -158,10 +160,12 @@ async fn delivery_followups_use_claimed_identity(pool: PgPool) {
             .await
             .unwrap();
         assert_eq!(revision, 2);
-        sqlx::raw_sql(&format!("GRANT UPDATE ON run_chunks TO {role}"))
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "GRANT UPDATE ON run_chunks TO {role}"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
         let mut tx = retry.begin(&restricted).await.unwrap();
         let visible: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM runs")
             .fetch_all(&mut *tx)
@@ -221,10 +225,12 @@ async fn delivery_followups_use_claimed_identity(pool: PgPool) {
     .catch_unwind()
     .await;
     restricted.close().await;
-    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role};"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }
@@ -251,7 +257,7 @@ async fn settlement_acknowledgement_uses_claimed_identity(pool: PgPool) {
             .await
             .unwrap();
     let role = format!("settlement_scope_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT,UPDATE ON runs TO {role}; ALTER TABLE runs ENABLE ROW LEVEL SECURITY; CREATE POLICY settlement_scope ON runs TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND id=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='');")).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT,UPDATE ON runs TO {role}; ALTER TABLE runs ENABLE ROW LEVEL SECURITY; CREATE POLICY settlement_scope ON runs TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND id=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='');"))).execute(&pool).await.unwrap();
     let restricted = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -265,10 +271,12 @@ async fn settlement_acknowledgement_uses_claimed_identity(pool: PgPool) {
         .unwrap();
     let result = acknowledge_settlement(&restricted, Uuid::nil(), claim.0, claim.1, claim.2).await;
     restricted.close().await;
-    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role}"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     assert!(
         result.unwrap(),
         "current settlement acknowledgement must not be hidden by missing scope"

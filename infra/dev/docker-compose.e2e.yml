@@ -17,7 +17,7 @@ services:
   e2e-primary: *test-postgres
   e2e-shard: *test-postgres
   e2e-broker:
-    image: rabbitmq:3-management
+    image: rabbitmq:4.4.1-management
     environment:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest

@@ -25,7 +25,7 @@ pub(crate) fn statement(
     candidates: &str,
     data: &str,
     single_shard: bool,
-) -> String {
+) -> sqlx::AssertSqlSafe<String> {
     let statement = format!(
         "WITH admission AS ({admission}), candidates AS MATERIALIZED ({candidates}), \
          budget AS MATERIALIZED (SELECT *,sum(bytes+1) OVER(PARTITION BY kind ORDER BY ordinal ROWS UNBOUNDED PRECEDING) AS used FROM candidates), \
@@ -36,11 +36,11 @@ pub(crate) fn statement(
     // Equality exposes a single shard to PostgreSQL's join equivalence classes;
     // a one-element ANY predicate does not provide the same pruning inference.
     // Values stay bound parameters in both shapes.
-    if single_shard {
+    sqlx::AssertSqlSafe(if single_shard {
         statement.replace("=ANY($2::smallint[])", "=($2::smallint[])[1]")
     } else {
         statement
-    }
+    })
 }
 
 #[cfg(test)]

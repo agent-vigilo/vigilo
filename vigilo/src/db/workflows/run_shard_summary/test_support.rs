@@ -78,6 +78,17 @@ pub(crate) async fn record_queries<F: std::future::Future>(future: F) -> (F::Out
     (output, statements)
 }
 
+/// Counts PostgreSQL driver type lookups within a cold application operation.
+pub(crate) fn type_catalog_reads(statements: &[String]) -> usize {
+    statements
+        .iter()
+        .filter(|sql| {
+            sql.starts_with("SELECT")
+                && (sql.contains("pg_catalog.pg_type") || sql.contains("FROM pg_catalog.pg_enum"))
+        })
+        .count()
+}
+
 #[tokio::test]
 async fn query_recorder_observes_callsites_first_used_on_an_unrecorded_thread() {
     fn emit_query_event() {

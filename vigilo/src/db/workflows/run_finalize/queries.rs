@@ -46,7 +46,9 @@ pub(crate) async fn mark_finalization_candidate_checked(
         "{}UPDATE runs SET coordinator_heartbeat_at=now() WHERE id='{run_id}'::uuid AND status IN ('running'::run_status,'finalizing'::run_status)",
         crate::db::scope::system_settings(tenant_id, run_id)
     );
-    let result = sqlx::Executor::execute(&mut *tx, sql.as_str()).await?;
+    let result = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
 
     Ok(result.rows_affected() == 1)

@@ -2,6 +2,8 @@
 
 use tokio::io::AsyncReadExt;
 use vigilo::operations::evaluators::{
+    PublicationEvidence,
+    PublisherTrust,
     RegistryBinding,
     State,
 };
@@ -16,7 +18,7 @@ async fn versioned_assets_obey_access_and_retention(pool: PgPool) -> Result<()> 
     let role = format!("evaluator_assets_{}", Uuid::now_v7().simple());
     let owner = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
     let anonymous = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture';
          GRANT USAGE ON SCHEMA public TO {role};
          ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
@@ -30,15 +32,17 @@ async fn versioned_assets_obey_access_and_retention(pool: PgPool) -> Result<()> 
             AND current_setting('vigilo.tenant_id', true) = '{}'
             AND current_setting('vigilo.actor_id', true) = '{}'));",
         owner.tenant_id(), owner.actor_id(), owner.tenant_id(), owner.actor_id()
-    )).execute(&pool).await?;
+    ))).execute(&pool).await?;
     let result =
         std::panic::AssertUnwindSafe(exercise_assets(&pool, &storage, &role, owner, anonymous))
             .catch_unwind()
             .await;
     let cleared = storage.clear().await;
-    let dropped = sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
-        .execute(&pool)
-        .await;
+    let dropped = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role};"
+    )))
+    .execute(&pool)
+    .await;
     match result {
         Ok(result) => result
             .and(cleared)
@@ -84,18 +88,34 @@ async fn exercise_assets(
     let cancel = CancellationToken::new();
     let archive_v1 = package("0.1.0", b"one")?;
     let archive_v2 = package("0.2.0+revision", b"two")?;
-    for (publisher, archive) in [
-        (&publisher, &archive_v1),
-        (&publisher, &archive_v2),
-        (&private_publisher, &archive_v1),
+    let official_signer = publisher_fixture::Signer::register(db, "vigilo").await?;
+    let archive = publisher
+        .prepare_package(archive_v1.as_slice(), &cancel)
+        .await?;
+    publisher.publish(official_signer.attach(archive)?).await?;
+
+    let rotated_signer = publisher_fixture::Signer::register(db, "vigilo").await?;
+    PublisherTrust::new(db.clone(), "vigilo")?
+        .revoke(official_signer.key_id())
+        .await?;
+    let private_signer = publisher_fixture::Signer::register(db, "private").await?;
+    for (publisher, signer, archive) in [
+        (&publisher, &rotated_signer, &archive_v2),
+        (&private_publisher, &private_signer, &archive_v1),
     ] {
         let prepared = publisher
             .prepare_package(archive.as_slice(), &cancel)
             .await?;
-        publisher.publish(prepared).await?;
+        publisher.publish(signer.attach(prepared)?).await?;
     }
     let v1 = EvaluatorId::parse("vigilo/documented-fixture:0.1.0")?;
     let v2 = EvaluatorId::parse("vigilo/documented-fixture:0.2.0+revision")?;
+    for (version, signer) in [(&v1, &official_signer), (&v2, &rotated_signer)] {
+        assert!(matches!(
+            publisher.publication_evidence(version).await?,
+            Some(PublicationEvidence::Publisher { key_id, .. }) if key_id == signer.key_id()
+        ));
+    }
     let private = EvaluatorId::parse("private/documented-fixture:0.1.0")?;
     let file = "docs/input sample.txt";
     for (id, expected) in [(&v1, b"one"), (&v2, b"two")] {
@@ -180,6 +200,10 @@ async fn exercise_assets(
     .bind(release.id)
     .fetch_one(db)
     .await?;
+    assert_eq!(
+        descriptor["archive"]["blake3"].as_str(),
+        Some(blake3::hash(&archive_v1).to_hex().as_str())
+    );
     let object_key = |object: &serde_json::Value| {
         format!(
             "{}/{}",

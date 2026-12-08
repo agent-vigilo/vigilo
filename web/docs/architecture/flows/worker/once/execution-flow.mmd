@@ -74,11 +74,12 @@ sequenceDiagram
                         Credentials-->>Vigilo: Transient header or typed failure
                     end
                     alt Request, destination and credential checks succeed
+                        Vigilo->>Vigilo: Authenticate HTTPS connection and enforce the agent TLS minimum
                         Vigilo->>Agent: Invoke bounded request with attempt correlation and authorized credential
                         Agent-->>Vigilo: Response headers and encoded body, native trial outcomes include executed agent
                         Vigilo->>Vigilo: Capture decoded original bytes under size and deadline limits
                         Vigilo->>Vigilo: Map once and pack retained evidence with exact provenance
-                        Vigilo->>Vigilo: Retain status, HTTP latency, supported usage and Retry-After
+                        Vigilo->>Vigilo: Retain status, HTTP latency, TLS negotiation, supported usage and Retry-After
                     else A preflight check fails
                         Vigilo->>Vigilo: Retain bounded failure diagnostics and skip the agent call
                     end
@@ -106,8 +107,8 @@ sequenceDiagram
                         WASM->>Vigilo: Bounded read-resource calls when needed
                         opt Evaluator requests HTTP (including Model-as-a-Judge)
                             WASM->>Vigilo: send-http-request
-                            Vigilo->>Vigilo: Authorize snapshot, acquire permit, resolve bound credential
-                            Vigilo->>Vigilo: Pin approved DNS addresses, execute within shared time and byte budgets
+                            Vigilo->>Vigilo: Authorize snapshot, acquire permit, pin approved DNS addresses
+                            Vigilo->>Vigilo: Resolve bound credential and enforce TLS minimum within time and byte budgets
                             Vigilo-->>WASM: Bounded HTTP response or host error, release permit
                         end
                     end

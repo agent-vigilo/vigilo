@@ -685,9 +685,9 @@ async fn restricted_finalization_claims_preserve_permissions_and_locks(pool: PgP
     let role = format!("finalization_caller_{}", Uuid::new_v4().simple());
     let owner = format!("finalization_owner_{}", Uuid::new_v4().simple());
     let mut tx = pool.begin().await.unwrap();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} NOLOGIN; GRANT USAGE ON SCHEMA public TO {role}; SET LOCAL ROLE {role};"
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -695,14 +695,14 @@ async fn restricted_finalization_claims_preserve_permissions_and_locks(pool: PgP
         BEGIN PERFORM * FROM public.vigilo_next_finalization_candidate(ARRAY[]::uuid[]); RAISE EXCEPTION 'unexpected discovery access'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
         BEGIN PERFORM * FROM public.vigilo_claim_finalization(gen_random_uuid(),gen_random_uuid(),60); RAISE EXCEPTION 'unexpected claim access'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
         END $$;").execute(&mut *tx).await.unwrap();
-    sqlx::raw_sql(&format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("RESET ROLE; CREATE ROLE {owner} NOLOGIN;
         GRANT USAGE ON SCHEMA public TO {owner};
         GRANT SELECT ON public.runs, public.run_shard_dispatch_cursors TO {owner};
         GRANT UPDATE ON public.runs TO {owner};
         ALTER FUNCTION public.vigilo_next_finalization_candidate(uuid[]) OWNER TO {owner};
         ALTER FUNCTION public.vigilo_claim_finalization(uuid,uuid,integer) OWNER TO {owner};
         GRANT EXECUTE ON FUNCTION public.vigilo_next_finalization_candidate(uuid[]), public.vigilo_claim_finalization(uuid,uuid,integer) TO {role};
-        SET LOCAL ROLE {role};")).execute(&mut *tx).await.unwrap();
+        SET LOCAL ROLE {role};"))).execute(&mut *tx).await.unwrap();
     let access: bool = sqlx::query_scalar("SELECT has_table_privilege(current_user,'public.runs','SELECT') OR has_table_privilege(current_user,'public.runs','UPDATE') OR has_table_privilege(current_user,'public.run_shard_dispatch_cursors','SELECT')")
         .fetch_one(&mut *tx).await.unwrap();
     assert!(!access);

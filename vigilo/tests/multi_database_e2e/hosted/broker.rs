@@ -26,7 +26,7 @@ impl Fixture {
         let mut original = Vec::new();
         for _ in 0..16 {
             let Some(message) = channel
-                .basic_get(&queue, BasicGetOptions::default())
+                .basic_get(queue.as_str().into(), BasicGetOptions::default())
                 .await?
             else {
                 break;
@@ -62,8 +62,8 @@ impl Fixture {
             };
             channel
                 .basic_publish(
-                    "",
-                    &queue,
+                    "".into(),
+                    queue.as_str().into(),
                     BasicPublishOptions::default(),
                     &serde_json::to_vec(&forged)?,
                     BasicProperties::default(),
@@ -85,18 +85,22 @@ impl Fixture {
         for message in original {
             channel
                 .basic_publish(
-                    "",
-                    &queue,
+                    "".into(),
+                    queue.as_str().into(),
                     BasicPublishOptions::default(),
                     &message.data,
                     message.properties.clone(),
                 )
                 .await?
                 .await?;
-            message.ack(BasicAckOptions::default()).await?;
+            assert!(message.ack(BasicAckOptions::default()).await?);
         }
-        channel.close(200, "fixture injection complete").await?;
-        connection.close(200, "fixture injection complete").await?;
+        channel
+            .close(200, "fixture injection complete".into())
+            .await?;
+        connection
+            .close(200, "fixture injection complete".into())
+            .await?;
         Ok(())
     }
     pub(super) async fn cleanup_broker(&self) -> anyhow::Result<()> {
@@ -118,13 +122,16 @@ impl Fixture {
         for queue in queues {
             let channel = connection.create_channel().await?;
             match channel
-                .queue_delete(&queue, QueueDeleteOptions::default())
+                .queue_delete(queue.into(), QueueDeleteOptions::default())
                 .await
             {
                 Ok(_) => {
-                    channel.close(200, "fixture resource removed").await?;
+                    channel
+                        .close(200, "fixture resource removed".into())
+                        .await?;
                 }
-                Err(lapin::Error::ProtocolError(e)) if e.get_id() == 404 => {}
+                Err(error) if matches!(error.kind(), lapin::ErrorKind::ProtocolError(e) if e.get_id() == 404) =>
+                    {}
                 Err(e) => return Err(e.into()),
             }
         }
@@ -132,19 +139,24 @@ impl Fixture {
             let channel = connection.create_channel().await?;
             match channel
                 .exchange_delete(
-                    &format!("{prefix}.{name}"),
+                    format!("{prefix}.{name}").into(),
                     ExchangeDeleteOptions::default(),
                 )
                 .await
             {
                 Ok(_) => {
-                    channel.close(200, "fixture resource removed").await?;
+                    channel
+                        .close(200, "fixture resource removed".into())
+                        .await?;
                 }
-                Err(lapin::Error::ProtocolError(e)) if e.get_id() == 404 => {}
+                Err(error) if matches!(error.kind(), lapin::ErrorKind::ProtocolError(e) if e.get_id() == 404) =>
+                    {}
                 Err(e) => return Err(e.into()),
             }
         }
-        connection.close(200, "fixture cleanup complete").await?;
+        connection
+            .close(200, "fixture cleanup complete".into())
+            .await?;
         Ok(())
     }
 }

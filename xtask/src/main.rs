@@ -5,6 +5,9 @@
 //! dependencies cannot enter the production `vigilo` dependency graph.
 #![warn(missing_docs)]
 
+mod evaluator_signing;
+#[cfg(target_os = "linux")]
+mod local_bootstrap;
 mod perf;
 
 use std::process::ExitCode;
@@ -33,6 +36,9 @@ enum Command {
     PerfFixture(perf::FixtureArgs),
     #[command(name = "__perf-service-fixture", hide = true)]
     PerfServiceFixture,
+    #[cfg(target_os = "linux")]
+    #[command(name = "__local-bootstrap", hide = true)]
+    LocalBootstrap,
 }
 
 fn main() -> ExitCode {
@@ -44,6 +50,8 @@ fn execute(command: Command) -> ExitCode {
         Command::Perf(args) => perf::run(*args),
         Command::PerfFixture(args) => perf::run_fixture(args),
         Command::PerfServiceFixture => perf::run_service_fixture(),
+        #[cfg(target_os = "linux")]
+        Command::LocalBootstrap => local_bootstrap::run().map(|()| 0),
     };
 
     match result {

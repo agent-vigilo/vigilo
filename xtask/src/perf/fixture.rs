@@ -25,14 +25,16 @@ use serde_json::{
     Value,
     json,
 };
-use uuid::Uuid;
+use uuid::{
+    Builder,
+    Uuid,
+};
 
 fn mapped_responses() -> bool {
     true
 }
 
 const FIXTURE_SCHEMA: &str = "performance-fixtures/v1";
-const FIXTURE_NAMESPACE: Uuid = Uuid::from_u128(0x8f17098f_9fd0_4c9f_9164_957940ab5e8d);
 
 /// Complete deterministic performance fixture catalog.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -330,7 +332,10 @@ fn dataset_value(identity: &str, case_count: usize, payload_bytes: usize) -> Val
 }
 
 fn stable_uuid(value: &str) -> Uuid {
-    Uuid::new_v5(&FIXTURE_NAMESPACE, value.as_bytes())
+    let digest = blake3::derive_key("vigilo performance fixture UUID v1", value.as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    Builder::from_custom_bytes(bytes).into_uuid()
 }
 
 #[cfg(test)]
@@ -372,6 +377,15 @@ mod tests {
         let first = dataset_value("same", 2, 0);
         let second = dataset_value("same", 2, 0);
         assert_eq!(first, second);
+        assert_eq!(first["dataset_id"], "e81d9e11-a733-8344-95a3-e10253a73bbb");
+        assert_eq!(
+            first["cases"][0]["id"],
+            "ce1f55ce-f675-8187-9704-73e1d1c7d75c"
+        );
+        assert_eq!(
+            first["cases"][1]["id"],
+            "5b62b6cf-28e7-863d-98e1-06405c22b4fd"
+        );
         assert_eq!(
             profile_value(&fixture, "same", "http://127.0.0.1", 8)["case_groups"][0]["evaluators"]
                 .as_array()

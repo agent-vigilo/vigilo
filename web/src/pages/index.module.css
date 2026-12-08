@@ -109,6 +109,17 @@
   margin: 1.75rem 0 0;
 }
 
+.projectDetails a {
+  color: var(--vigilo-interactive-on-dark);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.projectDetails a:focus-visible {
+  outline: 2px solid var(--vigilo-interactive-on-dark);
+  outline-offset: 3px;
+}
+
 @media screen and (max-width: 996px) {
   .heroShell {
     min-height: 460px;

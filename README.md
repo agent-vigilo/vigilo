@@ -24,6 +24,7 @@ It focuses on the parts of AI evaluation that become hard as systems grow: idemp
 - **Run evaluations like infrastructure**: Immutable datasets and run plans in object storage, PostgreSQL-backed state, RabbitMQ work distribution, and Rust workers.
 - **Ship versioned evaluators**: publish WASI Preview 2 WebAssembly evaluators with strict WIT contracts.
 - **Protect the runtime**: Wasmtime fuel, memory, timeout, log, and concurrency limits isolate evaluator execution.
+- **Protect evaluation traffic** with post-quantum TLS on supported standalone connections. [Verified connections](web/docs/security.mdx#verified-connections).
 - **Avoid lost events**: durable outbox ledger plus hot delivery queue, RabbitMQ publisher confirms, and idempotency keys.
 - **Gate deployments**: turn evaluator measurements and host-owned profile policy into dimension scores, total aggregate scores, and auditable release decisions.
 
@@ -51,6 +52,7 @@ A run completes after exact chunk settlement, including when retained results ar
 ## Start Here
 
 - [Getting started](https://agentvigilo.com/docs/guides/getting-started): run your first evaluation.
+- [System.toml](System.toml) selects the standalone development services.
 - [CLI reference](https://agentvigilo.com/docs/guides/cli-reference): canonical commands for evaluators, runs, databases, and rebalancing.
 - [Architecture overview](https://agentvigilo.com/docs/architecture/structure/): containers, components, flows, and state diagrams.
 - [Scale-out and shard migration](https://agentvigilo.com/docs/architecture/scaling): 128 logical run shards and expansion guidance.
@@ -164,6 +166,52 @@ It verifies immutable publication, caller-bound registry access and test-specifi
 HTTP policy/credentials through the public library. CI includes these transport
 and operation tests in the end-to-end coverage report and the same 80% gate.
 
+### Native service TLS qualification
+
+Run the evaluator release downloader and SDK credential bootstrap against
+disposable TLS peers without contacting external services:
+
+```bash
+cargo test -p vigilo --locked --features bootstrap-tls-services --test bootstrap_tls_services -- --nocapture
+```
+
+The probes report which TLS 1.3 key-exchange groups each client accepts and
+check hostname and certificate verification. The credential probe also verifies
+that credentials obtained from its fixture sign a separate object-storage request.
+
+Run each opt-in check independently. The runner requires Bash, Python 3, GNU
+`timeout`, Docker, and an OpenSSL build that supports `X25519MLKEM768`,
+`MLKEM1024`, and `ML-DSA-87`. Make the local images `postgres:18.6` and
+`rabbitmq:4.4.1-management` available for their respective checks. The Ceph
+check builds the development gateway image and requires the `wasm32-wasip2`
+Rust target for the registry fixture.
+
+```bash
+bash scripts/testing/native-tls-qualification.sh postgres
+bash scripts/testing/native-tls-qualification.sh rabbitmq
+bash scripts/testing/native-tls-qualification.sh ceph
+bash scripts/testing/native-tls-qualification.sh deployment
+```
+
+Each run uses disposable loopback listeners and generated certificates. The
+PostgreSQL check runs Vigilo setup with hostname and certificate verification.
+It checks the server's key-exchange allowlist and records whether the Vigilo
+client can use the strict listener. PostgreSQL enforces the key-exchange
+minimum on the listener. The RabbitMQ check runs a one-shot Vigilo worker on
+native AMQPS and verifies the negotiated algorithms and peer rejection. The
+Ceph check exercises signed reads and writes on native RGW TLS listeners. It
+also uses a disposable PostgreSQL registry to issue and finish presigned
+uploads on both strict and hybrid listeners and verify that each rejects a
+classical uploader.
+The deployment check runs the cross-shard evaluation and JSONL export against
+two PostgreSQL servers, RabbitMQ, Ceph, and a test agent. Each listener uses
+ML-DSA-87 server authentication. RabbitMQ and Ceph use the strict `cnsa2`
+profile. PostgreSQL and the test agent use hybrid key exchange. The shard
+also requires an ML-DSA-87 TLS client certificate.
+The [performance recovery workload](performance/README.md#reliability-runs)
+checks a broker restart with the worker and coordinator kept running.
+Logs are stored under `target/tls-qualification/`.
+
 Use the database connection settings from `.github/workflows/build.yaml` for
 `DATABASE_URL`; direct fixture SQL needs the same explicit connection defaults as
 the runtime. Run every PostgreSQL-backed SQLx test with:
@@ -271,9 +319,10 @@ test agent dependencies described above. Configure the repository secret
 Publishing a GitHub release tagged `vX.Y.Z` runs **Publish Vigilo Crate**.
 The workflow checks out the release commit, verifies the tag against
 `vigilo/Cargo.toml`, and requires a successful **Build** workflow for that exact
-commit (a push or manual run). It publishes only the `vigilo` crate with Cargo's
-package verification enabled. Evaluator collection releases do not trigger crate
-publication.
+commit (a push or manual run). It publishes or reuses a signed core evaluator
+collection, verifies that setup from the packaged CLI installs that collection
+into a clean registry, and publishes the `vigilo` crate. The release run records
+the collection it verified.
 
 Configure the GitHub environment `crates-io` with the required reviewers and
 release-tag deployment restrictions for your repository. Add the secret
@@ -295,8 +344,8 @@ Rerunning the job skips a version already present on crates.io. Registry errors
 fail the job instead of being treated as an absent version. To verify locally
 without uploading, run `cargo publish -p vigilo --dry-run --locked`.
 
-Official evaluator collections have their own **Release Core Evaluators** workflow;
-see [Publishing Evaluators](https://agentvigilo.com/docs/guides/publishing#core-evaluators).
+The crate workflow calls **Release Core Evaluators** to build and sign the
+collection. [Publishing Evaluators](https://agentvigilo.com/docs/guides/publishing#core-evaluators).
 
 ## Project Status
 

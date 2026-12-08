@@ -63,7 +63,7 @@ struct Binding {
 /// time per invocation; the shared semaphore bounds all invocations in a worker.
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Config {
+pub(crate) struct Config {
     request_bytes: usize,
     response_bytes: usize,
     request_timeout_ms: u64,
@@ -155,7 +155,7 @@ impl Service {
         let config: Config = serde_json::from_slice(&bytes)?;
         Self::configured(config)
     }
-    fn configured(config: Config) -> Result<Self> {
+    pub(crate) fn configured(config: Config) -> Result<Self> {
         ensure!(
             (1..=64 * 1024 * 1024).contains(&config.request_bytes)
                 && (1..=64 * 1024 * 1024).contains(&config.response_bytes),
@@ -208,6 +208,7 @@ impl Service {
         policy: Arc<Snapshot>,
         provider: Arc<Provider>,
         execution: Execution,
+        tls: Option<Arc<vigilo::tls::ClientPolicy>>,
     ) -> Result<(Arc<Invocation>, Cancellation)> {
         let limits = Limits {
             request_bytes: self.config.request_bytes,
@@ -216,9 +217,12 @@ impl Service {
             total_time: Duration::from_millis(self.config.total_time_ms),
             requests: self.config.requests,
         };
-        let session = Session::new(policy.clone(), policy.evaluator_id(), limits)
+        let mut session = Session::new(policy.clone(), policy.evaluator_id(), limits)
             .map_err(anyhow::Error::msg)?
             .with_concurrency(self.permits.clone());
+        if let Some(tls) = tls {
+            session = session.with_tls(tls);
+        }
         let resolver = Resolver {
             bindings: self
                 .config

@@ -118,7 +118,7 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
     let config = root.path().join("storage.toml");
     let prefix = format!("ingestion-acceptance/{}", Uuid::now_v7());
     let owner = format!(
-        "provider='s3'\nalias='cases'\nbucket='{}'\nprefix='{prefix}'\nregion='us-east-1'\nendpoint='{endpoint}'\nallow_http=true\npath_style=true\n[credential_variables]\naccess_key='VIGILO_BLOB_TEST_ACCESS_KEY_ID'\nsecret_key='VIGILO_BLOB_TEST_SECRET_ACCESS_KEY'\n",
+        "adapter='s3'\nalias='cases'\nbucket='{}'\nprefix='{prefix}'\nregion='us-east-1'\nendpoint='{endpoint}'\nallow_http=true\npath_style=true\n[credential_variables]\naccess_key='VIGILO_BLOB_TEST_ACCESS_KEY_ID'\nsecret_key='VIGILO_BLOB_TEST_SECRET_ACCESS_KEY'\n",
         env("VIGILO_BLOB_TEST_BUCKET")?
     );
     tokio::fs::write(&config, owner).await?;

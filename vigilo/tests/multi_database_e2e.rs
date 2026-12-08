@@ -12,6 +12,8 @@
 mod evaluator_package;
 #[path = "support/postgres_probe.rs"]
 mod postgres_probe;
+#[path = "support/publisher.rs"]
+mod publisher_fixture;
 mod support;
 
 #[path = "multi_database_e2e/deferred.rs"]
@@ -35,10 +37,7 @@ use std::{
         Read,
         Write,
     },
-    net::{
-        TcpListener,
-        TcpStream,
-    },
+    net::TcpListener,
     path::{
         Path,
         PathBuf,
@@ -46,6 +45,13 @@ use std::{
     process::{
         Command,
         Output,
+    },
+    sync::{
+        Arc,
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
     },
     thread,
     time::Duration,
@@ -112,9 +118,31 @@ async fn run_creation_recovers_after_submitter_dies_before_admission_checkpoint(
         SHARD_ALIAS,
         "single-default",
     ));
+    let system_config = tempfile::NamedTempFile::new()?;
+    let mut services = toml::Table::new();
+    let mut storage = toml::Table::new();
+    for (role, variable) in [
+        ("runs", "VIGILO_STORAGE_CONFIG"),
+        ("registry", "VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG"),
+    ] {
+        let binding = toml::Table::from_iter([(
+            "binding_file".into(),
+            toml::Value::String(std::env::var(variable)?),
+        )]);
+        storage.insert(role.into(), toml::Value::Table(binding));
+    }
+    services.insert("storage".into(), toml::Value::Table(storage));
+    fs::write(
+        system_config.path(),
+        toml::to_string(&json!({"stack":{"tls_minimum":"classical12"},"services":services}))?,
+    )?;
     let mut child = create
         .kill_on_drop(true)
+        .env_remove("VIGILO_STORAGE_CONFIG")
+        .env_remove("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")
         .args([
+            "--config",
+            path_arg(system_config.path())?,
             "run",
             "create",
             "--profile-file",
@@ -291,7 +319,7 @@ async fn run_creation_recovers_after_submitter_dies_before_admission_checkpoint(
 
 #[tokio::test]
 async fn cross_shard_run_completes_and_exports_results() -> anyhow::Result<()> {
-    let Some(fixture) = E2eFixture::setup().await? else {
+    let Some(fixture) = E2eFixture::setup_runtime(true).await? else {
         return Ok(());
     };
 
@@ -1107,6 +1135,53 @@ async fn unpublished_evaluator_is_rejected() -> anyhow::Result<()> {
         return Ok(());
     };
 
+    let dataset = dataset_yaml(1, CaseMode::Passing);
+    let valid_profile = profile_yaml("e2e_validate", &fixture.agent.url, SENTIMENT_EVALUATOR_REF);
+    let validated = run_vigilo_json(
+        &fixture.config,
+        PRIMARY_ALIAS,
+        "single-default",
+        [
+            "run",
+            "validate",
+            "--profile",
+            &valid_profile,
+            "--dataset",
+            &dataset,
+        ],
+    )?;
+    assert_eq!(validated["data"]["profile"]["profile_id"], "e2e_validate");
+    assert_eq!(validated["meta"]["dataset_cases"], 1);
+    assert_eq!(
+        validated["meta"]["executability"]["expected_evaluator_execution_count"],
+        1
+    );
+
+    let missing_profile = profile_yaml("e2e_validate", &fixture.agent.url, "vigilo/missing:0.0.0");
+    let validation_failure = run_vigilo_output(
+        &fixture.config,
+        PRIMARY_ALIAS,
+        "single-default",
+        [
+            "run",
+            "validate",
+            "--profile",
+            &missing_profile,
+            "--dataset",
+            &dataset,
+        ],
+    )?;
+    assert!(!validation_failure.status.success());
+    let diagnostic = String::from_utf8_lossy(&validation_failure.stderr);
+    assert!(diagnostic.contains("unpublished evaluator"), "{diagnostic}");
+    assert!(diagnostic.contains("vigilo/missing:0.0.0"), "{diagnostic}");
+    for database in [&fixture.primary, &fixture.shard] {
+        let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM runs")
+            .fetch_one(database)
+            .await?;
+        assert_eq!(runs, 0, "validation must not persist runs");
+    }
+
     let invalid = create_run_output(
         &fixture.config,
         RunCreateInput {
@@ -1234,15 +1309,41 @@ struct E2eFixture {
 
 impl E2eFixture {
     async fn setup() -> anyhow::Result<Option<Self>> {
+        Self::setup_runtime(false).await
+    }
+
+    // Give the regular CLI a fresh schema and the same deployment settings
+    // for setup and runtime. Keep the other scenarios' existing fault injection.
+    async fn setup_runtime(with_system_file: bool) -> anyhow::Result<Option<Self>> {
         let Some(config) = IntegrationConfig::from_env()? else {
             return Ok(None);
         };
-        let config = config.isolated().await?;
-        let agent = MockAgent::start()?;
+        let mut config = config.isolated().await?;
+        let broker_ca = with_system_file
+            .then(|| std::env::var_os("VIGILO_E2E_TLS_BROKER_CA_FILE").map(PathBuf::from))
+            .flatten();
+        if with_system_file {
+            config.system_file = Some(Arc::new(config.write_runtime_config(broker_ca.as_deref())?));
+            for url in [&config.primary_url, &config.shard_url] {
+                let setup = IntegrationConfig {
+                    primary_url: url.clone(),
+                    ..config.clone()
+                };
+                run_vigilo_ok(
+                    &setup,
+                    PRIMARY_ALIAS,
+                    "single-default",
+                    ["setup", "--skip-evaluators"],
+                )?;
+            }
+        }
+        let agent = MockAgent::start(broker_ca.as_deref())?;
         let primary = connect(&config.primary_url).await?;
         let shard = connect(&config.shard_url).await?;
-        migrate(&primary).await?;
-        migrate(&shard).await?;
+        if !with_system_file {
+            migrate(&primary).await?;
+            migrate(&shard).await?;
+        }
         seed_sentiment_evaluator(&config.primary_url).await?;
         configure_shard_placement(&primary).await?;
 
@@ -1261,7 +1362,11 @@ struct IntegrationConfig {
     shard_url: String,
     messaging_url: String,
     mq_namespace: String,
+    system_file: Option<Arc<tempfile::NamedTempFile>>,
 }
+
+const SYSTEM_DATABASE_URL_ENV: &str = "VIGILO_E2E_SYSTEM_DATABASE_URL";
+const SYSTEM_MESSAGING_URL_ENV: &str = "VIGILO_E2E_SYSTEM_MESSAGING_URL";
 
 impl IntegrationConfig {
     fn from_env() -> anyhow::Result<Option<Self>> {
@@ -1274,7 +1379,38 @@ impl IntegrationConfig {
             shard_url: std::env::var(SHARD_DATABASE_URL_ENV)?,
             messaging_url: std::env::var("MESSAGING_URL")?,
             mq_namespace: format!("e2e-{}", Uuid::now_v7()),
+            system_file: None,
         }))
+    }
+
+    fn write_runtime_config(
+        &self,
+        broker_ca: Option<&Path>,
+    ) -> anyhow::Result<tempfile::NamedTempFile> {
+        let file = tempfile::NamedTempFile::new()?;
+        let binding =
+            fs::canonicalize(std::env::var_os("VIGILO_STORAGE_CONFIG").ok_or_else(|| {
+                anyhow::anyhow!("VIGILO_STORAGE_CONFIG is required by the test harness")
+            })?)?;
+        // Standalone workers use run storage. Registry access stays with submission.
+        let mut settings = json!({
+            "stack": {"tls_minimum": "classical12"},
+            "services": {
+                "database": {"url_env": SYSTEM_DATABASE_URL_ENV},
+                "messaging": {"url_env": SYSTEM_MESSAGING_URL_ENV, "namespace": self.mq_namespace},
+                "storage": {"runs": {"binding_file": binding}},
+            },
+        });
+        if let Some(broker_ca) = broker_ca {
+            settings["stack"]["tls_minimum"] = json!("post-quantum");
+            settings["services"]["messaging"]["tls"]["ca_file"] = json!(broker_ca);
+            settings["services"]["messaging"]["tls"]["minimum"] = json!("cnsa2");
+            settings["services"]["messaging"]["tls"]["server_certificate"] = json!("ml-dsa-87");
+            settings["runtime"]["agent"]["http"]["ca_file"] = json!(broker_ca);
+            settings["runtime"]["agent"]["http"]["server_certificate"] = json!("ml-dsa-87");
+        }
+        fs::write(file.path(), toml::to_string(&settings)?)?;
+        Ok(file)
     }
 
     async fn isolated(mut self) -> anyhow::Result<Self> {
@@ -1286,21 +1422,93 @@ impl IntegrationConfig {
 
 struct MockAgent {
     url: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl MockAgent {
-    fn start() -> anyhow::Result<Self> {
+    fn start(native_ca: Option<&Path>) -> anyhow::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
-        thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let _ = handle_agent_request(stream);
+        listener.set_nonblocking(true)?;
+        let tls = native_ca
+            .map(|root| {
+                let fixture = root
+                    .parent()
+                    .ok_or_else(|| anyhow::anyhow!("missing TLS fixture directory"))?;
+                deferred::tls_server_with_identity(
+                    &fixture.join("server.pem"),
+                    &fixture.join("server.key"),
+                    rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+                    &rustls::version::TLS13,
+                )
+            })
+            .transpose()?;
+        let url = if tls.is_some() {
+            format!("https://localhost:{}/v1/agent/invoke", addr.port())
+        } else {
+            format!("http://{addr}/v1/agent/invoke")
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = thread::spawn(move || {
+            let mut tls_observed = false;
+            while !stopped.load(Ordering::Acquire) {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let result = (|| -> anyhow::Result<()> {
+                    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+                    if let Some(config) = &tls {
+                        let mut connection = rustls::StreamOwned::new(
+                            rustls::ServerConnection::new(config.clone())?,
+                            stream,
+                        );
+                        handle_agent_request(&mut connection)?;
+                        if !tls_observed {
+                            let session = &connection.conn;
+                            let version = session.protocol_version();
+                            let group = session
+                                .negotiated_key_exchange_group()
+                                .map(|group| group.name());
+                            let cipher = session
+                                .negotiated_cipher_suite()
+                                .map(|cipher| cipher.suite());
+                            println!(
+                                "native deployment agent TLS: {version:?} {group:?} {cipher:?}"
+                            );
+                            tls_observed = true;
+                        }
+                        Ok(())
+                    } else {
+                        handle_agent_request(&mut stream)
+                    }
+                })();
+                if let Err(error) = result {
+                    eprintln!("mock agent request failed: {error}");
+                }
             }
         });
-
         Ok(Self {
-            url: format!("http://{addr}/v1/agent/invoke"),
+            url,
+            stop,
+            thread: Some(thread),
         })
+    }
+}
+
+impl Drop for MockAgent {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -1311,8 +1519,7 @@ fn unavailable_postgres_url() -> anyhow::Result<String> {
     Ok(format!("postgres://vigilo@{address}/vigilo"))
 }
 
-fn read_agent_request(stream: &mut TcpStream) -> anyhow::Result<String> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+fn read_agent_request(stream: &mut impl Read) -> anyhow::Result<String> {
     let mut buffer = [0u8; 16 * 1024];
     let mut read = 0;
     loop {
@@ -1336,8 +1543,8 @@ fn read_agent_request(stream: &mut TcpStream) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&buffer[..read]).into_owned())
 }
 
-fn handle_agent_request(mut stream: TcpStream) -> anyhow::Result<()> {
-    let request = read_agent_request(&mut stream)?;
+fn handle_agent_request(stream: &mut (impl Read + Write)) -> anyhow::Result<()> {
+    let request = read_agent_request(stream)?;
 
     let (status, body) = if request.contains("requested_agent") {
         use vigilo::invocation::wire::Submission;
@@ -1410,7 +1617,10 @@ async fn seed_sentiment_evaluator(database_url: &str) -> anyhow::Result<()> {
             &tokio_util::sync::CancellationToken::new(),
         )
         .await?;
-    publisher.publish(prepared).await?;
+    let signing_pool = connect(database_url).await?;
+    let signer = publisher_fixture::Signer::register(&signing_pool, "vigilo").await?;
+    publisher.publish(signer.attach(prepared)?).await?;
+    signing_pool.close().await;
     Ok(())
 }
 
@@ -2049,6 +2259,19 @@ fn run_vigilo_output<'a>(
 ) -> anyhow::Result<Output> {
     let args: Vec<_> = args.into_iter().collect();
     let mut command = vigilo_command(config, default_execution_alias, shard_assignment_policy);
+    if let (Some(file), Some("setup" | "worker" | "coordinator")) =
+        (&config.system_file, args.first().copied())
+    {
+        command
+            .env("VIGILO_SYSTEM_CONFIG", file.path())
+            .env(SYSTEM_DATABASE_URL_ENV, &config.primary_url)
+            .env(SYSTEM_MESSAGING_URL_ENV, &config.messaging_url)
+            .env_remove(PRIMARY_DATABASE_URL_ENV)
+            .env_remove("MESSAGING_URL")
+            .env_remove("VIGILO_MQ_NAMESPACE")
+            .env_remove("VIGILO_AGENT_TLS_MINIMUM")
+            .env_remove("VIGILO_STORAGE_CONFIG");
+    }
     if matches!(args.first().copied(), Some("worker" | "coordinator")) {
         command.env_remove("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG");
     }
@@ -2060,11 +2283,27 @@ fn vigilo_command(
     default_execution_alias: &str,
     shard_assignment_policy: &str,
 ) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_vigilo"));
+    vigilo_command_with_binary(
+        env!("CARGO_BIN_EXE_vigilo"),
+        config,
+        default_execution_alias,
+        shard_assignment_policy,
+    )
+}
+
+fn vigilo_command_with_binary(
+    binary: &str,
+    config: &IntegrationConfig,
+    default_execution_alias: &str,
+    shard_assignment_policy: &str,
+) -> Command {
+    let mut command = Command::new(binary);
     command
+        .env_remove("VIGILO_SYSTEM_CONFIG")
         .env(PRIMARY_DATABASE_URL_ENV, &config.primary_url)
         .env(SHARD_DATABASE_URL_ENV, &config.shard_url)
         .env("MESSAGING_URL", &config.messaging_url)
+        .env("VIGILO_AGENT_TLS_MINIMUM", "classical12")
         .env("VIGILO_MQ_NAMESPACE", &config.mq_namespace)
         .env(
             "VIGILO_DEFAULT_SHARD_DATABASE_ALIAS",

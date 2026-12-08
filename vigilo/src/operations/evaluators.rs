@@ -8,6 +8,8 @@
 mod assets;
 mod db;
 mod http;
+mod publication_signatures;
+pub(crate) mod publisher_trust;
 mod registry;
 #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
 pub(crate) mod test_storage;
@@ -22,6 +24,19 @@ pub use http::{
     TestAuthority,
     TestRequest,
     TestResolver,
+};
+pub(crate) use publication_signatures::VerifiedOfficialManifest;
+pub use publication_signatures::{
+    PublicationEvidence,
+    PublisherSignature,
+    SignedOfficialManifest,
+};
+pub use publisher_trust::{
+    CompromiseScope,
+    PublisherCompromise,
+    PublisherKey,
+    PublisherKeyPage,
+    PublisherTrust,
 };
 pub use registry::*;
 use tokio_util::sync::CancellationToken;
@@ -49,6 +64,8 @@ pub struct Options {
     pub wasm: super::WasmOptions,
     pub package_limits: PackageLimits,
     pub http: crate::evaluator_http::transport::Limits,
+    /// TLS and trust policy for host-authorized evaluator tests.
+    pub http_tls: Option<Arc<crate::tls::ClientPolicy>>,
     pub test_authority: Option<Arc<dyn TestResolver>>,
     pub registry_storage: Option<RegistryBinding>,
 }
@@ -125,10 +142,34 @@ pub struct PreparedPackage {
     file: tempfile::NamedTempFile,
     files: crate::evaluator_package::Files,
     archive_bytes: u64,
+    archive_blake3: blake3::Hash,
+    authorization: Option<publication_signatures::Authorization>,
     package_fingerprint: String,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl PreparedPackage {
+    /// BLAKE3-256 digest of the exact compressed archive received by preparation.
+    pub fn archive_blake3(&self) -> &[u8; 32] {
+        self.archive_blake3.as_bytes()
+    }
+
+    /// Attach the publisher's detached signature for registry publication.
+    pub fn with_signature(mut self, signature: PublisherSignature) -> Self {
+        self.authorization = Some(publication_signatures::Authorization::Publisher(signature));
+        self
+    }
+
+    pub(crate) fn with_official_manifest(
+        mut self,
+        manifest: Arc<VerifiedOfficialManifest>,
+        archive_blake3: String,
+    ) -> Self {
+        self.authorization = Some(publication_signatures::Authorization::Official(
+            manifest,
+            archive_blake3,
+        ));
+        self
+    }
     pub fn name(&self) -> &str {
         &self.component.name
     }
@@ -327,7 +368,26 @@ impl EvaluatorClient {
             tokio::fs::File::from_std(file.reopen().map_err(|e| Error::Dependency(e.into()))?);
         let limits = self.runtime.options.package_limits;
         let mut reader = reader.take(limits.archive_bytes + 1);
-        let length = tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Cancelled),r=tokio::io::copy(&mut reader,&mut out)=>r.map_err(|e|Error::Dependency(e.into()))?};
+        let receipt = async {
+            let mut archive_blake3 = blake3::Hasher::new();
+            let mut buffer = vec![0; 32 * 1024];
+            let mut length = 0u64;
+            loop {
+                let read = reader.read(&mut buffer).await?;
+                if read == 0 {
+                    break;
+                }
+                out.write_all(&buffer[..read]).await?;
+                archive_blake3.update(&buffer[..read]);
+                length += read as u64;
+            }
+            Ok::<_, std::io::Error>((length, archive_blake3.finalize()))
+        };
+        let (length, archive_blake3) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            result = receipt => result.map_err(|error| Error::Dependency(error.into()))?,
+        };
         if length > limits.archive_bytes {
             return Err(Error::InvalidInput(
                 "evaluator package exceeds compressed archive limit",
@@ -345,6 +405,8 @@ impl EvaluatorClient {
                 file,
                 files,
                 archive_bytes: length,
+                archive_blake3,
+                authorization: None,
                 package_fingerprint: verified.summary.fingerprint,
                 _permit: permit,
             })
@@ -392,7 +454,7 @@ impl EvaluatorClient {
         .await
     }
     /// Changes lifecycle fields only. Removed is terminal; reasons are at most
-    /// 64 KiB. Hidden, missing and terminal versions return no successful mutation.
+    /// 64 KiB. A version disabled for key compromise can only stay disabled or be removed.
     pub async fn set_state(
         &self,
         id: &EvaluatorId,
@@ -417,7 +479,7 @@ impl EvaluatorClient {
             .await?;
             anyhow::ensure!(
                 changed == 1,
-                "evaluator is absent, inaccessible or permanently removed"
+                "evaluator state change is unavailable for this version"
             );
             c.finish().await?;
             Ok(())
@@ -493,6 +555,7 @@ impl EvaluatorClient {
                 resolver.as_ref(),
                 request,
                 self.runtime.options.http,
+                self.runtime.options.http_tls.as_ref(),
                 self.runtime.http_permits.clone(),
                 &token,
             )

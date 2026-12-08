@@ -61,6 +61,7 @@ sequenceDiagram
             opt Due deferred invocation work
                 Note over Vigilo,ExecutionDB: Database phases share the placement pool budget across lanes
                 Vigilo->>ExecutionDB: Close due deadlines and claim bounded remote requests
+                Vigilo->>Vigilo: Enforce agent TLS minimum before sending HTTPS request data
                 Vigilo->>Harness: Poll status or safely resubmit
                 Vigilo->>ExecutionDB: Save outcome or next check, queue ready chunk
             end
@@ -132,6 +133,7 @@ sequenceDiagram
             Vigilo->>ExecutionDB: Bind claimed ownership in per-event transactions, fence tokens and commit ledger plus delivery changes
             opt Due remote cancellation after local settlement
                 Vigilo->>ExecutionDB: Claim bounded cancellation deliveries
+                Vigilo->>Vigilo: Enforce agent TLS minimum before sending HTTPS request data
                 Vigilo->>Harness: Send bounded cancellation request
                 Vigilo->>ExecutionDB: Record acknowledgement or retry
             end

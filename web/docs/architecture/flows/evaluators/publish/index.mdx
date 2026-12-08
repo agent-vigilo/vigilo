@@ -20,8 +20,11 @@ import decisionFlowDiagram from './decision-flow.mmd';
 `vigilo evaluator publish` accepts a source directory, portable directory, or
 portable archive. Portable input is bounded and checked against its content hash,
 embedded identity, and exact supported ABI before database access. Archives are
-read without extraction. Identical publication is idempotent; changed content
-under an existing identity is rejected.
+read without extraction. The publication transaction verifies the detached
+ML-DSA-87 signature over the evaluator identity and exact archive digest, checks
+that the publisher key is active in that namespace, and records the evidence.
+Identical publication is idempotent. Changed content under an existing identity
+is rejected.
 
 `vigilo evaluator package` performs local preparation and writes a deterministic
 portable archive without contacting the database. See

@@ -4,7 +4,10 @@
 //! unrelated environment variables out of one-shot administration commands
 //! while preserving one validated mapping from CLI values to runtime config.
 
-use std::time::Duration;
+use std::{
+    path::PathBuf,
+    time::Duration,
+};
 
 use clap::Args;
 
@@ -63,16 +66,47 @@ impl EvaluatorPackageOptions {
 #[derive(Debug, Clone, Args)]
 pub(crate) struct MessagingOptions {
     /// Messaging URL (connection string)
-    #[arg(long, env = "MESSAGING_URL")]
-    pub(crate) messaging_url: String,
+    #[arg(long, env = "MESSAGING_URL", hide_env_values = true, required = true)]
+    pub(crate) messaging_url: Option<String>,
+
+    /// Certificate and algorithm policy for AMQPS
+    #[arg(
+        long,
+        env = "VIGILO_MESSAGING_TLS_PROFILE",
+        value_enum,
+        default_value = "standard"
+    )]
+    messaging_tls_profile: mq::BrokerTlsProfile,
+
+    /// PEM CA bundle to trust for AMQPS in place of platform roots
+    #[arg(long, env = "VIGILO_MESSAGING_TLS_CA_FILE")]
+    messaging_tls_ca_file: Option<PathBuf>,
 
     #[command(flatten)]
     circuit_breaker: MessagingCircuitBreakerOptions,
 }
 
 impl MessagingOptions {
-    pub(crate) fn config(&self) -> anyhow::Result<mq::Config> {
-        Ok(mq::Config::new(self.messaging_url.clone())
+    pub(super) fn config(
+        &self,
+        system: &super::system_config::SystemConfig,
+    ) -> anyhow::Result<mq::Config> {
+        let url = self.messaging_url.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "services.messaging.url_env, --messaging-url or MESSAGING_URL is required"
+            )
+        })?;
+        let config = match system.messaging_namespace() {
+            Some(namespace) => mq::Config::explicit(url.clone(), Some(namespace)),
+            None => mq::Config::new(url.clone()),
+        };
+        Ok(config
+            .with_tls(
+                self.messaging_tls_profile,
+                self.messaging_tls_ca_file.clone(),
+                system.messaging_tls_exception(self.messaging_tls_profile)?,
+                system.messaging_server_certificate(),
+            )?
             .with_circuit_breaker(self.circuit_breaker.config()?))
     }
 }
@@ -354,10 +388,10 @@ pub mod parsers {
 #[derive(Debug, Clone, Copy, Args)]
 pub(crate) struct AgentHttpOptions {
     /// Maximum serialized agent request body in bytes
-    #[arg(long, env = "VIGILO_AGENT_MAX_REQUEST_BYTES", default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES, value_parser = clap::value_parser!(u64).range(1..=1_073_741_824))]
+    #[arg(long, env = "VIGILO_AGENT_MAX_REQUEST_BYTES", default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES, value_parser = clap::value_parser!(u64).range(1..=crate::agent_client::limits::MAX_BODY_BYTES))]
     agent_max_request_bytes: u64,
     /// Maximum agent response body in bytes, including error responses
-    #[arg(long, env = "VIGILO_AGENT_MAX_RESPONSE_BYTES", default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES, value_parser = clap::value_parser!(u64).range(1..=1_073_741_824))]
+    #[arg(long, env = "VIGILO_AGENT_MAX_RESPONSE_BYTES", default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES, value_parser = clap::value_parser!(u64).range(1..=crate::agent_client::limits::MAX_BODY_BYTES))]
     agent_max_response_bytes: u64,
 }
 

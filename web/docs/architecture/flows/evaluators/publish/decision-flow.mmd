@@ -16,7 +16,9 @@ flowchart TD
     Version -- No --> Store[Record attempt and verify registry objects]
     Store --> Ready{All objects verified?}
     Ready -- No --> Pending([Return error and retain attempt marker])
-    Ready -- Yes --> Commit{Release and catalog committed?}
+    Ready -- Yes --> Signed{Active key and signature verified at commit?}
+    Signed -- No --> Pending
+    Signed -- Yes --> Commit{Release and signature evidence committed?}
     Commit -- Yes --> Clear[Clear marker] --> Success
     Commit -- Version raced --> Match
     Commit -- Uncertain --> Pending

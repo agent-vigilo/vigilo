@@ -338,7 +338,7 @@ async fn read(
             crate::db::bounded_read::statement(admission, &candidates, &data, shards.len() == 1);
         let allowance =
             limits.bytes as usize - page.encoded_bytes + usize::from(page.records.is_empty());
-        let query = sqlx::query_as::<_, crate::db::bounded_read::Row>(&statement)
+        let query = sqlx::query_as::<_, crate::db::bounded_read::Row>(statement)
             .bind(position.run_id)
             .bind(&shards)
             .bind(position.shard)

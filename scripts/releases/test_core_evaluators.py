@@ -1,6 +1,7 @@
 """Service-free release policy tests; no builds, network, tags, or publication."""
 import unittest
-from core_evaluators import collection_key, compare
+from unittest.mock import patch
+from core_evaluators import collection_key, compare, release_notes
 
 
 class ReleasePolicyTests(unittest.TestCase):
@@ -11,22 +12,110 @@ class ReleasePolicyTests(unittest.TestCase):
                 collection_key(invalid)
 
     def test_unchanged_is_not_a_release_and_changed_bytes_require_version(self):
-        entry = dict(name="sentiment", version="0.1.0", sha256="a")
+        entry = dict(name="sentiment", version="0.1.0", archive_blake3="a")
         self.assertFalse(compare([entry], [dict(entry)]))
         self.assertTrue(compare([entry], []))
         self.assertTrue(compare([], [entry]))
         with self.assertRaisesRegex(ValueError, "version bump"):
-            compare([dict(entry, sha256="b")], [entry])
-        self.assertTrue(compare([dict(entry, version="0.2.0", sha256="b")], [entry]))
+            compare([dict(entry, archive_blake3="b")], [entry])
+        self.assertTrue(compare([dict(entry, version="0.2.0", archive_blake3="b")], [entry]))
         with self.assertRaisesRegex(ValueError, "cannot decrease"):
             compare([dict(entry, version="0.0.9")], [entry])
         with self.assertRaisesRegex(ValueError, "duplicate"):
             compare([entry, entry], [])
 
+    def test_notes_list_added_updated_and_removed_versions(self):
+        retained = dict(name="unchanged", version="1.0.0")
+        previous = [retained, dict(name="updated", version="1.0.0"),
+                    dict(name="removed", version="1.1.0")]
+        current = [dict(name="added", version="2.0.0"), retained,
+                   dict(name="updated", version="1.0.1")]
+        notes = release_notes(compare(current, previous))
+        self.assertIn("## Added\n\n- `vigilo/added:2.0.0`", notes)
+        self.assertIn("## Updated\n\n- `vigilo/updated` from `1.0.0` to `1.0.1`", notes)
+        self.assertIn("## Removed\n\n- `vigilo/removed:1.1.0`", notes)
+        self.assertNotIn("vigilo/unchanged", notes)
+        self.assertIn("versions are unchanged", release_notes(compare(current, current)))
+
+    def test_matching_packages_reuse_a_collection_with_all_verification_assets(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from checksums import BLAKE3SUMS
+        from core_evaluators import FORMAT, REPO, SIGNATURE, SIGNED_CATALOG, main, write_catalog
+
+        entry = dict(name="sentiment", version="1.0.0", asset="sentiment-1.0.0.tar.gz",
+                     archive_blake3="a" * 64)
+        collection = "2026.10.28.1"
+        release = dict(tag_name=f"evaluators/{collection}", draft=False, prerelease=False,
+                       assets=[{"name": name} for name in (SIGNED_CATALOG, SIGNATURE, BLAKE3SUMS)])
+
+        def prepare(_source, output):
+            (output / entry["asset"]).write_bytes(b"verified archive")
+            return [entry]
+
+        def command(*args):
+            if args[:2] == ("git", "status"):
+                return ""
+            if args[:3] == ("gh", "release", "download"):
+                destination = Path(args[args.index("--dir") + 1])
+                self.assertEqual(args[args.index("--pattern") + 1], SIGNED_CATALOG)
+                write_catalog(destination, SIGNED_CATALOG, collection, [entry], source_commit="a" * 40)
+                return ""
+            if args[:2] == ("git", "rev-parse"):
+                return "a" * 40
+            if args[:3] in (("gh", "release", "create"), ("gh", "release", "upload"),
+                            ("gh", "release", "edit")):
+                return ""
+            self.fail(f"unexpected release command {args[0:3]}")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            license_path = root / "evaluators" / "LICENSE"
+            license_path.parent.mkdir()
+            license_path.write_text("fixture license")
+            signer = root / "vigilo" / "trust" / "vigilo-evaluators-signer.pem"
+            signer.parent.mkdir(parents=True)
+            signer.write_text("fixture public key")
+            script = root / "scripts" / "releases" / "core_evaluators.py"
+            with patch("core_evaluators.__file__", str(script)), patch("core_evaluators.os.chdir"), patch(
+                "core_evaluators.copy_prepared", side_effect=prepare
+            ), patch("core_evaluators.releases", return_value=[release]), patch(
+                "core_evaluators.command", side_effect=command
+            ) as git, patch("core_evaluators.sign_catalog", return_value="fixture signature") as sign, patch(
+                "builtins.print"
+            ):
+                def publish(output):
+                    with patch("sys.argv", ["core_evaluators", "--prepared", temporary,
+                                            "--output", str(root / output)]), patch.dict(
+                        "core_evaluators.os.environ", {"VIGILO_CORE_EVALUATOR_SIGNING_KEY": "fixture"}
+                    ):
+                        return main()
+
+                self.assertEqual(publish("out"), collection)
+                self.assertEqual(git.call_count, 2)
+                sign.assert_not_called()
+
+                release["assets"].pop()
+                signed_collection = publish("signed")
+                self.assertNotEqual(signed_collection, collection)
+                sign.assert_called_once()
+                manifest = (root / "signed" / SIGNED_CATALOG).read_bytes()
+                self.assertEqual(sign.call_args.args[0], manifest)
+                self.assertEqual(json.loads(manifest)["format"], FORMAT)
+                self.assertEqual(json.loads(manifest)["evaluators"], [entry])
+                self.assertEqual((root / "signed" / BLAKE3SUMS).read_text(),
+                                 f'{"a" * 64}  {entry["asset"]}\n')
+                self.assertFalse((root / "signed" / "catalog.json").exists())
+                self.assertFalse((root / "signed" / "SHA256SUMS").exists())
+                git.assert_any_call("gh", "release", "upload", f"evaluators/{signed_collection}",
+                                    str(root / "signed" / BLAKE3SUMS), "--repo", REPO)
+                git.assert_called_with("gh", "release", "edit", f"evaluators/{signed_collection}",
+                                       "--repo", REPO, "--draft=false", "--latest=false")
+
 
 class ArchiveCatalogTests(unittest.TestCase):
     def test_catalog_describes_exact_archive_without_extracting(self):
-        import hashlib
         from pathlib import Path
         import tempfile
         from core_evaluators import describe
@@ -35,9 +124,13 @@ class ArchiveCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "test-0.1.0.tar.gz"
             path.write_bytes(b"exact bytes from the verified packager")
-            entry = describe(path, package)
+            with patch("checksums.subprocess.check_output", return_value="a" * 64 + "\n") as b3sum:
+                entry = describe(path, package)
+            b3sum.assert_called_once_with(
+                ["b3sum", "--no-mmap", "--no-names", "--", str(path)], text=True,
+            )
             self.assertEqual(entry["size_bytes"], path.stat().st_size)
-            self.assertEqual(entry["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertEqual(entry["archive_blake3"], "a" * 64)
             self.assertEqual(entry["name"], "test")
             self.assertEqual(entry["artifact_blake3"], "content")
             self.assertEqual(list(Path(directory).iterdir()), [path])
@@ -51,7 +144,6 @@ class ArchiveCatalogTests(unittest.TestCase):
         from pathlib import Path
         import subprocess
         import tempfile
-        from unittest.mock import patch
         from core_evaluators import build
 
         with tempfile.TemporaryDirectory() as directory:
@@ -66,7 +158,8 @@ class ArchiveCatalogTests(unittest.TestCase):
                 "name": "example", "version": "0.1.0", "artifact_blake3": "content",
                 "wit": {}, "files": {"README.md": "digest", "docs/data.json": "digest"},
             }})
-            with patch("core_evaluators.command", side_effect=["", "", description, ""]) as command:
+            with patch("core_evaluators.command", side_effect=["", "", description, ""]) as command, \
+                 patch("core_evaluators.blake3_digest", return_value="a" * 64):
                 self.assertEqual(build(root, root, Path("vigilo"))[0]["asset"], archive.name)
                 command.assert_called_with(
                     "git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--",
@@ -77,6 +170,30 @@ class ArchiveCatalogTests(unittest.TestCase):
             with patch("core_evaluators.command", side_effect=["", "", description, missing]):
                 with self.assertRaises(subprocess.CalledProcessError):
                     build(root, root, Path("vigilo"))
+
+    def test_signing_job_rehashes_prepared_archives(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from core_evaluators import PREPARED_CATALOG, copy_prepared, describe, write_catalog
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            prepared, output, rejected = (root / name for name in ("prepared", "out", "rejected"))
+            for path in (prepared, output, rejected):
+                path.mkdir()
+            archive = prepared / "fixture-1.0.0.tar.gz"
+            archive.write_bytes(b"original")
+            def digest(path):
+                return ("a" if path.read_bytes() == b"original" else "b") * 64
+
+            package = dict(name="fixture", version="1.0.0", artifact_blake3="wasm", wit={})
+            with patch("core_evaluators.blake3_digest", side_effect=digest):
+                entry = describe(archive, package)
+                write_catalog(prepared, PREPARED_CATALOG, "1970.01.01.1", [entry])
+                self.assertEqual(copy_prepared(prepared, output), [entry])
+                archive.write_bytes(b"tampered")
+                with self.assertRaisesRegex(ValueError, "changed before signing"):
+                    copy_prepared(prepared, rejected)
 
 
 class LicensePackagingTests(unittest.TestCase):

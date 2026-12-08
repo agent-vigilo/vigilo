@@ -27,7 +27,7 @@ use crate::{
     },
 };
 
-const OWNER: &str = "provider='s3'\nalias='cases'\nbucket='cases'\nprefix='isolated'\nregion='us-east-1'\nendpoint='https://objects.example'\n";
+const OWNER: &str = "adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='isolated'\nregion='us-east-1'\nendpoint='https://objects.example'\n";
 struct Host {
     mode: AtomicUsize,
     generation: AtomicUsize,

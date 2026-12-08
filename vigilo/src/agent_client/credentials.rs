@@ -5,13 +5,15 @@
 //! persisted or cached by this provider; evaluator hosts own invocation-scoped
 //! caching. The service owns execution authorization; core enforces
 //! transport, destination, header, size, concurrency, and lifetime boundaries.
+//! Standalone service calls use a dedicated direct pool and the runtime TLS policy.
 //! Injected hosts receive exact accepted-work and allocated invocation identity;
-//! those providers share admission/transport and never consult standalone sources.
+//! they share admission and resolve through the host callback.
 //! Secrets have no serialization or Debug implementation. This is not protection
 //! against a compromised worker or an authorized endpoint reflecting credentials.
 
 use std::{
     collections::BTreeMap,
+    future::Future,
     path::{
         Path,
         PathBuf,
@@ -20,29 +22,43 @@ use std::{
     time::Duration,
 };
 
-use reqwest::{
-    Url,
+use bytes::Bytes;
+use futures_util::StreamExt as _;
+use http::{
+    Request,
+    Uri,
     header::{
+        self,
         HeaderName,
         HeaderValue,
     },
 };
+use http_body_util::BodyExt as _;
+use reqwest::Url;
 use serde::{
     Deserialize,
     Serialize,
 };
 use tokio::{
     io::AsyncReadExt,
-    sync::{
-        OnceCell,
-        Semaphore,
-    },
+    sync::Semaphore,
 };
 use uuid::Uuid;
 
 use super::failure::{
     Failure,
     Kind,
+};
+use crate::{
+    http_transport::{
+        Body,
+        Client,
+        Connector,
+    },
+    tls::{
+        ClientPolicy,
+        Negotiation,
+    },
 };
 
 const MAX_SECRET_BYTES: usize = 16_384;
@@ -103,7 +119,7 @@ pub use vigilo::operations::resources::CredentialAuthority as Authority;
 /// Shared bounded provider. No credential material survives a resolution here.
 pub(crate) struct Provider {
     config: Option<Config>,
-    client: Arc<OnceCell<reqwest::Client>>,
+    service: Option<ServiceClient>,
     permits: Arc<Semaphore>,
     resolver: Option<Arc<dyn vigilo::operations::resources::Resolver>>,
     allow_http_loopback: bool,
@@ -113,12 +129,18 @@ impl Default for Provider {
     fn default() -> Self {
         Self {
             config: None,
-            client: Arc::new(OnceCell::new()),
+            service: None,
             permits: Arc::new(Semaphore::new(64)),
             resolver: None,
             allow_http_loopback: false,
         }
     }
+}
+
+/// A dedicated direct pool for the operator-configured credential endpoint.
+struct ServiceClient {
+    endpoint: Uri,
+    pool: Client,
 }
 
 pub(crate) struct Resolved {
@@ -204,7 +226,7 @@ fn header(name: &str) -> Result<HeaderName, Failure> {
         .map_err(|_| configuration("invalid credential header"))?;
     // Only authentication headers are supported; never permit transport/routing
     // control, cookies, or proxy authentication via a credential binding.
-    if name != reqwest::header::AUTHORIZATION
+    if name != header::AUTHORIZATION
         && name.as_str() != "api-key"
         && !name.as_str().starts_with("x-")
     {
@@ -287,7 +309,7 @@ impl Provider {
         self
     }
 
-    /// Share transport and the process-wide admission limit, isolating resolution
+    /// Share the process-wide admission limit, isolating resolution
     /// through verified per-invocation context rather than process configuration.
     pub(crate) fn injected(
         &self,
@@ -296,7 +318,7 @@ impl Provider {
         Self {
             config: None,
             resolver: Some(resolver),
-            client: self.client.clone(),
+            service: None,
             permits: self.permits.clone(),
             allow_http_loopback: self
                 .config
@@ -306,24 +328,54 @@ impl Provider {
     }
     /// Load nonsecret operator configuration once, bounded and without exposing
     /// parser input in diagnostics. Secret sources remain dynamically resolved.
-    pub(crate) async fn load(path: &Path) -> Result<Self, Failure> {
+    pub(crate) async fn load(
+        path: &Path,
+        policy: impl Future<Output = anyhow::Result<Arc<ClientPolicy>>>,
+    ) -> Result<Self, Failure> {
         tokio::time::timeout(RESOLUTION_TIMEOUT, async {
             let bytes = read_file(path, MAX_CONFIG_BYTES).await?;
             let config: Config = serde_json::from_slice(&bytes)
                 .map_err(|_| configuration("invalid credential provider configuration"))?;
-            Self::new(config)
+            Self::from_config(config, policy).await
         })
         .await
         .map_err(|_| unavailable())?
     }
 
+    /// Apply the same authority validation to credentials embedded in System.toml.
+    pub(crate) async fn from_config(
+        config: Config,
+        policy: impl Future<Output = anyhow::Result<Arc<ClientPolicy>>>,
+    ) -> Result<Self, Failure> {
+        let policy = if matches!(&config.provider, ProviderConfig::Service { .. }) {
+            Some(
+                policy
+                    .await
+                    .map_err(|_| configuration("credential service TLS policy unavailable"))?,
+            )
+        } else {
+            None
+        };
+        Self::configured(config, policy)
+    }
+
+    #[cfg(test)]
     pub(crate) fn new(config: Config) -> Result<Self, Failure> {
+        let policy = if matches!(&config.provider, ProviderConfig::Service { .. }) {
+            Some(ClientPolicy::public_default().map_err(configuration)?)
+        } else {
+            None
+        };
+        Self::configured(config, policy)
+    }
+
+    fn configured(config: Config, policy: Option<Arc<ClientPolicy>>) -> Result<Self, Failure> {
         if config.version != 1 {
             return Err(configuration(
                 "unsupported credential configuration version",
             ));
         }
-        match &config.provider {
+        let service = match &config.provider {
             ProviderConfig::Local { bindings } => {
                 for (reference, binding) in bindings {
                     validate_reference(reference)?;
@@ -340,33 +392,32 @@ impl Provider {
                         return Err(configuration("invalid credential header prefix"));
                     }
                 }
+                None
             }
             ProviderConfig::Service { endpoint, .. } => {
-                url(endpoint, config.allow_http_loopback)?;
+                let policy = policy
+                    .ok_or_else(|| configuration("credential service TLS policy unavailable"))?;
+                let endpoint = url(endpoint, config.allow_http_loopback)?;
+                if endpoint.scheme() == "http" && !policy.minimum().allows_http() {
+                    return Err(configuration(
+                        "credential service TLS minimum requires HTTPS",
+                    ));
+                }
+                let endpoint = endpoint
+                    .as_str()
+                    .parse()
+                    .map_err(|_| configuration("invalid credential service endpoint"))?;
+                Some(ServiceClient {
+                    endpoint,
+                    pool: Connector::new(policy).client(),
+                })
             }
-        }
+        };
         Ok(Self {
             config: Some(config),
+            service,
             ..Self::default()
         })
-    }
-
-    /// Credential-bearing traffic never follows redirects or ambient proxies.
-    pub(crate) async fn client(&self) -> Result<&reqwest::Client, Failure> {
-        self.client
-            .get_or_try_init(|| async {
-                reqwest::Client::builder()
-                    .no_gzip()
-                    .no_brotli()
-                    .no_deflate()
-                    .no_zstd()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .retry(reqwest::retry::never())
-                    .no_proxy()
-                    .build()
-                    .map_err(|_| configuration("credential HTTP client initialization failed"))
-            })
-            .await
     }
 
     /// Resolve with a shared deadline including permit wait, file reads and HTTP.
@@ -507,12 +558,11 @@ impl Provider {
                             )?
                         }
                         ProviderConfig::Service {
-                            endpoint,
                             token,
                             grants_directory,
+                            ..
                         } => {
                             self.resolve_service(
-                                endpoint,
                                 token,
                                 grants_directory,
                                 (reference, &destination),
@@ -533,13 +583,16 @@ impl Provider {
 
     async fn resolve_service(
         &self,
-        endpoint: &str,
         token: &Source,
         grants_directory: &Path,
         target: (&str, &Url),
         execution: Execution,
         authority: Authority,
     ) -> Result<Resolved, Failure> {
+        let client = self
+            .service
+            .as_ref()
+            .ok_or_else(|| configuration("credential service client unavailable"))?;
         let (reference, destination) = target;
         let grant = Source::File {
             path: grants_directory.join(execution.run_id.to_string()),
@@ -558,15 +611,22 @@ impl Provider {
             attempt_id: execution.attempt_id,
             grant: &grant,
         };
-        let mut response = self
-            .client()
-            .await?
-            .post(endpoint)
+        let json = serde_json::to_vec(&request)
+            .map_err(|_| configuration("invalid credential service request"))?;
+        let outgoing = Request::post(client.endpoint.clone())
             .header(token.name, token.value)
-            .json(&request)
-            .send()
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "*/*")
+            .body(Body::from(Bytes::from(json)))
+            .map_err(|_| configuration("invalid credential service request"))?;
+        let response = client
+            .pool
+            .request(outgoing)
             .await
             .map_err(|_| unavailable())?;
+        if let Some(tls) = response.extensions().get::<Negotiation>() {
+            tracing::debug!(?tls, "negotiated credential service TLS");
+        }
         let status = response.status().as_u16();
         if matches!(status, 408 | 425 | 429 | 500 | 502 | 503 | 504) {
             return Err(unavailable());
@@ -578,7 +638,9 @@ impl Provider {
             ));
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+        let mut stream = response.into_body().into_data_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| unavailable())?;
             if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
                 return Err(configuration(
                     "credential service response exceeds its limit",

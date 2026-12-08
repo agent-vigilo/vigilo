@@ -1,0 +1,144 @@
+//! CLI adapter for namespace-scoped publisher trust maintenance.
+
+use anyhow::Context as _;
+use tokio::io::AsyncReadExt;
+
+use super::*;
+use crate::operations::evaluators::{
+    CompromiseScope,
+    EvaluatorId,
+    PublisherTrust,
+    publisher_trust::MAX_PUBLIC_KEY_PEM_BYTES,
+};
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Register a public ML-DSA-87 signing key
+    Register {
+        /// PEM file containing one public signing key
+        #[arg(value_parser = parse_filepath)]
+        public_key: PathBuf,
+    },
+    /// List public key fingerprints and their status
+    List {
+        /// Continue after the fingerprint from the previous page
+        #[arg(long)]
+        after: Option<String>,
+    },
+    /// Revoke a registered signing key by fingerprint
+    Revoke { key_id: String },
+    /// Revoke a compromised key and disable the affected evaluator versions
+    ContainCompromise {
+        /// Registered publisher key fingerprint
+        key_id: String,
+        /// Reason recorded with newly contained versions
+        #[arg(long)]
+        reason: String,
+        /// Contain every evaluator version published with the key
+        #[arg(
+            long,
+            required_unless_present = "versions",
+            conflicts_with = "versions"
+        )]
+        all_versions: bool,
+        /// Contain an affected version by fully qualified ID (repeat for additional versions)
+        #[arg(long = "version", value_name = "EVALUATOR_ID")]
+        versions: Vec<String>,
+    },
+}
+
+impl Command {
+    pub(super) async fn exec(self, context: Context, namespace: &str) -> anyhow::Result<()> {
+        let trust = PublisherTrust::operator(context.clone(), namespace)?;
+        let result = match self {
+            Self::Register { public_key } => {
+                let mut pem = Vec::new();
+                tokio::fs::File::open(public_key)
+                    .await?
+                    .take(MAX_PUBLIC_KEY_PEM_BYTES + 1)
+                    .read_to_end(&mut pem)
+                    .await
+                    .context("read evaluator publisher public key")?;
+                json!({"data": trust.register(&pem).await?})
+            }
+            Self::List { after } => json!({"data": trust.list(after.as_deref()).await?}),
+            Self::Revoke { key_id } => json!({"data": trust.revoke(&key_id).await?}),
+            Self::ContainCompromise {
+                key_id,
+                reason,
+                all_versions,
+                versions,
+            } => {
+                let versions = versions
+                    .iter()
+                    .map(|id| EvaluatorId::parse(id))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let scope = if all_versions {
+                    CompromiseScope::AllVersions
+                } else {
+                    CompromiseScope::Versions(&versions)
+                };
+                json!({"data": trust.contain_compromise(&key_id, scope, &reason).await?})
+            }
+        };
+        context.out().await?.write_value(&result)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::Command;
+
+    #[derive(Parser)]
+    struct Args {
+        #[command(subcommand)]
+        command: Command,
+    }
+
+    #[test]
+    fn containment_requires_a_reason_and_one_explicit_scope() {
+        let parse = |args: &[&str]| {
+            Args::try_parse_from(
+                ["publisher-keys", "contain-compromise", "key"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&["--all-versions"]).is_err());
+        assert!(parse(&["--reason", "incident"]).is_err());
+        assert!(
+            parse(&[
+                "--reason",
+                "incident",
+                "--all-versions",
+                "--version",
+                "alpha/score:1.0.0"
+            ])
+            .is_err()
+        );
+        assert!(matches!(
+            parse(&["--reason", "incident", "--all-versions"])
+                .unwrap()
+                .command,
+            Command::ContainCompromise {
+                all_versions: true,
+                ..
+            }
+        ));
+        let args = parse(&[
+            "--reason",
+            "incident",
+            "--version",
+            "alpha/score:1.0.0",
+            "--version",
+            "alpha/score:2.0.0",
+        ])
+        .unwrap();
+        assert!(
+            matches!(args.command, Command::ContainCompromise { all_versions: false, versions, .. } if versions.len() == 2)
+        );
+    }
+}

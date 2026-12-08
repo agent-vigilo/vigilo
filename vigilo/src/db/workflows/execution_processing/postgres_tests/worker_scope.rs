@@ -37,9 +37,9 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
         .unwrap();
     owned.close().await;
     let role = format!("worker_batch_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role};"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();
@@ -54,7 +54,7 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
         "execution_aggregates",
         "shard_move_captures",
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND run_id=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='' AND COALESCE(current_setting('vigilo.run_batch',true),'')=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};")).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND run_id=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='' AND COALESCE(current_setting('vigilo.run_batch',true),'')=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};"))).execute(&pool).await.unwrap();
     }
     let restricted=sqlx::postgres::PgPoolOptions::new().max_connections(1)
         .after_connect(|c,_|Box::pin(async move {sqlx::query("SELECT set_config('vigilo.tenant_id','',false),set_config('vigilo.run_id','',false),set_config('vigilo.actor_id','',false),set_config('vigilo.run_batch','',false)").execute(c).await?;Ok(())}))
@@ -252,9 +252,9 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
             "execution_aggregates",
         ] {
             assert!(
-                sqlx::query_scalar::<_, i64>(&format!(
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
                     "SELECT count(*) FROM {table} WHERE tenant_id=$1 AND run_id=$2"
-                ))
+                )))
                 .bind(tenant)
                 .bind(seed.run_id)
                 .fetch_one(&pool)
@@ -264,7 +264,7 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
                 "{table}"
             );
             assert_eq!(
-                sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
                     .fetch_one(&restricted)
                     .await
                     .unwrap(),
@@ -275,10 +275,12 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
     .catch_unwind()
     .await;
     restricted.close().await;
-    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role};"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }

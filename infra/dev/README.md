@@ -62,16 +62,8 @@ docker compose --env-file infra/dev/.env.single \
   up setup
 ```
 
-Compose passes `--skip-evaluators`, so its setup jobs initialize only the database. Before running evaluations, build and publish
-an evaluator separately from the repository root, using the host database URL:
-
-```bash
-cargo build -p sentiment-basic-en --target wasm32-wasip2 --release
-DATABASE_URL=postgresql://postgres:password@localhost:5432/agent_vigilo \
-  cargo run -p vigilo -- evaluator publish evaluators/sentiment-basic-en --release
-```
-
-The same explicit publication step applies to the sharded topology's control database.
+Compose passes `--skip-evaluators` to its database setup jobs. To prepare the
+example after database setup, run the [local evaluator bootstrap](#local-evaluator-bootstrap).
 
 Start the full single-database runtime:
 
@@ -86,9 +78,34 @@ Host-side commands use published ports:
 ```bash
 export DATABASE_URL=postgresql://postgres:password@localhost:5432/agent_vigilo
 export MESSAGING_URL=amqp://guest:guest@localhost:5672
-export VIGILO_STORAGE_CONFIG="$PWD/infra/dev/storage.toml"
-export VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG="$PWD/infra/dev/registry-storage.toml"
+export VIGILO_SYSTEM_CONFIG="$PWD/System.toml"
 ```
+
+## Local Evaluator Bootstrap
+
+After the Compose `setup` service succeeds, build and publish the example evaluator.
+
+```bash
+docker compose --env-file infra/dev/.env.single \
+  -f infra/dev/docker-compose.single.yml run --rm local-bootstrap
+```
+
+Use the sharded stack's Compose files and environment file for that topology.
+The bootstrap writes `local/sentiment-basic-en:0.1.0` to the control database
+and the Compose Ceph registry. Repeating it reuses a version with matching
+content.
+
+The provisioning service reaches PostgreSQL through the Compose volume's Unix
+socket. It installs a capability for a passwordless, peer-authenticated login
+that is restricted to publishing in `local`. The bootstrap signs an archive
+with an in-memory ML-DSA-87 key. The publication transaction registers its
+public key, verifies the signature, records the release, and revokes the key.
+The regular `vigilo setup` command verifies official evaluator releases using
+its bundled public key. See the [publishing guide](../../web/docs/guides/publishing.mdx#sign-and-publish-an-archive)
+for operator-managed publisher keys.
+
+Run `bash scripts/testing/local-bootstrap.sh` to exercise the bootstrap boundary
+against disposable PostgreSQL and Ceph containers.
 
 ## Sharded Database
 
@@ -159,9 +176,12 @@ cargo test -p vigilo --locked --test multi_database_e2e -- --nocapture
 The E2E harness uses a per-run `VIGILO_MQ_NAMESPACE`, so it does not consume
 messages left by a previous local runtime stack.
 
-The shared `infra/dev/storage.toml` configures host publication and runtime reads.
-Export `DEV_S3_ACCESS_KEY_ID` and `DEV_S3_SECRET_ACCESS_KEY` from the selected env
-file for host commands. Containers use `VIGILO_S3_READ_ENDPOINT=http://ceph:3900`
+The shared [System.toml](../../System.toml) selects the run and registry storage
+bindings for host publication and runtime reads. [storage.toml](./storage.toml)
+and [registry-storage.toml](./registry-storage.toml) describe the local Ceph
+gateway and also supply bindings to the embedded API integration harnesses. Export
+`DEV_S3_ACCESS_KEY_ID` and `DEV_S3_SECRET_ACCESS_KEY` from the selected env file
+for host commands. Containers use `VIGILO_S3_READ_ENDPOINT=http://ceph:3900`
 through the owner's `read_endpoint_variable`; the canonical endpoint still pins
 the same namespace as the host. Every read verifies immutable object hashes.
 When changing the development bucket, prefix or published port, update the

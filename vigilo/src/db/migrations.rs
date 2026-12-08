@@ -117,7 +117,7 @@ pub(crate) async fn migrate_on_target(
             target.pin_schema(&mut connection).await?;
         }
         migrator
-            .run_direct(&mut *connection)
+            .run_direct(None, &mut *connection, false)
             .await
             .context("apply database migrations")
     }

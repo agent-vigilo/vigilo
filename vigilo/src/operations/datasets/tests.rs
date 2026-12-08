@@ -3,7 +3,7 @@ use super::*;
 const SOURCE: &str = include_str!("../../cli/commands/run/fixtures/dataset-identity.json");
 const EXPECTED: &str =
     include_str!("../../cli/commands/run/fixtures/dataset-identity.expected.json");
-const OWNER: &str = "provider='s3'\nalias='cases'\nbucket='cases'\nprefix='inputs'\nregion='us-east-1'\nendpoint='https://objects.example'\n";
+const OWNER: &str = "adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='inputs'\nregion='us-east-1'\nendpoint='https://objects.example'\n";
 fn client() -> super::super::Client {
     super::super::Client::new(super::super::Config::new(
         "postgres://fixture@localhost/unused".into(),

@@ -539,7 +539,7 @@ pub(in crate::db::workflows::shard_admin) async fn select_move_source_page(
         LIMIT $4
         "#
     );
-    let mut candidates = sqlx::query_as::<_, MoveSourceRow>(&sql)
+    let mut candidates = sqlx::query_as::<_, MoveSourceRow>(sqlx::AssertSqlSafe(sql))
         .bind(run_id)
         .bind(run_shard)
         .bind(start_after_key)
@@ -736,14 +736,13 @@ pub(in crate::db::workflows::shard_admin) async fn select_dirty_shard_keys_for_t
 
 pub(in crate::db::workflows::shard_admin) async fn select_current_rows_for_dirty_keys<'e>(
     source_db: impl Executor<'e, Database = Postgres>,
-    table: &str,
-    key_columns: &[&str],
+    table: ShardTable,
     keys: &[DirtyShardKey],
 ) -> anyhow::Result<BTreeMap<String, Value>> {
     if keys.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let predicate = key_join_predicate("source_row", "dirty", key_columns);
+    let predicate = key_join_predicate("source_row", "dirty", table.key_columns);
     let sql = format!(
         r#"
         WITH dirty AS (
@@ -754,9 +753,10 @@ pub(in crate::db::workflows::shard_admin) async fn select_current_rows_for_dirty
         FROM dirty
         JOIN {table} source_row ON {predicate}
         ORDER BY dirty.position
-        "#
+        "#,
+        table = table.name,
     );
-    let mut rows = sqlx::query_as::<_, (Value, Value)>(&sql)
+    let mut rows = sqlx::query_as::<_, (Value, Value)>(sqlx::AssertSqlSafe(sql))
         .bind(Json(Value::Array(
             keys.iter().map(|key| key.row_key.clone()).collect(),
         )))
@@ -775,14 +775,13 @@ pub(in crate::db::workflows::shard_admin) async fn select_current_rows_for_dirty
 
 pub(in crate::db::workflows::shard_admin) async fn delete_target_rows_for_dirty_keys(
     tx: &mut Transaction<'_, Postgres>,
-    table: &str,
-    key_columns: &[&str],
+    table: ShardTable,
     keys: &[Value],
 ) -> anyhow::Result<()> {
     if keys.is_empty() {
         return Ok(());
     }
-    let predicate = key_join_predicate("target_row", "dirty", key_columns);
+    let predicate = key_join_predicate("target_row", "dirty", table.key_columns);
     let sql = format!(
         r#"
         WITH dirty AS (
@@ -792,9 +791,10 @@ pub(in crate::db::workflows::shard_admin) async fn delete_target_rows_for_dirty_
         DELETE FROM {table} target_row
         USING dirty
         WHERE {predicate}
-        "#
+        "#,
+        table = table.name,
     );
-    sqlx::query(&sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(Json(Value::Array(keys.to_vec())))
         .execute(&mut **tx)
         .await?;
@@ -893,7 +893,7 @@ pub(in crate::db::workflows::shard_admin) async fn reset_target_shard_rows(
             "DELETE FROM {} WHERE run_id = $1::uuid AND run_shard = $2",
             table.name
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(run_id)
             .bind(run_shard)
             .execute(&mut **tx)
@@ -919,7 +919,7 @@ pub(in crate::db::workflows::shard_admin) async fn reset_target_shard_page(
         "DELETE FROM {} target WHERE target.run_id=$1 AND target.run_shard=$2 {predicate}",
         table.name
     );
-    Ok(sqlx::query(&sql)
+    Ok(sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(run_id)
         .bind(run_shard)
         .execute(&mut **tx)
@@ -935,6 +935,10 @@ pub(in crate::db::workflows::shard_admin) async fn copy_json_rows(
     if rows.is_empty() {
         return Ok(0);
     }
+    anyhow::ensure!(
+        PREREQUISITE_TABLES.contains(&table),
+        "unsupported prerequisite table {table}"
+    );
 
     let sql = format!(
         r#"
@@ -945,7 +949,7 @@ pub(in crate::db::workflows::shard_admin) async fn copy_json_rows(
         "#
     );
 
-    let result = sqlx::query(&sql)
+    let result = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(Json(Value::Array(rows.clone())))
         .execute(&mut **tx)
         .await?;
@@ -977,7 +981,7 @@ pub(in crate::db::workflows::shard_admin) async fn verify_prerequisite_rows(
           AND target_row.tenant_id = (expected.row->>'tenant_id')::uuid
         "#
     );
-    let target_rows = sqlx::query_scalar::<_, Value>(&sql)
+    let target_rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql))
         .bind(Json(Value::Array(source_rows.to_vec())))
         .fetch_all(&mut **tx)
         .await?;
@@ -1008,13 +1012,16 @@ pub(in crate::db::workflows::shard_admin) async fn verify_prerequisite_rows(
 
 pub(in crate::db::workflows::shard_admin) async fn upsert_json_rows(
     tx: &mut Transaction<'_, Postgres>,
-    table: &str,
-    key_columns: &[&str],
+    table: ShardTable,
     rows: Vec<Value>,
 ) -> anyhow::Result<u64> {
     if rows.is_empty() {
         return Ok(0);
     }
+    let ShardTable {
+        name: table,
+        key_columns,
+    } = table;
     let columns = sqlx::query_scalar::<_, String>(
         r#"
         SELECT column_name
@@ -1057,7 +1064,7 @@ pub(in crate::db::workflows::shard_admin) async fn upsert_json_rows(
         ON CONFLICT ({conflict_columns}) {conflict_action}
         "#
     );
-    let result = sqlx::query(&sql)
+    let result = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(Json(Value::Array(rows)))
         .execute(&mut **tx)
         .await?;
@@ -1125,7 +1132,7 @@ where
 
 pub(in crate::db::workflows::shard_admin) async fn table_fingerprint_with<'e, E>(
     executor: E,
-    table: &str,
+    table: ShardTable,
     run_id: Uuid,
     run_shard: i16,
 ) -> anyhow::Result<TableFingerprint>
@@ -1139,10 +1146,11 @@ where
         WHERE run_id = $1::uuid
           AND run_shard = $2
         ORDER BY row_json
-        "#
+        "#,
+        table = table.name,
     );
 
-    let rows = sqlx::query_scalar::<_, String>(&sql)
+    let rows = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
         .bind(run_id)
         .bind(run_shard)
         .fetch(executor);

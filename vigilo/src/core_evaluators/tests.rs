@@ -5,10 +5,11 @@ const MAX_ARCHIVE: u64 = PackageLimits::DEFAULT.archive_bytes;
 fn catalog() -> Catalog {
     let abi = crate::evaluator_abi::current_identity();
     serde_json::from_value(serde_json::json!({
-        "format": "vigilo/core-evaluators/v1", "collection": "2026.10.28.1",
+        "format": FORMAT, "collection": "2026.10.28.1",
+        "source_commit": "a".repeat(40),
         "evaluators": [{"name":"sentiment-basic-en", "version":"0.1.0",
             "asset":"sentiment-basic-en-0.1.0.tar.gz", "size_bytes":123,
-            "sha256":"a".repeat(64), "artifact_blake3":"b".repeat(64),
+            "archive_blake3":"a".repeat(64), "artifact_blake3":"b".repeat(64),
             "wit": {"package":abi.package,"world":abi.world,"interface":abi.interface,
                 "version":abi.version,"contract_hash":abi.contract_hash}}]
     }))
@@ -75,7 +76,8 @@ fn catalog_binds_assets_versions_and_unique_names_with_bounded_sizes() {
         |c| c.evaluators[0].asset = "https://evil.test/package".into(),
         |c| c.evaluators[0].size_bytes = 0,
         |c| c.evaluators[0].size_bytes = MAX_ARCHIVE + 1,
-        |c| c.evaluators[0].sha256 = "A".repeat(64),
+        |c| c.evaluators[0].archive_blake3 = "A".repeat(64),
+        |c| c.evaluators[0].archive_blake3 = "a".repeat(96),
         |c| c.evaluators[0].artifact_blake3 = "bad".into(),
         |c| c.evaluators[0].wit.contract_hash.clear(),
     ] {
@@ -109,7 +111,7 @@ fn asset_urls_have_fixed_origin_and_encode_tag_as_one_segment() {
 }
 
 fn response_body(bytes: Vec<u8>) -> reqwest::Response {
-    http::Response::builder()
+    ::http::Response::builder()
         .status(200)
         .body(reqwest::Body::from(bytes))
         .unwrap()
@@ -136,7 +138,7 @@ async fn metadata_and_archive_limits_and_checksums_fail_closed() {
     let path = directory.path().join("archive");
     let mut entry = catalog().evaluators.remove(0);
     entry.size_bytes = 3;
-    entry.sha256 = format!("{:x}", Sha256::digest(b"abc"));
+    entry.archive_blake3 = blake3::hash(b"abc").to_hex().to_string();
     download(response_body(b"abc".to_vec()), &path, &entry)
         .await
         .unwrap();
@@ -155,6 +157,8 @@ async fn metadata_and_archive_limits_and_checksums_fail_closed() {
 async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     pool: sqlx::PgPool,
 ) {
+    use std::time::Duration;
+
     use sqlx::ConnectOptions;
 
     use crate::context::{
@@ -162,6 +166,20 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         output::OutputFormat,
         wasm,
     };
+    let invalid_digest = sqlx::query(
+        "INSERT INTO evaluator_official_manifests(digest,manifest,signature)
+         VALUES (repeat('0',96),decode('01','hex'),decode('01','hex'))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        invalid_digest
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("23514")
+    );
     let storage = crate::operations::evaluators::test_storage::Storage::start()
         .await
         .unwrap();
@@ -290,12 +308,34 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         crate::operations::evaluators::EvaluatorClient::operator(context.clone(), "vigilo")
             .await
             .unwrap();
+    let first_archive = std::fs::read(&path).unwrap();
+    entry.size_bytes = first_archive.len() as u64;
+    entry.archive_blake3 = blake3::hash(&first_archive).to_hex().to_string();
+    let newer_archive = std::fs::read(&newer_path).unwrap();
+    newer_entry.size_bytes = newer_archive.len() as u64;
+    newer_entry.archive_blake3 = blake3::hash(&newer_archive).to_hex().to_string();
+    let (trust, sign) = signing::fixture();
+    let manifest = serde_json::to_vec(&serde_json::json!({
+        "format": FORMAT,
+        "collection": "2026.10.29.1",
+        "source_commit": "a".repeat(40),
+        "evaluators": [&newer_entry],
+    }))
+    .unwrap();
+    let signature = sign(&manifest);
+    trust.verify(&manifest, &signature).unwrap();
+    let signed = Arc::new(
+        crate::operations::evaluators::VerifiedOfficialManifest::verified(manifest, signature),
+    );
     let original_hash = entry.artifact_blake3.clone();
     entry.artifact_blake3 = "0".repeat(64);
+    let failure = publish_archive(&publisher, path, &entry, signed.clone())
+        .await
+        .unwrap_err();
     assert!(
-        publish_archive(&publisher, path.clone(), &entry)
-            .await
-            .is_err()
+        failure
+            .to_string()
+            .contains("package does not match catalog")
     );
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluators")
         .fetch_one(&pool)
@@ -303,8 +343,27 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .unwrap();
     assert_eq!(count, 0);
     entry.artifact_blake3 = original_hash;
-    publish_archive(&publisher, newer_path, &newer_entry)
+    publish_archive(&publisher, newer_path, &newer_entry, signed)
         .await
+        .unwrap();
+    let newer_id = crate::operations::evaluators::EvaluatorId::parse(&format!(
+        "vigilo/{}:{}",
+        newer_entry.name, newer_entry.version
+    ))
+    .unwrap();
+    let evidence = publisher
+        .official_publication_manifest(&newer_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        publisher.publication_evidence(&newer_id).await.unwrap(),
+        Some(crate::operations::evaluators::PublicationEvidence::Official { archive_blake3, manifest_digest })
+            if archive_blake3 == newer_entry.archive_blake3
+                && manifest_digest == blake3::hash(&evidence.manifest).to_hex().as_str()
+    ));
+    trust
+        .verify(&evidence.manifest, &evidence.signature)
         .unwrap();
     let newer_before: serde_json::Value =
         sqlx::query_scalar("SELECT to_jsonb(e) FROM evaluators e WHERE version = $1")
@@ -312,12 +371,9 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
             .fetch_one(&pool)
             .await
             .unwrap();
-    let first_archive = std::fs::read(path).unwrap();
     let other_archive = std::fs::read(other_path).unwrap();
-    for (entry, archive) in [(&mut entry, &first_archive), (&mut other, &other_archive)] {
-        entry.size_bytes = archive.len() as u64;
-        entry.sha256 = format!("{:x}", Sha256::digest(archive));
-    }
+    other.size_bytes = other_archive.len() as u64;
+    other.archive_blake3 = blake3::hash(&other_archive).to_hex().to_string();
     let mut pinned = catalog();
     pinned.evaluators = vec![entry, other];
     let [first, second] = pinned.evaluators.as_slice() else {
@@ -354,6 +410,23 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     assert_eq!((replay.installed, replay.already_present), (1, 1));
     let complete = install_fixture(&context, &pinned, vec![]).await.unwrap();
     assert_eq!((complete.installed, complete.already_present), (0, 2));
+    let stored: (i64, i64) = sqlx::query_as(
+        "SELECT count(*),count(DISTINCT official_manifest_digest)
+           FROM evaluator_package_releases WHERE official_manifest_digest IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        (3, 2),
+        "the two entries in the pinned collection share a manifest"
+    );
+    pinned.evaluators[0].archive_blake3 = "0".repeat(64);
+    let conflict = install_fixture(&context, &pinned, vec![])
+        .await
+        .unwrap_err();
+    assert!(format!("{conflict:#}").contains("lacks matching official publication evidence"));
     let newer_after: serde_json::Value =
         sqlx::query_scalar("SELECT to_jsonb(e) FROM evaluators e WHERE version = $1")
             .bind(newer_version)
@@ -393,26 +466,34 @@ async fn install_fixture(
     archives: Vec<(&str, Option<Vec<u8>>)>,
 ) -> anyhow::Result<EvaluatorInstallation> {
     let bytes = serde_json::to_vec(catalog).unwrap();
-    let sha = format!("{:x}", Sha256::digest(&bytes));
-    let assets = std::iter::once(serde_json::json!({"name":"catalog.json", "size":bytes.len()}))
-        .chain(
-            catalog
-                .evaluators
-                .iter()
-                .map(|entry| serde_json::json!({"name":entry.asset,"size":entry.size_bytes})),
-        )
-        .collect::<Vec<_>>();
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    let (trust, sign) = signing::fixture();
+    let signature = sign(&bytes);
+    let assets = [
+        serde_json::json!({"name":MANIFEST_NAME,"size":bytes.len()}),
+        serde_json::json!({"name":SIGNATURE_NAME,"size":signature.len()}),
+    ]
+    .into_iter()
+    .chain(
+        catalog
+            .evaluators
+            .iter()
+            .map(|entry| serde_json::json!({"name":entry.asset,"size":entry.size_bytes})),
+    )
+    .collect::<Vec<_>>();
     let release = serde_json::json!({"tag_name":format!("evaluators/{}",catalog.collection),"draft":false,"prerelease":false,"assets":assets});
     let mut responses = std::collections::VecDeque::from([
         (true, "", Some(serde_json::to_vec(&release).unwrap())),
-        (false, "catalog.json", Some(bytes)),
+        (false, MANIFEST_NAME, Some(bytes)),
+        (false, SIGNATURE_NAME, Some(signature)),
     ]);
     responses.extend(archives.into_iter().map(|(name, data)| (false, name, data)));
     let result = install_from_source(
         context,
         Some(&catalog.collection),
-        Some(&sha),
+        Some(&digest),
         Default::default(),
+        &trust,
         |url, api| {
             let (expected_api, expected_name, data) =
                 responses.pop_front().expect("unexpected archive request");
@@ -436,8 +517,9 @@ async fn install_fixture(
 
 fn release_json(collection: &str) -> serde_json::Value {
     serde_json::json!({"tag_name":format!("evaluators/{collection}"), "draft":false,
-        "prerelease":false, "assets":[{"name":"catalog.json","size":2000},
-            {"name":"sentiment-basic-en-0.1.0.tar.gz","size":123}]})
+        "prerelease":false, "assets":[{"name":MANIFEST_NAME,"size":2000},
+            {"name":"sentiment-basic-en-0.1.0.tar.gz","size":123},
+            {"name":SIGNATURE_NAME,"size":MAX_SIGNATURE_BYTES}]})
 }
 
 async fn discover_fixture(
@@ -445,14 +527,23 @@ async fn discover_fixture(
     replies: Vec<serde_json::Value>,
 ) -> anyhow::Result<Catalog> {
     let mut replies = std::collections::VecDeque::from(replies);
-    discover(pin, None, MAX_ARCHIVE, |url, api| {
+    let (trust, sign) = signing::fixture();
+    let mut signature = None;
+    discover(pin, None, MAX_ARCHIVE, &trust, |url, api| {
         assert_eq!(url.scheme(), "https");
         assert_eq!(
             url.host_str().unwrap(),
             if api { "api.github.com" } else { "github.com" }
         );
+        if !api && url.path().ends_with(SIGNATURE_NAME) {
+            return std::future::ready(Ok(response_body(signature.take().unwrap())));
+        }
         let reply = replies.pop_front().expect("unexpected request");
-        std::future::ready(Ok(response_body(serde_json::to_vec(&reply).unwrap())))
+        let bytes = serde_json::to_vec(&reply).unwrap();
+        if !api {
+            signature = Some(sign(&bytes));
+        }
+        std::future::ready(Ok(response_body(bytes)))
     })
     .await
 }
@@ -492,6 +583,50 @@ async fn latest_compatible_selection_and_explicit_pin_use_collection_catalogs() 
 }
 
 #[tokio::test]
+async fn discovery_skips_recognized_older_catalogs_only_during_automatic_selection() {
+    let mut older = release_json("2026.10.29.1");
+    for names in [
+        &["catalog.json"][..],
+        &["catalog.v2.json", "catalog.v2.jws"],
+    ] {
+        older["assets"] = serde_json::json!(
+            names
+                .iter()
+                .map(|name| serde_json::json!({"name":name,"size":123}))
+                .collect::<Vec<_>>()
+        );
+        let selected = discover_fixture(
+            None,
+            vec![
+                serde_json::json!([older, release_json("2026.10.28.1")]),
+                serde_json::to_value(catalog()).unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(selected.collection, "2026.10.28.1");
+        let error = discover_fixture(Some("2026.10.29.1"), vec![older.clone()])
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("older catalog format"));
+    }
+
+    older["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"name": MANIFEST_NAME, "size": 2000}));
+    let error = discover_fixture(
+        None,
+        vec![serde_json::json!([older, release_json("2026.10.28.1")])],
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains(SIGNATURE_NAME));
+}
+
+#[tokio::test]
 async fn discovery_rejects_missing_assets_forged_catalogs_and_hidden_releases() {
     for mutate in [
         (|r: &mut serde_json::Value| r["assets"] = serde_json::json!([]))
@@ -527,7 +662,8 @@ async fn discovery_rejects_missing_assets_forged_catalogs_and_hidden_releases() 
             .await
             .is_err()
     );
-    let error = discover(None, None, MAX_ARCHIVE, |_, _| {
+    let trust = signing::fixture().0;
+    let error = discover(None, None, MAX_ARCHIVE, &trust, |_, _| {
         std::future::ready(Err(anyhow::anyhow!("transport failure")))
     })
     .await;
@@ -537,18 +673,28 @@ async fn discovery_rejects_missing_assets_forged_catalogs_and_hidden_releases() 
 #[tokio::test]
 async fn pinned_catalog_checks_the_original_bytes() {
     let mut bytes = serde_json::to_vec(&catalog()).unwrap();
-    let compact_sha = format!("{:x}", Sha256::digest(&bytes));
+    let compact_digest = blake3::hash(&bytes).to_hex().to_string();
     bytes.push(b'\n');
-    let actual_sha = format!("{:x}", Sha256::digest(&bytes));
-    for (sha, expected) in [(compact_sha, false), (actual_sha, true)] {
-        let result = discover(Some("2026.10.28.1"), Some(&sha), MAX_ARCHIVE, |_, api| {
-            let data = if api {
-                serde_json::to_vec(&release_json("2026.10.28.1")).unwrap()
-            } else {
-                bytes.clone()
-            };
-            std::future::ready(Ok(response_body(data)))
-        })
+    let actual_digest = blake3::hash(&bytes).to_hex().to_string();
+    let (trust, sign) = signing::fixture();
+    let signature = sign(&bytes);
+    for (digest, expected) in [(compact_digest, false), (actual_digest, true)] {
+        let result = discover(
+            Some("2026.10.28.1"),
+            Some(&digest),
+            MAX_ARCHIVE,
+            &trust,
+            |url, api| {
+                let data = if api {
+                    serde_json::to_vec(&release_json("2026.10.28.1")).unwrap()
+                } else if url.path().ends_with(SIGNATURE_NAME) {
+                    signature.clone()
+                } else {
+                    bytes.clone()
+                };
+                std::future::ready(Ok(response_body(data)))
+            },
+        )
         .await;
         if expected {
             assert_eq!(result.unwrap().collection, "2026.10.28.1");
@@ -558,10 +704,36 @@ async fn pinned_catalog_checks_the_original_bytes() {
                     .err()
                     .unwrap()
                     .to_string()
-                    .contains("catalog SHA-256 does not match pin")
+                    .contains("catalog BLAKE3-256 does not match pin")
             );
         }
     }
+}
+
+#[tokio::test]
+async fn discovery_rejects_tampering_before_trying_an_older_release() {
+    let (trust, sign) = signing::fixture();
+    let releases = serde_json::json!([release_json("2026.10.28.1"), release_json("2026.10.29.1")]);
+    let mut manifest = catalog();
+    manifest.collection = "2026.10.29.1".into();
+    let bytes = serde_json::to_vec(&manifest).unwrap();
+    let signature = sign(&bytes);
+    manifest.evaluators[0].archive_blake3 = "c".repeat(64);
+    let mut bodies = std::collections::VecDeque::from([
+        serde_json::to_vec(&releases).unwrap(),
+        serde_json::to_vec(&manifest).unwrap(),
+        signature,
+    ]);
+    let error = discover(None, None, MAX_ARCHIVE, &trust, |_, _| {
+        std::future::ready(Ok(response_body(
+            bodies.pop_front().expect("unexpected fallback"),
+        )))
+    })
+    .await
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("signature does not match"));
+    assert!(bodies.is_empty());
 }
 
 #[tokio::test]

@@ -138,12 +138,13 @@ export DEV_S3_PORT="${storage##*:}"
 export VIGILO_BLOB_TEST_ENDPOINT="http://$storage"
 export VIGILO_BLOB_TEST_BUCKET="$DEV_S3_BUCKET"
 export VIGILO_E2E_MULTI_DATABASE=1
+unset VIGILO_SYSTEM_CONFIG
 export VIGILO_STORAGE_CONFIG="$scratch/storage.toml"
 export VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG="$scratch/registry-storage.toml"
 unset PGHOSTADDR PGHOST PGPORT PGUSER PGDATABASE PGPASSWORD PGSSLROOTCERT
 unset PGSSLCERT PGSSLKEY PGSSLMODE PGAPPNAME PGOPTIONS
 cat > "$VIGILO_STORAGE_CONFIG" <<CONFIG
-provider = 's3'
+adapter = 's3'
 alias = 'cases'
 bucket = 'vigilo-ci-runtime'
 prefix = 'runtime-tests'

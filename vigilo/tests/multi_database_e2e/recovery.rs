@@ -66,7 +66,7 @@ async fn outbox_replays_confirmed_message_after_publisher_crash() -> anyhow::Res
     let channel = broker.create_channel().await?;
     let queue = format!("vigilo.{}.worker", fixture.config.mq_namespace);
     let first = channel
-        .basic_get(&queue, BasicGetOptions::default())
+        .basic_get(queue.as_str().into(), BasicGetOptions::default())
         .await?
         .ok_or_else(|| anyhow::anyhow!("confirmed message must survive the publisher crash"))?;
     assert_eq!(
@@ -88,7 +88,7 @@ async fn outbox_replays_confirmed_message_after_publisher_crash() -> anyhow::Res
     assert_eq!(pending().await?, original);
     assert!(
         channel
-            .basic_get(&queue, BasicGetOptions::default())
+            .basic_get(queue.as_str().into(), BasicGetOptions::default())
             .await?
             .is_none()
     );
@@ -106,7 +106,7 @@ async fn outbox_replays_confirmed_message_after_publisher_crash() -> anyhow::Res
     assert_eq!(expired.rows_affected(), 1);
     once()?;
     let second = channel
-        .basic_get(&queue, BasicGetOptions::default())
+        .basic_get(queue.as_str().into(), BasicGetOptions::default())
         .await?
         .ok_or_else(|| anyhow::anyhow!("replacement publisher must replay the event"))?;
     assert_eq!(second.routing_key, first.routing_key);
@@ -129,7 +129,7 @@ async fn outbox_replays_confirmed_message_after_publisher_crash() -> anyhow::Res
     );
     assert!(
         channel
-            .basic_get(&queue, BasicGetOptions::default())
+            .basic_get(queue.as_str().into(), BasicGetOptions::default())
             .await?
             .is_none()
     );
@@ -153,12 +153,12 @@ async fn outbox_replays_confirmed_message_after_publisher_crash() -> anyhow::Res
     }
     assert!(
         channel
-            .basic_get(&queue, BasicGetOptions::default())
+            .basic_get(queue.as_str().into(), BasicGetOptions::default())
             .await?
             .is_none()
     );
-    channel.close(200, "replay verified").await?;
-    broker.close(200, "replay verified").await?;
+    channel.close(200, "replay verified".into()).await?;
+    broker.close(200, "replay verified".into()).await?;
 
     let attempts: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT status::text,broker_message_id FROM execution_attempts WHERE run_id=$1",
@@ -345,12 +345,12 @@ async fn interrupt_cli_commit(
         .bind(blocker)
         .execute(&mut *barrier)
         .await?;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE FUNCTION hold_cli_commit() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN PERFORM pg_advisory_xact_lock(42188,{blocker}); RETURN NEW; END $$;
          CREATE TRIGGER hold_cli_commit AFTER {event} ON {table}
          FOR EACH ROW WHEN ({condition}) EXECUTE FUNCTION hold_cli_commit();",
-    ))
+    )))
     .execute(db)
     .await?;
     let mut command = tokio::process::Command::from(vigilo_command(
@@ -398,9 +398,9 @@ async fn interrupt_cli_commit(
         );
     }
     barrier.rollback().await?;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP TRIGGER hold_cli_commit ON {table}; DROP FUNCTION hold_cli_commit();",
-    ))
+    )))
     .execute(db)
     .await?;
     Ok(())
@@ -466,7 +466,7 @@ async fn shard_move_replays_committed_target_page_and_fences_old_route() -> anyh
             let query =
                 format!("SELECT to_jsonb(r) FROM {table} r WHERE run_id=$1 AND run_shard=0");
             async move {
-                sqlx::query_scalar::<_, Value>(&query)
+                sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(query))
                     .bind(run)
                     .fetch_all(&db)
                     .await

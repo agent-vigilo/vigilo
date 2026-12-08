@@ -11,7 +11,7 @@ flowchart TD
 
     Identifier{Fully qualified identifier?}
     State{Requested state valid?}
-    Update[Update evaluator lifecycle state]
+    Update[Apply permitted state transition and preserve compromise reason]
     Updated{Any evaluator row updated?}
 
     Success([Success response])

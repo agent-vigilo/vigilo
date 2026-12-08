@@ -12,6 +12,9 @@ use vigilo::operations::{
     },
 };
 
+#[path = "../support/publisher.rs"]
+mod publisher_fixture;
+
 use super::*;
 #[tokio::test]
 async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -> Result<()> {
@@ -22,7 +25,7 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
     let profile_file = root.path().join("profile.json");
     let prefix = format!("plan-acceptance/{}", Uuid::now_v7());
     let owner = format!(
-        "provider='s3'\nalias='cases'\nbucket='{}'\nprefix='{prefix}'\nregion='us-east-1'\nendpoint='{}'\nread_endpoint_variable='VIGILO_PLAN_READ_ENDPOINT'\nallow_http=true\npath_style=true\n[credential_variables]\naccess_key='VIGILO_BLOB_TEST_ACCESS_KEY_ID'\nsecret_key='VIGILO_BLOB_TEST_SECRET_ACCESS_KEY'\n",
+        "adapter='s3'\nalias='cases'\nbucket='{}'\nprefix='{prefix}'\nregion='us-east-1'\nendpoint='{}'\nread_endpoint_variable='VIGILO_PLAN_READ_ENDPOINT'\nallow_http=true\npath_style=true\n[credential_variables]\naccess_key='VIGILO_BLOB_TEST_ACCESS_KEY_ID'\nsecret_key='VIGILO_BLOB_TEST_SECRET_ACCESS_KEY'\n",
         env("VIGILO_BLOB_TEST_BUCKET")?,
         env("VIGILO_BLOB_TEST_ENDPOINT")?
     );
@@ -48,7 +51,8 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
     let prepared = publisher
         .prepare_package(archive.as_slice(), &cancel)
         .await?;
-    let published = publisher.publish(prepared).await?;
+    let signer = publisher_fixture::Signer::register(&db, &namespace).await?;
+    let published = publisher.publish(signer.attach(prepared)?).await?;
     let evaluator = published.evaluator.id;
     let descriptor: Value =
         sqlx::query_scalar("SELECT descriptor FROM evaluator_package_releases WHERE attempt_id=$1")
@@ -338,7 +342,7 @@ async fn publication_success_survives_later_write_failure(
     arguments: &[String],
     id: Uuid,
 ) -> Result<()> {
-    sqlx::raw_sql(&format!("CREATE FUNCTION reject_post_publication_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS(SELECT 1 FROM runs r JOIN run_plans p ON p.run_id=r.id WHERE r.id='{id}' AND p.status='ready' AND r.coordinator_id IS NULL) THEN RAISE EXCEPTION 'post-publication write unavailable'; END IF; RETURN NULL; END $$; CREATE TRIGGER reject_post_publication_write BEFORE UPDATE ON runs FOR EACH STATEMENT EXECUTE FUNCTION reject_post_publication_write();"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE FUNCTION reject_post_publication_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS(SELECT 1 FROM runs r JOIN run_plans p ON p.run_id=r.id WHERE r.id='{id}' AND p.status='ready' AND r.coordinator_id IS NULL) THEN RAISE EXCEPTION 'post-publication write unavailable'; END IF; RETURN NULL; END $$; CREATE TRIGGER reject_post_publication_write BEFORE UPDATE ON runs FOR EACH STATEMENT EXECUTE FUNCTION reject_post_publication_write();")))
         .execute(db).await?;
     let result = success(arguments).await;
     sqlx::raw_sql("DROP TRIGGER reject_post_publication_write ON runs; DROP FUNCTION reject_post_publication_write();").execute(db).await?;
@@ -364,7 +368,7 @@ async fn publication_commit_failure_releases_owner(
     arguments: &[String],
     id: Uuid,
 ) -> Result<()> {
-    sqlx::raw_sql(&format!("CREATE FUNCTION reject_publication_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.run_id='{id}' AND NEW.status='ready' THEN RAISE EXCEPTION 'publication commit interrupted'; END IF; RETURN NULL; END $$; CREATE CONSTRAINT TRIGGER reject_publication_commit AFTER UPDATE ON run_plans DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_publication_commit();"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE FUNCTION reject_publication_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.run_id='{id}' AND NEW.status='ready' THEN RAISE EXCEPTION 'publication commit interrupted'; END IF; RETURN NULL; END $$; CREATE CONSTRAINT TRIGGER reject_publication_commit AFTER UPDATE ON run_plans DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_publication_commit();")))
         .execute(db).await?;
     let result = output(arguments).await;
     sqlx::raw_sql("DROP TRIGGER reject_publication_commit ON run_plans; DROP FUNCTION reject_publication_commit();").execute(db).await?;

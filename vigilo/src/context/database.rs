@@ -41,7 +41,6 @@ pub(crate) use circuit_breaker::{
 };
 use moka::future::Cache;
 use sqlx::{
-    Executor,
     PgPool,
     Postgres,
     Transaction,
@@ -1137,7 +1136,9 @@ impl DatabaseRouter {
             route.placement.run_id,
             route.placement.run_shard,
         );
-        (&mut *tx).execute(setup.as_str()).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(setup))
+            .execute(&mut *tx)
+            .await?;
         self.validate_or_repair_admission(
             &route.placement,
             &mut tx,

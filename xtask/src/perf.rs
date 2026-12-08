@@ -44,7 +44,7 @@ mod fixture;
 mod model;
 #[path = "../../vigilo/tests/support/postgres_probe.rs"]
 mod postgres_probe;
-mod process;
+pub(crate) mod process;
 mod projection;
 mod provenance;
 mod query_budget;

@@ -16,6 +16,7 @@ use clap::{
 
 mod args;
 pub(crate) mod commands;
+mod system_config;
 use commands::Command;
 #[cfg(test)]
 pub(crate) use commands::worker::claim_hinted_chunk_with_route_refresh;
@@ -40,6 +41,14 @@ pub(super) trait Executable {
     after_help = "Agent tip: use `-q -f toon` for compact structured output in AI agent and LLM tool-call workflows. Use `-f json` when exact JSON parsing is required."
 )]
 pub(crate) struct App {
+    /// Deployment settings from a System.toml file.
+    #[arg(
+        long = "config",
+        env = "VIGILO_SYSTEM_CONFIG",
+        global = true,
+        value_name = "FILE"
+    )]
+    pub system_config: Option<std::path::PathBuf>,
     /// Operator evaluator HTTP ceilings and credential bindings (JSON).
     #[arg(long, env = "VIGILO_EVALUATOR_HTTP_CONFIG")]
     pub evaluator_http_config: Option<std::path::PathBuf>,
@@ -47,7 +56,7 @@ pub(crate) struct App {
     #[arg(long, env = "VIGILO_EVALUATOR_HTTP_POLICY_MAX_AGE_SECONDS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=3600))]
     pub evaluator_http_policy_max_age_seconds: u64,
     /// Database URL (connection string)
-    #[arg(long, env = "DATABASE_URL")]
+    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     pub database_url: Option<String>,
 
     /// Maximum Postgres connections in each database pool
@@ -226,7 +235,7 @@ mod tests {
         assert!(
             database
                 .command
-                .context_config("primary")
+                .context_config("primary", &super::system_config::SystemConfig::default())
                 .unwrap()
                 .messaging
                 .is_none()
@@ -244,7 +253,7 @@ mod tests {
         .unwrap();
         let messaging = coordinator
             .command
-            .context_config("primary")
+            .context_config("primary", &super::system_config::SystemConfig::default())
             .unwrap()
             .messaging
             .unwrap();
@@ -269,7 +278,7 @@ mod tests {
             assert_eq!(
                 runtime
                     .command
-                    .context_config("primary")
+                    .context_config("primary", &super::system_config::SystemConfig::default())
                     .unwrap()
                     .agent_credentials,
                 Some(std::path::PathBuf::from("operator.json"))
@@ -286,7 +295,7 @@ mod tests {
         assert!(
             database
                 .command
-                .context_config("primary")
+                .context_config("primary", &super::system_config::SystemConfig::default())
                 .unwrap()
                 .agent_credentials
                 .is_none()
@@ -312,7 +321,7 @@ mod tests {
 
         let error = app
             .command
-            .context_config("primary")
+            .context_config("primary", &super::system_config::SystemConfig::default())
             .err()
             .expect("invalid messaging circuit range must fail");
 

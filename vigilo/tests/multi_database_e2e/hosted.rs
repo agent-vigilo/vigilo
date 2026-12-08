@@ -131,6 +131,7 @@ impl Fixture {
             "single-default".into(),
         );
         config.agent_credentials_allow_http_loopback = true;
+        config.agent_tls_minimum = vigilo::tls::Minimum::Classical12;
         let registry =
             tokio::fs::read_to_string(std::env::var("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")?)
                 .await?;
@@ -249,9 +250,9 @@ impl Fixture {
         ] {
             for object in &mut row {
                 object["tenant_id"] = json!(tenant);
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "INSERT INTO {table} SELECT (jsonb_populate_record(NULL::{table},$1)).*"
-                ))
+                )))
                 .bind(&*object)
                 .execute(&mut *tx)
                 .await?;

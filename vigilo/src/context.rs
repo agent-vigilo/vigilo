@@ -10,7 +10,15 @@
 //! runtime, db, mq, or command modules. Message-queue configuration is present
 //! only for coordinator and worker commands.
 
-use std::sync::Arc;
+use std::{
+    path::{
+        Path,
+        PathBuf,
+    },
+    sync::Arc,
+};
+
+use crate::blob_storage::config::OwnerConfig;
 
 pub(crate) mod database;
 pub(crate) mod http;
@@ -32,6 +40,9 @@ struct ContextInner {
     pub reg: registry::Context,
     pub wasm: wasm::Context,
     pub storage: storage::Context,
+    registry_owner_path: Option<PathBuf>,
+    storage_tls_floor: Option<crate::tls::Minimum>,
+    presigned_uploads: Option<crate::operations::evaluators::PresignedUploads>,
     standalone_evaluator_storage:
         Option<tokio::sync::OnceCell<crate::operations::evaluators::RegistryBinding>>,
 }
@@ -59,14 +70,15 @@ impl Context {
                 deferred_health: Default::default(),
                 http_policies: Default::default(),
                 storage: storage::Context::default(),
+                registry_owner_path: None,
+                storage_tls_floor: None,
+                presigned_uploads: None,
                 standalone_evaluator_storage: Some(Default::default()),
                 dbr: database::Context {
                     config: database_config,
                     cell: Default::default(),
                 },
-                http: http::Context {
-                    cell: Default::default(),
-                },
+                http: Default::default(),
                 mq: messaging::Context {
                     config: messaging_config,
                     cell: Default::default(),
@@ -130,6 +142,7 @@ impl Context {
         inner.mq.config = self.0.mq.config.clone();
         inner.wasm.config = self.0.wasm.config.clone();
         inner.callback_issuer = self.0.callback_issuer.clone();
+        inner.http = self.0.http.authority_view();
         view.1 = self.1;
         view.2 = self.2.clone();
         view.3 = self.3.clone();
@@ -144,7 +157,7 @@ impl Context {
         self.3 = Arc::new(service);
         self
     }
-    pub(crate) fn evaluator_http(
+    pub(crate) async fn evaluator_http(
         &self,
         policy: Arc<vigilo::evaluator_http::Snapshot>,
         execution: crate::agent_client::credentials::Execution,
@@ -152,7 +165,12 @@ impl Context {
         Arc<crate::evaluator_requests::Invocation>,
         crate::evaluator_requests::Cancellation,
     )> {
-        self.3.invocation(policy, self.2.clone(), execution)
+        self.3.invocation(
+            policy,
+            self.2.clone(),
+            execution,
+            Some(self.outbound_tls().await?),
+        )
     }
 
     /// Configure freshness before sharing the process context.
@@ -183,6 +201,19 @@ impl Context {
         self
     }
 
+    /// Set the operator-owned outbound TLS policy before sharing the runtime.
+    pub(crate) fn with_agent_tls(
+        mut self,
+        minimum: crate::tls::Minimum,
+        ca_file: Option<std::path::PathBuf>,
+        certificate: Option<crate::tls::ServerCertificate>,
+    ) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("unshared runtime construction")
+            .http = http::Context::new(minimum, ca_file, certificate);
+        self
+    }
+
     /// Attach operator-owned credential resolution without changing run profiles.
     pub(crate) fn with_agent_credentials(
         mut self,
@@ -204,6 +235,60 @@ impl Context {
         self
     }
 
+    /// Install standalone storage bindings before the context is shared.
+    pub(crate) fn with_storage_bindings(
+        mut self,
+        runs: Option<PathBuf>,
+        registry: Option<PathBuf>,
+        minimum: Option<crate::tls::Minimum>,
+        presigned_uploads: Option<crate::operations::evaluators::PresignedUploads>,
+    ) -> Self {
+        let inner = Arc::get_mut(&mut self.0).expect("unshared runtime construction");
+        inner.storage = storage::Context::configured(runs, minimum);
+        inner.registry_owner_path = registry;
+        inner.storage_tls_floor = minimum;
+        inner.presigned_uploads = presigned_uploads;
+        self
+    }
+
+    pub(crate) fn registry_transport_policy(
+        &self,
+    ) -> (
+        Option<crate::tls::Minimum>,
+        Option<crate::operations::evaluators::PresignedUploads>,
+    ) {
+        (self.0.storage_tls_floor, self.0.presigned_uploads)
+    }
+
+    /// Use a command's explicit owner or the shared run storage binding.
+    pub(crate) async fn run_storage_owner(
+        &self,
+        path: Option<&Path>,
+    ) -> anyhow::Result<OwnerConfig> {
+        match path {
+            Some(path) => Ok(OwnerConfig::load(path)?.with_tls_floor(self.0.storage_tls_floor)),
+            None => Ok(self.0.storage.owner().await?.clone()),
+        }
+    }
+
+    /// Resolve registry storage for both registry reads and maintenance.
+    pub(crate) fn registry_storage_owner(
+        &self,
+        path: Option<&Path>,
+    ) -> anyhow::Result<OwnerConfig> {
+        use anyhow::Context as _;
+        let fallback;
+        let path = match path.or(self.0.registry_owner_path.as_deref()) {
+            Some(path) => path,
+            None => {
+                fallback = std::env::var_os("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")
+                    .context("services.storage.registry or VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG is required for evaluator artifacts")?;
+                Path::new(&fallback)
+            }
+        };
+        Ok(OwnerConfig::load(path)?.with_tls_floor(self.0.storage_tls_floor))
+    }
+
     pub(crate) async fn evaluator_registry_storage(
         &self,
     ) -> anyhow::Result<&crate::operations::evaluators::RegistryBinding> {
@@ -216,13 +301,9 @@ impl Context {
             .as_ref()
             .context("evaluator registry storage must be configured by the host")?
             .get_or_try_init(|| async {
-                let path = std::env::var_os("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG").context(
-                    "VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG is required for evaluator artifacts",
-                )?;
+                let context = self.clone();
                 tokio::task::spawn_blocking(move || {
-                    let owner = crate::blob_storage::config::OwnerConfig::load(
-                        std::path::Path::new(&path),
-                    )?;
+                    let owner = context.registry_storage_owner(None)?;
                     crate::operations::evaluators::RegistryBinding::standalone(owner)
                 })
                 .await?
@@ -258,7 +339,11 @@ impl Context {
         self.0.dbr.get().await
     }
 
-    pub async fn http(&self) -> anyhow::Result<&reqwest::Client> {
+    pub(crate) async fn outbound_tls(&self) -> anyhow::Result<Arc<crate::tls::ClientPolicy>> {
+        self.0.http.policy().await
+    }
+
+    pub(crate) async fn http(&self) -> anyhow::Result<&crate::agent_client::transport::Client> {
         self.0.http.get().await
     }
 

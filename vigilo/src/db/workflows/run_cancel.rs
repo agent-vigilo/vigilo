@@ -330,14 +330,11 @@ async fn cancel_unadmitted_plan(
     for (alias, shards) in placements {
         let local = router.execution_database(&alias).await?;
         let mut tx = local.begin().await?;
-        sqlx::Executor::execute(
-            &mut *tx,
-            format!(
-                "{}SET LOCAL statement_timeout='30s'",
-                crate::db::scope::system_settings(tenant_id, run_id)
-            )
-            .as_str(),
-        )
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "{}SET LOCAL statement_timeout='30s'",
+            crate::db::scope::system_settings(tenant_id, run_id)
+        )))
+        .execute(&mut *tx)
         .await?;
         for shard in &shards {
             crate::db::shard_write_fence::lock_exclusive(&mut tx, run_id, *shard).await?;

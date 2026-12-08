@@ -83,23 +83,13 @@ impl Failure {
         }
     }
 
-    pub(crate) fn transport(error: reqwest::Error, phase: &str, status: Option<u16>) -> Self {
-        let kind = if error.is_timeout() {
-            Kind::Timeout
-        } else if error.is_builder() || error.is_redirect() {
-            Kind::Configuration
-        } else {
-            Kind::Transport
-        };
-        Self {
-            kind,
-            http_status: status,
-            retryable: matches!(kind, Kind::Timeout | Kind::Transport),
-            retry_not_before: None,
-            retry_delay_secs: None,
-            invocation: None,
-            message: format!("{phase}: {}", error.without_url()),
-        }
+    /// A transport error can contain endpoint or credential data. Persist only
+    /// the calling phase while preserving the worker-owned retry classification.
+    pub(crate) fn network(message: &str, status: Option<u16>) -> Self {
+        let mut failure = Self::terminal(Kind::Transport, message);
+        failure.http_status = status;
+        failure.retryable = true;
+        failure
     }
 
     /// Interpret HTTP policy at response receipt time. Invalid advice falls back

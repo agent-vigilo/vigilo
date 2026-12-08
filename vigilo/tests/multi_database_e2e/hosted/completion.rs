@@ -13,7 +13,11 @@ use lapin::{
 };
 use tokio::io::AsyncWriteExt as _;
 use vigilo::operations::{
+    AdmissionProgress,
+    AggregationProgress,
+    Error,
     RunCompletedEventV1,
+    RunTarget,
     UserClient,
 };
 
@@ -22,7 +26,10 @@ use super::*;
 async fn next_delivery(channel: &lapin::Channel, queue: &str) -> anyhow::Result<BasicGetMessage> {
     tokio::time::timeout(Duration::from_secs(90), async {
         loop {
-            if let Some(message) = channel.basic_get(queue, BasicGetOptions::default()).await? {
+            if let Some(message) = channel
+                .basic_get(queue.into(), BasicGetOptions::default())
+                .await?
+            {
                 return Ok(message);
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -94,7 +101,7 @@ impl Fixture {
         let channel = first_connection.create_channel().await?;
         channel
             .exchange_declare(
-                &exchange,
+                exchange.as_str().into(),
                 ExchangeKind::Topic,
                 ExchangeDeclareOptions {
                     durable: true,
@@ -105,7 +112,7 @@ impl Fixture {
             .await?;
         channel
             .queue_declare(
-                &queue,
+                queue.as_str().into(),
                 QueueDeclareOptions {
                     durable: true,
                     ..Default::default()
@@ -115,9 +122,9 @@ impl Fixture {
             .await?;
         channel
             .queue_bind(
-                &queue,
-                &exchange,
-                RunCompletedEventV1::ROUTING_KEY,
+                queue.as_str().into(),
+                exchange.as_str().into(),
+                RunCompletedEventV1::ROUTING_KEY.into(),
                 QueueBindOptions::default(),
                 FieldTable::default(),
             )
@@ -146,11 +153,15 @@ impl Fixture {
             .prepare_run(self.input(run, upload)?, &self.stop)
             .await?;
         user.runs().accept_run(prepared, &self.stop).await?;
-        let stop = self.stop.clone();
-        self.tasks
-            .push(tokio::spawn(async move { coordinator.run(stop).await }));
-        self.start_worker();
-        self.start_worker();
+        if mixed {
+            drive_targeted_completion(&runtime, owner, other, run, &self.stop).await?;
+        } else {
+            let stop = self.stop.clone();
+            self.tasks
+                .push(tokio::spawn(async move { coordinator.run(stop).await }));
+            self.start_worker();
+            self.start_worker();
+        }
 
         let first = next_delivery(&channel, &queue).await?;
         assert_eq!(first.routing_key.as_str(), RunCompletedEventV1::ROUTING_KEY);
@@ -200,7 +211,9 @@ impl Fixture {
             .await?;
 
         // Processing finished, but the consumer disconnected before its ack.
-        first_connection.close(200, "restart before ack").await?;
+        first_connection
+            .close(200, "restart before ack".into())
+            .await?;
         let restarted = Connection::connect(&broker, ConnectionProperties::default()).await?;
         let channel = restarted.create_channel().await?;
         let repeated = next_delivery(&channel, &queue).await?;
@@ -220,20 +233,119 @@ impl Fixture {
         );
         self.verify_independent_read(owner, &repeated.data, &committed)
             .await?;
-        repeated.ack(BasicAckOptions::default()).await?;
+        assert!(repeated.ack(BasicAckOptions::default()).await?);
         assert!(
             channel
-                .basic_get(&queue, BasicGetOptions::default())
+                .basic_get(queue.as_str().into(), BasicGetOptions::default())
                 .await?
                 .is_none()
         );
-        restarted.close(200, "completion acknowledged").await?;
+        restarted
+            .close(200, "completion acknowledged".into())
+            .await?;
         pools.close().await;
         if !mixed {
             self.sample_oracle(run, 101).await?;
         }
         Ok(())
     }
+}
+
+/// Drive one admitted shard through the public targeted scheduler API and
+/// verify that stale or out-of-scope requests cannot advance its state.
+async fn drive_targeted_completion(
+    runtime: &HostedRuntime,
+    owner: Uuid,
+    other: Uuid,
+    run_id: Uuid,
+    stop: &CancellationToken,
+) -> anyhow::Result<()> {
+    let coordinator = runtime.coordinator();
+    let run = RunTarget {
+        tenant_id: owner,
+        run_id,
+    };
+    let foreign = RunTarget {
+        tenant_id: other,
+        ..run
+    };
+    let invalid = RunTarget {
+        run_id: Uuid::nil(),
+        ..run
+    };
+    assert!(matches!(
+        coordinator.finalize_run(invalid).await,
+        Err(Error::InvalidInput(_))
+    ));
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(matches!(
+        coordinator.admit_run(run, &cancelled).await,
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(
+        coordinator.admit_run(foreign, stop).await?,
+        AdmissionProgress::Deferred
+    );
+    assert!(!coordinator.finalize_run(foreign).await?);
+    assert!(!coordinator.finalize_run(run).await?);
+
+    let admission = coordinator.admit_run(run, stop).await?;
+    let AdmissionProgress::Ready(shards) = admission else {
+        anyhow::bail!("expected the small accepted run to be admitted");
+    };
+    let [shard] = shards.as_slice() else {
+        anyhow::bail!("expected one routed shard, got {shards:?}");
+    };
+    assert_eq!(shard.run, run);
+    assert_eq!(shard.database_alias, SHARD_ALIAS);
+    assert_eq!(
+        coordinator.admit_run(run, stop).await?,
+        AdmissionProgress::Ready(shards.clone())
+    );
+
+    let mut invalid_shard = shard.clone();
+    invalid_shard.run_shard = -1;
+    assert!(matches!(
+        coordinator.dispatch_run_shard(&invalid_shard).await,
+        Err(Error::InvalidInput(_))
+    ));
+    let mut stale = shard.clone();
+    stale.write_epoch += 1;
+    assert!(coordinator.dispatch_run_shard(&stale).await?.is_none());
+    let window = coordinator
+        .dispatch_run_shard(shard)
+        .await?
+        .context("dispatch window")?;
+    assert_eq!(window.chunks_dispatched, 1);
+    assert!(!window.has_more);
+    assert!(coordinator.dispatch_run_shard(shard).await?.is_none());
+    assert!(!coordinator.finalize_run(run).await?);
+
+    assert!(coordinator.publish_execution_outbox(SHARD_ALIAS).await? > 0);
+    assert_eq!(runtime.worker().once().await?, 1);
+    assert!(matches!(
+        coordinator.aggregate_run_shard(&stale).await,
+        Err(Error::Dependency(_))
+    ));
+    let mut progress = coordinator.aggregate_run_shard(shard).await?;
+    for _ in 0..3 {
+        if progress == AggregationProgress::Sealed {
+            break;
+        }
+        assert_eq!(progress, AggregationProgress::Advanced);
+        assert!(!coordinator.finalize_run(run).await?);
+        progress = coordinator.aggregate_run_shard(shard).await?;
+    }
+    assert_eq!(progress, AggregationProgress::Sealed);
+    assert_eq!(
+        coordinator.aggregate_run_shard(shard).await?,
+        AggregationProgress::Sealed
+    );
+    assert!(coordinator.finalize_run(run).await?);
+    assert!(!coordinator.finalize_run(run).await?);
+    assert!(coordinator.publish_control_outbox().await? > 0);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

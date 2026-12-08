@@ -219,6 +219,19 @@ pub(crate) struct Command {
     #[arg(long, env = "VIGILO_AGENT_CREDENTIALS")]
     pub(crate) agent_credentials: Option<std::path::PathBuf>,
 
+    /// Minimum TLS protection for outbound agent, evaluator, and credential-service HTTP
+    #[arg(
+        long,
+        env = "VIGILO_AGENT_TLS_MINIMUM",
+        value_enum,
+        default_value = "post-quantum"
+    )]
+    pub(crate) agent_tls_minimum: crate::tls::Minimum,
+
+    /// Operator PEM trust bundle for outbound agent, evaluator, and credential-service HTTPS
+    #[arg(long, env = "VIGILO_AGENT_TLS_CA_FILE")]
+    pub(crate) agent_tls_ca_file: Option<std::path::PathBuf>,
+
     /// Seconds between coordinator cycles in start mode
     #[arg(long, env = "VIGILO_COORDINATOR_TICK_SECONDS", default_value_t = COORDINATOR_TICK_SECONDS, value_parser = clap::value_parser!(u64).range(1..=3600))]
     pub tick_seconds: u64,

@@ -1,5 +1,5 @@
 # Registry objects are owned separately from staged cell inputs.
-provider = "s3"
+adapter = "s3"
 alias = "evaluator-registry"
 bucket = "vigilo-dev"
 prefix = "vigilo-registry"

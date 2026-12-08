@@ -74,7 +74,9 @@ impl Lease {
             self.settings(),
             self.run_id
         );
-        sqlx::Executor::fetch_one(&mut **tx, sql.as_str()).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&mut **tx)
+            .await?;
         Ok(())
     }
 }
@@ -311,7 +313,9 @@ pub(crate) async fn release(db: &PgPool, lease: Lease, error: Option<&str>) -> R
     let error = error.map(|message| message.chars().take(4096).collect::<String>());
     bounded(async {
         let mut tx = db.begin().await?;
-        sqlx::Executor::execute(&mut *tx, lease.settings().as_str()).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(lease.settings()))
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(queries::RELEASE_RUN)
             .bind(lease.run_id)
             .bind(lease.owner)

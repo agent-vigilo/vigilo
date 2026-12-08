@@ -26,9 +26,9 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
     let f = Fixture::with_size(&owned, 20, 7, 2).await;
     owned.close().await;
     let role = format!("prepare_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role};"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();
@@ -42,13 +42,15 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
         "run_plan_shards",
         "evaluator_http_policies",
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY caller ON {table} TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='{actor}' AND COALESCE(current_setting('vigilo.run_batch',true),'')=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};"))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY caller ON {table} TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='{actor}' AND COALESCE(current_setting('vigilo.run_batch',true),'')=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};")))
             .execute(&pool).await.unwrap();
     }
-    sqlx::query(&format!("GRANT SELECT ON evaluators TO {role}"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "GRANT SELECT ON evaluators TO {role}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     let abi = crate::evaluator_abi::current_identity();
     let evaluator: Uuid = sqlx::query_scalar("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint,state) VALUES('test','judge','1.0.0','hash',0,$1,$2,$3,$4,$5,'wasmtime','test','test','active') RETURNING id")
         .bind(format!("{}/{}",abi.package,abi.interface)).bind(&abi.version).bind(&abi.world).bind(&abi.contract_hash).bind(&abi.adapter).fetch_one(&pool).await.unwrap();
@@ -103,14 +105,14 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
 
         // Interrupt a durable file group, yield, and reconstruct under a new lease.
         f.memory.0.lock().unwrap().stop = Some("/chunks/".into());
-        assert!(f.prepare(&restricted, lease).await.is_err());
+        // Keep the planner future off this fixture's debug test-thread stack.
+        assert!(f.prepare(&restricted, lease).boxed().await.is_err());
         release(&restricted, lease, Some("fixture interruption")).await.unwrap();
         let lease = claim_as(access, f.plan.run_id).await.unwrap();
         let entered = Arc::new(tokio::sync::Notify::new());
         let resume = Arc::new(tokio::sync::Notify::new());
         f.memory.0.lock().unwrap().blocked_read = Some((f.dataset.key.clone(), entered.clone(), resume.clone()));
-        let prepare = f.prepare(&restricted, lease);
-        tokio::pin!(prepare);
+        let mut prepare = f.prepare(&restricted, lease).boxed();
         tokio::select! {
             result = &mut prepare => panic!("preparation should wait for fixture storage: {result:?}"),
             _ = entered.notified() => {}
@@ -127,11 +129,11 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
         // The same operation methods use only the supplied restricted pool.
         let context = runtime_context(&restricted);
         context.dbr().await.unwrap().control_pool.set(restricted.clone()).unwrap();
-        let owner: crate::blob_storage::config::OwnerConfig = toml::from_str("provider='s3'\nalias='cases'\nbucket='cases'\nprefix='tests'\nregion='us-east-1'\n[credential_variables]\naccess_key='UNUSED_TEST_ACCESS'\nsecret_key='UNUSED_TEST_SECRET'").unwrap();
+        let owner: crate::blob_storage::config::OwnerConfig = toml::from_str("adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='tests'\nregion='us-east-1'\n[credential_variables]\naccess_key='UNUSED_TEST_ACCESS'\nsecret_key='UNUSED_TEST_SECRET'").unwrap();
         let client = crate::operations::RunClient::from_context(context, owner, Default::default(), Some(caller));
         let (input_result, input_calls) = record_queries(client.prepare_run(
             crate::operations::PrepareRun { run_id: Uuid::now_v7(), dataset_upload_id: f.upload.id, profile: f.payload.clone() }, &f.cancel
-        )).await;
+        ).boxed()).await;
         match input_result {
             Err(crate::operations::Error::Dependency(error)) => assert!(error.to_string().contains("dataset storage owner binding changed")),
             _ => panic!("authorized input reads must reach physical binding validation without opening storage"),
@@ -150,7 +152,7 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
         context.dbr().await.unwrap().control_pool.set(restricted.clone()).unwrap();
         let hosted=crate::operations::RunClient::from_hosted(context,Default::default(),caller);
         let hosted_id=Uuid::now_v7();
-        let (denied,queries)=record_queries(hosted.prepare_run(crate::operations::PrepareRun { run_id:hosted_id,dataset_upload_id:f.upload.id,profile:f.payload.clone() },&f.cancel)).await;
+        let (denied,queries)=record_queries(hosted.prepare_run(crate::operations::PrepareRun { run_id:hosted_id,dataset_upload_id:f.upload.id,profile:f.payload.clone() },&f.cancel).boxed()).await;
         assert!(denied.is_err());
         assert_eq!(queries.len(),3,"host binding adds no SQL to input reads: {queries:#?}");
         {
@@ -166,7 +168,7 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
         let context=runtime_context(&restricted).with_resource_resolver(host.clone());
         context.dbr().await.unwrap().control_pool.set(restricted.clone()).unwrap();
         let denied=crate::operations::RunClient::from_hosted(context,Default::default(),crate::db::scope::UserContext::new(tenant,Uuid::now_v7()).unwrap());
-        assert!(denied.prepare_run(crate::operations::PrepareRun { run_id:Uuid::now_v7(),dataset_upload_id:f.upload.id,profile:f.payload.clone() },&f.cancel).await.is_err());
+        assert!(denied.prepare_run(crate::operations::PrepareRun { run_id:Uuid::now_v7(),dataset_upload_id:f.upload.id,profile:f.payload.clone() },&f.cancel).boxed().await.is_err());
         assert_eq!(host.0.lock().unwrap().len(),1,"unauthorized input must not reach host resources");
 
         let shared = Arc::new(Store::connect(f.memory.clone(), "cases".into(), f.plan.limits.0.clone(), Resources::standard(), Budget::standard(), &f.cancel, "capability-probes/reader-fixture".into()).await.unwrap());
@@ -181,7 +183,7 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
         // A caller cannot carry an old proof through a permission revocation.
         sqlx::raw_sql("ALTER POLICY caller ON run_plans USING(false)").execute(&pool).await.unwrap();
         assert!(client.accept_run(proof, &f.cancel).await.is_err());
-        sqlx::raw_sql(&format!("ALTER POLICY caller ON run_plans USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='{actor}' AND COALESCE(current_setting('vigilo.run_batch',true),'')='')")).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY caller ON run_plans USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='{actor}' AND COALESCE(current_setting('vigilo.run_batch',true),'')='')"))).execute(&pool).await.unwrap();
         let mut changed = reference.clone();
         changed.digest = "0".repeat(64);
         let mut tx = crate::db::scope::begin(&restricted, caller, f.plan.run_id).await.unwrap();
@@ -203,14 +205,16 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
         assert_eq!(accepted, serde_json::to_value(&reference).unwrap());
         assert_eq!(status, "creating", "acceptance must leave system execution to a separate claim");
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM run_plans").fetch_one(&restricted).await.unwrap(),0);
-    })
+    }.boxed())
     .catch_unwind()
     .await;
     restricted.close().await;
-    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role};"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }

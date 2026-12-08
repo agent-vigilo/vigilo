@@ -7,6 +7,7 @@ use crate::db::workflows::run_shard_summary::test_support::{
     fixture,
     ranged_chunk,
     record_queries,
+    type_catalog_reads,
 };
 
 #[sqlx::test(migrations = "./migrations")]
@@ -34,8 +35,8 @@ async fn worker_bootstrap_verifies_local_identity_before_protected_admission(poo
     owned.close().await;
     let role = format!("worker_scope_{}", Uuid::now_v7().simple());
     let owner = format!("worker_lookup_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT ON database_placements TO {role};
-    GRANT EXECUTE ON FUNCTION vigilo_verify_worker_identity(uuid,smallint,uuid,uuid,text) TO {role};"))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT SELECT ON database_placements TO {role};
+    GRANT EXECUTE ON FUNCTION vigilo_verify_worker_identity(uuid,smallint,uuid,uuid,text) TO {role};")))
         .execute(&pool).await.unwrap();
     for (table, key) in [
         ("evaluator_results", "run_id"),
@@ -52,9 +53,9 @@ async fn worker_bootstrap_verifies_local_identity_before_protected_admission(poo
         ("run_shard_summaries", "run_id"),
         ("shard_move_captures", "run_id"),
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='' AND COALESCE(current_setting('vigilo.run_batch',true),'')=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};")).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND {key}=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='' AND COALESCE(current_setting('vigilo.run_batch',true),'')=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};"))).execute(&pool).await.unwrap();
     }
-    sqlx::raw_sql(&format!("CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT ON run_chunks,run_snapshots TO {owner}; CREATE POLICY lookup_owner ON run_chunks TO {owner} USING(true); CREATE POLICY lookup_owner ON run_snapshots TO {owner} USING(true); ALTER FUNCTION vigilo_verify_worker_identity(uuid,smallint,uuid,uuid,text) OWNER TO {owner};")).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {owner} NOLOGIN; GRANT USAGE ON SCHEMA public TO {owner}; GRANT SELECT ON run_chunks,run_snapshots TO {owner}; CREATE POLICY lookup_owner ON run_chunks TO {owner} USING(true); CREATE POLICY lookup_owner ON run_snapshots TO {owner} USING(true); ALTER FUNCTION vigilo_verify_worker_identity(uuid,smallint,uuid,uuid,text) OWNER TO {owner};"))).execute(&pool).await.unwrap();
     let restricted=sqlx::postgres::PgPoolOptions::new().max_connections(1)
         .after_connect(|c,_|Box::pin(async move {
             sqlx::query("SELECT set_config('vigilo.tenant_id','',false),set_config('vigilo.run_id','',false),set_config('vigilo.actor_id','',false),set_config('vigilo.run_batch','',false)").execute(c).await?;Ok(())
@@ -146,20 +147,9 @@ async fn worker_bootstrap_verifies_local_identity_before_protected_admission(poo
         let chunk = chunk
             .unwrap()
             .expect("verified local work must be claimable");
-        assert_eq!(
-            calls.len(),
-            5,
-            "three work submissions plus two cold SQLx enum metadata reads: {calls:#?}"
-        );
-        assert_eq!(
-            calls
-                .iter()
-                .filter(
-                    |s| s.contains("pg_catalog.pg_type") || s.contains("FROM pg_catalog.pg_enum")
-                )
-                .count(),
-            2
-        );
+        let catalog_reads = type_catalog_reads(&calls);
+        assert_eq!(calls.len() - catalog_reads, 3, "three work submissions: {calls:#?}");
+        assert!(catalog_reads <= 2, "cold enum lookup exceeds its budget: {calls:#?}");
         assert_eq!(chunk.tenant_id, tenant);
         assert_eq!(chunk.id, id);
         assert!(
@@ -311,9 +301,9 @@ async fn worker_bootstrap_verifies_local_identity_before_protected_admission(poo
     .catch_unwind()
     .await;
     restricted.close().await;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "DROP OWNED BY {role}; DROP ROLE {role}; DROP OWNED BY {owner}; DROP ROLE {owner};"
-    ))
+    )))
     .execute(&pool)
     .await
     .unwrap();

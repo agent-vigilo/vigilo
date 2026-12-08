@@ -21,8 +21,27 @@ use aws_sdk_s3::{
 
 use super::*;
 
+#[path = "s3/http.rs"]
+mod http;
 #[path = "s3/registry.rs"]
 mod registry;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Preserve explicitly configured local HTTP. TLS endpoints use the PQ floor
+/// unless their binding selects a policy explicitly.
+pub(super) fn default_tls_minimum(endpoint: Option<&str>, allow_http: bool) -> crate::tls::Minimum {
+    use crate::tls::Minimum;
+    if allow_http
+        && endpoint
+            .and_then(|value| reqwest::Url::parse(value).ok())
+            .is_some_and(|url| url.scheme() == "http")
+    {
+        Minimum::Classical12
+    } else {
+        Minimum::PostQuantum
+    }
+}
 
 /// Logical owner configuration, not part of a persisted object reference.
 /// Omit endpoint for AWS; allow HTTP only for a deliberately local endpoint.
@@ -38,6 +57,9 @@ pub(crate) struct S3Config {
     pub endpoint: Option<String>,
     pub allow_http: bool,
     pub path_style: bool,
+    pub tls_minimum: Option<crate::tls::Minimum>,
+    pub tls_ca_file: Option<std::path::PathBuf>,
+    pub server_certificate: Option<crate::tls::ServerCertificate>,
     pub credential_variables: Option<(String, String, Option<String>)>,
     pub credentials_provider: Option<aws_sdk_s3::config::SharedCredentialsProvider>,
 }
@@ -46,6 +68,8 @@ pub(crate) struct S3Transport {
     client: Client,
     bucket: String,
     prefix: String,
+    tls_policy: Option<crate::tls::ClientPolicy>,
+    allow_http: bool,
 }
 pub(crate) type S3Storage = Store<S3Transport>;
 impl S3Storage {
@@ -103,6 +127,10 @@ impl S3Storage {
 impl S3Transport {
     pub(super) async fn build(config: &S3Config) -> Result<Self> {
         let invalid = || StorageError::new(ErrorKind::Invalid);
+        let default_minimum = default_tls_minimum(config.endpoint.as_deref(), config.allow_http);
+        let minimum = config.tls_minimum.unwrap_or(default_minimum);
+        let certificate = config.server_certificate;
+        let minimum = certificate.map_or(minimum, |certificate| certificate.minimum(minimum));
         // Validate the namespace and owner with the same logical-key contract.
         ObjectRef::for_bytes(
             config.alias.clone(),
@@ -129,24 +157,49 @@ impl S3Transport {
         }
         if let Some(endpoint) = &config.endpoint {
             let url = reqwest::Url::parse(endpoint).map_err(|_| invalid())?;
+            let allow_http = config.allow_http && minimum.allows_http();
             if !url.username().is_empty()
                 || url.password().is_some()
                 || url.query().is_some()
                 || url.fragment().is_some()
                 || url.host_str().is_none()
-                || !(url.scheme() == "https" || (config.allow_http && url.scheme() == "http"))
+                || !(url.scheme() == "https" || (allow_http && url.scheme() == "http"))
             {
                 return Err(invalid());
             }
         }
         let timeout = TimeoutConfig::builder()
-            .connect_timeout(Duration::from_secs(5))
+            .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(Duration::from_secs(15))
             .operation_timeout(Duration::from_secs(120))
             .build();
         let mut builder = aws_sdk_s3::config::Builder::new()
             .behavior_version(BehaviorVersion::latest())
             .region(Region::new(config.region.clone()));
+        let tls_policy = if !default_minimum.allows_http()
+            || config.tls_minimum.is_some()
+            || config.tls_ca_file.is_some()
+            || certificate.is_some()
+        {
+            let ca_file = config.tls_ca_file.clone();
+            let policy = tokio::task::spawn_blocking(move || {
+                crate::tls::ClientPolicy::with_server_certificate(
+                    minimum,
+                    ca_file.as_deref(),
+                    certificate,
+                )
+            })
+            .await
+            .map_err(|e| StorageError::io(std::io::Error::other(e)))?
+            .map_err(|e| StorageError {
+                source: Some(std::io::Error::other(e)),
+                ..invalid()
+            })?;
+            builder = builder.http_client(http::client(&policy, config.allow_http));
+            Some(policy)
+        } else {
+            None
+        };
         if let Some(provider) = &config.credentials_provider {
             builder = builder.credentials_provider(provider.clone());
         } else if let Some((access, secret, token)) = &config.credential_variables {
@@ -195,13 +248,29 @@ impl S3Transport {
             client: Client::from_conf(builder.build()),
             bucket: config.bucket.clone(),
             prefix: config.prefix.clone(),
+            tls_policy,
+            allow_http: config.allow_http,
         })
+    }
+
+    /// The registry's signed capability probe is a Vigilo-originated request too.
+    pub(crate) fn registry_upload_probe_client(&self) -> anyhow::Result<reqwest::Client> {
+        let mut builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(policy) = &self.tls_policy {
+            builder = builder
+                .https_only(!(self.allow_http && policy.minimum().allows_http()))
+                .no_proxy()
+                .use_preconfigured_tls((*policy.config()).clone());
+        }
+        Ok(builder.build()?)
     }
     fn request_config(no_progress: Duration) -> aws_sdk_s3::config::Builder {
         aws_sdk_s3::config::Builder::new()
             .timeout_config(
                 TimeoutConfig::builder()
-                    .connect_timeout(Duration::from_secs(5))
+                    .connect_timeout(CONNECT_TIMEOUT)
                     .read_timeout(no_progress)
                     .build(),
             )

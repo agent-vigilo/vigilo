@@ -15,7 +15,7 @@ sequenceDiagram
     activate Vigilo
 
     Vigilo->>Vigilo: Parse evaluator identifier and requested state
-    Vigilo->>DB: Update evaluator lifecycle state
+    Vigilo->>DB: Apply permitted state transition and preserve compromise reason
 
     alt Evaluator updated
         DB-->>Vigilo: State update applied

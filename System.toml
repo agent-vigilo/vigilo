@@ -1,0 +1,18 @@
+# Local development keeps the existing loopback and container transports.
+# The storage bindings describe the local Ceph gateway.
+
+[stack]
+tls_minimum = "classical12"
+
+[services.database]
+url_env = "DATABASE_URL"
+
+[services.messaging]
+url_env = "MESSAGING_URL"
+
+[services.storage.runs]
+binding_file = "infra/dev/storage.toml"
+
+[services.storage.registry]
+binding_file = "infra/dev/registry-storage.toml"
+presigned_uploads = "disabled"

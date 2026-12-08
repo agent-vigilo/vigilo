@@ -7,6 +7,7 @@ description: Database setup and installation of official core evaluator collecti
 import Mermaid from '@theme/Mermaid';
 import execution from './execution-flow.mmd';
 import decision from './decision-flow.mmd';
+import localBootstrap from './local-bootstrap.mmd';
 
 # Setup
 
@@ -28,13 +29,15 @@ run submission, and execution.
   Use it to check configuration independently of remote reachability and
   installation readiness.
 - `install_official_evaluators` requires an exact collection identifier and the
-  SHA-256 of the original `catalog.json` bytes. It uses the official release
-  metadata endpoint and accepts an explicit optional GitHub token. A catalog
-  digest mismatch fails before registry access.
+  BLAKE3-256 of the original `catalog.v3.json` bytes in `catalog_blake3`. It uses the official release
+  metadata endpoint and accepts an explicit optional GitHub token. A pin
+  mismatch or an invalid ML-DSA-87 signature fails before registry access.
 
-Installation preserves completed work on failure. A single batched metadata
-query identifies matching versions without loading their Wasm artifacts. Setup
-skips them on retry, and conflicting content fails. Pinning an older collection
+Installation preserves completed work on failure. Batched lookups check
+installed versions and their official signature evidence without downloading
+their Wasm artifacts. Setup skips versions whose signed archive BLAKE3 digest and ABI
+match the collection. Publication records each signed manifest under the BLAKE3-256
+digest of its exact bytes and links the official versions it authorizes. Pinning an older collection
 adds missing versions while retaining newer ones; using an older evaluator
 requires an explicit profile reference change. There is no transaction across
 a whole collection. Temporary downloads are cleaned up on success and failure.
@@ -48,3 +51,16 @@ release naming, limits, and retry behavior.
 ## Decision Flow
 
 <Mermaid value={decision} />
+
+## Dev Compose Bootstrap
+
+The repository's optional `local-bootstrap` service publishes the example
+evaluator in the `local` namespace. The provisioning service installs a
+database capability over the Compose Unix socket after database setup. The
+signing process uses its own peer-authenticated role and checks the capability
+before preparing or uploading an archive. The registry transaction stages the
+disposable public key and its BLAKE3-256 ID for the publication attempt, verifies
+the ID and signature, records the release, and revokes the key before the
+release becomes visible.
+
+<Mermaid value={localBootstrap} />

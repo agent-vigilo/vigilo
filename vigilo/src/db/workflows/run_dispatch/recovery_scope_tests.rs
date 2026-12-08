@@ -36,7 +36,7 @@ async fn recovery_scopes_multiple_owners_in_one_batch(pool: PgPool) {
         owned.close().await;
     }
     let role = format!("recovery_scope_{}", Uuid::now_v7().simple());
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT EXECUTE ON FUNCTION vigilo_claim_chunk_recovery(integer,bigint) TO {role};")).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; GRANT EXECUTE ON FUNCTION vigilo_claim_chunk_recovery(integer,bigint) TO {role};"))).execute(&pool).await.unwrap();
     for (table, key) in [
         ("runs", "id"),
         ("run_chunks", "run_id"),
@@ -51,10 +51,10 @@ async fn recovery_scopes_multiple_owners_in_one_batch(pool: PgPool) {
         ("outbox_events", "aggregate_id"),
         ("shard_move_captures", "run_id"),
     ] {
-        sqlx::raw_sql(&format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY batch_scope ON {table} TO {role} USING (({key},tenant_id) IN (SELECT key::uuid,value::uuid FROM jsonb_each_text(NULLIF(current_setting('vigilo.run_batch',true),'')::jsonb)) AND current_setting('vigilo.actor_id',true)='' AND current_setting('vigilo.tenant_id',true)='' AND current_setting('vigilo.run_id',true)=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};")).execute(&pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY batch_scope ON {table} TO {role} USING (({key},tenant_id) IN (SELECT key::uuid,value::uuid FROM jsonb_each_text(NULLIF(current_setting('vigilo.run_batch',true),'')::jsonb)) AND current_setting('vigilo.actor_id',true)='' AND current_setting('vigilo.tenant_id',true)='' AND current_setting('vigilo.run_id',true)=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};"))).execute(&pool).await.unwrap();
     }
-    sqlx::raw_sql(&format!("GRANT SELECT,INSERT ON outbox_delivery_queue TO {role}; ALTER TABLE outbox_delivery_queue ENABLE ROW LEVEL SECURITY; CREATE POLICY batch_scope ON outbox_delivery_queue TO {role} USING(EXISTS(SELECT 1 FROM outbox_events e WHERE e.id=event_id AND e.tenant_id=outbox_delivery_queue.tenant_id));")).execute(&pool).await.unwrap();
-    sqlx::raw_sql(&format!("GRANT SELECT,INSERT,UPDATE ON shard_move_dirty_keys TO {role}; ALTER TABLE shard_move_dirty_keys ENABLE ROW LEVEL SECURITY; CREATE POLICY batch_scope ON shard_move_dirty_keys TO {role} USING(EXISTS(SELECT 1 FROM shard_move_captures c WHERE c.move_id=shard_move_dirty_keys.move_id AND c.tenant_id=shard_move_dirty_keys.tenant_id));")).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT SELECT,INSERT ON outbox_delivery_queue TO {role}; ALTER TABLE outbox_delivery_queue ENABLE ROW LEVEL SECURITY; CREATE POLICY batch_scope ON outbox_delivery_queue TO {role} USING(EXISTS(SELECT 1 FROM outbox_events e WHERE e.id=event_id AND e.tenant_id=outbox_delivery_queue.tenant_id));"))).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT SELECT,INSERT,UPDATE ON shard_move_dirty_keys TO {role}; ALTER TABLE shard_move_dirty_keys ENABLE ROW LEVEL SECURITY; CREATE POLICY batch_scope ON shard_move_dirty_keys TO {role} USING(EXISTS(SELECT 1 FROM shard_move_captures c WHERE c.move_id=shard_move_dirty_keys.move_id AND c.tenant_id=shard_move_dirty_keys.tenant_id));"))).execute(&pool).await.unwrap();
     let restricted = PgPoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -116,9 +116,9 @@ async fn recovery_scopes_multiple_owners_in_one_batch(pool: PgPool) {
         assert!(batch.is_empty());
         tx.rollback().await.unwrap();
 
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "REVOKE INSERT ON run_chunk_settlement_consumptions FROM {role}"
-        ))
+        )))
         .execute(&pool)
         .await
         .unwrap();
@@ -136,9 +136,9 @@ async fn recovery_scopes_multiple_owners_in_one_batch(pool: PgPool) {
             leased, 12,
             "receipt failure rolls back requeues and exhausted transitions"
         );
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "GRANT INSERT ON run_chunk_settlement_consumptions TO {role}"
-        ))
+        )))
         .execute(&pool)
         .await
         .unwrap();
@@ -174,10 +174,12 @@ async fn recovery_scopes_multiple_owners_in_one_batch(pool: PgPool) {
     };
     let result = std::panic::AssertUnwindSafe(work).catch_unwind().await;
     restricted.close().await;
-    sqlx::raw_sql(&format!("DROP OWNED BY {role}; DROP ROLE {role}"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }

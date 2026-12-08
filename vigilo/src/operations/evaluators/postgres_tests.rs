@@ -9,6 +9,10 @@ use crate::{
     db::workflows::run_shard_summary::test_support::record_queries,
     models::evaluator::EvaluatorDraft,
 };
+
+#[path = "../../../tests/support/publisher.rs"]
+mod publisher_fixture;
+
 fn draft(namespace: &str, name: &str, version: &str, seed: u8) -> EvaluatorDraft {
     EvaluatorDraft {
         namespace: namespace.into(),
@@ -35,6 +39,278 @@ async fn publish(
 ) -> anyhow::Result<crate::evaluators::PublishEvaluatorOutcome> {
     let mut c = pool.acquire().await?;
     crate::evaluators::publish_draft_on(&mut c, draft).await
+}
+
+async fn signed_release(
+    pool: &PgPool,
+    namespace: &str,
+    version: &str,
+    key_id: &str,
+    seed: u8,
+) -> EvaluatorId {
+    // Seed the retained release metadata. The registry service tier verifies
+    // signatures and archive bytes before this metadata can become visible.
+    let row = crate::db::tables::evaluators::insert_evaluator(
+        pool,
+        &draft(namespace, "score", version, seed),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO evaluator_package_claims(attempt_id,published) VALUES($1,true)")
+        .bind(row.id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let evidence = json!({
+        "storage_binding": "b".repeat(64),
+        "publication_evidence": {
+            "kind": "publisher", "key_id": key_id,
+            "payload": "Zml4dHVyZQ==", "signature": "cHJvb2Y="
+        }
+    });
+    sqlx::query("INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,fingerprint,descriptor,publisher_key_id) VALUES($1,'score',$2,$3,$4,$5,$6)")
+        .bind(namespace).bind(version).bind(row.id).bind(&row.content_hash).bind(evidence).bind(key_id)
+        .execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    EvaluatorId::parse(&format!("{namespace}/score:{version}")).unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn publisher_compromise_scope_preserves_evidence_and_blocks_reactivation(pool: PgPool) {
+    let authority = PublisherTrust::new(pool.clone(), "alpha").unwrap();
+    let key = publisher_fixture::Signer::register(&pool, "alpha")
+        .await
+        .unwrap();
+    let replacement = publisher_fixture::Signer::register(&pool, "alpha")
+        .await
+        .unwrap();
+    let public_der = sqlx::query_scalar::<_, Vec<u8>>(
+        "SELECT public_key_der FROM evaluator_publisher_keys WHERE namespace='alpha' AND key_id=$1",
+    )
+    .bind(key.key_id())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO evaluator_publisher_keys(namespace,key_id,public_key_der) VALUES('other',$1,$2)")
+        .bind(key.key_id()).bind(&public_der).execute(&pool).await.unwrap();
+    let selected = signed_release(&pool, "alpha", "1.0.0", key.key_id(), 1).await;
+    let affected = signed_release(&pool, "alpha", "2.0.0", key.key_id(), 2).await;
+    let removed = signed_release(&pool, "alpha", "3.0.0", key.key_id(), 3).await;
+    let trusted = signed_release(&pool, "alpha", "4.0.0", replacement.key_id(), 4).await;
+    let other = signed_release(&pool, "other", "1.0.0", key.key_id(), 5).await;
+    let root = crate::operations::Client::new(crate::operations::Config::new(
+        sqlx::ConnectOptions::to_url_lossy(pool.connect_options().as_ref()).to_string(),
+    ))
+    .unwrap();
+    let client = root.evaluators("alpha", Options::default()).unwrap();
+    client
+        .set_state(&removed, State::Removed, Some("Retired".into()))
+        .await
+        .unwrap();
+    let evidence = client
+        .publication_evidence(&selected)
+        .await
+        .unwrap()
+        .unwrap();
+
+    for invalid in [
+        vec![],
+        vec![selected.clone(), trusted.clone()],
+        vec![selected.clone(), selected.clone()],
+        vec![other.clone()],
+        vec![EvaluatorId::parse("alpha/score:9.0.0").unwrap()],
+    ] {
+        assert!(matches!(
+            authority
+                .contain_compromise(
+                    key.key_id(),
+                    CompromiseScope::Versions(&invalid),
+                    "incident"
+                )
+                .await,
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    assert!(
+        authority
+            .contain_compromise(key.key_id(), CompromiseScope::AllVersions, " \n")
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        authority
+            .contain_compromise(&"0".repeat(64), CompromiseScope::AllVersions, "incident")
+            .await,
+        Err(Error::InvalidInput(_))
+    ));
+    let keys = authority.list(None).await.unwrap();
+    assert!(keys.keys.iter().all(|entry| entry.revoked_at.is_none()));
+    assert_eq!(
+        client.inspect(&selected).await.unwrap().state,
+        State::Active
+    );
+
+    let revoked = authority.revoke(key.key_id()).await.unwrap();
+    assert_eq!(
+        client.inspect(&selected).await.unwrap().state,
+        State::Active
+    );
+    let result = authority
+        .contain_compromise(
+            key.key_id(),
+            CompromiseScope::Versions(std::slice::from_ref(&selected)),
+            "Publisher device compromised",
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.key, revoked);
+    assert_eq!(result.newly_contained_versions, 1);
+    assert_eq!(
+        client.inspect(&affected).await.unwrap().state,
+        State::Active
+    );
+    assert!(
+        client
+            .set_state(&selected, State::Active, None)
+            .await
+            .is_err()
+    );
+    client
+        .set_state(&selected, State::Disabled, Some("Overwrite".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        client
+            .inspect(&selected)
+            .await
+            .unwrap()
+            .state_reason
+            .as_deref(),
+        Some("Publisher device compromised")
+    );
+    assert!(sqlx::query("UPDATE evaluators SET publisher_compromised_at=NULL WHERE namespace='alpha' AND version='1.0.0'").execute(&pool).await.is_err());
+
+    let result = authority
+        .contain_compromise(key.key_id(), CompromiseScope::AllVersions, "Scope expanded")
+        .await
+        .unwrap();
+    assert_eq!(result.newly_contained_versions, 1);
+    let retry = authority
+        .contain_compromise(key.key_id(), CompromiseScope::AllVersions, "Retry")
+        .await
+        .unwrap();
+    assert_eq!(retry.newly_contained_versions, 0);
+    assert_eq!(
+        client
+            .inspect(&affected)
+            .await
+            .unwrap()
+            .state_reason
+            .as_deref(),
+        Some("Scope expanded")
+    );
+    assert_eq!(
+        client
+            .inspect(&removed)
+            .await
+            .unwrap()
+            .state_reason
+            .as_deref(),
+        Some("Retired")
+    );
+    assert_eq!(client.inspect(&trusted).await.unwrap().state, State::Active);
+    assert_eq!(client.inspect(&other).await.unwrap().state, State::Active);
+    assert_eq!(
+        serde_json::to_value(
+            client
+                .publication_evidence(&selected)
+                .await
+                .unwrap()
+                .unwrap()
+        )
+        .unwrap(),
+        serde_json::to_value(evidence).unwrap()
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn publisher_compromise_fails_closed_with_filtered_release_visibility(pool: PgPool) {
+    let authority = PublisherTrust::new(pool.clone(), "alpha").unwrap();
+    let key = publisher_fixture::Signer::register(&pool, "alpha")
+        .await
+        .unwrap();
+    let visible = signed_release(&pool, "alpha", "1.0.0", key.key_id(), 1).await;
+    let hidden = signed_release(&pool, "alpha", "2.0.0", key.key_id(), 2).await;
+    sqlx::raw_sql(
+        "GRANT UPDATE ON evaluators, evaluator_publisher_keys TO pg_read_all_data;
+         CREATE POLICY incident_keys ON evaluator_publisher_keys TO pg_read_all_data USING (namespace='alpha');
+         CREATE POLICY incident_releases ON evaluator_package_releases FOR SELECT TO pg_read_all_data USING (namespace='alpha' AND version='1.0.0');",
+    ).execute(&pool).await.unwrap();
+    let limited = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE pg_read_all_data")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let scoped = PublisherTrust::new(limited.clone(), "alpha").unwrap();
+    assert!(
+        scoped
+            .contain_compromise(key.key_id(), CompromiseScope::AllVersions, "incident")
+            .await
+            .is_err()
+    );
+    assert!(
+        authority.list(None).await.unwrap().keys[0]
+            .revoked_at
+            .is_none()
+    );
+    let selection = [visible.clone(), hidden.clone()];
+    assert!(
+        scoped
+            .contain_compromise(
+                key.key_id(),
+                CompromiseScope::Versions(&selection),
+                "incident"
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        authority.list(None).await.unwrap().keys[0]
+            .revoked_at
+            .is_none()
+    );
+    let result = scoped
+        .contain_compromise(
+            key.key_id(),
+            CompromiseScope::Versions(&[visible]),
+            "incident",
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.newly_contained_versions, 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT state::text FROM evaluators WHERE namespace='alpha' AND version=$1"
+        )
+        .bind(hidden.version())
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        "active"
+    );
+    limited.close().await;
 }
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
@@ -227,7 +503,7 @@ async fn caller_registry_pages_and_mutations_recheck_policy_without_pool_leakage
     let role = format!("registry_{}", Uuid::now_v7().simple());
     let a = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
     let b = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
-    sqlx::raw_sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE ON evaluators TO {role}; CREATE POLICY caller ON evaluators TO {role} USING ((namespace='alpha' AND current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}') OR (namespace='beta' AND current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}'))",a.actor_id(),a.tenant_id(),b.actor_id(),b.tenant_id())).execute(&pool).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}; ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY; GRANT SELECT,INSERT,UPDATE ON evaluators TO {role}; CREATE POLICY caller ON evaluators TO {role} USING ((namespace='alpha' AND current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}') OR (namespace='beta' AND current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}'))",a.actor_id(),a.tenant_id(),b.actor_id(),b.tenant_id()))).execute(&pool).await.unwrap();
     let login = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(std::time::Duration::from_secs(2))
@@ -256,17 +532,19 @@ async fn caller_registry_pages_and_mutations_recheck_policy_without_pool_leakage
   let page=ca.search("alpha",None,PageLimits::new(1,8388608).unwrap(),None).await.unwrap();assert_eq!(page.items.len(),1);
   assert!(cb.search("alpha",None,PageLimits::default(),None).await.unwrap().items.is_empty());
   let page=cb.search("beta",None,PageLimits::default(),None).await.unwrap();assert_eq!(page.items.len(),1);
-  sqlx::raw_sql(&format!("DROP POLICY caller ON evaluators; CREATE POLICY caller ON evaluators TO {role} USING(false)")).execute(&pool).await.unwrap();
+  sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP POLICY caller ON evaluators; CREATE POLICY caller ON evaluators TO {role} USING(false)"))).execute(&pool).await.unwrap();
   assert!(ca.inspect(&id).await.is_err());assert!(ca.set_state(&id,State::Active,None).await.is_err());
   let actor:Option<String>=sqlx::query_scalar("SELECT current_setting('vigilo.actor_id',true)").fetch_one(&login).await.unwrap();assert!(actor.is_none_or(|s|s.is_empty()));
   sqlx::raw_sql("ALTER TABLE evaluators DISABLE ROW LEVEL SECURITY").execute(&pool).await.unwrap();
   assert!(root.evaluators("alpha",Options::default()).await.is_err());
  }).catch_unwind().await;
     login.close().await;
-    sqlx::raw_sql(&format!("DROP OWNED BY {role};DROP ROLE {role}"))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role};DROP ROLE {role}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     if let Err(panic) = outcome {
         std::panic::resume_unwind(panic);
     }

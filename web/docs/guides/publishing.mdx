@@ -44,17 +44,20 @@ performs database-only setup and cannot be combined with a collection pin.
 Collections use `evaluators/YYYY.MM.DD.N` tags: a UTC date and a sequence starting
 at 1. CLI releases use `vX.Y.Z`. Each evaluator retains its own semantic
 version; a collection groups exact versions without coupling them to CLI releases.
-Setup searches published, non-prerelease collection tags, orders them by date and
-sequence, and selects the newest collection whose complete ABI set is supported.
-It never uses GitHub's generic latest-release pointer. A pinned incompatible
-collection fails instead of silently selecting another.
+Setup searches published, non-prerelease collection tags, orders them by date
+and sequence, and selects the newest collection with a supported manifest
+generation and complete ABI set. A pinned collection must satisfy both checks.
 
-Each release contains `catalog.json`, individual `name-version.tar.gz` packages,
-`SHA256SUMS`, and the Apache-2.0 `LICENSE`. The catalog records evaluator names, versions, archive names,
-byte sizes, SHA-256 archive checksums, BLAKE3 Wasm hashes, and WIT identities.
-Setup verifies the catalog, archive, embedded package identity, and exact host ABI
-before publishing. HTTPS access to the official repository establishes the source;
-checksums detect corruption and do not replace publisher authentication.
+Each release contains the signed setup manifest `catalog.v3.json` and its
+detached ML-DSA-87 signature `catalog.v3.jws`. The manifest records the source
+commit, exact evaluator versions, archive names and sizes, BLAKE3-256 archive
+digests, BLAKE3 Wasm hashes, and WIT identities. Setup verifies the signature
+with the public keys bundled with Vigilo before trusting the manifest. It
+verifies each archive, embedded package identity, and exact host ABI before
+publishing. The release carries the archives, Apache-2.0 `LICENSE`, and
+`BLAKE3SUMS`. To check a download manually, put the archives and
+`BLAKE3SUMS` in the same directory and run
+`b3sum --check BLAKE3SUMS`.
 
 Downloads are sequential and streamed into temporary files. Catalogs are limited
 to 4 MiB and 1,000 evaluators. Setup enforces the same
@@ -76,22 +79,34 @@ collection pinned when resuming a specific installation.
 
 ### Releasing A Collection
 
-Automatic `vigilo setup` requires a published compatible collection. Publish that
-collection before the crate release that uses it. `--skip-evaluators` selects
-database-only setup.
-
-Maintainers run the **Release Core Evaluators** workflow independently of CLI
-releases. It tests and builds core evaluator crates, creates validated portable
-packages, and compares them with the latest published collection. Unchanged
-collections produce no tag or release. Changed package bytes or metadata require
-an evaluator version bump. Core releases use stable semantic versions and reject
-version decreases. Archive generation is deterministic; unchanged
-packages retain identical checksums. Compiler or dependency changes that alter
+Publishing the versioned Vigilo GitHub release starts the crate release
+workflow. After the release commit passes CI, the workflow calls **Release
+Core Evaluators** to test and build the evaluator packages and compare
+them with the latest published collection. A collection release lists
+added, updated, and removed evaluator versions in its release notes.
+Unchanged signed collections with `BLAKE3SUMS` are reused. Changed package bytes or metadata
+require an evaluator version bump. Core releases use stable semantic versions
+and reject version decreases. Compiler or dependency changes that alter
 package bytes also require a version bump.
+
+Put the official signer public PEM in
+`vigilo/trust/vigilo-evaluators-signer.pem`. Configure the private signing key
+as the `VIGILO_CORE_EVALUATOR_SIGNING_KEY` secret in the
+`core-evaluator-release` GitHub Actions environment. The release workflow
+keeps the signing key in a separate job from the build. The signing job
+rechecks the prepared archives and verifies the signature against the bundled
+public keys before creating a draft.
 
 Assets are uploaded to a draft release before publication. Upload failure leaves
 a draft for inspection; setup ignores it. Published tags and assets are immutable.
 A workflow retry reserves another sequence rather than overwriting a draft.
+Before publishing the crate to crates.io, the release workflow uses the CLI
+built from the packaged crate to install the exact signed collection in a clean
+registry. The Actions run records the verified collection tag.
+After crates.io confirms the published archive's SHA-256, the workflow
+attaches the crate's `BLAKE3SUMS` to the versioned Vigilo GitHub release.
+Download the matching `.crate` from crates.io and run the same check beside
+that release's checksum file.
 
 To inspect built assets without publishing:
 
@@ -100,9 +115,48 @@ cargo build -p vigilo --locked --release
 python3 scripts/releases/core_evaluators.py --prepare-only --output /tmp/core-evaluators
 ```
 
-This requires Python 3.11+, the Rust `wasm32-wasip2` target, and a new output
+This requires Python 3.11+, `b3sum`, the Rust `wasm32-wasip2` target, and a new output
 directory. The preview catalog has a placeholder collection ID. Actual release
 publication also requires GitHub CLI authentication and repository write access.
+
+## Publisher Keys
+
+Registry operators manage ML-DSA-87 public keys for each evaluator namespace.
+Export the public key as a single PEM `PUBLIC KEY` block and keep the private
+key in the publisher's signing system.
+
+```bash
+vigilo evaluator publisher-keys --namespace acme register publisher-public.pem
+vigilo evaluator publisher-keys --namespace acme list
+vigilo evaluator publisher-keys --namespace acme revoke "$KEY_ID"
+```
+
+The key ID is the lowercase BLAKE3-256 fingerprint of the public key's
+SubjectPublicKeyInfo DER. Registering an active key again returns its existing
+record. List results include revoked keys and return a `next` fingerprint for
+`list --after` when another page is available. Rotate by registering the
+replacement and then revoking the old key. A revoked key cannot be registered
+again in the same namespace.
+
+Use `contain-compromise` for a suspected or confirmed key compromise. It
+revokes the key and disables affected versions for new runs in one transaction.
+
+```bash
+vigilo evaluator publisher-keys --namespace acme contain-compromise "$KEY_ID" \
+  --all-versions --reason "Publisher key compromise"
+```
+
+Use `--all-versions` when the scope is unknown. When the scope is known,
+repeat `--version acme/my-evaluator:0.1.0` for up to 64 distinct affected
+versions. Vigilo verifies that each selected version was signed by that key.
+It retains the incident reason, published archives, and signature evidence.
+A contained version cannot return to a runnable state. Publish a trusted
+replacement as a new version.
+
+First acceptance checks even previously prepared runs for contained versions.
+Use the run cancellation operation explicitly for affected runs that were
+already accepted. Embedding hosts expose the same workflow through
+`PublisherTrust::contain_compromise`.
 
 ## Portable Packages
 
@@ -126,16 +180,34 @@ The manifest declares package metadata, the Wasm BLAKE3 hash, and the exact
 supported ABI identity and WIT contract hash. See the
 [portable manifest format](../configuration/vigilo-toml.mdx#portable-package-manifest).
 
-Publish a downloaded archive, or a directory containing these files:
+### Sign and Publish an Archive
+
+Register a public key for the namespace before publishing. Sign the exact
+archive with pure ML-DSA-87 using an empty context. The signed message is
+three UTF-8 lines, each ending in LF. It contains
+`vigilo/evaluator-publication/v2`, the fully qualified evaluator ID, and the
+lowercase hexadecimal BLAKE3-256 digest of the compressed archive bytes.
 
 ```bash
-vigilo evaluator publish sentiment-basic-en-0.1.0.tar.gz
-vigilo evaluator publish ./sentiment-basic-en-0.1.0
+archive=my-evaluator-0.1.0.tar.gz
+digest=$(b3sum --no-names -- "$archive")
+printf '%s\n' vigilo/evaluator-publication/v2 acme/my-evaluator:0.1.0 "$digest" > evaluator.statement
+openssl pkeyutl -sign -rawin -inkey publisher-private.pem \
+  -in evaluator.statement -out evaluator.sig
+vigilo evaluator publish "$archive" --namespace acme \
+  --publisher-key "$KEY_ID" --signature evaluator.sig
 ```
 
-Set `DATABASE_URL` or pass `--database-url` for publication. Archives are read
-without extraction. Content hashes detect corruption; they do not authenticate
-the publisher. Select artifacts from a trusted release source.
+Set `KEY_ID` to the fingerprint returned by key registration. Use
+`DATABASE_URL` or `--database-url` for publication. The registry verifies
+the signature and current key authorization before the version becomes visible.
+A presigned publisher supplies the same detached signature to
+`finish_upload`. The private signing key stays with the publisher.
+
+For library callers, pass `PreparedPackage::archive_blake3()` and the
+evaluator ID to `PublisherSignature::signing_payload` to build the signed
+statement. Use `package_fingerprint()` for logical package identity across
+equivalent archives.
 
 ### Create a Package
 
@@ -261,21 +333,10 @@ If your package uses a custom target directory, keep the configured profile path
 
 ## Publish
 
-Publish the release artifact:
-
-```bash
-vigilo evaluator publish ./evaluators/my-evaluator --release
-```
-
-Publish a non-release profile by name:
-
-```bash
-vigilo evaluator publish ./evaluators/my-evaluator --profile dev
-```
-
-If neither `--release` nor `--profile` is provided, `vigilo` uses the `dev` profile from `Vigilo.toml`.
-
----
+Package the selected build profile, then
+[sign and publish the archive](#sign-and-publish-an-archive).
+`evaluator package --release` selects the release profile, and
+`--profile <PROFILE>` selects a named profile.
 
 ## What Happens at Publish Time
 
@@ -327,7 +388,7 @@ If a stale build is detected, rebuild and publish again:
 
 ```bash
 cargo build --manifest-path evaluators/my-evaluator/Cargo.toml --target wasm32-wasip2 --release
-vigilo evaluator publish ./evaluators/my-evaluator --release
+vigilo evaluator package ./evaluators/my-evaluator --release --output my-evaluator-0.1.0.tar.gz
 ```
 
 ---
@@ -348,68 +409,27 @@ my-workspace/
       Vigilo.toml
 ```
 
-Build and publish each:
-
-```bash
-cargo build --manifest-path evaluators/core/Cargo.toml --target wasm32-wasip2 --release
-cargo build --manifest-path evaluators/sentiment/Cargo.toml --target wasm32-wasip2 --release
-
-vigilo evaluator publish ./evaluators/core --release
-vigilo evaluator publish ./evaluators/sentiment --release
-```
-
-For a small workspace, publish all evaluator directories with:
-
-```bash
-for dir in evaluators/*/; do vigilo evaluator publish "$dir" --release; done
-```
-
----
-
-## CI Integration
-
-A typical CI publish workflow:
-
-```yaml
-name: Publish Evaluators
-
-on:
-  push:
-    tags:
-      - 'v*'
-
-jobs:
-  publish:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install vigilo
-        run: cargo install vigilo
-
-      - name: Build evaluator
-        run: cargo build --manifest-path evaluators/my-evaluator/Cargo.toml --target wasm32-wasip2 --release
-
-      - name: Publish evaluator
-        run: vigilo evaluator publish ./evaluators/my-evaluator --release
-```
-
----
+Build and package each evaluator independently, then sign and publish each
+archive. CI can publish independent versions in parallel using its registered
+namespace key.
 
 ## Reference
 
 ### `vigilo evaluator publish`
 
 ```text
-vigilo evaluator publish <evaluator-path> [--release | --profile <PROFILE>]
+vigilo evaluator publish <evaluator-path> --publisher-key <KEY_ID> --signature <FILE> [--namespace <NAMESPACE>] [--release | --profile <PROFILE>]
 ```
 
 Arguments:
 
-- `<evaluator-path>`: path to the evaluator crate directory containing `Vigilo.toml`
+- `<evaluator-path>`: exact portable archive or source path that reproduces the signed archive
 
 Options:
 
+- `--publisher-key`: registered publisher key fingerprint
+- `--signature`: file containing the raw detached ML-DSA-87 signature
+- `--namespace`: publication namespace, defaulting to `vigilo`
 - `--release`: select the `release` profile from `Vigilo.toml`
 - `--profile <PROFILE>`: select a named profile from `Vigilo.toml`
 
