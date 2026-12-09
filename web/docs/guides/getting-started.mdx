@@ -14,300 +14,93 @@ keywords:
 
 # Getting Started
 
-Agent Vigilo turns generative AI evaluation into release infrastructure.
-
-Instead of a one-off script that prints a score, Vigilo gives you a system for publishing versioned Wasm evaluators, creating durable evaluation runs, processing work through coordinator and worker services, and using pass/fail gates before an agent change ships.
-
-## Why It Is Different
-
-- **Evaluators are versioned artifacts.** Publish reusable
-  <GlossaryTerm term="evaluator">Wasm evaluators</GlossaryTerm> and refer to them
-  by stable identifiers like `vigilo/sentiment-basic-en:0.1.0`.
-- **Runs are durable.** Immutable datasets and run plans live in object storage; PostgreSQL stores coordination, execution state, results, and gates.
-- **Execution is distributed.** Coordinators create chunk-ready outbox event records that are published through RabbitMQ; workers claim the identified chunks, call the agent target, run evaluators, and persist normalized results.
-- **The CLI is automation-friendly.** Commands return structured output, support quiet mode, and expose watch/status/results/export flows for CI and agentic clients.
-
-## Harnesses And Evaluators
-
-The <GlossaryTerm term="direct-probe">Direct Probe</GlossaryTerm> harness invokes
-your target agent and captures evidence. An
-<GlossaryTerm term="evaluator">evaluator</GlossaryTerm> measures that evidence.
-The bundled sentiment evaluator is a
-<GlossaryTerm term="code-scorer">Deterministic (Code Scorer)</GlossaryTerm>.
-<GlossaryTerm term="model-as-a-judge">Model-as-a-Judge</GlossaryTerm> evaluators
-use model assessments through authorized host requests; a judge is not bundled.
-Both return measurements to the same host-owned scoring and gate policy.
-
-See the [canonical vocabulary](/docs/glossary#harnesses-and-evaluators) for
-harness and evaluator definitions, including the session-orchestration boundary.
-
-## The Mental Model
-
-```text
-profile + dataset
-      |
-      v
-vigilo run create
-      |
-      v
-coordinator -> queue -> worker -> agent target -> Wasm evaluators
-      |
-      v
-run outcome: completed/pass, completed/fail, running, cancelled, or failed
-```
-
-A <GlossaryTerm term="run-profile">profile</GlossaryTerm> describes the agent,
-request format, evaluator set, aggregation, and gate rules. A
-<GlossaryTerm term="dataset">dataset</GlossaryTerm> supplies the cases. Vigilo
-turns those files into a durable <GlossaryTerm term="run">run</GlossaryTerm>
-that can be watched, queried, exported, and used as a deployment gate.
-
-## How Results Are Calculated
-
-Vigilo calculates results in this order:
-
-```text
-evaluator measurement -> host binding policy -> dimension_scores -> execution status -> shard scorecards -> run scorecard -> gate_status
-```
-
-- Evaluators return one <GlossaryTerm term="measurement">measurement</GlossaryTerm>
-  or abstention plus zero or more non-authoritative diagnostics.
-- The run profile owns normalization, pass threshold, dimension, requiredness,
-  weight, and blocking behavior for each stable binding.
-- Every required binding must produce exactly one valid measurement before any dimension or aggregate score is published.
-- `dimension_scores` are per-dimension scores.
-- `aggregate_score` is one total score for the execution, calculated across scored dimensions.
-- `defaults.min_execution_score` is an overall score gate for `aggregate_score`, not a per-dimension threshold.
-- An <GlossaryTerm term="execution">execution</GlossaryTerm> passes when
-  evaluator completeness is satisfied and `aggregate_score >= defaults.min_execution_score`.
-  With `defaults.fail_on_any_blocking_failure: true`, no host-derived blocking result may fail.
-- A run passes when execution coverage is complete, no chunk or execution failed, and every configured run scorecard gate passes.
-
-A result is blocking only when its evaluator binding or dimension policy says
-`blocking: true`. Evaluator diagnostics cannot block. Missing, errored, abstained,
-duplicated, or invalid required output fails evaluator completeness regardless of
-blocking policy.
-
-## Where Failure Happens
-
-```text
-case attempt -> execution -> run -> gate
-```
-
-- <GlossaryTerm term="attempt">Attempts</GlossaryTerm> can fail because the
-  agent call, evaluator runtime, persistence, or retry budget failed.
-- Executions can fail because evaluator completeness is not satisfied, the total `aggregate_score` is below the overall score gate, or a host-derived blocking result failed while `defaults.fail_on_any_blocking_failure` is enabled.
-- Runs with settled failed chunks or incomplete results complete with a failed
-  gate and explicit missing/unresolved counts. An unavailable shard keeps
-  finalization pending. Invalid immutable admission can fail creation.
-- Gates fail when the run completes but its
-  <GlossaryTerm term="gate-status">`gate_status`</GlossaryTerm> is `fail`.
+Run the bundled sentiment evaluation against a local llama.cpp agent. The example profile selects the agent and evaluator, the dataset supplies the cases, and the run scorecard tells you whether the release gate passed.
 
 ## Prerequisites
 
-You need:
+From a checkout of the Vigilo repository, you need Rust and Cargo for the CLI, Docker Compose for the local stack, and the Qwen GGUF model at `models/qwen2.5-0.5b-instruct-q4_k_m.gguf`. Run the commands from the repository root.
 
-- Rust and Cargo
-- The `wasm32-wasip2` Rust target
-- Docker Compose
-- A local checkout of the Agent Vigilo repository
-- A local model file if you want to run the bundled llama.cpp example end to end
+## Start the local stack
 
-The bundled example expects this model path:
+:::warning[The development stack uses plaintext]
 
-```text
-models/qwen2.5-0.5b-instruct-q4_k_m.gguf
-```
+The repository's `System.toml` permits local HTTP, AMQP, and plaintext database connections. For a protected deployment, use the [post-quantum configuration and verification guide](../architecture/security.mdx#post-quantum-deployment).
 
-Install the Wasm target if you do not already have it:
+:::
+
+Load the development database URL and storage credentials into the shell where you will run the CLI. In Bash:
 
 ```bash
-rustup target add wasm32-wasip2
-```
-
-## Start The Local Stack
-
-**The local development stack uses the `classical12` policy and permits
-plaintext on local connections.** For deployment settings and per-connection
-checks, see [Post-quantum deployment](../security.mdx#post-quantum-deployment).
-
-From the repository root:
-
-```bash
-docker compose --env-file infra/dev/.env.single \
-  -f infra/dev/docker-compose.single.yml \
-  up -d postgres rabbitmq ceph
-```
-
-Set the local connection strings:
-
-```bash
-export DATABASE_URL='postgresql://postgres:password@localhost:5432/agent_vigilo'
-export MESSAGING_URL='amqp://guest:guest@localhost:5672'
+set -a
+. infra/dev/.env.single
+set +a
 export VIGILO_SYSTEM_CONFIG="$PWD/System.toml"
 ```
 
-Use the bundled development `System.toml` and export `DEV_S3_ACCESS_KEY_ID`
-and `DEV_S3_SECRET_ACCESS_KEY` from the selected dev env file as described
-in [Case Storage](/docs/architecture/case-storage/ingestion/#storage-owner-configuration).
-Creation, coordinator, and worker processes use the same storage binding.
-
-On PowerShell:
+<details>
+<summary>PowerShell environment setup</summary>
 
 ```powershell
-$env:DATABASE_URL='postgresql://postgres:password@localhost:5432/agent_vigilo'
-$env:MESSAGING_URL='amqp://guest:guest@localhost:5672'
-$env:VIGILO_SYSTEM_CONFIG="$PWD/System.toml"
+Get-Content infra/dev/.env.single | ForEach-Object {
+  if ($_ -match '^([A-Z_][A-Z0-9_]*)=(.*)$') {
+    Set-Item -Path "Env:$($Matches[1])" -Value $Matches[2]
+  }
+}
+$env:VIGILO_SYSTEM_CONFIG = (Resolve-Path System.toml).Path
 ```
 
-For sharding tests, start the overlay instead:
+</details>
+
+Start the services and wait for PostgreSQL and Ceph to be ready. Compose applies
+the database migrations. Run setup with evaluators enabled to install the signed
+official collection from GitHub Releases. The example uses
+`vigilo/sentiment-basic-en:0.1.0`.
 
 ```bash
-docker compose --env-file infra/dev/.env.sharded \
-  -f infra/dev/docker-compose.single.yml \
-  -f infra/dev/docker-compose.sharded.yml \
-  up -d postgres postgres-shard-001 rabbitmq ceph
+docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml up -d --wait postgres ceph
+cargo run -p vigilo -- setup
+docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml up -d
 ```
 
-Host-side tests use the published ports:
+## Validate the example
 
 ```bash
-export DATABASE_URL='postgresql://postgres:password@localhost:5432/agent_vigilo'
-export VIGILO_TEST_SHARD_001_DATABASE_URL='postgresql://postgres:password@localhost:5433/agent_vigilo'
-export MESSAGING_URL='amqp://guest:guest@localhost:5672'
-export VIGILO_STORAGE_CONFIG="$PWD/infra/dev/storage.toml"
-export VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG="$PWD/infra/dev/registry-storage.toml"
+cargo run -p vigilo -- run validate --profile-file example/profile.yaml --dataset-file example/dataset.yaml
 ```
 
-Inside Compose containers, services use Docker DNS names such as `postgres`,
-`postgres-shard-001`, and `rabbitmq`; see `infra/dev/README.md`.
+Validation checks that each case matches a profile group and that its evaluator is available in the registry.
 
-Both development topologies include Ceph Object Gateway for local object storage. Its host endpoint is `http://localhost:3900`, its container endpoint
-is `http://ceph:3900`, and its default bucket is `vigilo-dev`. Use path-style S3
-addressing with region `us-east-1` and the `DEV_S3_*` credentials in the selected env
-file. Objects persist in a named volume. See
-[Case Storage](/docs/architecture/case-storage/) for batch, manifest, and
-publication behavior.
-
-Initialize the local database and publish the evaluator used by the example:
+## Create a run and read its result
 
 ```bash
-cargo run -p vigilo -- setup --skip-evaluators
-docker compose --env-file infra/dev/.env.single \
-  -f infra/dev/docker-compose.single.yml run --rm local-bootstrap
+cargo run -p vigilo -- run create --profile-file example/profile.yaml --dataset-file example/dataset.yaml
 ```
 
-For the sharded stack, use its Compose files and environment file for the
-bootstrap command. The dev Compose service publishes
-`local/sentiment-basic-en:0.1.0` using the local control database and object
-storage. See the [development infrastructure guide](https://github.com/agent-vigilo/vigilo/blob/main/infra/dev/README.md#local-evaluator-bootstrap).
-
-Plain `vigilo setup` applies migrations, validates placement, and installs the
-latest compatible signed [core evaluator collection](./publishing.mdx#core-evaluators)
-into the `vigilo` namespace. This command runs without a source checkout or Rust
-toolchain and needs GitHub access for evaluator installation. Use
-`--evaluators YYYY.MM.DD.N` to select an exact published collection. Repeating
-setup applies pending migrations and reuses matching installed versions.
-Completed migrations remain applied if evaluator installation fails.
-`--migrations-dir` selects an explicit SQL directory in place of embedded
-migrations. Setup rejects changes to the checksums of applied migrations.
-
-## Validate The Example
-
-Before creating durable work, verify the example profile and dataset are executable:
+Copy the returned `run_id`. Replace `RUN_ID` below with that value. The first command watches the run until it finishes. The second shows the scorecard, including when the gate fails.
 
 ```bash
-cargo run -p vigilo -- run validate \
-  --profile-file example/profile.yaml \
-  --dataset-file example/dataset.yaml
+cargo run -p vigilo -- run watch RUN_ID --timeout-seconds 900
+cargo run -p vigilo -- run results RUN_ID
 ```
 
-This checks that the profile, dataset, evaluator references, and runnable evaluator set line up.
+## Use it as a gate
 
-## Run The System
-
-Start the full dev stack, including the local agent, coordinator, and worker:
+In CI, use the exit status of `run watch`. A failed gate, failed run, or timeout exits with an error. To investigate a result, export the case and evaluator evidence:
 
 ```bash
-docker compose --env-file infra/dev/.env.single \
-  -f infra/dev/docker-compose.single.yml \
-  up -d
+cargo run -p vigilo -- run export RUN_ID --format jsonl > results.jsonl
 ```
 
-For a full sharded runtime stack:
+The example's `quality_release` gate requires complete coverage, zero errors or abstentions, and a mean quality score of at least 0.85. See [how scores are calculated](../configuration/run-profile.mdx#result-calculation) to interpret the results.
+
+To stop the local stack and keep its data volumes for another run:
 
 ```bash
-docker compose --env-file infra/dev/.env.sharded \
-  -f infra/dev/docker-compose.single.yml \
-  -f infra/dev/docker-compose.sharded.yml \
-  up -d
+docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml down
 ```
 
-Create a run:
+## Next steps
 
-```bash
-cargo run -p vigilo -- run create \
-  --profile-file example/profile.yaml \
-  --dataset-file example/dataset.yaml
-```
-
-Copy the returned `run_id`, then watch it:
-
-```bash
-cargo run -p vigilo -- run watch <run_id>
-```
-
-When the run reaches a terminal status, inspect the summary:
-
-```bash
-cargo run -p vigilo -- run results <run_id>
-```
-
-Export detailed artifacts when you need evidence for debugging, release notes, or CI archives:
-
-```bash
-cargo run -p vigilo -- run export <run_id> --format jsonl
-```
-
-## Use It As A Gate
-
-For CI and release automation, the important command is `run watch`.
-
-By default, it exits successfully only when the run reaches an accepted terminal outcome. A failed run or failed gate becomes a failed command, which makes it natural to wire into deployment jobs:
-
-```bash
-cargo run -p vigilo -- run create \
-  --profile-file example/profile.yaml \
-  --dataset-file example/dataset.yaml
-
-cargo run -p vigilo -- run watch <run_id> --timeout-seconds 900
-```
-
-Use structured output for automation:
-
-```bash
-cargo run -p vigilo -- -q -f json run status <run_id>
-```
-
-## Build Your Own Evaluator
-
-The fastest path to custom evaluation is:
-
-1. Start from the bundled evaluator shape in `evaluators/sentiment-basic-en`.
-2. Implement the WIT `input` to `output` contract.
-3. Build to `wasm32-wasip2`.
-4. Publish the evaluator.
-5. Reference it from a run profile.
-
-Next guide: [Creating Evaluators](./creating-evaluators.mdx).
-
-## Explore The Architecture
-
-If you want to understand how the system works before extending it:
-
-- [Architecture flows](/docs/architecture/flows/) show the command-by-command runtime behavior.
-- [Run create flow](/docs/architecture/flows/run/create/) shows how profile and dataset files become durable work.
-- [Coordinator start flow](/docs/architecture/flows/coordinator/start/) shows orchestration and outbox publishing.
-- [Worker start flow](/docs/architecture/flows/worker/start/) shows queue consumption, agent calls, evaluator execution, and result persistence.
-- [Container view](/docs/architecture/structure/containers/agent-vigilo/) shows the runtime boundaries.
-- [Glossary](/docs/glossary) defines evaluation, routing, ownership, and messaging terms.
+- [Create an evaluator](./creating-evaluators.mdx) to measure a criterion of your own.
+- [Pin an official collection](./publishing.mdx#core-evaluators) when you need to reproduce an installation.
+- [Development infrastructure](https://github.com/agent-vigilo/vigilo/blob/main/infra/dev/README.md) covers the sharded stack and service-specific setup.

@@ -11,7 +11,8 @@ flowchart TD
 
     Sources{Profile and dataset sources valid?}
     Parse{Profile and dataset schemas valid?}
-    Executable{Profile executable for dataset?}
+    Completion{Standalone completion supported?}
+    Executable{Groups, gates and evaluators valid for dataset?}
     Payload[Build validation payload]
 
     Success([Success response])
@@ -27,7 +28,9 @@ flowchart TD
     Sources -- Yes --> Parse
 
     Parse -- No --> ParseFail
-    Parse -- Yes --> Executable
+    Parse -- Yes --> Completion
+    Completion -- Callback --> ParseFail
+    Completion -- Inline or polling --> Executable
 
     Executable -- No --> ExecutabilityFail
     Executable -- Yes --> Payload
@@ -37,5 +40,5 @@ flowchart TD
 
     class Start command
     class Success success
-    class Sources,Parse,Executable,Payload system
+    class Sources,Parse,Completion,Executable,Payload system
     class SourceFail,ParseFail,ExecutabilityFail,OutputFail error

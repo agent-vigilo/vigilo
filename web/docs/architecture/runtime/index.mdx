@@ -1,0 +1,151 @@
+---
+title: Runtime Model
+sidebar_label: Runtime Model
+sidebar_position: 2
+description: Architecture overview for Agent Vigilo evaluation execution, worker attempts, retries, aggregation, and run state transitions.
+keywords:
+  - Agent Vigilo architecture
+  - AI evaluation execution flow
+  - distributed evaluation runtime
+  - worker retry model
+  - run state model
+  - evaluator result aggregation
+---
+
+# Runtime Model
+
+A run answers two questions. Did the planned cases finish, and did their results
+meet the profile’s release policy? Workers record evidence for individual cases.
+The coordinator settles the planned work and publishes the run’s gate decision.
+A run can finish with a failed gate, including when some cases have no result.
+
+## Harness and evaluator boundary
+
+The <GlossaryTerm term="evaluation-harness">harness</GlossaryTerm> determines who
+owns the target session. A **Direct Probe** calls the target. A **Delegated
+Trial** calls a service that manages the session and reports which target it
+used. Completion can be inline, polled, or delivered by callback, subject to
+the [supported combinations](../../configuration/run-profile.mdx#harness).
+
+Evaluators measure the resulting evidence. A **Deterministic (Code Scorer)**
+can classify sentiment with a lexicon. A **Model-as-a-Judge** can request a
+model assessment through host-authorized HTTP. Both return a measurement or
+abstention through the same evaluator ABI. The run profile defines how to
+normalize the measurement and when it counts as a pass.
+
+## Run creation
+
+A run begins in `creating` with `gate_status: unknown`. The profile selects
+the agent, evaluator bindings, and scoring policy. The dataset supplies one
+expected execution per case. Cases are grouped into chunks, and each chunk
+belongs to one of 128 logical shards. Several shards can share a database.
+
+Preparation freezes the evaluator registry IDs, Wasm hashes, ABI, host
+adapters, runtime version, and scoring policy. It stages the exact Wasm in cell
+storage and records the case membership and expected gate counts for each
+shard. First acceptance checks that the pinned evaluator versions have not been
+disabled for a publisher key compromise.
+
+Admission seeds the execution databases and verifies each shard’s planned
+chunks. The control database then publishes the routes and dispatch cursors
+together and moves the run to `pending`. Use `--prepare-only` to hold the
+prepared plan before admission. [Run creation](../flows/run/create/index.mdx)
+covers how to resume it.
+
+## Dispatch and agent invocation
+
+The coordinator dispatches a bounded window of chunks from a shard. A
+`run.chunk.ready` outbox record identifies each chunk. Workers consume the
+RabbitMQ message, claim the chunk, read its verified case data, and allocate
+an attempt for each execution that is due.
+
+An explicit dataset `case_group` selects the matching profile group by ID.
+Otherwise, the case’s task and tags select matching groups. The execution
+records the selected groups, evaluator bindings, and expected invocation count.
+Workers use the frozen run configuration throughout the run.
+[Case group resolution](../../configuration/run-profile.mdx#evaluation-plan-resolution)
+describes matching and conflict handling.
+
+The worker calls the endpoint in `harness.http`. The completion method
+determines when evaluation can start.
+
+| Completion | What happens to the attempt |
+| --- | --- |
+| Inline | The worker captures the response and applies the profile’s response mapping. |
+| Polling | Vigilo records submission intent. After the remote service accepts the request, the worker can release the chunk. The coordinator discovers due polls on the owning execution placement. |
+| Callback | The embedding application authenticates the delivery and supplies its verified route. The execution shard checks the attempt and commits the outcome. The host schedules recovery and publishes ready work. |
+
+Deferred work can wait in `awaiting_agent` without a worker lease. When an
+outcome or deadline makes the attempt ready, the execution moves to
+`awaiting_evaluators`. A worker resumes the **same attempt** to score the saved
+response or settle the failure. [Execution lifecycle](../state/execution-lifecycle/index.mdx)
+shows these transitions and their ownership checks.
+
+## Evaluation and retries
+
+Vigilo maps the response once per attempt. It checks each evaluator’s evidence
+requirements and runs its pinned component in a fresh, resource-limited Wasm
+store. Evaluators read the original bytes or the mapped evidence their contract
+declares. [Response mapping](../../configuration/run-profile.mdx#explicit-response-contracts)
+defines what the evaluator sees.
+
+Each required binding must return one valid measurement. An error or abstention
+from a required binding leaves the execution without an authoritative numeric
+score. Optional bindings and diagnostics can explain a result. Only required
+measurements contribute to scores and gates. The host records the bindings,
+results, diagnostics, and aggregate under the profile’s
+[persistence policy](../../configuration/run-profile.mdx#persistence).
+
+A retry keeps the execution ID and creates a new attempt when its
+`retry_after` time arrives. The worker renews both chunk and attempt leases.
+Worker-owned terminal writes require a live chunk and a matching current
+attempt, owner, and lease. A superseded attempt can retain evidence even though
+it can no longer settle the execution.
+
+The profile bounds retries with `defaults.max_attempts`. A permanent failure
+or exhausted attempt budget ends the execution with an operational error.
+Waiting for a planned retry does not consume the broker’s worker-failure retry
+budget. [Failure modes](./failure-modes.mdx) covers expired leases, redelivery,
+and recovery.
+
+## Settlement and the gate
+
+Each terminal chunk commits a receipt. The coordinator processes receipts in
+bounded pages and seals a shard only after verifying its exact planned
+membership. An open chunk or an unsealed shard keeps the run open. Other runs
+can still finalize while that shard catches up.
+
+Once every planned shard is sealed, the coordinator verifies the frozen policy,
+merges the shard counts and scores, and applies the run-level gates. Missing or
+unresolved cases remain visible and fail the gate. For example, a run with
+900 results for 1,000 planned cases can finish with all 900 results available
+for inspection. [Settlement and partial results](../state/run-lifecycle/index.mdx#settlement-and-partial-results)
+explains the counts.
+
+## Event publication
+
+The control database commits the final scorecard, `completed` status, gate
+outcome, and completion event together. The outbox publisher claims unfinished
+deliveries and waits for RabbitMQ confirmation. A confirmed publish clears the
+delivery row. The event stays in the ledger. A retry can deliver it again.
+
+### Run completion message
+
+The coordinator publishes UTF-8 JSON with content type `application/json`,
+routing key `run.completed`, and AMQP message ID `run:<run_id>:completed` on
+the configured event exchange. The message is persistent. Rust consumers can
+deserialize its body as `vigilo::operations::RunCompletedEventV1`.
+
+The payload contains integer `schema_version` (1), UUID strings `tenant_id` and
+`run_id`, strings `run_key` and `gate_status`, and integer counts
+`terminal_execution_count`, `passed_execution_count`, `failed_execution_count`,
+and `errored_execution_count`. Evaluator input and output stay out of the event.
+Provision the durable topic exchange and bind a durable queue to the
+routing key before publication. Acknowledge deliveries after processing.
+Redelivery and publish retries can repeat the same message ID, and concurrent
+delivery can arrive out of order.
+
+The event identifies committed work for a trusted subscriber. The host supplies
+independently authorized caller context to `UserClient::run_results`. The read
+uses current policy and depends on the execution stores that hold its summaries.
+Handle dependency failures before acknowledging a delivery that needs those results.

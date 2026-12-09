@@ -1121,6 +1121,8 @@ impl DatabaseRouter {
 
     /// Acquires admission on a separate execution database. The already-held
     /// control claim supplies its trusted identity and any missing route record.
+    /// Hold the shared advisory lock for the run before touching chunks, so
+    /// dispatch waits for control delivery while other shard dispatches can overlap.
     pub(crate) async fn begin_dispatch_admission(
         &self,
         route: &ExecutionRoute,
@@ -1128,13 +1130,15 @@ impl DatabaseRouter {
         control: &mut sqlx::PgConnection,
     ) -> anyhow::Result<Transaction<'static, Postgres>> {
         let mut tx = route.pool.begin().await?;
-        // Scope precedes protected reads. Canonical UUIDs and the typed shard
-        // let us submit the scope and fence without an extra round trip.
+        let run_id = route.placement.run_id;
+        let run_shard = route.placement.run_shard;
+        let control_lock = crate::db::scope::execution_control_lock_key(run_id);
+        // Acquire both locks in the scoped admission submission. Dispatch can
+        // take the advisory lock with its existing execution-table permissions.
         let setup = format!(
-            "{} SELECT pg_advisory_xact_lock_shared(hashtextextended('{}'::uuid::text, {}::bigint))",
-            crate::db::scope::system_settings(tenant_id, route.placement.run_id),
-            route.placement.run_id,
-            route.placement.run_shard,
+            "{} SELECT pg_advisory_xact_lock_shared(hashtextextended('{run_id}'::uuid::text, {run_shard}::bigint));
+             SELECT pg_advisory_xact_lock_shared({control_lock})",
+            crate::db::scope::system_settings(tenant_id, run_id),
         );
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup))
             .execute(&mut *tx)

@@ -65,4 +65,6 @@ jobs:
           VIGILO_RELEASE_SHA: ${{ inputs.release_sha }}
           VIGILO_DOCS_CORRECTION_SHA: ${{ inputs.docs_correction_sha }}
           VIGILO_APPLY_ARCHIVE_POLICY: ${{ inputs.apply_archive_policy }}
+          VIGILO_PILOT_FORM_URL: ${{ vars.VIGILO_PILOT_FORM_URL }}
+          VIGILO_SITE_CONSOLE_URL: ${{ vars.VIGILO_SITE_CONSOLE_URL }}
         run: bash web/scripts/deploy-docs.sh

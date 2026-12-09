@@ -3,7 +3,7 @@ import path from 'node:path';
 import {themes as prismThemes} from 'prism-react-renderer';
 import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
-import {archiveBase, versionPattern} from './src/components/DocVersions/releases.mjs';
+import {archiveBase, docsRedirects, versionPattern} from './src/components/DocVersions/releases.mjs';
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
@@ -13,6 +13,18 @@ if (docsRelease && !versionPattern.test(docsRelease)) {
 }
 const archive = process.env.VIGILO_DOCS_ARCHIVE === '1';
 if (archive && !docsRelease) throw new Error('An archive build requires VIGILO_DOCS_RELEASE');
+
+function optionalSiteUrl(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  if (archive || !value) return undefined;
+  if (!/^https:\/\//i.test(value) || !URL.canParse(value)) {
+    throw new Error(`${name} must be an absolute HTTPS URL`);
+  }
+  return value;
+}
+
+const pilotFormUrl = optionalSiteUrl('VIGILO_PILOT_FORM_URL');
+const consoleUrl = optionalSiteUrl('VIGILO_SITE_CONSOLE_URL');
 const baseUrl = archive ? `${archiveBase(docsRelease!)}/` : '/';
 const packageManifest = readFileSync(path.resolve(__dirname, '../vigilo/Cargo.toml'), 'utf8');
 const packageSection = packageManifest.match(/^\[package\]\s*\n([^[]*)/m)?.[1];
@@ -49,7 +61,11 @@ const config: Config = {
   // Set the /<baseUrl>/ pathname under which your site is served
   // For GitHub pages deployment, it is often '/<projectName>/'
   baseUrl,
-  customFields: {docsRelease: docsRelease ?? null, docsBeta: (docsRelease ?? previewVersion).startsWith('0.')},
+  customFields: {
+    docsRelease: docsRelease ?? null,
+    docsBeta: (docsRelease ?? previewVersion).startsWith('0.'),
+    pilotFormUrl: pilotFormUrl ?? null,
+  },
 
   // GitHub pages deployment config.
   // If you aren't using GitHub pages, you don't need these.
@@ -76,9 +92,7 @@ const config: Config = {
       {
         docs: {
           sidebarPath: './sidebars.ts',
-          // Please change this to your repo.
-          // Remove this to remove the "edit this page" links.
-          editUrl: archive ? undefined : 'https://github.com/agent-vigilo/vigilo/tree/main/web/docs/',
+          editUrl: archive ? undefined : 'https://github.com/agent-vigilo/vigilo/tree/main/web/',
         },
         blog: false,
         pages: archive ? {exclude: ['index.tsx']} : {},
@@ -109,6 +123,7 @@ const config: Config = {
   ],
 
   plugins: [
+    ['@docusaurus/plugin-client-redirects', {redirects: docsRedirects}],
     function mermaidSourceLoader() {
       return {
         name: 'mermaid-source-loader',
@@ -162,7 +177,7 @@ const config: Config = {
           type: 'docSidebar',
           sidebarId: 'tutorialSidebar',
           position: 'left',
-          label: 'Guides',
+          label: 'Docs',
         },
         {
           to: '/docs/glossary',
@@ -174,6 +189,11 @@ const config: Config = {
           label: 'GitHub',
           position: 'right',
         },
+        ...(consoleUrl ? [{
+          href: consoleUrl,
+          label: 'Cloud Console',
+          position: 'right' as const,
+        }] : []),
       ],
     },
     footer: {
@@ -188,7 +208,7 @@ const config: Config = {
             },
             {
               label: 'Architecture',
-              to: '/docs/architecture/structure/context/',
+              to: '/docs/architecture/',
             },
             {
               label: 'Glossary',

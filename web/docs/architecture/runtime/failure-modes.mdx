@@ -89,7 +89,7 @@ mark a remote database unavailable.
 New AMQPS sessions apply the configured certificate and algorithm policy before
 declaring topology. Reconnects use the same policy. A transport handshake
 failure enters the connection failure path. See
-[RabbitMQ TLS](../configuration/runtime-limits.mdx#rabbitmq-tls).
+[RabbitMQ TLS](../../configuration/runtime-settings.mdx#rabbitmq-tls).
 
 RabbitMQ publishes use durable topology, persistent messages, mandatory routing,
 and publisher confirms. Broker sessions are recreated after connection or
@@ -135,6 +135,14 @@ cannot double-count a receipt. Another coordinator resumes the durable checkpoin
 and seals only verified membership. Workers never wait for this claim. Invalid
 policy, membership, or seal data defers that candidate while other runs continue.
 See [settlement and partial results](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).
+
+## Cold evaluator load failure
+
+An admitted cold load publishes the same read or compilation error to callers
+waiting for that artifact. It then releases the worker runtime's slot so a
+later request can retry. If a chunk loses its lease during warmup, it stops
+waiting and the existing lease recovery path handles the work. The cold load
+continues under the runtime's admission until it completes.
 
 ## Evaluator resource exhaustion
 

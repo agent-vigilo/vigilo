@@ -22,7 +22,7 @@ flowchart TD
     Recover[Read expired leases with bounded execution checkout and lookahead]
     RecoveryIsolated[Count failure and defer connection-failed aliases for the cycle]
     DispatchClaim{Restricted cursor claim returned a route from an available alias?}
-    DispatchRun[Read scoped snapshot and route, fence admission, and commit with the cursor if colocated]
+    DispatchRun[Read scoped snapshot and route, fence admission, and coordinate run control before chunk writes]
     DispatchIsolated[Leave cursor open and exclude alias for this pass]
     FinalizeCandidate{Restricted discovery finds candidate within budget?}
     ReadSummaries[Read candidate summaries in one batch per database]

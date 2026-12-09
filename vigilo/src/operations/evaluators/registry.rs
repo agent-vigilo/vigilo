@@ -38,6 +38,7 @@ use crate::{
         config::OwnerConfig,
         s3::S3Transport,
     },
+    contracts::evaluator_abi::MAX_WASM_ARTIFACT_BYTES,
     evaluator_package,
 };
 
@@ -121,7 +122,7 @@ impl RegistryBinding {
         anyhow::ensure!(
             self.0.hash == binding
                 && object.media_type == "application/wasm"
-                && (1..=64 * 1024 * 1024).contains(&object.bytes),
+                && (1..=MAX_WASM_ARTIFACT_BYTES).contains(&object.bytes),
             "evaluator registry Wasm binding or metadata differs"
         );
         let bytes = self
@@ -856,7 +857,7 @@ impl PackageRegistry {
         component: Component,
         files: evaluator_package::Files,
     ) -> Result<PackageRelease, Error> {
-        if !(1..=64 * 1024 * 1024).contains(&component.wasm_bytes.len()) {
+        if !(1..=MAX_WASM_ARTIFACT_BYTES).contains(&(component.wasm_bytes.len() as u64)) {
             return Err(Error::InvalidInput(
                 "evaluator Wasm exceeds the cell artifact limit",
             ));

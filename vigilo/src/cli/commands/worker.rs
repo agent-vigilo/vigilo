@@ -178,16 +178,22 @@ impl ChunkLeaseGuard {
         self.chunk.lock().await.clone()
     }
 
-    async fn renew(&self) -> anyhow::Result<bool> {
+    async fn renew(&self, worker_id: Uuid) -> anyhow::Result<Option<u64>> {
         let current = self.current_chunk().await;
-        let Some(renewed) =
-            chunk_processing::extend_chunk_lease(&self.db, &current, self.lease_seconds).await?
+        let Some((renewed, attempts)) = execution_processing::renew_chunk_and_attempt_leases(
+            &self.db,
+            &current,
+            worker_id,
+            self.lease_seconds,
+            ATTEMPT_LEASE_SECONDS,
+        )
+        .await?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         self.control.update(renewed.execution_control);
         *self.chunk.lock().await = renewed;
-        Ok(true)
+        Ok(Some(attempts))
     }
 }
 
@@ -275,25 +281,10 @@ async fn run_chunk_heartbeat(
                 let heartbeat_result = database_router.run_database_operation(
                     &database_alias,
                     "worker_chunk_heartbeat",
-                    async {
-                        let renewed = guard.renew().await?;
-                        let renewed_attempts = if renewed {
-                            Some(execution_processing::heartbeat_running_attempts_for_chunk(
-                                &guard.db, chunk.tenant_id,
-                                chunk.run_id,
-                                chunk.run_shard,
-                                chunk.id,
-                                runtime.worker_id,
-                                ATTEMPT_LEASE_SECONDS,
-                            ).await?)
-                        } else {
-                            None
-                        };
-                        Ok((renewed, renewed_attempts))
-                    },
+                    guard.renew(runtime.worker_id),
                 ).await;
                 match heartbeat_result {
-                    Ok((true, Some(renewed_attempts))) => {
+                    Ok(Some(renewed_attempts)) => {
                         debug!(
                             run_id = %chunk.run_id,
                             chunk_id = %chunk.id,
@@ -302,8 +293,7 @@ async fn run_chunk_heartbeat(
                             "renewed worker chunk and attempt leases"
                         );
                     }
-                    Ok((true, None)) => {}
-                    Ok((false, _)) => {
+                    Ok(None) => {
                         warn!(
                             run_id = %chunk.run_id,
                             chunk_id = %chunk.id,
@@ -1245,10 +1235,12 @@ async fn run_worker_message_admitted(
     // --- Warm evaluator components ---
     // Warmup failures are treated as recoverable worker failures because no
     // case state has been advanced yet.
-    match evaluator_loader
-        .warm_catalog(&run_context.evaluator_catalog)
-        .await
-    {
+    let warmup = tokio::select! {
+        biased;
+        _ = heartbeat.cancel.cancelled() => Err(anyhow::anyhow!("chunk authority lost during evaluator warmup")),
+        result = evaluator_loader.warm_catalog(&run_context.evaluator_catalog) => result,
+    };
+    match warmup {
         Ok(stats) => {
             debug!(
                 run_id = %chunk.run_id,

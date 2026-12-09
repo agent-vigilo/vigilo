@@ -1,6 +1,6 @@
 [package]
 name = "vigilo"
-version = "0.4.0"
+version = "0.5.0"
 authors = ["Gregory Langlais <_@gregorylanglais.com>"]
 edition = "2024"
 description = "Distributed evaluation and deployment gating for Generative AI systems."

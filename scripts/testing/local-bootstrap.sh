@@ -104,7 +104,9 @@ compose run --rm -T -e DATABASE_URL=postgresql://invalid@127.0.0.1:1/wrong \
                 = concat_ws(chr(10), 'vigilo/evaluator-publication/v2',
                     r.namespace || '/' || r.name || ':' || r.version,
                     r.descriptor->'archive'->>'blake3', '')") == 1 ]]
-compose run --rm -T --no-deps --entrypoint target/debug/vigilo local-bootstrap \
+# A signed local publication cannot satisfy the official evaluator in the quickstart.
+reject "references unpublished evaluator 'vigilo/sentiment-basic-en:0[.]1[.]0'" \
+    compose run --rm -T --no-deps --entrypoint target/debug/vigilo local-bootstrap \
     --database-url "$VIGILO_CONTAINER_DATABASE_URL" --config System.toml run validate \
     --profile-file example/profile.yaml --dataset-file example/dataset.yaml
 

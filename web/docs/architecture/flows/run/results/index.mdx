@@ -17,19 +17,19 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 # Results
 
-`vigilo run results` calls the shared typed library operation and formats its
-summary-only result. Library hosts call `Client::run_results` or the caller-bound
-`HostedUser::run_results` directly; see the
-[operation boundary](/docs/architecture/structure/components/vigilo#results-summary-operations).
+Use `vigilo run results RUN_ID` to see the available aggregate counts and
+scores. Read `data.results.scorecard` for per-gate coverage, scores, error
+and abstention rates, and failure reasons. This field is null until a scorecard
+is published and visible. A missing execution has no numeric score.
 
-Results include execution aggregate counts and the authoritative run scorecard. The scorecard reports each configured dimension or evaluator gate with coverage, mean score, pass rate, error rate, abstention rate, and failure reasons. A completed run can still have `gate_status: fail`.
+A results read can show partial progress while a run is active. It merges shard
+summaries in shard order so database placement does not affect the score.
+Control state, execution summaries, and the scorecard can advance between reads.
 
-Summary reads batch routed shards by execution database and merge them in shard
-order, keeping floating-point scores independent of database grouping. Exports
-use the same summary projection. Library results also report discovered-route and
-summary counts. `summary_complete` requires a nonempty route set and one summary
-per discovered route; it is separate from terminal state and shard sealing.
-Control, execution and scorecard observations are not one atomic distributed view.
+Library callers use `Client::run_results` or the caller-bound
+`HostedUser::run_results`. Their `summary_complete` flag means at least one
+route was discovered and every discovered route supplied a summary. For final
+results, check the run status and published scorecard.
 
 ## Execution Flow
 
@@ -39,14 +39,7 @@ Control, execution and scorecard observations are not one atomic distributed vie
 
 <Mermaid value={decisionFlowDiagram} />
 
-Progress reports include planned and settled chunk counts, sealed shard count, and missing/unresolved execution counts. Progress may lag committed receipts; final scorecards require every planned shard to be sealed. Missing counts describe settled work only. See [settlement and partial results](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).
-
 ## Related
 
-- [Run export flow](/docs/architecture/flows/run/export/)
-- [Run status flow](/docs/architecture/flows/run/status/)
-- [Run watch flow](/docs/architecture/flows/run/watch/)
-- [Run cancel flow](/docs/architecture/flows/run/cancel/)
-- [Run create flow](/docs/architecture/flows/run/create/)
-- [Structure overview](/docs/architecture/structure/)
-- [Container view](/docs/architecture/structure/containers/)
+- [Export individual attempts and diagnostics](../export/index.mdx)
+- [Understand settlement and partial results](../../../state/run-lifecycle/index.mdx#settlement-and-partial-results)

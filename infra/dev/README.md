@@ -62,8 +62,10 @@ docker compose --env-file infra/dev/.env.single \
   up setup
 ```
 
-Compose passes `--skip-evaluators` to its database setup jobs. To prepare the
-example after database setup, run the [local evaluator bootstrap](#local-evaluator-bootstrap).
+Compose passes `--skip-evaluators` to its database setup jobs. To run the
+example, install the signed official collection with `vigilo setup` using
+the host database and storage bindings. The [quickstart](../../web/docs/guides/getting-started.mdx)
+includes the shell environment and exact commands.
 
 Start the full single-database runtime:
 
@@ -83,7 +85,9 @@ export VIGILO_SYSTEM_CONFIG="$PWD/System.toml"
 
 ## Local Evaluator Bootstrap
 
-After the Compose `setup` service succeeds, build and publish the example evaluator.
+The optional bootstrap exercises namespace-restricted publication with a
+disposable key. Use the signed official collection for evaluation runs. To
+exercise the publication path after the Compose database setup succeeds:
 
 ```bash
 docker compose --env-file infra/dev/.env.single \

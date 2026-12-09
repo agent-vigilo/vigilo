@@ -1,3 +1,46 @@
+.pilotCallout {
+  align-items: center;
+  background: color-mix(in srgb, var(--vigilo-ink), var(--vigilo-interactive-on-dark) 12%);
+  color: var(--vigilo-paper);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  justify-content: center;
+  padding: 0.6rem 1rem;
+  text-align: center;
+}
+
+.pilotCallout p {
+  font-weight: 700;
+  margin: 0;
+  text-wrap: balance;
+}
+
+.pilotLink {
+  align-items: center;
+  background: var(--vigilo-interactive-on-dark);
+  border-radius: 6px;
+  color: var(--vigilo-ink);
+  display: inline-flex;
+  font-weight: 800;
+  gap: 0.45rem;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0.45rem 0.9rem;
+}
+
+.pilotLink:hover,
+.pilotLink:focus-visible {
+  background: var(--vigilo-paper);
+  color: var(--vigilo-ink);
+  text-decoration: none;
+}
+
+.pilotLink:focus-visible {
+  outline: 2px solid var(--vigilo-interactive-on-dark);
+  outline-offset: 3px;
+}
+
 .heroBanner {
   background: var(--vigilo-ink);
   border-bottom: 1px solid #343434;

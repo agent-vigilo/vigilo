@@ -1,5 +1,5 @@
 ---
-title: Once
+title: vigilo worker once
 sidebar_label: Once
 sidebar_position: 1
 description: Flow diagrams for one bounded Agent Vigilo worker cycle that claims at most one chunk-ready broker message and exits.
@@ -15,22 +15,14 @@ import Mermaid from '@theme/Mermaid';
 import executionFlowDiagram from './execution-flow.mmd';
 import decisionFlowDiagram from './decision-flow.mmd';
 
-# Once
+# `vigilo worker once`
 
-How `vigilo worker once` processes at most one chunk-ready broker message and exits.
+`vigilo worker once` processes at most one chunk-ready broker message and exits.
 
-Workers read assigned case segments through a shared, bounded immutable-byte cache
-and fetch misses through the [storage adapter](/docs/architecture/case-storage/).
-Every use verifies complete files and exact membership before execution evidence
-is persisted in the routed database. [Run Preparation](/docs/architecture/case-storage/run-preparation)
-describes cache ownership, limits and failure handling.
-
-Evaluator HTTP uses the attempt's frozen permission snapshot and host-owned
-credential bindings. The host bounds request count, bytes and time; cancellation
-releases pending HTTP work. No per-request database query is required.
+Both worker modes use the same [chunk processing and settlement rules](../index.mdx#processing-a-chunk).
 
 Chunk claims verify accepted work identity and require enabled execution. The
-existing lease heartbeat also observes execution controls; paused messages remain
+lease heartbeat also observes execution controls. Paused messages remain
 available through delayed delivery without spending message retry budget.
 Pause drains the already allocated batch and blocks further batch admission.
 Revocation cancels supported in-flight work while lease-fenced persistence retains
@@ -44,28 +36,4 @@ safely completed results. See [cancellation](/docs/architecture/flows/run/cancel
 
 <Mermaid value={decisionFlowDiagram} />
 
-Workers acknowledge terminal chunks after their local settlement receipt commits. Coordinator aggregation and run finalization proceed asynchronously; [committed partial evidence is retained](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).
-
-## Related
-
-- [Worker start flow](/docs/architecture/flows/worker/start/)
-- [Coordinator once flow](/docs/architecture/flows/coordinator/once/)
-- [Run create flow](/docs/architecture/flows/run/create/)
-- [Run watch flow](/docs/architecture/flows/run/watch/)
-- [Worker component](/docs/architecture/structure/components/worker/)
-- [Container view](/docs/architecture/structure/containers/agent-vigilo/)
-
-Agent calls enforce worker byte ceilings and optional lower profile limits before
-sending requests. Response reads stop on byte-limit overflow, including HTTP error
-responses; typed invocation failures either settle immediately or schedule a durable retry
-with bounded backoff and accepted Retry-After advice. See
-[agent HTTP limits](../../../../configuration/runtime-limits.mdx#agent-http-bodies). The [shared TLS policy](/docs/configuration/runtime-limits#agent-https-tls-policy) applies before the HTTP request is sent.
-
-When configured, the worker's host checks the connection candidates before
-credential lookup for inline and deferred requests. A failed check sends no
-agent traffic. See [agent destination policy](/docs/configuration/runtime-limits/#agent-http-destination-policy).
-
-Credential references resolve through the operator-configured local or service
-provider before the agent call. Resolved headers are transient; provider failures
-follow typed terminal or durable retry policy. Credential-bearing calls disable
-redirects. See [Agent Credentials](/docs/configuration/agent-credentials).
+See the [worker components](/docs/architecture/structure/components/worker/) for lease ownership, message settlement, and storage access.

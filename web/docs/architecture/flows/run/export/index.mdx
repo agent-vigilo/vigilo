@@ -19,7 +19,31 @@ import pageDecision from './page-decision.mmd';
 
 # Export
 
-How `vigilo run export` loads a run and exports summary, execution, attempt, aggregate, and evaluator result data.
+Use `vigilo run export RUN_ID --format jsonl` to stream per-case evidence for
+analysis. It includes executions, attempts, aggregates, evaluator results,
+and diagnostics. Choose `--format json` for one in-memory document. Treat
+output from a failed export as incomplete, even when the file contains records.
+
+## Operator output
+
+Every attempt carries an `evidence_state`. Use it to decide how to interpret
+a result when an execution has retries.
+
+| State | Meaning |
+| --- | --- |
+| `authoritative` | This is the current terminal attempt and its aggregate matches. |
+| `stale` | A newer attempt superseded this one, or settlement retired it. |
+| `partial` | The attempt has evidence but does not meet either condition above. |
+
+JSON marks executions with `aggregate_authoritative`. JSONL carries
+`evidence_state` on attempt and result records and `authoritative` on aggregate
+records. The profile controls which raw output and diagnostic evidence is retained.
+
+JSONL groups each execution with its aggregate, attempts, results, and diagnostics.
+It reads children in batches and merges up to four readers in shard and execution
+order. Each reader holds one execution page and four bounded child buffers.
+Records must fit the 16 MiB buffer ceiling. Empty shards retain their routing
+aliases in the export.
 
 ## Execution Flow
 
@@ -28,15 +52,6 @@ How `vigilo run export` loads a run and exports summary, execution, attempt, agg
 ## Decision Flow
 
 <Mermaid value={decisionFlowDiagram} />
-
-Progress reports include planned and settled chunk counts, sealed shard count, and missing/unresolved execution counts. Progress may lag committed receipts; final scorecards require every planned shard to be sealed. Missing counts describe settled work only. See [settlement and partial results](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).
-
-JSON exports label each attempt with `evidence_state`: `authoritative` for the
-current terminal attempt with its matching aggregate, `stale` for superseded or
-retired attempts, and `partial` otherwise. Each execution has an
-`aggregate_authoritative` flag. JSONL carries the same attempt/result labels and
-an `authoritative` flag on aggregate records. Raw results and diagnostics remain
-available in all states. JSON materializes the run; JSONL pages and streams it.
 
 ## Library pages
 
@@ -49,23 +64,28 @@ readers apply current caller context on every participating database. They do no
 borrow service credentials or fall back to a privileged pool. Create readers once
 per configured credential domain and clone them across requests to share pools.
 
-Collections page independently: executions, attempts, aggregates, evaluator
-results, and their separate content projections, plus diagnostics. Parent IDs
-connect records across collections. Ordinary metadata excludes case payloads,
-raw evaluator output, detailed errors, diagnostic evidence, worker/broker identity,
-leases and direct artifact paths. Retained response bodies are not part of these
-collections. Projection structs and effective grant checks define the boundary;
-field names do not imply automatic secret redaction. Reader roles use explicit
-application grants; owner/bypass rights, predefined privileged roles and broader
-column access are rejected, including grants reachable through role switching.
-Custom `SECURITY DEFINER` functions are rejected by default. A trusted host can
-use `with_trusted_policy_functions` on either reader to allow exact function
-signatures per bound database alias. These helpers must return one boolean, be
-declared `STABLE`, and set `search_path=pg_catalog, pg_temp`; references to private
-tables are schema-qualified. Reader credentials must not own the helper or its
-schema, or create objects there. Unknown aliases, missing functions, unsuitable definitions
-and additional accessible privileged functions fail closed. Trust does not grant
-`EXECUTE` or direct access to private tables.
+Page each collection independently and use parent IDs to connect records.
+Ordinary metadata excludes case payloads, raw evaluator output, detailed errors,
+diagnostic evidence, worker and broker identity, leases, and direct artifact
+paths. Retained response bodies have a separate persistence contract.
+[Response evidence](../../../state/response-evidence/index.mdx) describes those records.
+
+### Reader permissions
+
+Reader roles use explicit application grants. Vigilo rejects owner or bypass
+rights, predefined privileged roles, and broader column access, including
+rights reachable through role switching. The projection types and effective
+database grants determine which values a reader can see.
+
+Custom `SECURITY DEFINER` functions require an explicit trust decision. Use
+`with_trusted_policy_functions` on either reader to allow an exact function
+signature on a bound database alias. Each helper must return one boolean,
+declare `STABLE`, set `search_path=pg_catalog, pg_temp`, and qualify private
+tables by schema. Reader credentials cannot own the helper or its schema, or
+create objects there. Unknown aliases, missing or unsuitable functions, and
+additional accessible privileged functions cause validation to fail. The host
+grants `EXECUTE` independently and retains responsibility for auditing functions
+and grants.
 
 ```rust
 let functions = std::collections::BTreeMap::from([(
@@ -76,13 +96,12 @@ let reader = vigilo::operations::export::ExportClient::with_trusted_policy_funct
 )?;
 ```
 
-Use canonical, schema-qualified PostgreSQL signatures, including argument types;
-overloads are distinct. Configuration permits at most 64 signatures per bound
-alias, each at most 1,024 bytes, without duplicates. Unspecified aliases retain
-the strict default. Function validation shares the existing connection check and
-adds no client SQL submissions per page. Policy execution still has its database
-cost. The deployment audits and owns function definitions, policy correctness and
-later grant changes; these checks do not certify arbitrary privileged code.
+Use schema-qualified signatures with argument types so overloads are distinct.
+Each alias accepts up to 64 unique signatures of at most 1,024 bytes each.
+Vigilo validates them during the connection check. Unspecified aliases use
+the default permissions.
+
+### Page limits and cursors
 
 Pages default to 250 records and 4 MiB, capped at 10,000 records and 16 MiB.
 The byte budget conservatively counts the larger database/compact-JSON encoding
@@ -122,19 +141,6 @@ if let Some(cursor) = &page.next {
 <Mermaid value={pageFlow} />
 
 <Mermaid value={pageDecision} />
-
-## Operator output
-
-The CLI exports full operator records in JSON or JSONL. JSONL uses bounded
-execution and child buffers while preserving execution, aggregate, attempt, result
-and diagnostic grouping. Children are fetched across the execution batch rather
-than queried once per parent. Bounded logical windows group shards by database
-and merge at most four readers in shard/execution order. Each reader holds one
-execution page and four bounded child buffers; route frames keep their original
-aliases, including empty shards. Encoded records must fit the 16 MiB buffer ceiling.
-JSON intentionally materializes the complete document and has no bounded total
-memory guarantee. A failed JSONL export may have written a prefix; its unsuccessful
-exit status identifies that output as incomplete.
 
 ## Related
 

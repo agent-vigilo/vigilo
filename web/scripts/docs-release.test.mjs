@@ -68,6 +68,15 @@ test('a release moves from normal docs to its retained snapshot when superseded'
   assert.equal(releaseBase('0.2.0', successor.latest) + docsHome, '/releases/0.2.0/docs/guides/');
 });
 
+test('switching releases follows a moved page and keeps its heading', () => {
+  const old = '/docs/security';
+  const current = '/docs/architecture/security';
+  const anchor = '#network-connections';
+  assert.equal(destination('', old, [old, current], anchor), current + '/' + anchor);
+  assert.equal(destination('/releases/0.4.0', current, [old], anchor), '/releases/0.4.0' + old + '/' + anchor);
+  assert.equal(destination('', current, [], anchor), docsHome);
+});
+
 test('theme handoff preserves an archive URL and its anchor', () => {
   const page = '/releases/0.2.0/docs/guides/#setup';
   assert.equal(withReleaseTheme(page, 'light'), '/releases/0.2.0/docs/guides/?docusaurus-theme=light#setup');

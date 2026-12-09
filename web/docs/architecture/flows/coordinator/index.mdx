@@ -13,22 +13,18 @@ keywords:
 
 # Coordinator
 
-Command flows for resuming incomplete run creation, dispatching run chunk
-windows, finalizing completed work, and publishing orchestration events.
-
-These flows cover the orchestration process that completes durable creation
-plans, turns activated run state into worker-ready chunks, finalizes runs after
-chunk completion, and publishes queued state-change events with bounded outbox
-concurrency. The coordinator owns scheduling decisions, not evaluator
-execution.
-
-Each command page includes:
-
-- an execution flow that shows the coordinator loop boundaries
-- a decision flow that shows creation recovery, dispatch, finalize, concurrent
-  publish, idle, and error paths
+The coordinator resumes run creation, recovers leases, dispatches chunks, aggregates results, and publishes events. Choose a mode to see its execution and decision diagrams.
 
 ## Commands
 
-- [Once](./once/) performs one bounded coordinator cycle and exits.
-- [Start](./start/) runs the coordinator loop until shutdown.
+- [`vigilo coordinator once`](./once/index.mdx) performs one bounded cycle and exits.
+- [`vigilo coordinator start`](./start/index.mdx) runs cycles until shutdown.
+
+## Inside a cycle
+
+Dispatch claims a cursor for a run and shard. It reads the route in the same database transaction and includes the database alias and write epoch in each chunk-ready event. The execution database checks the ownership fence before admitting work.
+On a separate execution database, dispatch takes a shared advisory lock for the run before writing chunks. Execution-control updates take that lock exclusively, so they can’t contend with dispatch for individual chunk locks.
+
+Receipt aggregation visits ready shards in fair rounds. Each page has its own claim and transaction. Page and time budgets bound new work per database. Finalization reads shard summaries in batches under a separate limit. An unavailable or unsealed shard defers that run while other candidates proceed. [Aggregation controls](/docs/architecture/structure/components/coordinator/#receipt-aggregation-controls), [settlement rules](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).
+
+A database connection failure defers that alias for the rest of the cycle. Polling and expiry share the placement's database capacity. Remote HTTP requests happen outside that limit and use the configured TLS and destination policies. [Database failure isolation](/docs/configuration/runtime-settings#database-failure-isolation), [agent HTTPS policy](/docs/configuration/runtime-settings#agent-https-tls-policy), [destination policy](/docs/configuration/runtime-settings#agent-http-destination-policy).

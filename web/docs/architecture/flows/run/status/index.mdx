@@ -17,13 +17,15 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 # Status
 
-How `vigilo run status` loads the authoritative control row and returns the same
-status payload shape used by run watches. A `creating` run, or one that failed
-during creation, reports control-owned placement progress without contacting
-unseeded execution databases; active and completed states read routed shard
-summaries for live execution progress, using one query per execution database.
+Use `vigilo run status RUN_ID` for one snapshot. Read `data.status` for the
+run lifecycle and `data.gate_status` for the policy outcome. A completed run
+can have a failed gate. For CI, [watch the run](../watch/index.mdx) to obtain
+an exit status that reflects the gate.
 
-A terminal run is not necessarily a passing run. Check `status` for lifecycle and `gate_status` for the evaluation policy outcome; CI should treat `completed` with `gate_status: pass` as success.
+While a run is being created, the control database reports placement progress.
+Once execution routes are available, Vigilo reads shard summaries in one batch
+per database. Missing and unresolved counts describe settled work. Progress
+can lag newly committed chunk receipts.
 
 ## Execution Flow
 
@@ -33,12 +35,7 @@ A terminal run is not necessarily a passing run. Check `status` for lifecycle an
 
 <Mermaid value={decisionFlowDiagram} />
 
-Progress reports include planned and settled chunk counts, sealed shard count, and missing/unresolved execution counts. Progress may lag committed receipts; final scorecards require every planned shard to be sealed. Missing counts describe settled work only. See [settlement and partial results](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).
-
 ## Related
 
-- [Run watch flow](/docs/architecture/flows/run/watch/)
-- [Run cancel flow](/docs/architecture/flows/run/cancel/)
-- [Run results flow](/docs/architecture/flows/run/results/)
-- [Structure overview](/docs/architecture/structure/)
-- [Container view](/docs/architecture/structure/containers/)
+- [Understand settlement and partial results](../../../state/run-lifecycle/index.mdx#settlement-and-partial-results)
+- [Read the scorecard](../results/index.mdx)

@@ -66,6 +66,7 @@ use crate::{
         },
         evaluator_abi::{
             EvaluatorAbiIdentity,
+            MAX_WASM_ARTIFACT_BYTES,
             ResolvedEvaluator,
         },
         evaluator_ref::parse_fully_qualified_evaluator,
@@ -89,8 +90,8 @@ mod queries;
 
 use queries::{
     allocate_execution_attempts_for_cases,
-    heartbeat_running_attempts_for_chunk_query,
     persist_completed_execution_results_batch,
+    renew_running_attempt_leases,
 };
 pub(crate) use queries::{
     finalize_execution_terminal_transitions,
@@ -450,26 +451,40 @@ fn validate_attempt_allocation_batch(
     Ok(Some(i32::try_from(max_attempts)?))
 }
 
-pub(crate) async fn heartbeat_running_attempts_for_chunk(
+/// Renews the chunk and its current running attempts in one transaction.
+///
+/// The shared movement fence precedes the guarded chunk update, which holds the
+/// chunk lock while attempts are updated. Terminal settlement follows the same
+/// lock order. A stale claim returns `None` before any attempt write.
+pub(crate) async fn renew_chunk_and_attempt_leases(
     db: &PgPool,
-    tenant_id: Uuid,
-    run_id: Uuid,
-    run_shard: i16,
-    chunk_id: Uuid,
+    chunk: &RunChunk,
     worker_id: Uuid,
-    lease_seconds: i32,
-) -> anyhow::Result<u64> {
-    validate_attempt_lease_seconds(lease_seconds)?;
-    heartbeat_running_attempts_for_chunk_query(
-        db,
-        tenant_id,
-        run_id,
-        run_shard,
-        chunk_id,
-        worker_id,
-        lease_seconds,
+    chunk_lease_seconds: i32,
+    attempt_lease_seconds: i32,
+) -> anyhow::Result<Option<(RunChunk, u64)>> {
+    validate_attempt_lease_seconds(attempt_lease_seconds)?;
+    let Some(lease_token) = chunk.lease_token else {
+        return Ok(None);
+    };
+    let mut tx = db.begin().await?;
+    crate::db::scope::lock_system_shard(&mut tx, chunk.tenant_id, chunk.run_id, chunk.run_shard)
+        .await?;
+    let Some(renewed) = chunk_processing::extend_chunk_lease_in_transaction(
+        &mut tx,
+        chunk,
+        lease_token,
+        chunk_lease_seconds,
     )
-    .await
+    .await?
+    else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    let attempts =
+        renew_running_attempt_leases(&mut tx, &renewed, worker_id, attempt_lease_seconds).await?;
+    tx.commit().await?;
+    Ok(Some((renewed, attempts)))
 }
 
 /// Result of processing a single case execution.
@@ -599,6 +614,7 @@ pub(crate) fn evaluator_refs_from_profile(profile: &RunProfile) -> anyhow::Resul
 ///
 /// Component compilation is single-flight through the registry cache, so
 /// concurrent requests for the same artifact and ABI share one load operation.
+/// Cold misses wait for admission before reading verified bytes.
 ///
 /// A cache miss verifies the pinned cell object's bytes and typed-links the
 /// selected adapter without a registry read. The cache key includes its
@@ -608,37 +624,34 @@ pub(crate) async fn get_or_load_component(
     evaluator_ref: &str,
     evaluator: &RunEvaluatorCatalogEntry,
 ) -> anyhow::Result<crate::evaluator_abi::PreparedEvaluator> {
-    let context = context.clone();
-    let evaluator_ref_owned = evaluator_ref.to_string();
     let cache_key = evaluator.cache_key()?;
     let staged = evaluator
         .staged
         .clone()
         .expect("cache key requires a staged evaluator");
     let abi = evaluator.abi.clone();
-    let cache = context.reg().await?.clone();
-    let component = cache
-        .try_get_with(cache_key, async move {
-            let bytes = crate::dataset_ingestion::read_bytes(
-                staged.store.as_ref(),
-                &staged.reference,
-                crate::blob_storage::Budget::standard(),
-                &tokio_util::sync::CancellationToken::new(),
-            )
-            .await?;
-            let wasm = context.wasm().await?;
-            wasm.compile_evaluator(&bytes, &abi)
-        })
+    let cache = context.reg().await?;
+    let wasm = context.wasm().await?.clone();
+    cache
+        .get_or_load(
+            cache_key,
+            async move {
+                anyhow::ensure!(
+                    (1..=MAX_WASM_ARTIFACT_BYTES).contains(&staged.reference.byte_count),
+                    "staged evaluator Wasm exceeds the cell artifact size bounds"
+                );
+                crate::dataset_ingestion::read_bytes(
+                    staged.store.as_ref(),
+                    &staged.reference,
+                    crate::blob_storage::Budget::standard(),
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .await
+            },
+            move |bytes| wasm.compile_evaluator(&bytes, &abi),
+        )
         .await
-        .map_err(|err| {
-            anyhow::anyhow!(
-                "single-flight component load failed for evaluator '{}': {}",
-                evaluator_ref_owned,
-                err
-            )
-        })?;
-
-    Ok(component)
+        .map_err(|err| anyhow::anyhow!("failed to load evaluator '{evaluator_ref}': {err:#}"))
 }
 
 fn tags_from_case_row(tags: &serde_json::Value) -> Vec<String> {

@@ -104,19 +104,52 @@ fn observable(mapped: &MappedResponse) -> Value {
     json!({"original":mapped.original.bytes(),"content_type":mapped.original.content_type(),"items":items,"status":mapped.status,"stop_reason":mapped.stop_reason})
 }
 
-#[test]
-fn retained_provider_shapes_reproduce_mapped_inputs_and_wasm_scores() {
-    let wasm = fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../target/wasm32-wasip2/release/sentiment_basic_en.wasm"),
-    )
-    .unwrap();
+fn sentiment_component(wasm: &[u8]) -> (Wasm, PreparedEvaluator) {
     let runtime = Wasm::new(Config {
         timeout_ms: 0,
         ..Default::default()
     })
     .unwrap();
-    let evaluator = PreparedEvaluator::compile(&runtime, &wasm, &current_identity()).unwrap();
+    let evaluator = PreparedEvaluator::compile(&runtime, wasm, &current_identity()).unwrap();
+    (runtime, evaluator)
+}
+
+fn sentiment_wasm() -> Vec<u8> {
+    fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/wasm32-wasip2/release/sentiment_basic_en.wasm"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn quickstart_profile_scores_the_response_with_the_official_evaluator() {
+    let profile_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../example/profile.yaml");
+    let profile: crate::contracts::run::RunProfile =
+        serde_yaml::from_reader(fs::File::open(profile_path).unwrap()).unwrap();
+    let body = CapturedBody::new(
+        br#"{"choices":[{"message":{"content":"Great support"}}]}"#.to_vec(),
+        Some("application/json".into()),
+    );
+    let mapped = map_response(&body, profile.agent.response.as_ref(), Default::default()).unwrap();
+    let (runtime, evaluator) = sentiment_component(&sentiment_wasm());
+    let output = evaluator.execute(&runtime, input(mapped)).unwrap();
+    assert!(
+        matches!(output.outcome, EvaluatorOutcome::Completed(Measurement::Ordinal { ref value }) if value == "positive")
+    );
+    let binding = profile
+        .case_groups
+        .iter()
+        .flat_map(|group| &group.evaluators)
+        .find(|binding| binding.id == "sentiment_score")
+        .unwrap();
+    assert_eq!(binding.evaluator_ref, output.evaluator_identifier());
+}
+
+#[test]
+fn retained_provider_shapes_reproduce_mapped_inputs_and_wasm_scores() {
+    let wasm = sentiment_wasm();
+    let (runtime, evaluator) = sentiment_component(&wasm);
     let mut digest = blake3::Hasher::new();
     digest
         .update_reader(fs::File::open(std::env::current_exe().unwrap()).unwrap())

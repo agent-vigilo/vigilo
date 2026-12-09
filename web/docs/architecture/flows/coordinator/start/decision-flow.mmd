@@ -23,7 +23,7 @@ flowchart TD
     CircuitSkip[Leave durable work pending and continue]
     Recover[Read expired leases with bounded execution checkout and lookahead]
     RecoveryIsolated[Count failure and defer connection-failed aliases for the cycle]
-    Dispatch[Claim cursor, read scoped snapshot and route, fence admission, and commit with the cursor if colocated]
+    Dispatch[Claim cursor, read scoped snapshot and route, fence admission, and coordinate run control before chunk writes]
     DispatchIsolated[Leave cursor open and defer connection-failed aliases for the cycle]
     Finalize[Read routed summaries, claim lease and recheck expiry under run lock before final commit]
     FinalizeIsolated[Scope deferral heartbeat; inspect next run]

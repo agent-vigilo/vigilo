@@ -15,14 +15,17 @@ sequenceDiagram
     activate Vigilo
 
     Vigilo->>Vigilo: Load and parse profile and dataset inputs
-    Vigilo->>ControlDB: Validate profile executability
-    ControlDB-->>Vigilo: Runnable evaluator summary
-
-    alt Inputs are executable
-        Vigilo->>Vigilo: Build validation payload
-        Vigilo-->>User: Success response
-    else Input or executability validation fails
+    alt Invalid inputs or callback completion
         Vigilo-->>User: Validation error
+    else Supported inputs
+        Vigilo->>ControlDB: Look up evaluator versions and state
+        ControlDB-->>Vigilo: Registry metadata
+        Vigilo->>Vigilo: Check case group matches, runnable bindings and scorecard selectors
+        alt Every case and gate covered
+            Vigilo-->>User: Parsed inputs and expected invocation counts
+        else Coverage or evaluator check fails
+            Vigilo-->>User: Validation error
+        end
     end
 
     deactivate Vigilo

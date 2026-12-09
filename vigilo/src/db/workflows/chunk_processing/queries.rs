@@ -151,14 +151,7 @@ pub(super) async fn mark_chunk_failed(
     .await?)
 }
 
-/// Extends a currently owned chunk lease and returns the updated lease token.
-///
-/// Lease ownership is represented by the opaque claim token. Heartbeats retain
-/// that token while advancing the deadline.
-///
-/// Query behavior: updates an unexpired lease only for its current token and
-/// while the execution placement still has a local run snapshot. `None` means
-/// the worker lost authority and should acknowledge the stale message.
+/// Extends the chunk lease for the initial processing window.
 pub(crate) async fn extend_chunk_lease(
     db: &PgPool,
     chunk: &RunChunk,
@@ -167,6 +160,23 @@ pub(crate) async fn extend_chunk_lease(
     let lease_token = require_chunk_lease_token(chunk)?;
     let mut tx = db.begin().await?;
     crate::db::scope::set_system(&mut tx, chunk.tenant_id, chunk.run_id).await?;
+    let updated =
+        extend_chunk_lease_in_transaction(&mut tx, chunk, lease_token, lease_seconds).await?;
+    tx.commit().await?;
+    Ok(updated)
+}
+
+/// Locks and extends a live chunk lease in a worker-scoped transaction.
+///
+/// An update requires the current claim token, an admitted write epoch, and a
+/// local run snapshot. A successful update retains the chunk lock until commit
+/// so the caller can renew its attempts in the same transaction.
+pub(in crate::db::workflows) async fn extend_chunk_lease_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    chunk: &RunChunk,
+    lease_token: Uuid,
+    lease_seconds: i32,
+) -> anyhow::Result<Option<RunChunk>> {
     let mut updated = sqlx::query_as::<_, RunChunk>(
         r#"
 		UPDATE run_chunks
@@ -215,10 +225,9 @@ pub(crate) async fn extend_chunk_lease(
     .bind(lease_seconds)
     .bind(lease_token)
     .bind(chunk.write_epoch)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
 
-    tx.commit().await?;
     if let Some(updated) = &mut updated {
         updated.write_epoch = chunk.write_epoch;
     }

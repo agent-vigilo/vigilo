@@ -1,0 +1,111 @@
+---
+title: System.toml
+sidebar_position: 5
+description: Configure the standalone runtime, select service bindings, and set the TLS policy in System.toml.
+---
+
+# System.toml
+
+`System.toml` configures a standalone Vigilo deployment. Select the file with `--config` or `VIGILO_SYSTEM_CONFIG`. Use the same file for setup, run creation, coordinators, and workers.
+
+```bash
+export VIGILO_SYSTEM_CONFIG=/etc/vigilo/System.toml
+```
+
+## File layout
+
+| Section | Settings |
+| --- | --- |
+| `stack` | `tls_minimum` for outbound HTTPS, messaging, and storage. |
+| `services.database` | Connection URL environment reference, pool limits, placement, and circuit breaker. |
+| `services.messaging` | Connection URL environment reference, namespace, circuit breaker, and binding-specific TLS policy. |
+| `services.storage.runs`, `services.storage.registry` | Paths to the independent storage bindings. The registry also controls presigned upload issuance. |
+| `runtime.worker`, `runtime.coordinator`, `runtime.run_creation` | Worker and coordinator limits, worker Wasm settings, and run creation budgets. |
+| `runtime.agent.http`, `runtime.agent.credentials` | Agent HTTP limits, trust bundle, and agent credential provider settings. |
+| `runtime.evaluator.http` | Evaluator HTTP limits and credential bindings. |
+
+The default stack TLS minimum is `post-quantum`. PostgreSQL enforces key exchange at the listener. See [Security](../architecture/security.mdx#network-connections) for coverage and exceptions on each connection.
+
+Resolve relative `binding_file` paths from the directory containing
+`System.toml`. The binding files hold adapter-specific settings. The
+repository’s root `System.toml` selects `classical12` explicitly for the
+local development stack and points to the local Ceph gateway.
+Connection URL variables and credential sources supply
+secret values at runtime. Run profiles still select agent endpoints and
+declare run-specific evaluator authorization.
+
+An explicit CLI scalar option takes precedence over the file setting, which
+in turn takes precedence over its environment variable. TLS flags can raise
+the configured minimum. An explicit `--storage-config` selects a storage
+binding for that command. Agent credential and evaluator HTTP tables in
+`System.toml` take precedence over the standalone JSON file selectors.
+
+## Runtime limits
+
+For example, this configuration allows one in-flight chunk per worker and caps agent request and response bodies at 4 MiB each.
+
+```toml
+[runtime.worker]
+max_inflight_chunks = 1
+
+[runtime.agent.http]
+max_request_bytes = 4194304
+max_response_bytes = 4194304
+```
+
+For supported values, defaults, and CLI equivalents, see [Runtime Settings](./runtime-settings.mdx). For credential providers and origin restrictions, see [Agent Credentials](./agent-credentials.mdx).
+
+## Post-quantum example
+
+This example uses hybrid key exchange or better with ML-DSA-87 certificates for agent, evaluator, and credential-service HTTPS. It requires strict `cnsa2` on RabbitMQ and the two storage bindings. Set `MESSAGING_URL` to an `amqps://` URL. Set `DATABASE_URL` to a PostgreSQL URL with `sslmode=verify-full` and `sslrootcert` pointing to the database CA bundle.
+
+```toml title="System.toml"
+[stack]
+tls_minimum = "post-quantum"
+
+[services.database]
+url_env = "DATABASE_URL"
+max_connections = 5
+
+[services.messaging]
+url_env = "MESSAGING_URL"
+
+[services.messaging.tls]
+minimum = "cnsa2"
+ca_file = "/etc/vigilo/ca/broker.pem"
+
+[services.storage.runs]
+binding_file = "storage.toml"
+
+[services.storage.registry]
+binding_file = "registry-storage.toml"
+presigned_uploads = "disabled"
+
+[runtime.agent.http]
+ca_file = "/etc/vigilo/ca/https-peers.pem"
+server_certificate = "ml-dsa-87"
+```
+
+The HTTPS peer bundle and certificate requirement also apply to evaluator
+and standalone credential-service requests. Configure both storage bindings
+with the HTTPS endpoint and issuing CA. For example, a path-style Ceph
+binding uses the S3 adapter and explicit credential variables.
+
+```toml title="storage.toml"
+adapter = "s3"
+alias = "cases"
+bucket = "vigilo"
+prefix = "cases"
+region = "us-east-1"
+endpoint = "https://objects.example.net"
+path_style = true
+tls_minimum = "cnsa2"
+tls_ca_file = "/etc/vigilo/ca/storage.pem"
+
+[credential_variables]
+access_key = "VIGILO_STORAGE_ACCESS_KEY"
+secret_key = "VIGILO_STORAGE_SECRET_KEY"
+```
+
+Use a separate alias and object namespace for the registry, with credentials
+authorized for that namespace. See [listener requirements](../architecture/security.mdx#configure-the-standalone-runtime) and [verification steps](../architecture/security.mdx#verify-a-deployment).

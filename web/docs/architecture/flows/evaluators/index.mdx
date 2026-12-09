@@ -13,14 +13,7 @@ keywords:
 
 # Evaluators
 
-Command flows for publishing, validating, and operating evaluator artifacts.
-
-These flows cover shared library operations and their CLI adapters for evaluator versions before run selection. They focus on artifact validation, registry reads and writes, state changes, and local test execution.
-
-Each command page includes:
-
-- an execution flow that shows the runtime boundary calls
-- a decision flow that shows validation, branching, and response outcomes
+The diagrams follow each command from the CLI to the services it calls and show how it handles failures.
 
 ## Commands
 
@@ -48,8 +41,7 @@ a blocking thread; no database transaction spans input receipt or compilation.
 while sharing runtime limits, admission and fixed pools. Keep the root service
 at the host boundary and derive caller handles after authentication.
 
-A namespace is a logical artifact address, not evidence of ownership. CLI
-publication uses `vigilo`. Embedding hosts supply an authorized namespace at
+A namespace is a logical artifact address, not evidence of ownership. CLI publication uses `--namespace`, which defaults to `vigilo`. Embedding hosts supply an authorized namespace at
 trusted construction; they own publisher authorization. Immutable identifiers use
 `<namespace>/<name>:<version>` and are bounded to 4 KiB. A returned evaluator identity must match its
 registry address; shared consumption references the same version and digest

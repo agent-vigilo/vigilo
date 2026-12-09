@@ -22,10 +22,20 @@ The development server reloads pages as they change. Open a docs page and use
 the **Unreleased** version control next to the breadcrumbs. Published docs
 display the exact release and load available choices from the release manifest.
 
-Keep page titles, sidebar
-labels, and visible headings consistent. Document behavior in present tense and
-update paired diagrams when flows or ownership change. Repository READMEs link
-to the canonical guides instead of duplicating them.
+Put walkthroughs in Guides, operator settings and file examples in Configuration,
+and runtime design and security guarantees in Architecture. Link settings to
+their security implications. When a published page moves, use its new path in
+links and register the previous URL in `docsRedirects` in
+`src/components/DocVersions/releases.mjs`. The production build generates
+static redirects for both the live site and the versioned snapshot.
+
+Use distinct page titles for commands that share a name, such as
+`vigilo worker start` and `vigilo coordinator start`. The sidebar can use
+`Start` within each command group. For titled warnings, use
+`:::warning[Title]` and check the rendered callout.
+
+Describe behavior in present tense. Update paired diagrams when flows or
+ownership change. Link repository READMEs to the canonical guides.
 
 ## Brand Assets
 
@@ -97,6 +107,14 @@ site upload permissions, and CloudFront invalidation access, including
 public manifest, exact snapshot, and live docs before it succeeds. The static
 site routes directory URLs to their `index.html` under both `/docs/` and
 `/releases/`. The root site sync excludes that archive prefix.
+
+Set the optional GitHub Actions repository variables
+`VIGILO_PILOT_FORM_URL` to the published Google Form responder link and
+`VIGILO_SITE_CONSOLE_URL` to the hosted console address. Deploy Web passes
+these HTTPS URLs to Docusaurus. When the form URL is set, **Join the pilot**
+appears just below the homepage navbar. The navbar shows **Cloud Console**
+when the console URL is set. Release snapshots omit both. Set the same
+environment variables before starting a local preview to see the links there.
 
 ### Manual deployment
 

@@ -72,8 +72,10 @@ Describes the major internal responsibilities of the coordinator runtime.
   the claimed work identity. A placement that shares the control database uses
   the claimed cursor transaction for the snapshot, chunk, summary and outbox
   writes. On a separate execution database those writes use their own transaction,
-  which commits before the control cursor advances. Missing admission is repaired
-  using the held control transaction.
+  which takes a shared advisory lock for the run and commits before the control
+  cursor advances. Execution-control delivery takes the same lock exclusively
+  before updating chunks. Missing admission is repaired using the held control
+  transaction.
 - Already-running run dispatch is cursor-owned and takes only a compatible shared `runs` lock, allowing multiple coordinators to dispatch different shard cursors for the same run while cancellation and finalization retain exclusive lifecycle guards.
 - Finalization is coordinator-owned and lease guarded. Each cycle inspects a
   bounded candidate set, rotates blocked runs behind unchecked work, and can

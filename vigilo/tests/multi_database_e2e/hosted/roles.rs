@@ -57,15 +57,12 @@ impl Fixture {
                 },
             );
         }
-        let mut config = RoleDatabaseBindings::new(
+        Ok(RoleDatabaseBindings::new(
             PRIMARY_ALIAS.into(),
             SHARD_ALIAS.into(),
             "single-default".into(),
             databases,
-        );
-        config.acquire_timeout = Duration::from_secs(2);
-        config.operation_timeout = Duration::from_secs(3);
-        Ok(config)
+        ))
     }
 
     async fn exercise_roles(&mut self) -> anyhow::Result<()> {

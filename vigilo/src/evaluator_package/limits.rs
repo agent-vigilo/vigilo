@@ -27,7 +27,7 @@ pub struct PackageLimits {
 impl PackageLimits {
     pub(crate) const DEFAULT: Self = Self {
         archive_bytes: 86 * 1024 * 1024,
-        wasm_bytes: 64 * 1024 * 1024,
+        wasm_bytes: crate::contracts::evaluator_abi::MAX_WASM_ARTIFACT_BYTES,
         readme_bytes: 256 * 1024,
         asset_bytes: 5 * 1024 * 1024,
         documentation_bytes: 20 * 1024 * 1024,

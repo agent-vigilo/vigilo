@@ -52,7 +52,7 @@ function HomepageHeader() {
         </div>
         <p className={styles.projectDetails}>
           Source available. Self-hosted.{' '}
-          <Link to="/docs/security#post-quantum-deployment">See the verified post-quantum deployment profile</Link>.
+          <Link to="/docs/architecture/security#post-quantum-deployment">See the verified post-quantum deployment profile</Link>.
         </p>
       </div>
     </header>
@@ -61,6 +61,7 @@ function HomepageHeader() {
 
 export default function Home(): ReactNode {
   const {siteConfig} = useDocusaurusContext();
+  const pilotFormUrl = siteConfig.customFields?.pilotFormUrl;
 
   return (
     <Layout
@@ -73,6 +74,14 @@ export default function Home(): ReactNode {
         <meta name="twitter:title" content={`${siteConfig.title}: AI Evaluation Infrastructure`} />
         <meta name="twitter:description" content={HOME_DESCRIPTION} />
       </Head>
+      {typeof pilotFormUrl === 'string' && (
+        <div className={styles.pilotCallout}>
+          <p>Try Agent Vigilo in the cloud</p>
+          <Link className={styles.pilotLink} href={pilotFormUrl}>
+            Join the pilot <span aria-hidden="true">→</span>
+          </Link>
+        </div>
+      )}
       <HomepageHeader />
       <main>
         <HomepageFeatures />

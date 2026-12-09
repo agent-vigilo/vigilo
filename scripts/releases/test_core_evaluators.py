@@ -76,18 +76,42 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertNotIn("vigilo/unchanged", notes)
         self.assertIn("versions are unchanged", release_notes(compare(current, current)))
 
-    def test_matching_packages_reuse_a_collection_with_all_verification_assets(self):
+    def test_matching_packages_reuse_only_a_trusted_complete_collection(self):
+        import base64
         import json
+        import subprocess
         import tempfile
         from pathlib import Path
         from checksums import BLAKE3SUMS
-        from core_evaluators import FORMAT, REPO, SIGNATURE, SIGNED_CATALOG, main, write_catalog
+        from core_evaluators import FORMAT, REPO, SIGNATURE, SIGNATURE_TYPE, SIGNED_CATALOG, main, write_catalog
 
         entry = dict(name="sentiment", version="1.0.0", asset="sentiment-1.0.0.tar.gz",
                      archive_blake3="a" * 64)
         collection = "2026.10.28.1"
         release = dict(tag_name=f"evaluators/{collection}", draft=False, prerelease=False,
                        assets=[{"name": name} for name in (SIGNED_CATALOG, SIGNATURE, BLAKE3SUMS)])
+        old_key = b"-----BEGIN PUBLIC KEY-----\nb2xk\n-----END PUBLIC KEY-----\n"
+        new_key = b"-----BEGIN PUBLIC KEY-----\nbmV3\n-----END PUBLIC KEY-----\n"
+        signed_body = (json.dumps(dict(format=FORMAT, collection=collection, source_commit="a" * 40,
+                                      evaluators=[entry]), indent=2) + "\n").encode()
+        raw_signature = b"s" * 4627
+
+        def b64(value):
+            return base64.urlsafe_b64encode(value).rstrip(b"=").decode()
+
+        protected = b64(json.dumps({"alg": "ML-DSA-87", "typ": SIGNATURE_TYPE}).encode())
+        jws = json.dumps({"protected": protected, "signature": b64(raw_signature)}) + "\n"
+        signature_asset = next(asset for asset in release["assets"] if asset["name"] == SIGNATURE)
+        signature_asset["size"] = len(jws)
+
+        def verify(args, **_options):
+            self.assertEqual(args[:4], ["openssl", "pkeyutl", "-verify", "-rawin"])
+            self.assertEqual(Path(args[args.index("-sigfile") + 1]).read_bytes(), raw_signature)
+            self.assertEqual(Path(args[args.index("-in") + 1]).read_bytes(),
+                             f"{protected}.{b64(signed_body)}".encode())
+            key = Path(args[args.index("-inkey") + 1]).read_bytes()
+            self.assertIn(key, [old_key, new_key])
+            return subprocess.CompletedProcess(args, 0 if key == old_key else 1)
 
         def prepare(_source, output):
             (output / entry["asset"]).write_bytes(b"verified archive")
@@ -98,8 +122,13 @@ class ReleasePolicyTests(unittest.TestCase):
                 return ""
             if args[:3] == ("gh", "release", "download"):
                 destination = Path(args[args.index("--dir") + 1])
-                self.assertEqual(args[args.index("--pattern") + 1], SIGNED_CATALOG)
-                write_catalog(destination, SIGNED_CATALOG, collection, [entry], source_commit="a" * 40)
+                self.assertEqual(args[3], release["tag_name"])
+                asset = args[args.index("--pattern") + 1]
+                if asset == SIGNED_CATALOG:
+                    (destination / asset).write_bytes(signed_body)
+                else:
+                    self.assertEqual(asset, SIGNATURE)
+                    (destination / asset).write_text(jws)
                 return ""
             if args[:2] == ("git", "rev-parse"):
                 return "a" * 40
@@ -115,14 +144,15 @@ class ReleasePolicyTests(unittest.TestCase):
             license_path.write_text("fixture license")
             signer = root / "vigilo" / "trust" / "vigilo-evaluators-signer.pem"
             signer.parent.mkdir(parents=True)
-            signer.write_text("fixture public key")
+            signer.write_bytes(old_key)
             script = root / "scripts" / "releases" / "core_evaluators.py"
             with patch("core_evaluators.__file__", str(script)), patch("core_evaluators.os.chdir"), patch(
                 "core_evaluators.copy_prepared", side_effect=prepare
             ), patch("core_evaluators.releases", return_value=[release]), patch(
                 "core_evaluators.command", side_effect=command
             ) as git, patch("core_evaluators.sign_catalog", return_value="fixture signature") as sign, patch(
-                "builtins.print"
+                "core_evaluators.subprocess.run", side_effect=verify
+            ), patch("builtins.print"
             ):
                 def publish(output):
                     with patch("sys.argv", ["core_evaluators", "--prepared", temporary,
@@ -132,10 +162,9 @@ class ReleasePolicyTests(unittest.TestCase):
                         return main()
 
                 self.assertEqual(publish("out"), collection)
-                self.assertEqual(git.call_count, 2)
                 sign.assert_not_called()
 
-                release["assets"].pop()
+                signer.write_bytes(new_key)
                 signed_collection = publish("signed")
                 self.assertNotEqual(signed_collection, collection)
                 sign.assert_called_once()
@@ -151,6 +180,18 @@ class ReleasePolicyTests(unittest.TestCase):
                                     str(root / "signed" / BLAKE3SUMS), "--repo", REPO)
                 git.assert_called_with("gh", "release", "edit", f"evaluators/{signed_collection}",
                                        "--repo", REPO, "--draft=false", "--latest=false")
+
+                signer.write_bytes(new_key + old_key)
+                self.assertEqual(publish("overlap"), collection)
+                sign.assert_called_once()
+
+                jws = jws.replace('"signature":', '"signature": "", "signature":')
+                self.assertNotEqual(publish("malformed-signature"), collection)
+                self.assertEqual(sign.call_count, 2)
+
+                release["assets"].pop()
+                self.assertNotEqual(publish("missing-checksum"), collection)
+                self.assertEqual(sign.call_count, 3)
 
 
 class ArchiveCatalogTests(unittest.TestCase):
