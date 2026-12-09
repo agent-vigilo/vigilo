@@ -90,7 +90,7 @@ flowchart TD
 
     CycleOrchestrator -->|"Then dispatches with"| DispatchPass
     DispatchPass -->|"Claims one dispatchable chunk window with"| DispatchWorkflow
-    DispatchWorkflow -->|"Claims one control cursor, scopes fenced execution writes, then updates execution-local chunks, snapshots, outbox records, and delivery rows in <br> <small>[SQL/TCP]</small>"| Database
+    DispatchWorkflow -->|"Claims a control cursor and takes a shared advisory lock before updating routed chunks, snapshots and outbox records in <br> <small>[SQL/TCP]</small>"| Database
 
     CycleOrchestrator -->|"Then aggregates receipts with"| ReceiptAggregation
     ReceiptAggregation -->|"Scoped page claims, separate scoped rotation, and resumable seals in"| Database

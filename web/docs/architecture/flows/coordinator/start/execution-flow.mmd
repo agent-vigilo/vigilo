@@ -74,7 +74,7 @@ sequenceDiagram
                     Vigilo->>ControlDB: Fence movement and validate admission on the cursor transaction
                     Vigilo->>ControlDB: Dispatch chunks, enqueue readiness and advance cursor in one commit
                 else Separate execution database
-                    Vigilo->>ExecutionDB: Bind claimed identity, fence movement and validate admission
+                    Vigilo->>ExecutionDB: Bind identity, fence movement, take the shared advisory lock for the run and validate admission
                     Vigilo->>ExecutionDB: Dispatch chunks and commit readiness records
                     alt Execution placement succeeds
                         ExecutionDB-->>Vigilo: Dispatch shard window result

@@ -192,6 +192,12 @@ pub(crate) async fn lock_system_shard(
     Ok(())
 }
 
+/// SQL key for the advisory lock shared by dispatch and control delivery on the
+/// execution database. Its namespace is distinct from shard movement locks.
+pub(crate) fn execution_control_lock_key(run_id: Uuid) -> String {
+    format!("hashtextextended('vigilo:execution-control:{run_id}', 0)")
+}
+
 /// Connection-time guard for a dedicated restricted credential domain. Policy
 /// contents belong to the deployment; this rejects obvious bypasses and any
 /// directly accessible unprotected table carrying ownership metadata.

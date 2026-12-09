@@ -217,7 +217,8 @@ async fn apply(pool: &PgPool, delivery: &Delivery) -> anyhow::Result<bool> {
     Ok(quiet)
 }
 
-/// Applies the shared local run revision fence before repairing chunk state.
+/// Locks the local run row and takes the exclusive advisory lock for the run
+/// before repairing its chunks. Routed dispatch shares that advisory lock.
 async fn apply_destination_root(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
@@ -228,12 +229,16 @@ async fn apply_destination_root(
     // The fixed lock statement follows scope installation in the same submission.
     // A non-key lock serializes control changes while allowing finishing results
     // to check their parent FK before releasing the chunk that delivery needs.
-    // Only canonical UUIDs enter this SQL; arbitrary fields remain bound below.
+    // Keep the row lock first, matching dispatch when both routes share a database.
+    let control_lock = crate::db::scope::execution_control_lock_key(run_id);
     let sql = format!(
-        "{}SELECT control_revision,execution_control FROM runs WHERE tenant_id='{}'::uuid AND id='{}'::uuid FOR NO KEY UPDATE",
+        "{}WITH locked_run AS MATERIALIZED (
+             SELECT control_revision, execution_control FROM runs
+             WHERE tenant_id='{tenant_id}'::uuid AND id='{run_id}'::uuid FOR NO KEY UPDATE
+         )
+         SELECT control_revision, execution_control, pg_advisory_xact_lock({control_lock})
+         FROM locked_run",
         crate::db::scope::system_settings(tenant_id, run_id),
-        tenant_id,
-        run_id,
     );
     let row = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
         .fetch_optional(&mut **tx)

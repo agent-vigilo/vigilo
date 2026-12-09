@@ -1,12 +1,16 @@
 //! PostgreSQL tests of durable control transitions and revision fencing.
 use super::*;
 
-async fn seed(pool: &PgPool) -> (Uuid, Uuid) {
-    let run = Uuid::now_v7();
-    let dataset = Uuid::now_v7();
+async fn seed_run(pool: &PgPool, run: Uuid, dataset: Uuid) {
     sqlx::query("INSERT INTO dataset_versions(dataset_version_id,dataset_id,dataset_version) VALUES($1,$1,'1')").bind(dataset).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO runs(id,run_key,dataset_id,dataset_version_id,dataset_version,evaluation_profile_id,evaluation_profile_version,profile_version_id,profile_hash,aggregation_policy_id,aggregation_policy_version,aggregation_policy_hash,agent_provider,agent_name,prompt_config_id,prompt_config_version,status) VALUES($1,$1::text,$2,$2,'1','profile','1','profile:1','hash','policy','1','hash','test','agent','prompt','1','running')")
         .bind(run).bind(dataset).execute(pool).await.unwrap();
+}
+
+async fn seed(pool: &PgPool) -> (Uuid, Uuid) {
+    let run = Uuid::now_v7();
+    let dataset = Uuid::now_v7();
+    seed_run(pool, run, dataset).await;
     sqlx::query("INSERT INTO database_placements(alias,role,status,database_url_env) VALUES('primary','control_and_shard','active','DATABASE_URL') ON CONFLICT DO NOTHING").execute(pool).await.unwrap();
     sqlx::query("INSERT INTO shard_placements(run_id,run_shard,database_alias,status) VALUES($1,0,'primary','active')").bind(run).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO run_chunks(id,run_id,run_shard,dataset_version_id,profile_group_id,ordinal_start,ordinal_end) VALUES($1,$1,0,$2,'default',0,10)").bind(run).bind(dataset).execute(pool).await.unwrap();
@@ -561,6 +565,9 @@ async fn settlement_claim_preserves_batch_revision_lease_and_query_budgets(pool:
 
 #[path = "run_control_scope_tests.rs"]
 mod scope_tests;
+
+#[path = "run_control_dispatch_tests.rs"]
+mod dispatch_tests;
 
 #[path = "revocation_scope_tests.rs"]
 mod revocation_scope_tests;
