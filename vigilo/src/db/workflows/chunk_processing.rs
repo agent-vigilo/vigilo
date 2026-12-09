@@ -19,6 +19,7 @@ use crate::{
 
 mod queries;
 
+pub(super) use queries::extend_chunk_lease_in_transaction;
 use queries::{
     claim_chunk_for_processing_in_transaction,
     mark_chunk_completed,

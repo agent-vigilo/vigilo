@@ -22,7 +22,7 @@ import decisionFlowDiagram from './decision-flow.mmd';
 Both worker modes use the same [chunk processing and settlement rules](../index.mdx#processing-a-chunk).
 
 Chunk claims verify accepted work identity and require enabled execution. The
-existing lease heartbeat also observes execution controls; paused messages remain
+lease heartbeat also observes execution controls. Paused messages remain
 available through delayed delivery without spending message retry budget.
 Pause drains the already allocated batch and blocks further batch admission.
 Revocation cancels supported in-flight work while lease-fenced persistence retains

@@ -47,7 +47,8 @@ sequenceDiagram
             end
 
             alt Chunk claimed
-                Vigilo->>ExecutionDB: Extend chunk lease, observe controls through the same heartbeat
+                Vigilo->>ExecutionDB: Extend the initial chunk lease for processing
+                Note over Vigilo,ExecutionDB: Heartbeat takes the shared shard lock, then locks the chunk and renews it with its current attempts
                 Note over Vigilo,ExecutionDB: Pause drains allocated batch, revocation interrupts calls, persistence stays lease-fenced
                 Vigilo->>ExecutionDB: Read compact snapshot and immutable plan reference
                 ExecutionDB-->>Vigilo: Compact plan, binding and gate metadata

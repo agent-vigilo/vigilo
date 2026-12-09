@@ -22,6 +22,12 @@ Workers claim ready chunks, call the agent, run the assigned evaluators, and rec
 
 ## Processing a chunk
 
+The worker first extends the chunk lease for its processing window. Each
+heartbeat then takes a shared shard movement lock, verifies the chunk's claim
+token, lease deadline and placement write epoch, and renews the chunk and the
+worker's current running attempts in one transaction. Terminal attempt
+settlement also locks the chunk before updating attempts.
+
 Workers verify cached case segments and exact chunk membership before writing execution evidence. A cache miss reads immutable objects through the storage adapter. [Run preparation and storage ownership](/docs/architecture/case-storage/run-preparation).
 
 Before an agent call, the worker checks any host destination policy and resolves credentials. Credential-bearing requests disable redirects. The worker enforces its TLS policy and body limits, including on HTTP error responses. Transient failures can schedule a bounded retry with Retry-After advice. Evaluator HTTP uses the attempt's frozen permission snapshot, host credential bindings, and limits on bytes, time, and request count. [Agent HTTP limits](/docs/configuration/runtime-settings#agent-http-bodies), [destination policy](/docs/configuration/runtime-settings#agent-http-destination-policy), [credential handling](/docs/configuration/agent-credentials).

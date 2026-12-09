@@ -28,7 +28,7 @@ flowchart TD
     EvaluatorLoader["fa:fa-cubes <br/> <b>Evaluator Loader Service</b> <br/> <small>[Component: Rust / Wasmtime]</small> <br/> <small>Serves cached components and admits one cold load. Cold compilation runs on a blocking thread.</small>"]:::component
     CaseSegmentLoader["fa:fa-table-list <br/> <b>Case Segment Loader</b> <br/> <small>[Component: Rust / Storage Adapter]</small> <br/> <small>Verifies immutable configuration and assigned segments within byte budgets.</small>"]:::component
 
-    ExecutionProcessor["fa:fa-list-check <br/> <b>Execution Processing Workflow</b> <br/> <small>[Component: Rust / Tokio]</small> <br/> <small>Allocates due attempts under a shared run-state guard, skips retry waits, and runs chunk cases with bounded parallelism.</small>"]:::component
+    ExecutionProcessor["fa:fa-list-check <br/> <b>Execution Processing Workflow</b> <br/> <small>[Component: Rust / Tokio]</small> <br/> <small>Renews chunk and attempt leases atomically, allocates due attempts, and runs cases with bounded parallelism.</small>"]:::component
     AgentClient["fa:fa-brain <br/> <b>Inline Harness Transport</b> <br/> <small>[Component: Rust / HTTP]</small> <br/> <small>Invokes Direct Probe or Delegated Trial, validates target identity and captures bounded evidence.</small>"]:::component
     DeferredInvocation["<b>Deferred Invocation</b><br/><small>Commits submission intent and resumes the original attempt from a saved outcome.</small>"]:::component
     WasmSemaphore["fa:fa-gauge-high <br/> <b>Wasm Evaluation Semaphore</b> <br/> <small>[Component: Rust / Tokio]</small> <br/> <small>Caps active evaluator invocations across the worker process.</small>"]:::component
@@ -140,7 +140,7 @@ flowchart TD
     CompletenessAggregator -->|"Applies binding policy and supplies authoritative results to"| ResultPersistence
     ResultPersistence -->|"Appends invocation results and diagnostics, then upserts aggregates in <br> <small>[SQL/TCP]</small>"| Database
     MessageHandler -->|"Applies terminal execution updates with"| TerminalTransitions
-    TerminalTransitions -->|"Updates attempts and executions with authority checks in <br> <small>[SQL/TCP]</small>"| Database
+    TerminalTransitions -->|"Locks the chunk before updating attempts and executions in <br> <small>[SQL/TCP]</small>"| Database
 
     MessageHandler -->|"Completes or releases owned chunk through"| ChunkWorkflow
     MessageHandler -->|"Settles delivery with"| MessageSettlement

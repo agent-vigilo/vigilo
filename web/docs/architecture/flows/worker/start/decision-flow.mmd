@@ -19,6 +19,7 @@ flowchart TD
     Claim{Local identity verified, scope bound, admission valid and chunk enabled?}
     Paused{Verified local work paused?}
     DelayPaused[Delay message without spending retry budget]
+    ExtendLease{Claim still owned after initial lease extension?}
     Context[Bind verified resources and load run context]
     Warm[Reuse prepared evaluators or admit one verified cold load at a time]
     Cases[Read exact immutable bytes from bounded cache or storage; verify complete files and membership]
@@ -70,8 +71,11 @@ flowchart TD
     Paused -- Yes --> DelayPaused
     Paused -- No --> Ack
     DelayPaused --> Event
-    Claim -- Yes --> Context
+    Claim -- Yes --> ExtendLease
     Claim -. Claim fails .-> ServiceFail
+    ExtendLease -- Yes, start heartbeat --> Context
+    ExtendLease -- No --> Ack
+    ExtendLease -. Extension fails .-> ServiceFail
 
     Context --> Warm
     Context -. Context load fails .-> ServiceFail
@@ -135,6 +139,6 @@ flowchart TD
     class Start command
     class Success success
     class CompletionKind,ReadyEvidence,Submit,CheckDeferred,Park system
-    class Loader,Runner,BrokerCircuit,Stream,Event,Decode,Payload,Claim,Paused,DelayPaused,Context,Cases,Persist,CheckRetry,Delay,Complete,Ack,Release,Released,Requeue,Reopen,Shutdown,Stop system
+    class Loader,Runner,BrokerCircuit,Stream,Event,Decode,Payload,Claim,Paused,DelayPaused,ExtendLease,Context,Cases,Persist,CheckRetry,Delay,Complete,Ack,Release,Released,Requeue,Reopen,Shutdown,Stop system
     class Warm,Permit,Execute component
     class ServiceFail,ShutdownFail error

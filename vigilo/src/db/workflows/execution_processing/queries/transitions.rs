@@ -7,22 +7,13 @@
 
 use super::super::*;
 
-/// Renews live attempt leases owned by one worker for the current chunk.
-///
-/// The chunk lease remains the scheduling boundary. Attempt leases mirror that
-/// ownership at case granularity so stale workers cannot complete attempts after
-/// coordinator recovery or reassignment.
-pub(in crate::db::workflows::execution_processing) async fn heartbeat_running_attempts_for_chunk_query(
-    db: &PgPool,
-    tenant_id: Uuid,
-    run_id: Uuid,
-    run_shard: i16,
-    chunk_id: Uuid,
+/// Renews the worker's current running attempts after its chunk row is locked.
+pub(in crate::db::workflows::execution_processing) async fn renew_running_attempt_leases(
+    tx: &mut Transaction<'_, Postgres>,
+    chunk: &RunChunk,
     worker_id: Uuid,
     lease_seconds: i32,
 ) -> anyhow::Result<u64> {
-    let mut tx = db.begin().await?;
-    crate::db::scope::set_system(&mut tx, tenant_id, run_id).await?;
     let result = sqlx::query(
         r#"
         UPDATE execution_attempts
@@ -41,15 +32,14 @@ pub(in crate::db::workflows::execution_processing) async fn heartbeat_running_at
           AND executions.current_attempt_id = execution_attempts.id
         "#,
     )
-    .bind(run_id)
-    .bind(run_shard)
-    .bind(chunk_id)
+    .bind(chunk.run_id)
+    .bind(chunk.run_shard)
+    .bind(chunk.id)
     .bind(worker_id)
     .bind(lease_seconds)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
 
-    tx.commit().await?;
     Ok(result.rows_affected())
 }
 

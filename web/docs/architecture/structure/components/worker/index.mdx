@@ -47,7 +47,9 @@ HTTP permissions; they are separate from the harness call to the target.
   and guarded lease claim follow in that transaction.
 - `vigilo worker start` defaults to one in-flight chunk per worker process. `--max-inflight-chunks` / `VIGILO_WORKER_MAX_INFLIGHT_CHUNKS` can raise that limit, and RabbitMQ prefetch is set to the same value.
 - Workers attach a process `worker_id`, host label, internal queue message UUID, broker message id, attempt lease, and heartbeat timestamp to newly allocated attempts.
-- While a chunk is processing, the worker renews the chunk lease and current running attempt leases. Terminal execution transitions require current-attempt authority and a live attempt lease for that worker.
+- While a chunk is processing, one heartbeat transaction renews the chunk lease
+  and the worker's current running attempt leases. See [processing a
+  chunk](../../../flows/worker/#processing-a-chunk) for lock order.
 - Run context caches verify the execution plan and scoring-policy hashes from the
   immutable run snapshot. Evaluator component caches use the staged generation,
   artifact hash, WIT contract hash, and adapter id.
