@@ -13,6 +13,18 @@ if (docsRelease && !versionPattern.test(docsRelease)) {
 }
 const archive = process.env.VIGILO_DOCS_ARCHIVE === '1';
 if (archive && !docsRelease) throw new Error('An archive build requires VIGILO_DOCS_RELEASE');
+
+function optionalSiteUrl(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  if (archive || !value) return undefined;
+  if (!/^https:\/\//i.test(value) || !URL.canParse(value)) {
+    throw new Error(`${name} must be an absolute HTTPS URL`);
+  }
+  return value;
+}
+
+const pilotFormUrl = optionalSiteUrl('VIGILO_PILOT_FORM_URL');
+const consoleUrl = optionalSiteUrl('VIGILO_SITE_CONSOLE_URL');
 const baseUrl = archive ? `${archiveBase(docsRelease!)}/` : '/';
 const packageManifest = readFileSync(path.resolve(__dirname, '../vigilo/Cargo.toml'), 'utf8');
 const packageSection = packageManifest.match(/^\[package\]\s*\n([^[]*)/m)?.[1];
@@ -49,7 +61,11 @@ const config: Config = {
   // Set the /<baseUrl>/ pathname under which your site is served
   // For GitHub pages deployment, it is often '/<projectName>/'
   baseUrl,
-  customFields: {docsRelease: docsRelease ?? null, docsBeta: (docsRelease ?? previewVersion).startsWith('0.')},
+  customFields: {
+    docsRelease: docsRelease ?? null,
+    docsBeta: (docsRelease ?? previewVersion).startsWith('0.'),
+    pilotFormUrl: pilotFormUrl ?? null,
+  },
 
   // GitHub pages deployment config.
   // If you aren't using GitHub pages, you don't need these.
@@ -173,6 +189,11 @@ const config: Config = {
           label: 'GitHub',
           position: 'right',
         },
+        ...(consoleUrl ? [{
+          href: consoleUrl,
+          label: 'Cloud Console',
+          position: 'right' as const,
+        }] : []),
       ],
     },
     footer: {
