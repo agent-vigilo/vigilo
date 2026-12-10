@@ -1,6 +1,6 @@
-//! Bounded attempt history for a visible execution. A continuation holds only
-//! the caller, execution, and last delivered attempt number. Every page resolves
-//! placement again and checks local admission and row visibility.
+//! Bounded attempt detail and history for a visible execution. Each read resolves
+//! placement and checks local admission and row visibility. A continuation holds
+//! only the caller, execution, and last delivered attempt number.
 
 use serde::{
     Deserialize,
@@ -9,10 +9,13 @@ use serde::{
 use uuid::Uuid;
 
 use super::{
+    AttemptDetail,
     AttemptMetadata,
     ExecutionRef,
     ExportClient,
     ExportLimits,
+    MAX_EXPORT_BYTES,
+    decode_bounded_detail,
     encoded_size,
     reader::{
         check_execution_access,
@@ -83,6 +86,45 @@ pub struct AttemptPage {
 }
 
 impl ExportClient {
+    /// Reads one attempt belonging to the supplied execution. The row includes
+    /// only the aggregate score stored for that exact attempt, when visible.
+    /// The byte budget is 1 byte through 16 MiB. A missing or hidden parent or
+    /// attempt returns [`Error::ExecutionNotFound`] or [`Error::AttemptNotFound`].
+    pub async fn read_attempt(
+        &self,
+        context: UserContext,
+        reference: ExecutionRef,
+        attempt_id: Uuid,
+        max_bytes: u32,
+    ) -> Result<AttemptDetail, Error> {
+        if !(1..=MAX_EXPORT_BYTES).contains(&max_bytes) {
+            return Err(Error::InvalidInput("invalid attempt detail byte budget"));
+        }
+        let (alias, pool) = execution_route(&self.client, context, reference).await?;
+        let mut tx = scope::begin_read(&pool, context, reference.run_id)
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?;
+        let (admitted, parent_found, attempt_found, body): (bool, bool, bool, Option<String>) =
+            sqlx::query_as(sql::ATTEMPT_DETAIL)
+                .bind(reference.run_id)
+                .bind(reference.run_shard)
+                .bind(reference.execution_id)
+                .bind(alias)
+                .bind(attempt_id)
+                .bind(max_bytes as i32)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| Error::Dependency(error.into()))?;
+        tx.commit()
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?;
+        check_execution_access(reference, admitted, parent_found)?;
+        if !attempt_found {
+            return Err(Error::AttemptNotFound(attempt_id));
+        }
+        decode_bounded_detail(body, max_bytes, "attempt detail exceeds byte budget")
+    }
+
     /// Reads one bounded page of attempts for an execution. Retry history stays
     /// in attempt order. Each page requires current access to the execution and
     /// its returned attempts. An absent or hidden execution returns

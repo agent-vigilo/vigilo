@@ -170,6 +170,17 @@ metadata includes timing, status, and `evidence_state`, so earlier attempts
 remain visible as history after a retry. A visible execution can have an empty
 page. A missing or inaccessible execution returns `ExecutionNotFound`.
 
+### Read one attempt
+
+Call `ExportClient::read_attempt(caller, reference, attempt_id, max_bytes)` to
+read the status, timing, and any visible aggregate score stored for that attempt.
+An earlier attempt can still have a stored score after a retry is scheduled.
+Use its `evidence_state` to distinguish history from the authoritative outcome.
+
+The byte budget uses the same rules as `read_execution`. A missing or invisible
+parent returns `ExecutionNotFound`. An attempt that is missing, invisible, or
+belongs to a different execution returns `AttemptNotFound`.
+
 ## Related
 
 - [Run results flow](/docs/architecture/flows/run/results/)

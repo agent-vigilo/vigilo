@@ -139,6 +139,9 @@ pub enum Error {
     /// The execution reference is absent or invisible to the caller.
     #[error("execution '{0}' was not found")]
     ExecutionNotFound(Uuid),
+    /// The attempt is absent from the requested execution or invisible to the caller.
+    #[error("attempt '{0}' was not found")]
+    AttemptNotFound(Uuid),
     /// A dataset upload is absent or not visible to the current caller.
     #[error("dataset upload '{0}' was not found")]
     DatasetNotFound(Uuid),

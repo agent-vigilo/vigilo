@@ -38,3 +38,15 @@ flowchart TD
     AttemptRead -- First attempt exceeds budget --> Invalid
     AttemptRead -- Fits --> AttemptResult([Return attempt page and optional continuation])
     AttemptRead -. Admission or database failure .-> Failed
+
+    SingleAttempt([Read one attempt]) --> AttemptBudget{Reference and byte budget valid?}
+    AttemptBudget -- No --> Invalid
+    AttemptBudget -- Yes --> AttemptPlacement[Resolve the visible run and exact shard]
+    AttemptPlacement -- Invisible or absent --> Missing
+    AttemptPlacement -. Route or database failure .-> Failed
+    AttemptPlacement -- Available --> ReadAttempt[Check admission and read the attempt under its execution]
+    ReadAttempt -- Execution invisible or absent --> Missing
+    ReadAttempt -- Attempt invisible or absent --> AttemptMissing([AttemptNotFound])
+    ReadAttempt -- Over budget --> Invalid
+    ReadAttempt -- Fits --> SingleAttemptResult([Return attempt detail])
+    ReadAttempt -. Admission or database failure .-> Failed

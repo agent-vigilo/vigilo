@@ -199,6 +199,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
         execution_id: id,
     };
     let _ = export::AttemptCursor::parse;
+    operation::<export::AttemptDetail>(ordinary.read_attempt(caller, reference, id, 16_384));
     operation::<export::AttemptPage>(ordinary.list_attempts(
         caller,
         reference,

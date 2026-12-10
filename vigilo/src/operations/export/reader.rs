@@ -122,16 +122,7 @@ impl ExportClient {
             .await
             .map_err(|error| Error::Dependency(error.into()))?;
         check_execution_access(reference, admitted, found)?;
-        let over_budget = || Error::InvalidInput("execution detail exceeds byte budget");
-        let body = body.ok_or_else(over_budget)?;
-        let detail =
-            serde_json::from_str(&body).map_err(|error| Error::Dependency(error.into()))?;
-        let encoded =
-            super::encoded_size(&detail).map_err(|error| Error::Dependency(error.into()))?;
-        if encoded > max_bytes as usize {
-            return Err(over_budget());
-        }
-        Ok(detail)
+        super::decode_bounded_detail(body, max_bytes, "execution detail exceeds byte budget")
     }
 
     /// Closes these shared export pools, including clones. In-flight reads finish

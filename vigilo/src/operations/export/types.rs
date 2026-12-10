@@ -96,6 +96,16 @@ pub struct AttemptMetadata {
     pub evidence_state: String,
 }
 
+/// One attempt and the visible aggregate score stored for that exact attempt.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttemptDetail {
+    pub attempt: AttemptMetadata,
+    /// Present when a visible stored aggregate has a score and identifies this attempt.
+    /// Use the attempt's evidence state to interpret a score from prior work.
+    pub aggregate_score: Option<f64>,
+}
+
 /// Explicit AggregateMetadata projection; access is checked for every page.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

@@ -53,6 +53,13 @@ macro_rules! attempt_metadata {
     };
 }
 
+macro_rules! visible_execution {
+    () => {
+        "SELECT id, current_attempt_id, status FROM executions
+         WHERE run_id=$1 AND run_shard=$2 AND id=$3 AND (SELECT valid FROM admission)"
+    };
+}
+
 /// Projects one exact execution and its current authoritative outcome in the
 /// same snapshot as local shard admission. Oversized bodies stay on the server.
 pub(super) const EXECUTION_DETAIL: &str = concat!(
@@ -78,16 +85,32 @@ pub(super) const EXECUTION_DETAIL: &str = concat!(
     FROM admission LEFT JOIN detail ON true"
 );
 
+/// Reads one visible attempt under its exact parent. The score join also matches
+/// the attempt ID so an aggregate held by another retry cannot supply a score.
+pub(super) const ATTEMPT_DETAIL: &str = concat!(
+    "WITH admission AS (", exact_shard_admission!(), "),
+    parent AS MATERIALIZED (", visible_execution!(), "),
+    detail AS MATERIALIZED (
+        SELECT json_build_object('attempt', ", attempt_metadata!("t"), ",
+            'aggregate_score', g.aggregate_score)::text AS body
+        FROM parent e
+        JOIN execution_attempts t ON t.run_id=$1 AND t.run_shard=$2 AND t.id=$5 AND t.execution_id=e.id
+        LEFT JOIN execution_aggregates g ON g.run_id=$1 AND g.run_shard=$2
+            AND g.execution_id=e.id AND g.attempt_id=t.id
+    )
+    SELECT admission.valid, EXISTS (SELECT 1 FROM parent), body IS NOT NULL,
+        CASE WHEN octet_length(body)<=$6 THEN body END
+    FROM admission LEFT JOIN detail ON true"
+);
+
 /// Pages visible attempts by number using the execution's unique attempt index.
 /// Only one bounded prefix plus lookahead is projected in the local snapshot.
 pub(super) const ATTEMPT_PAGE: &str = concat!(
     "WITH admission AS (",
     exact_shard_admission!(),
-    "),
-    parent AS MATERIALIZED (
-        SELECT id, current_attempt_id, status FROM executions
-        WHERE run_id=$1 AND run_shard=$2 AND id=$3 AND (SELECT valid FROM admission)
-    ), encoded AS MATERIALIZED (
+    "), parent AS MATERIALIZED (",
+    visible_execution!(),
+    "), encoded AS MATERIALIZED (
         SELECT page.attempt_no, page.body
         FROM parent e
         LEFT JOIN execution_aggregates g ON g.run_id=$1 AND g.run_shard=$2 AND g.execution_id=e.id

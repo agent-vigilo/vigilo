@@ -34,3 +34,9 @@ sequenceDiagram
     Reader->>Execution: Check admission and execution visibility, then read attempts after cursor
     Execution-->>Reader: Bounded attempt metadata and lookahead
     Reader-->>Host: Attempt page and optional continuation, or error
+    Host->>Reader: Execution reference, attempt ID, byte budget, caller context
+    Reader->>Control: Resolve the visible run and exact shard placement
+    Control-->>Reader: Current placement
+    Reader->>Execution: Check admission and read the exact attempt under its execution
+    Execution-->>Reader: Bounded attempt metadata and its stored score from one snapshot
+    Reader-->>Host: Attempt detail or error

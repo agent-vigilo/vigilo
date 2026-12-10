@@ -25,6 +25,7 @@ pub use types::{
     AggregateContent,
     AggregateMetadata,
     AttemptContent,
+    AttemptDetail,
     AttemptMetadata,
     EvaluatorResultContent,
     EvaluatorResultMetadata,
@@ -338,4 +339,19 @@ fn encoded_size(value: &impl Serialize) -> Result<usize, serde_json::Error> {
     let mut counter = Counter(0);
     serde_json::to_writer(&mut counter, value)?;
     Ok(counter.0)
+}
+
+/// Decodes an admitted detail and checks its compact JSON size as well.
+fn decode_bounded_detail<T: serde::de::DeserializeOwned + Serialize>(
+    body: Option<String>,
+    max_bytes: u32,
+    over_budget: &'static str,
+) -> Result<T, Error> {
+    let body = body.ok_or(Error::InvalidInput(over_budget))?;
+    let detail = serde_json::from_str(&body).map_err(|error| Error::Dependency(error.into()))?;
+    let encoded = encoded_size(&detail).map_err(|error| Error::Dependency(error.into()))?;
+    if encoded > max_bytes as usize {
+        return Err(Error::InvalidInput(over_budget));
+    }
+    Ok(detail)
 }
