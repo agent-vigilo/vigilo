@@ -5,7 +5,10 @@
 //! including direct partition and inherited grants. Every page rebinds caller
 //! identity and discovers routes afresh. No connection or transaction is in a cursor.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    ops::RangeInclusive,
+};
 
 use sqlx::{
     PgConnection,
@@ -23,6 +26,7 @@ use super::{
 };
 use crate::{
     db::scope,
+    models::run_chunk::RUN_SHARD_COUNT,
     operations::{
         Error,
         UserClient,
@@ -35,7 +39,7 @@ use crate::{
 /// host authenticates callers; deployment policy owns row-level authorization.
 #[derive(Clone)]
 pub struct ExportClient {
-    client: UserClient,
+    pub(super) client: UserClient,
 }
 /// Content and diagnostic reads on a separate fixed credential domain. The host
 /// authorizes each operation; constructing this handle is not end-user input.
@@ -231,41 +235,68 @@ async fn hosted(
     cursor: Option<&ExportCursor>,
 ) -> Result<ExportPage, Error> {
     let start = Position::start(run_id, collection, Some(context), cursor)?;
-    let routes = async {
-        let mut tx = scope::begin(&client.control, context, run_id).await?;
-        type CatalogRow=(Option<i16>,Option<String>,Option<String>,Option<String>);
-        let routes:Vec<CatalogRow>=sqlx::query_as("SELECT s.run_shard,s.database_alias,d.role,d.status FROM runs r LEFT JOIN shard_placements s ON s.run_id=r.id LEFT JOIN database_placements d ON d.alias=s.database_alias WHERE r.id=$1 ORDER BY s.run_shard")
-            .bind(run_id).fetch_all(&mut *tx).await?;
-        if routes.is_empty() { return Err(anyhow::Error::from(Error::NotFound(run_id))); }
-        tx.commit().await?;
-        let mut resolved = Vec::with_capacity(routes.len());
-        for (shard, alias, role, status) in routes {
-            let (Some(shard),Some(alias))=(shard,alias) else { continue; };
-            anyhow::ensure!(
-                matches!(role.as_deref(), Some("shard" | "control_and_shard"))
-                    && matches!(status.as_deref(), Some("active" | "draining")),
-                "execution placement unavailable"
-            );
-            let pool = if alias == client.control_alias {
-                client.control.clone()
-            } else {
-                client
-                    .execution
-                    .get(&alias)
-                    .ok_or(Error::InvalidConfiguration(
-                        "execution placement has no export credential binding",
-                    ))?
-                    .clone()
-            };
-            resolved.push((shard, alias, pool));
-        }
-        Ok::<_, anyhow::Error>(resolved)
-    }
-    .await
-    .map_err(dependency)?;
+    let routes = hosted_routes(client, context, run_id, 0..=RUN_SHARD_COUNT - 1)
+        .await
+        .map_err(dependency)?;
     read(routes, start, limits, Some(context))
         .await
         .map_err(dependency)
+}
+
+/// Resolves the requested logical shards under current control-database policy.
+/// Equal bounds look up one placement by its primary key. A visible run with no
+/// visible route in range yields an empty list. Execution reads must also check
+/// local admission and caller policy on the selected database.
+pub(super) async fn hosted_routes(
+    client: &UserClient,
+    context: UserContext,
+    run_id: Uuid,
+    shards: RangeInclusive<i16>,
+) -> anyhow::Result<Vec<(i16, String, PgPool)>> {
+    if *shards.start() < 0 || *shards.end() >= RUN_SHARD_COUNT || shards.is_empty() {
+        return Err(Error::InvalidInput("invalid execution shard range").into());
+    }
+    type CatalogRow = (Option<i16>, Option<String>, Option<String>, Option<String>);
+    let mut tx = scope::begin(&client.control, context, run_id).await?;
+    let routes: Vec<CatalogRow> = sqlx::query_as(
+        "SELECT s.run_shard, s.database_alias, d.role, d.status
+         FROM runs r
+         LEFT JOIN shard_placements s ON s.run_id = r.id AND s.run_shard BETWEEN $2 AND $3
+         LEFT JOIN database_placements d ON d.alias = s.database_alias
+         WHERE r.id = $1 ORDER BY s.run_shard",
+    )
+    .bind(run_id)
+    .bind(shards.start())
+    .bind(shards.end())
+    .fetch_all(&mut *tx)
+    .await?;
+    if routes.is_empty() {
+        return Err(Error::NotFound(run_id).into());
+    }
+    tx.commit().await?;
+    let mut resolved = Vec::with_capacity(routes.len());
+    for (shard, alias, role, status) in routes {
+        let (Some(shard), Some(alias)) = (shard, alias) else {
+            continue;
+        };
+        anyhow::ensure!(
+            matches!(role.as_deref(), Some("shard" | "control_and_shard"))
+                && matches!(status.as_deref(), Some("active" | "draining")),
+            "execution placement unavailable"
+        );
+        let pool = if alias == client.control_alias {
+            &client.control
+        } else {
+            client
+                .execution
+                .get(&alias)
+                .ok_or(Error::InvalidConfiguration(
+                    "execution placement has no export credential binding",
+                ))?
+        };
+        resolved.push((shard, alias, pool.clone()));
+    }
+    Ok(resolved)
 }
 
 pub(super) async fn standalone(

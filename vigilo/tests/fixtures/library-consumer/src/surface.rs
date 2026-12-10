@@ -192,6 +192,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
         execution_databases: Default::default(),
     };
     let ordinary = export::ExportClient::new(config()).unwrap();
+    let _ = |execution: &export::ExecutionMetadata| export::ExecutionRef::from(execution);
     operation::<export::ExportPage>(ordinary.page(
         caller,
         id,

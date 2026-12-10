@@ -14,6 +14,26 @@ use serde::{
 use serde_json::Value;
 use uuid::Uuid;
 
+/// Logical identity of an execution, stable across changes to its database placement.
+/// The reference carries no caller permissions.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionRef {
+    pub run_id: Uuid,
+    pub run_shard: i16,
+    pub execution_id: Uuid,
+}
+
+impl From<&ExecutionMetadata> for ExecutionRef {
+    fn from(execution: &ExecutionMetadata) -> Self {
+        Self {
+            run_id: execution.run_id,
+            run_shard: execution.run_shard,
+            execution_id: execution.id,
+        }
+    }
+}
+
 /// Explicit ExecutionMetadata projection; access is checked for every page.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

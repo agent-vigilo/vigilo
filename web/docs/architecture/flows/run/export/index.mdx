@@ -65,6 +65,9 @@ borrow service credentials or fall back to a privileged pool. Create readers onc
 per configured credential domain and clone them across requests to share pools.
 
 Page each collection independently and use parent IDs to connect records.
+Convert an `ExecutionMetadata` record with `ExecutionRef::from(&record)` to
+keep its run ID, logical shard, and execution ID together. This reference stays
+the same when its shard moves to another database.
 Ordinary metadata excludes case payloads, raw evaluator output, detailed errors,
 diagnostic evidence, worker and broker identity, leases, and direct artifact
 paths. Retained response bodies have a separate persistence contract.

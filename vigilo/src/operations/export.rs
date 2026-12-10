@@ -25,6 +25,7 @@ pub use types::{
     EvaluatorResultMetadata,
     ExecutionContent,
     ExecutionMetadata,
+    ExecutionRef,
     ExportDiagnostic,
     ExportRecord,
 };

@@ -1068,6 +1068,53 @@ async fn hosted_export_uses_fixed_remote_binding_and_rechecks_placement(pool: Pg
         assert!(client.page(context,run,ExportCollection::Executions,ExportLimits::default(),None).await.is_err());
         sqlx::query("UPDATE database_placements SET status='draining' WHERE alias='execution'").execute(&pool).await.unwrap();
         assert!(client.page(context,run,ExportCollection::Executions,ExportLimits::default(),None).await.is_ok());
+
+        let ExportRecord::ExecutionMetadata(execution) = &page.records[0] else {
+            panic!("expected execution metadata");
+        };
+        let reference = ExecutionRef::from(execution);
+        assert_eq!(reference.execution_id, execution.id);
+
+        sqlx::query("INSERT INTO database_placements(alias,database_url_env,role,status) VALUES('unbound','UNBOUND_TEST_DATABASE_URL','shard','active')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("UPDATE shard_placements SET database_alias='unbound' WHERE run_id=$1 AND run_shard=127")
+            .bind(run).execute(&pool).await.unwrap();
+        let lookup = |caller| reader::hosted_routes(
+            &client.client,
+            caller,
+            reference.run_id,
+            reference.run_shard..=reference.run_shard,
+        );
+        let (routes, queries) = record_queries(lookup(context)).await;
+        let routes = routes.unwrap();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].0, reference.run_shard);
+        assert_eq!(routes[0].1, "execution");
+        assert_eq!(queries.len(), 2, "one scope setup and one placement lookup");
+
+        // Model a completed cutover while the same client and reference stay in use.
+        sqlx::query("UPDATE local_shard_admissions SET state='closed' WHERE run_id=$1 AND run_shard=$2")
+            .bind(run).bind(reference.run_shard).execute(&remote).await.unwrap();
+        sqlx::query("UPDATE shard_placements SET database_alias='primary', route_version=route_version+1, write_epoch=write_epoch+1 WHERE run_id=$1 AND run_shard=$2")
+            .bind(run).bind(reference.run_shard).execute(&pool).await.unwrap();
+        let (routes, queries) = record_queries(lookup(context)).await;
+        let routes = routes.unwrap();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].0, reference.run_shard);
+        assert_eq!(routes[0].1, "primary");
+        assert_eq!(queries.len(), 2, "cutover keeps the same query budget");
+
+        let wrong_tenant = UserContext::new(Uuid::now_v7(), context.actor_id()).unwrap();
+        assert!(matches!(
+            lookup(wrong_tenant).await.unwrap_err().downcast_ref::<Error>(),
+            Some(Error::NotFound(id)) if *id == reference.run_id
+        ));
+
+        assert!(matches!(
+            reader::hosted_routes(&client.client, context, run, 128..=128)
+                .await.unwrap_err().downcast_ref::<Error>(),
+            Some(Error::InvalidInput(_))
+        ));
     }).catch_unwind().await;
     for client in clients {
         client.close().await;
