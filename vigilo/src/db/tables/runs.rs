@@ -190,49 +190,6 @@ pub(crate) async fn select_run_by_key(db: &PgPool, run_key: &str) -> anyhow::Res
     Ok(run)
 }
 
-/// Lists runs for management views using limit/offset pagination.
-pub(crate) async fn list_runs(db: &PgPool, limit: i64, offset: i64) -> anyhow::Result<Vec<Run>> {
-    let runs = sqlx::query_as::<_, Run>(
-        r#"
-        SELECT
-            id, run_key, name, description,
-            dataset_id, dataset_version,
-            evaluation_profile_id, evaluation_profile_version,
-            aggregation_policy_id, aggregation_policy_version,
-            agent_provider, agent_name, agent_version,
-            prompt_config_id, prompt_config_version,
-            config_snapshot,
-            status::text as status,
-            gate_status::text as gate_status,
-            coordinator_id,
-            coordinator_leased_until,
-            coordinator_heartbeat_at,
-            expected_execution_count,
-            terminal_execution_count,
-            passed_execution_count,
-            failed_execution_count,
-            errored_execution_count,
-            summary,
-            error_message,
-            created_at,
-            started_at,
-            dispatched_at,
-            finalized_at,
-            completed_at,
-            updated_at
-        FROM runs
-        ORDER BY created_at DESC
-        LIMIT $1 OFFSET $2
-        "#,
-    )
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(db)
-    .await?;
-
-    Ok(runs)
-}
-
 /// Updates high-level run status, gate status, and error message.
 pub(crate) async fn update_run_status(
     db: &PgPool,
