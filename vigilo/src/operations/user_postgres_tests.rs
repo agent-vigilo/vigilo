@@ -334,7 +334,17 @@ async fn routed_status_requires_explicit_protected_execution_binding(pool: PgPoo
         missing.run_results(context, run).await,
         Err(Error::InvalidConfiguration(_))
     ));
-    missing.control.close().await;
+    // The scorecard belongs to the control database, including when unpublished.
+    assert!(matches!(
+        missing.run_scorecard(context, run, 128).await,
+        Ok(ScorecardRead::Absent)
+    ));
+    for invalid_budget in [0, 16 * 1024 * 1024 + 1] {
+        assert!(matches!(
+            missing.run_scorecard(context, run, invalid_budget).await,
+            Err(Error::InvalidInput(_))
+        ));
+    }
     config
         .execution_databases
         .insert("execution".into(), restricted_url(&execution));
@@ -417,7 +427,55 @@ async fn routed_status_requires_explicit_protected_execution_binding(pool: PgPoo
         client.run_results(context, run).await.unwrap().scorecard,
         Some(serde_json::json!({"gates":[]}))
     );
+    let document_bytes: i32 = sqlx::query_scalar(
+        "SELECT octet_length(scorecard::text) FROM run_scorecards WHERE run_id=$1",
+    )
+    .bind(run)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let document_bytes = u32::try_from(document_bytes).unwrap();
+    let (scorecard, queries) =
+        record_queries(missing.run_scorecard(context, run, document_bytes)).await;
+    assert_eq!(
+        scorecard.unwrap(),
+        ScorecardRead::Published(serde_json::json!({"gates":[]}))
+    );
+    assert_eq!(
+        queries
+            .iter()
+            .filter(|query| !query.starts_with("BEGIN"))
+            .count(),
+        2,
+        "scorecard uses one scope setup and one data read: {queries:?}"
+    );
+    assert!(matches!(
+        missing
+            .run_scorecard(context, run, document_bytes - 1)
+            .await,
+        Ok(ScorecardRead::TooLarge)
+    ));
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE POLICY hidden_scorecard ON run_scorecards AS RESTRICTIVE FOR SELECT TO {role} USING (false)"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        missing.run_scorecard(context, run, 1).await,
+        Ok(ScorecardRead::Absent)
+    ));
+    sqlx::raw_sql("DROP POLICY hidden_scorecard ON run_scorecards")
+        .execute(&pool)
+        .await
+        .unwrap();
     let wrong = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
+    for (caller, id) in [(wrong, run), (context, Uuid::now_v7())] {
+        assert!(matches!(
+            missing.run_scorecard(caller, id, 128).await,
+            Err(Error::NotFound(found)) if found == id
+        ));
+    }
     let (allowed, denied) = tokio::join!(
         client.run_results(context, run),
         client.run_results(wrong, run)
@@ -434,6 +492,11 @@ async fn routed_status_requires_explicit_protected_execution_binding(pool: PgPoo
         client.run_results(context, run).await,
         Err(Error::NotFound(_))
     ));
+    assert!(matches!(
+        missing.run_scorecard(context, run, 128).await,
+        Err(Error::NotFound(_))
+    ));
+    missing.control.close().await;
     sqlx::raw_sql("DROP POLICY revoked_actor ON runs")
         .execute(&pool)
         .await
@@ -531,6 +594,10 @@ async fn routed_status_requires_explicit_protected_execution_binding(pool: PgPoo
     assert!(matches!(
         client.run_results(context, run).await,
         Err(Error::Dependency(_))
+    ));
+    assert!(matches!(
+        client.run_scorecard(context, run, 128).await,
+        Ok(ScorecardRead::Published(_))
     ));
     client.control.close().await;
     for db in [&pool, &execution] {

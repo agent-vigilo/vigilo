@@ -39,7 +39,19 @@ flowchart TD
     Payload --> Success
     Payload -. Write fails .-> OutputFail
 
-    class Start command
-    class Success success
-    class RunId,LoadRun,Found,Summary,Payload system
-    class RunIdFail,NotFoundFail,SummaryFail,OutputFail error
+    ScorecardStart([run_scorecard]) --> Budget{Byte budget valid?}
+    Budget -- No --> InvalidBudget([InvalidInput])
+    Budget -- Yes --> ReadScorecard[Read scorecard under caller scope]
+    ReadScorecard -. Lookup fails .-> DependencyError([Dependency error])
+    ReadScorecard --> Visible{Run visible?}
+    Visible -- No --> NotFound([NotFound])
+    Visible -- Yes --> Published{Scorecard visible?}
+    Published -- No --> Absent([Absent])
+    Published -- Yes --> Fits{Within budget?}
+    Fits -- Yes --> Document([Published document])
+    Fits -- No --> TooLarge([TooLarge])
+
+    class Start,ScorecardStart command
+    class Success,Absent,Document,TooLarge success
+    class RunId,LoadRun,Found,Summary,Payload,Budget,ReadScorecard,Visible,Published,Fits system
+    class RunIdFail,NotFoundFail,SummaryFail,OutputFail,InvalidBudget,DependencyError,NotFound error

@@ -22,6 +22,7 @@ use super::{
     Config,
     Error,
     RunStatus,
+    ScorecardRead,
 };
 pub use crate::db::scope::UserContext;
 use crate::db::{
@@ -29,6 +30,7 @@ use crate::db::{
     tables::runs,
     workflows::{
         run_creation,
+        run_results,
         run_shard_summary,
         run_status,
     },
@@ -206,6 +208,37 @@ impl UserClient {
         }
         Ok(RunStatus::from(&projection))
     }
+    /// Reads only the published scorecard under current caller authority on the
+    /// control database. An invisible or unknown run returns [Error::NotFound].
+    /// The byte budget applies to the database JSON encoding and must be between
+    /// 1 byte and 16 MiB. No execution placements or summaries are read.
+    pub async fn run_scorecard(
+        &self,
+        context: UserContext,
+        run_id: Uuid,
+        max_bytes: u32,
+    ) -> Result<ScorecardRead, Error> {
+        if !(1..=16 * 1024 * 1024).contains(&max_bytes) {
+            return Err(Error::InvalidInput("invalid scorecard byte budget"));
+        }
+        let mut tx = scope::begin_read(&self.control, context, run_id)
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?;
+        let (published, document) =
+            run_results::select_bounded_run_scorecard(&mut *tx, run_id, max_bytes as i32)
+                .await
+                .map_err(Error::Dependency)?
+                .ok_or(Error::NotFound(run_id))?;
+        tx.commit()
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?;
+        match (published, document) {
+            (_, Some(document)) => Ok(ScorecardRead::Published(document)),
+            (true, None) => Ok(ScorecardRead::TooLarge),
+            (false, None) => Ok(ScorecardRead::Absent),
+        }
+    }
+
     /// Summary inspection rechecks current caller authority; no cached status or
     /// system resource handle can bypass these protected reads.
     pub async fn run_results(
@@ -231,8 +264,7 @@ impl UserClient {
             .await?
             .ok_or(Error::NotFound(run_id))?;
         let routes = Self::read_routes(&mut tx, run_id).await?;
-        let scorecard =
-            crate::db::workflows::run_results::select_run_scorecard(&mut *tx, run_id).await?;
+        let scorecard = run_results::select_run_scorecard(&mut *tx, run_id).await?;
         tx.commit().await?;
         let summaries = self.read_summaries(context, run_id, &routes).await?;
         let projection =

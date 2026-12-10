@@ -80,6 +80,7 @@ pub use results::{
     ResultsDetails,
     ResultsSummary,
     RunResults,
+    ScorecardRead,
 };
 pub use status::{
     CreationProgress,

@@ -139,6 +139,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
     ));
     operation::<operations::RunStatus>(restricted.run_status(caller, id));
     operation::<operations::RunResults>(restricted.run_results(caller, id));
+    operation::<operations::ScorecardRead>(restricted.run_scorecard(caller, id, 16_384));
     let _ = |page: operations::RunPage| -> Vec<operations::RunListItem> { page.items };
     operation::<operations::RunPage>(
         restricted.list_runs(caller, operations::ListRunsRequest::default()),
@@ -312,6 +313,7 @@ fn hosted(runtime: &HostedRuntime, user: &HostedUser, cancel: CancellationToken)
     let _ = user.runs();
     operation::<operations::RunStatus>(user.run_status(id));
     operation::<operations::RunResults>(user.run_results(id));
+    operation::<operations::ScorecardRead>(user.run_scorecard(id, 16_384));
     operation::<operations::ControlOutcome>(
         user.control_run(id, operations::ExecutionControl::Paused),
     );

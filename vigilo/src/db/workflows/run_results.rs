@@ -28,6 +28,29 @@ where
     )
 }
 
+/// Returns only the requested document under current row policies. A missing run
+/// yields no row. For a visible run, the flag distinguishes an over-budget
+/// scorecard from an absent scorecard without sending the over-budget document.
+pub(crate) async fn select_bounded_run_scorecard<'e, E>(
+    db: E,
+    run_id: Uuid,
+    max_bytes: i32,
+) -> anyhow::Result<Option<(bool, Option<serde_json::Value>)>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    Ok(sqlx::query_as(
+        "SELECT s.run_id IS NOT NULL,
+            CASE WHEN octet_length(s.scorecard::text) <= $2 THEN s.scorecard END
+         FROM runs r LEFT JOIN run_scorecards s ON s.run_id = r.id
+         WHERE r.id = $1",
+    )
+    .bind(run_id)
+    .bind(max_bytes)
+    .fetch_optional(db)
+    .await?)
+}
+
 #[derive(Debug, Clone, Default, sqlx::FromRow)]
 pub(crate) struct RunResultsSummary {
     pub(crate) execution_count: i64,

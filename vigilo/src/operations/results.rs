@@ -63,6 +63,17 @@ pub struct ResultsSummary {
     pub unresolved_execution_count: i64,
 }
 
+/// Outcome of a bounded read of the finalized, published scorecard.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScorecardRead {
+    /// The run is visible, but it has no scorecard visible to this caller.
+    Absent,
+    /// The original scorecard document, without schema interpretation.
+    Published(serde_json::Value),
+    /// The document exceeds the requested byte budget. No document was returned.
+    TooLarge,
+}
+
 /// Summary-only observation. It contains no execution payloads or diagnostics.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunResults {
