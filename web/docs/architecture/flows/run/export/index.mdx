@@ -157,6 +157,19 @@ The request accepts a byte budget from 1 byte through 16 MiB and counts the
 larger of the database and compact JSON encodings. An oversized result returns
 `InvalidInput`. A missing or inaccessible execution returns `ExecutionNotFound`.
 
+### List attempts for one execution
+
+Call `ExportClient::list_attempts(caller, reference, limits, cursor)` to read
+retry history in ascending attempt number. Pass `None` for the first page and
+the returned `AttemptCursor` for the next page. Use the same caller and execution
+reference on each request. The reader checks access and resolves placement on
+every page, so the cursor can continue after a shard move.
+
+Attempt pages use the same row and byte limits as other library pages. The
+metadata includes timing, status, and `evidence_state`, so earlier attempts
+remain visible as history after a retry. A visible execution can have an empty
+page. A missing or inaccessible execution returns `ExecutionNotFound`.
+
 ## Related
 
 - [Run results flow](/docs/architecture/flows/run/results/)

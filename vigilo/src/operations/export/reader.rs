@@ -104,19 +104,7 @@ impl ExportClient {
         if !(1..=MAX_EXPORT_BYTES).contains(&max_bytes) {
             return Err(Error::InvalidInput("invalid execution detail byte budget"));
         }
-        let not_found = || Error::ExecutionNotFound(reference.execution_id);
-        let routes = hosted_routes(
-            &self.client,
-            context,
-            reference.run_id,
-            reference.run_shard..=reference.run_shard,
-        )
-        .await
-        .map_err(|error| match dependency(error) {
-            Error::NotFound(_) => not_found(),
-            other => other,
-        })?;
-        let (_, alias, pool) = routes.into_iter().next().ok_or_else(not_found)?;
+        let (alias, pool) = execution_route(&self.client, context, reference).await?;
         let mut tx = scope::begin_read(&pool, context, reference.run_id)
             .await
             .map_err(|error| Error::Dependency(error.into()))?;
@@ -133,14 +121,7 @@ impl ExportClient {
         tx.commit()
             .await
             .map_err(|error| Error::Dependency(error.into()))?;
-        if !admitted {
-            return Err(Error::Dependency(anyhow::anyhow!(
-                "execution read route is no longer locally admitted"
-            )));
-        }
-        if !found {
-            return Err(not_found());
-        }
+        check_execution_access(reference, admitted, found)?;
         let over_budget = || Error::InvalidInput("execution detail exceeds byte budget");
         let body = body.ok_or_else(over_budget)?;
         let detail =
@@ -290,6 +271,45 @@ fn dependency(error: anyhow::Error) -> Error {
         Ok(error) => error,
         Err(error) => Error::Dependency(error),
     }
+}
+
+/// Resolves the caller's current placement for one execution reference.
+pub(super) async fn execution_route(
+    client: &UserClient,
+    context: UserContext,
+    reference: ExecutionRef,
+) -> Result<(String, PgPool), Error> {
+    let not_found = || Error::ExecutionNotFound(reference.execution_id);
+    let routes = hosted_routes(
+        client,
+        context,
+        reference.run_id,
+        reference.run_shard..=reference.run_shard,
+    )
+    .await
+    .map_err(|error| match dependency(error) {
+        Error::NotFound(_) => not_found(),
+        other => other,
+    })?;
+    let (_, alias, pool) = routes.into_iter().next().ok_or_else(not_found)?;
+    Ok((alias, pool))
+}
+
+/// Interprets the local admission and parent visibility from the data snapshot.
+pub(super) fn check_execution_access(
+    reference: ExecutionRef,
+    admitted: bool,
+    found: bool,
+) -> Result<(), Error> {
+    if !admitted {
+        return Err(Error::Dependency(anyhow::anyhow!(
+            "execution read route is no longer locally admitted"
+        )));
+    }
+    if !found {
+        return Err(Error::ExecutionNotFound(reference.execution_id));
+    }
+    Ok(())
 }
 
 async fn hosted(

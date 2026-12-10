@@ -5,9 +5,14 @@
 //! resolves current ownership/routing before a short execution read; errors return
 //! no successful partial page. Interfaces own serialization and delivery.
 
+mod attempts;
 mod reader;
 mod sql;
 mod types;
+pub use attempts::{
+    AttemptCursor,
+    AttemptPage,
+};
 pub use reader::{
     ExportClient,
     SensitiveExportClient,
