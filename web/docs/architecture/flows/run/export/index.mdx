@@ -145,6 +145,18 @@ if let Some(cursor) = &page.next {
 
 <Mermaid value={pageDecision} />
 
+### Read one execution
+
+Call `ExportClient::read_execution(caller, reference, max_bytes)` with an
+`ExecutionRef` from execution metadata. The reader checks current access and
+resolves the shard's current placement on each call. It reads the execution
+metadata and its authoritative outcome together. An outcome is available when
+the caller can read the current attempt and its authoritative aggregate.
+
+The request accepts a byte budget from 1 byte through 16 MiB and counts the
+larger of the database and compact JSON encodings. An oversized result returns
+`InvalidInput`. A missing or inaccessible execution returns `ExecutionNotFound`.
+
 ## Related
 
 - [Run results flow](/docs/architecture/flows/run/results/)

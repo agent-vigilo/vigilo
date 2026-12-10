@@ -193,6 +193,15 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
     };
     let ordinary = export::ExportClient::new(config()).unwrap();
     let _ = |execution: &export::ExecutionMetadata| export::ExecutionRef::from(execution);
+    operation::<export::ExecutionDetail>(ordinary.read_execution(
+        caller,
+        export::ExecutionRef {
+            run_id: id,
+            run_shard: 0,
+            execution_id: id,
+        },
+        16_384,
+    ));
     operation::<export::ExportPage>(ordinary.page(
         caller,
         id,

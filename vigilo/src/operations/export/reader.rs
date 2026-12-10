@@ -17,10 +17,13 @@ use sqlx::{
 use uuid::Uuid;
 
 use super::{
+    ExecutionDetail,
+    ExecutionRef,
     ExportCollection,
     ExportCursor,
     ExportLimits,
     ExportPage,
+    MAX_EXPORT_BYTES,
     Position,
     sql,
 };
@@ -85,6 +88,69 @@ impl ExportClient {
             ));
         }
         hosted(&self.client, context, run_id, collection, limits, cursor).await
+    }
+
+    /// Reads one execution by its logical reference. Only an authoritative
+    /// aggregate for the visible current attempt can supply an outcome.
+    /// The byte budget must be 1 byte through 16 MiB and covers the larger of
+    /// the database and compact JSON encodings. Absent or inaccessible records
+    /// return [`Error::ExecutionNotFound`].
+    pub async fn read_execution(
+        &self,
+        context: UserContext,
+        reference: ExecutionRef,
+        max_bytes: u32,
+    ) -> Result<ExecutionDetail, Error> {
+        if !(1..=MAX_EXPORT_BYTES).contains(&max_bytes) {
+            return Err(Error::InvalidInput("invalid execution detail byte budget"));
+        }
+        let not_found = || Error::ExecutionNotFound(reference.execution_id);
+        let routes = hosted_routes(
+            &self.client,
+            context,
+            reference.run_id,
+            reference.run_shard..=reference.run_shard,
+        )
+        .await
+        .map_err(|error| match dependency(error) {
+            Error::NotFound(_) => not_found(),
+            other => other,
+        })?;
+        let (_, alias, pool) = routes.into_iter().next().ok_or_else(not_found)?;
+        let mut tx = scope::begin_read(&pool, context, reference.run_id)
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?;
+        let (admitted, found, body): (bool, bool, Option<String>) =
+            sqlx::query_as(sql::EXECUTION_DETAIL)
+                .bind(reference.run_id)
+                .bind(reference.run_shard)
+                .bind(reference.execution_id)
+                .bind(alias)
+                .bind(max_bytes as i32)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| Error::Dependency(error.into()))?;
+        tx.commit()
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?;
+        if !admitted {
+            return Err(Error::Dependency(anyhow::anyhow!(
+                "execution read route is no longer locally admitted"
+            )));
+        }
+        if !found {
+            return Err(not_found());
+        }
+        let over_budget = || Error::InvalidInput("execution detail exceeds byte budget");
+        let body = body.ok_or_else(over_budget)?;
+        let detail =
+            serde_json::from_str(&body).map_err(|error| Error::Dependency(error.into()))?;
+        let encoded =
+            super::encoded_size(&detail).map_err(|error| Error::Dependency(error.into()))?;
+        if encoded > max_bytes as usize {
+            return Err(over_budget());
+        }
+        Ok(detail)
     }
 
     /// Closes these shared export pools, including clones. In-flight reads finish

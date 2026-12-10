@@ -21,3 +21,9 @@ sequenceDiagram
         Reader-->>Host: Error, no successful partial page
     end
     Note over Host,Reader: Each subsequent page rechecks current authority and routing
+    Host->>Reader: Execution reference, byte budget, caller context
+    Reader->>Control: Resolve the visible run and exact shard placement
+    Control-->>Reader: Current placement
+    Reader->>Execution: Check local admission and read bounded execution detail
+    Execution-->>Reader: Metadata and visible current outcome from one snapshot
+    Reader-->>Host: Execution detail or error

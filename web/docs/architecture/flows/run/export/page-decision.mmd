@@ -16,3 +16,14 @@ flowchart TD
     More -- No --> Done([Return final page without continuation])
     Read -. Admission or database failure .-> Error
     Append -. Decoding failure or first record cannot fit .-> Error
+
+    Detail([Read one execution]) --> Key{Reference and byte budget valid?}
+    Key -- No --> Invalid([InvalidInput])
+    Key -- Yes --> Route[Resolve the visible run and exact shard]
+    Route -- Invisible or absent --> Missing([ExecutionNotFound])
+    Route -- Available --> PointRead[Check admission and read execution with current outcome]
+    Route -. Route or database failure .-> Failed([Routing or database error])
+    PointRead -- Invisible or absent --> Missing
+    PointRead -- Over budget --> Invalid
+    PointRead -- Fits --> Result([Return execution detail])
+    PointRead -. Admission or database failure .-> Failed

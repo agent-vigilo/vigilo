@@ -5,6 +5,51 @@
 //! No projection selects a whole persistence record or an unbounded child set.
 use super::ExportCollection;
 
+// The point read and collection exports share their metadata and attempt authority rules.
+macro_rules! execution_metadata {
+    () => { "json_build_object('id',t.id,'run_id',t.run_id,'run_shard',t.run_shard,'chunk_id',t.chunk_id,'case_id',t.case_id,'task_type',t.task_type,'evaluation_profile_id',t.evaluation_profile_id,'evaluation_profile_version',t.evaluation_profile_version,'expected_evaluator_count',t.expected_evaluator_count,'status',t.status,'current_attempt_no',t.current_attempt_no,'current_attempt_id',t.current_attempt_id,'retry_after',t.retry_after,'retry_count',t.retry_count,'last_attempt_completed_at',t.last_attempt_completed_at,'created_at',t.created_at,'started_at',t.started_at,'completed_at',t.completed_at,'updated_at',t.updated_at)" };
+}
+
+macro_rules! evidence_state {
+    ($execution:literal) => {
+        concat!(
+            "CASE WHEN ", $execution, ".current_attempt_id IS DISTINCT FROM a.id OR a.status::text='stale' THEN 'stale' ",
+            "WHEN ", $execution, ".status::text IN ('completed','failed','timed_out','cancelled') ",
+            "AND a.status::text IN ('completed','failed_agent_call','failed_evaluation','timed_out') ",
+            "AND g.attempt_id=a.id THEN 'authoritative' ELSE 'partial' END"
+        )
+    };
+}
+
+/// Projects one exact execution and its current authoritative outcome in the
+/// same snapshot as local shard admission. Oversized bodies stay on the server.
+pub(super) const EXECUTION_DETAIL: &str = concat!(
+    "WITH admission AS (
+        SELECT EXISTS (
+            SELECT 1 FROM local_shard_admissions
+            WHERE run_id=$1 AND run_shard=$2 AND database_alias=$4
+              AND state IN ('open','draining')
+        ) AS valid
+    ), detail AS MATERIALIZED (
+        SELECT json_build_object(
+            'execution', ", execution_metadata!(), ",
+            'outcome', CASE WHEN (", evidence_state!("t"), ")='authoritative'
+                THEN json_build_object(
+                    'overall_status', g.overall_status, 'aggregate_score', g.aggregate_score
+                )
+            END
+        )::text AS body
+        FROM executions t
+        LEFT JOIN execution_attempts a ON (a.run_id,a.run_shard,a.id)=(t.run_id,t.run_shard,t.current_attempt_id)
+            AND a.run_shard=$2 AND a.execution_id=t.id
+        LEFT JOIN execution_aggregates g ON (g.run_id,g.run_shard,g.execution_id)=(t.run_id,t.run_shard,t.id)
+            AND g.run_shard=$2
+        WHERE t.run_id=$1 AND t.run_shard=$2 AND t.id=$3 AND (SELECT valid FROM admission)
+    )
+    SELECT valid, body IS NOT NULL, CASE WHEN octet_length(body)<=$5 THEN body END
+    FROM admission LEFT JOIN detail ON true"
+);
+
 pub(super) struct Projection {
     pub table: &'static str,
     pub key: &'static str,
@@ -18,25 +63,41 @@ pub(super) fn projection(collection: ExportCollection) -> Projection {
             table: "executions",
             key: "id",
             joins: "",
-            body: "json_build_object('type','execution_metadata','data',json_build_object('id',t.id,'run_id',t.run_id,'run_shard',t.run_shard,'chunk_id',t.chunk_id,'case_id',t.case_id,'task_type',t.task_type,'evaluation_profile_id',t.evaluation_profile_id,'evaluation_profile_version',t.evaluation_profile_version,'expected_evaluator_count',t.expected_evaluator_count,'status',t.status,'current_attempt_no',t.current_attempt_no,'current_attempt_id',t.current_attempt_id,'retry_after',t.retry_after,'retry_count',t.retry_count,'last_attempt_completed_at',t.last_attempt_completed_at,'created_at',t.created_at,'started_at',t.started_at,'completed_at',t.completed_at,'updated_at',t.updated_at))::text",
+            body: concat!(
+                "json_build_object('type','execution_metadata','data',",
+                execution_metadata!(),
+                ")::text"
+            ),
         },
         ExportCollection::Attempts => Projection {
             table: "execution_attempts",
             key: "id",
             joins: " LEFT JOIN executions e ON (e.run_id,e.run_shard,e.id)=(t.run_id,t.run_shard,t.execution_id) AND e.run_shard=ANY($2::smallint[]) LEFT JOIN execution_attempts a ON (a.run_id,a.run_shard,a.id)=(t.run_id,t.run_shard,t.id) AND a.run_shard=ANY($2::smallint[]) LEFT JOIN execution_aggregates g ON (g.run_id,g.run_shard,g.execution_id)=(t.run_id,t.run_shard,t.execution_id) AND g.run_shard=ANY($2::smallint[])",
-            body: "json_build_object('type','attempt_metadata','data',json_build_object('id',t.id,'run_id',t.run_id,'run_shard',t.run_shard,'execution_id',t.execution_id,'attempt_no',t.attempt_no,'status',t.status,'agent_latency_ms',t.agent_latency_ms,'evaluator_latency_ms',t.evaluator_latency_ms,'total_latency_ms',t.total_latency_ms,'created_at',t.created_at,'started_at',t.started_at,'completed_at',t.completed_at,'updated_at',t.updated_at,'evidence_state',CASE WHEN e.current_attempt_id IS DISTINCT FROM a.id OR a.status::text='stale' THEN 'stale' WHEN e.status::text IN ('completed','failed','timed_out','cancelled') AND a.status::text IN ('completed','failed_agent_call','failed_evaluation','timed_out') AND g.attempt_id=a.id THEN 'authoritative' ELSE 'partial' END))::text",
+            body: concat!(
+                "json_build_object('type','attempt_metadata','data',json_build_object('id',t.id,'run_id',t.run_id,'run_shard',t.run_shard,'execution_id',t.execution_id,'attempt_no',t.attempt_no,'status',t.status,'agent_latency_ms',t.agent_latency_ms,'evaluator_latency_ms',t.evaluator_latency_ms,'total_latency_ms',t.total_latency_ms,'created_at',t.created_at,'started_at',t.started_at,'completed_at',t.completed_at,'updated_at',t.updated_at,'evidence_state',",
+                evidence_state!("e"),
+                "))::text"
+            ),
         },
         ExportCollection::Aggregates => Projection {
             table: "execution_aggregates",
             key: "execution_id",
             joins: " LEFT JOIN executions e ON (e.run_id,e.run_shard,e.id)=(t.run_id,t.run_shard,t.execution_id) AND e.run_shard=ANY($2::smallint[]) LEFT JOIN execution_attempts a ON (a.run_id,a.run_shard,a.id)=(t.run_id,t.run_shard,t.attempt_id) AND a.run_shard=ANY($2::smallint[]) LEFT JOIN execution_aggregates g ON (g.run_id,g.run_shard,g.execution_id)=(t.run_id,t.run_shard,t.execution_id) AND g.run_shard=ANY($2::smallint[])",
-            body: "json_build_object('type','aggregate_metadata','data',json_build_object('run_id',t.run_id,'run_shard',t.run_shard,'execution_id',t.execution_id,'attempt_id',t.attempt_id,'overall_status',t.overall_status,'aggregate_score',t.aggregate_score,'evaluator_result_count',t.evaluator_result_count,'created_at',t.created_at,'updated_at',t.updated_at,'authoritative',COALESCE((CASE WHEN e.current_attempt_id IS DISTINCT FROM a.id OR a.status::text='stale' THEN 'stale' WHEN e.status::text IN ('completed','failed','timed_out','cancelled') AND a.status::text IN ('completed','failed_agent_call','failed_evaluation','timed_out') AND g.attempt_id=a.id THEN 'authoritative' ELSE 'partial' END)='authoritative',false)))::text",
+            body: concat!(
+                "json_build_object('type','aggregate_metadata','data',json_build_object('run_id',t.run_id,'run_shard',t.run_shard,'execution_id',t.execution_id,'attempt_id',t.attempt_id,'overall_status',t.overall_status,'aggregate_score',t.aggregate_score,'evaluator_result_count',t.evaluator_result_count,'created_at',t.created_at,'updated_at',t.updated_at,'authoritative',COALESCE((",
+                evidence_state!("e"),
+                ")='authoritative',false)))::text"
+            ),
         },
         ExportCollection::EvaluatorResults => Projection {
             table: "evaluator_results",
             key: "id",
             joins: " LEFT JOIN executions e ON (e.run_id,e.run_shard,e.id)=(t.run_id,t.run_shard,t.execution_id) AND e.run_shard=ANY($2::smallint[]) LEFT JOIN execution_attempts a ON (a.run_id,a.run_shard,a.id)=(t.run_id,t.run_shard,t.attempt_id) AND a.run_shard=ANY($2::smallint[]) LEFT JOIN execution_aggregates g ON (g.run_id,g.run_shard,g.execution_id)=(t.run_id,t.run_shard,t.execution_id) AND g.run_shard=ANY($2::smallint[])",
-            body: "json_build_object('type','evaluator_result_metadata','data',json_build_object('id',t.id,'run_id',t.run_id,'run_shard',t.run_shard,'execution_id',t.execution_id,'attempt_id',t.attempt_id,'binding_id',t.binding_id,'evaluator_id',t.evaluator_id,'evaluator_version',t.evaluator_version,'evaluator_profile_id',t.evaluator_profile_id,'evaluator_profile_version',t.evaluator_profile_version,'evaluator_interface_version',t.evaluator_interface_version,'evaluator_runtime_version',t.evaluator_runtime_version,'dimension',t.dimension,'outcome',t.outcome,'judgment',t.judgment,'blocking',t.blocking,'measurement_kind',t.measurement_kind,'raw_boolean',t.raw_boolean,'raw_numeric',t.raw_numeric,'normalized_score',t.normalized_score,'normalization_policy_hash',t.normalization_policy_hash,'pass_threshold',t.pass_threshold,'weight',t.weight,'created_at',t.created_at,'evidence_state',CASE WHEN e.current_attempt_id IS DISTINCT FROM a.id OR a.status::text='stale' THEN 'stale' WHEN e.status::text IN ('completed','failed','timed_out','cancelled') AND a.status::text IN ('completed','failed_agent_call','failed_evaluation','timed_out') AND g.attempt_id=a.id THEN 'authoritative' ELSE 'partial' END))::text",
+            body: concat!(
+                "json_build_object('type','evaluator_result_metadata','data',json_build_object('id',t.id,'run_id',t.run_id,'run_shard',t.run_shard,'execution_id',t.execution_id,'attempt_id',t.attempt_id,'binding_id',t.binding_id,'evaluator_id',t.evaluator_id,'evaluator_version',t.evaluator_version,'evaluator_profile_id',t.evaluator_profile_id,'evaluator_profile_version',t.evaluator_profile_version,'evaluator_interface_version',t.evaluator_interface_version,'evaluator_runtime_version',t.evaluator_runtime_version,'dimension',t.dimension,'outcome',t.outcome,'judgment',t.judgment,'blocking',t.blocking,'measurement_kind',t.measurement_kind,'raw_boolean',t.raw_boolean,'raw_numeric',t.raw_numeric,'normalized_score',t.normalized_score,'normalization_policy_hash',t.normalization_policy_hash,'pass_threshold',t.pass_threshold,'weight',t.weight,'created_at',t.created_at,'evidence_state',",
+                evidence_state!("e"),
+                "))::text"
+            ),
         },
         ExportCollection::ExecutionContent => Projection {
             table: "executions",

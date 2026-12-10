@@ -24,7 +24,9 @@ pub use types::{
     EvaluatorResultContent,
     EvaluatorResultMetadata,
     ExecutionContent,
+    ExecutionDetail,
     ExecutionMetadata,
+    ExecutionOutcome,
     ExecutionRef,
     ExportDiagnostic,
     ExportRecord,
@@ -32,6 +34,8 @@ pub use types::{
 use uuid::Uuid;
 
 use super::Error;
+
+const MAX_EXPORT_BYTES: u32 = 16 * 1024 * 1024;
 
 /// An independently paginated collection. Content and diagnostics require the
 /// sensitive reader; ordinary readers cannot upgrade authority through this value.
@@ -77,7 +81,7 @@ impl ExportLimits {
     /// Requires 1–10,000 records and 2 bytes–16 MiB per page. Invalid budgets
     /// return `Error::InvalidInput` before any database work.
     pub fn new(rows: u32, bytes: u32) -> Result<Self, Error> {
-        if !(1..=10_000).contains(&rows) || !(2..=16 * 1024 * 1024).contains(&bytes) {
+        if !(1..=10_000).contains(&rows) || !(2..=MAX_EXPORT_BYTES).contains(&bytes) {
             return Err(Error::InvalidInput(
                 "export limits exceed bounded page budgets",
             ));

@@ -59,6 +59,23 @@ pub struct ExecutionMetadata {
     pub updated_at: DateTime<Utc>,
 }
 
+/// One execution and its visible authoritative outcome from a single read.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionDetail {
+    pub execution: ExecutionMetadata,
+    /// Present when the current attempt has a visible authoritative aggregate.
+    pub outcome: Option<ExecutionOutcome>,
+}
+
+/// The authoritative outcome and optional score for the current attempt.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionOutcome {
+    pub overall_status: String,
+    pub aggregate_score: Option<f64>,
+}
+
 /// Explicit AttemptMetadata projection; access is checked for every page.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
