@@ -200,15 +200,11 @@ async fn worker_settlement_observes_a_writer_committed_while_waiting_for_chunk(p
         .await
         .unwrap();
     let completion_pool = pool.clone();
-    let mut completion =
+    let completion =
         tokio::spawn(
             async move { mark_chunk_completed_and_settle(&completion_pool, &chunk).await },
         );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), &mut completion)
-            .await
-            .is_err()
-    );
+    crate::db::test_support::wait_for_blocked_transaction(&pool, &mut writer).await;
     sqlx::query("UPDATE executions SET status='completed' WHERE run_id=$1 AND id=$2")
         .bind(run)
         .bind(execution)

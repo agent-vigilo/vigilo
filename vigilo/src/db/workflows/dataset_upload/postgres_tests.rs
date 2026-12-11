@@ -620,7 +620,14 @@ async fn corrupt_acknowledged_segment_never_publishes_and_abort_cleanup_is_exact
 #[ignore = "requires PostgreSQL"]
 async fn lease_expiring_while_waiting_for_row_lock_cannot_be_resurrected(db: PgPool) {
     let (row, lease) = fixture(&db).await;
-    sqlx::query("UPDATE dataset_uploads SET leased_until=clock_timestamp()+interval '2 seconds' WHERE id=$1").bind(row.id).execute(&db).await.unwrap();
+    let expires = sqlx::query_scalar(
+        "UPDATE dataset_uploads SET leased_until=clock_timestamp()+interval '6 seconds'
+         WHERE id=$1 RETURNING leased_until",
+    )
+    .bind(row.id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
     let mut locked = db.begin().await.unwrap();
     sqlx::query("SELECT id FROM dataset_uploads WHERE id=$1 FOR UPDATE")
         .bind(row.id)
@@ -630,16 +637,13 @@ async fn lease_expiring_while_waiting_for_row_lock_cannot_be_resurrected(db: PgP
     let pool = db.clone();
     let b = segment(&row, 0, 1);
     let waiter = tokio::spawn(async move { plan(&pool, lease, &b, false).await });
-    tokio::time::timeout(std::time::Duration::from_secs(1),async{
-        loop{let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%dataset_uploads%' AND query LIKE '%FOR UPDATE%')").fetch_one(&db).await.unwrap();if waiting{break;}tokio::task::yield_now().await;}
-    }).await.unwrap();
-    sqlx::query("SELECT pg_sleep(2.1)")
-        .execute(&mut *locked)
-        .await
-        .unwrap();
+    crate::db::test_support::wait_for_lease_expiry(&db, &mut locked, expires).await;
     locked.commit().await.unwrap();
+    let error = waiter.await.unwrap().unwrap_err();
     assert!(
-        waiter.await.unwrap().is_err(),
-        "expired lease was renewed after waiting for a row lock"
+        error
+            .to_string()
+            .contains("authority expired during lock acquisition"),
+        "{error:#}"
     );
 }

@@ -659,8 +659,7 @@ async fn terminal_failure_serializes_with_a_waiting_result_writer(pool: PgPool) 
         )
         .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(!writer.is_finished());
+    crate::db::test_support::wait_for_blocked_transaction(&pool, &mut tx).await;
     super::settle_chunk_with(&mut tx, run, 4, chunk)
         .await
         .unwrap();

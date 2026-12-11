@@ -17,7 +17,7 @@ impl Fixture {
         let run = Uuid::now_v7();
         self.object_owners.insert(run, owner);
         let user = self.user(owner);
-        let mut input = self.input(run, upload)?;
+        let mut input = self.input_with_held_agent_response(run, upload)?;
         if retry {
             input.profile["defaults"]["max_attempts"] = json!(2);
         }
@@ -28,29 +28,60 @@ impl Fixture {
     async fn calls_after(&self, before: usize, extra: usize) -> anyhow::Result<()> {
         self.agent.wait_for_calls(before + extra).await
     }
+
+    /// Keep in-flight responses held until the requested revision reaches the shard.
+    async fn await_control_applied(
+        &self,
+        owner: Uuid,
+        run: Uuid,
+        revision: i64,
+    ) -> anyhow::Result<()> {
+        tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                let progress = self.user(owner).run_control_status(run).await?;
+                if progress.revision == revision
+                    && progress.placement_count > 0
+                    && progress.applied_placement_count == progress.placement_count
+                {
+                    return anyhow::Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .with_context(|| {
+            format!("control revision {revision} did not reach run {run}'s placements")
+        })?
+    }
+
     pub(super) async fn failure_scenarios(
         &mut self,
         owner: Uuid,
         upload: Uuid,
     ) -> anyhow::Result<()> {
-        self.agent.delay.store(250, Ordering::SeqCst);
+        // Three chunks leave queued work even if both workers finish their
+        // claims. Keep the upload future off the instrumented test's stack.
+        let pause_upload = Box::pin(self.upload(owner, 201)).await?;
         let before = self.agent.calls.load(Ordering::SeqCst);
-        let run = self.submitted(owner, upload, false).await?;
+        self.agent.release_responses_through.send(before)?;
+        let run = self.submitted(owner, pause_upload, false).await?;
         self.calls_after(before, 1).await?;
         let paused = self
             .user(owner)
             .control_run(run, ExecutionControl::Paused)
             .await?;
+        self.await_control_applied(owner, run, paused.revision)
+            .await?;
+        self.agent.release_responses_through.send(usize::MAX)?;
         tokio::time::timeout(Duration::from_secs(25), async {
             loop {
-                let progress = self.user(owner).run_control_status(run).await?;
                 let leased: i64 = sqlx::query_scalar(
                     "SELECT count(*) FROM run_chunks WHERE run_id=$1 AND status='leased'",
                 )
                 .bind(run)
                 .fetch_one(&self.db.admin[1])
                 .await?;
-                if progress.applied_placement_count == progress.placement_count && leased == 0 {
+                if leased == 0 {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -59,36 +90,42 @@ impl Fixture {
         })
         .await
         .context("pause did not quiesce admitted work")??;
-        let calls = self.agent.calls.load(Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        assert_eq!(
-            self.agent.calls.load(Ordering::SeqCst),
-            calls,
-            "paused run admitted work"
-        );
+        let paused_work: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM run_chunks WHERE run_id=$1
+             AND status='pending' AND execution_control='paused')",
+        )
+        .bind(run)
+        .fetch_one(&self.db.admin[1])
+        .await?;
+        assert!(paused_work, "pause must retain unfinished work");
         assert!(!self.user(owner).run_status(run).await?.terminal);
         let resumed = self
             .user(owner)
             .control_run(run, ExecutionControl::Enabled)
             .await?;
         assert_eq!(resumed.revision, paused.revision + 1);
-        self.agent.delay.store(0, Ordering::SeqCst);
         assert!(self.await_terminal(owner, run).await?.gate_passed);
 
-        self.agent.delay.store(400, Ordering::SeqCst);
         let before = self.agent.calls.load(Ordering::SeqCst);
+        // Of 101 calls across two chunks, completing the first 100 lets one
+        // chunk persist evidence while the final response stays in flight.
+        self.agent.release_responses_through.send(before + 100)?;
         let run = self.submitted(owner, upload, false).await?;
-        self.calls_after(before, 3).await?;
-        let retained=tokio::time::timeout(Duration::from_secs(10),async {
+        self.calls_after(before, 101).await?;
+        let retained=tokio::time::timeout(agent::REQUEST_WAIT,async {
             loop {
                 let retained:Vec<(Uuid,String)>=sqlx::query_as("SELECT execution_id,md5(response_evidence_bytes) FROM execution_attempts WHERE run_id=$1 AND response_evidence_bytes IS NOT NULL ORDER BY execution_id LIMIT 128").bind(run).fetch_all(&self.db.admin[1]).await?;
                 if !retained.is_empty() {return anyhow::Ok(retained);}
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }).await.context("revocation oracle needs completed evidence")??;
-        self.user(owner)
+        let revoked = self
+            .user(owner)
             .control_run(run, ExecutionControl::Revoked)
             .await?;
+        self.await_control_applied(owner, run, revoked.revision)
+            .await?;
+        self.agent.release_responses_through.send(usize::MAX)?;
         let terminal = self.await_terminal(owner, run).await?;
         assert_eq!(terminal.details.status, "cancelled");
         tokio::time::timeout(Duration::from_secs(25), async {
@@ -114,8 +151,8 @@ impl Fixture {
         .await?;
         assert_eq!(running, 0, "settled revocation retained live attempts");
 
-        self.agent.hold_response.send(true)?;
         let before = self.agent.calls.load(Ordering::SeqCst);
+        self.agent.release_responses_through.send(before)?;
         let run = self.submitted(owner, upload, true).await?;
         self.calls_after(before, 1).await?;
         // Keep the coordinator, but drop every execution service while it has work.
@@ -123,7 +160,7 @@ impl Fixture {
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
         }
-        self.agent.hold_response.send(false)?;
+        self.agent.release_responses_through.send(usize::MAX)?;
         let leases:Vec<(Uuid,chrono::DateTime<chrono::Utc>)>=sqlx::query_as("SELECT id,leased_until FROM run_chunks WHERE run_id=$1 AND status='leased' ORDER BY id").bind(run).fetch_all(&self.db.admin[1]).await?;
         assert!(!leases.is_empty());
         tokio::time::sleep(Duration::from_secs(16)).await;

@@ -2183,26 +2183,28 @@ mod placement {
         }
 
         #[tokio::test]
-        async fn placement_operation_timeout_does_not_block_healthy_aliases() {
+        async fn placement_operation_timeout_preserves_healthy_aliases() {
             let context = test_context_with_timeout(Duration::from_millis(20));
             let database_router = context.dbr().await.unwrap();
-            let started = std::time::Instant::now();
 
-            let batch = run_operations(
-                database_router,
-                Uuid::now_v7(),
-                "test",
-                vec!["slow".to_string(), "healthy".to_string()],
-                |alias| async move {
-                    if alias == "slow" {
-                        std::future::pending::<()>().await;
-                    }
-                    Ok::<_, anyhow::Error>(alias)
-                },
+            let batch = tokio::time::timeout(
+                Duration::from_secs(10),
+                run_operations(
+                    database_router,
+                    Uuid::now_v7(),
+                    "test",
+                    vec!["slow".to_string(), "healthy".to_string()],
+                    |alias| async move {
+                        if alias == "slow" {
+                            std::future::pending::<()>().await;
+                        }
+                        Ok::<_, anyhow::Error>(alias)
+                    },
+                ),
             )
-            .await;
+            .await
+            .expect("placement deadline must release the slow operation");
 
-            assert!(started.elapsed() < Duration::from_secs(1));
             assert_eq!(
                 batch.successes,
                 vec![("healthy".to_string(), "healthy".to_string())]

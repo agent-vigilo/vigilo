@@ -662,41 +662,23 @@ async fn run_plan_ranges_and_owned_keys_are_immutable_and_acknowledged_contiguou
 async fn plan_lease_expiring_during_row_lock_wait_cannot_be_renewed(db: PgPool) {
     let f = Fixture::new(&db).await;
     let lease = claim(&db, f.plan.run_id).await.unwrap();
-    sqlx::query("UPDATE runs SET coordinator_leased_until=clock_timestamp()+interval '2 seconds' WHERE id=$1").bind(f.plan.run_id).execute(&db).await.unwrap();
     let mut lock = db.begin().await.unwrap();
-    sqlx::query("SELECT id FROM runs WHERE id=$1 FOR UPDATE")
-        .bind(f.plan.run_id)
-        .fetch_one(&mut *lock)
-        .await
-        .unwrap();
-    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *lock)
-        .await
-        .unwrap();
-    let pool = db.clone();
-    let renew = tokio::spawn(async move { renew(&pool, lease).await });
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
-            )
-            .bind(blocker)
-            .fetch_one(&db)
-            .await
-            .unwrap();
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
+    let expires = sqlx::query_scalar(
+        "UPDATE runs SET coordinator_leased_until=clock_timestamp()+interval '6 seconds'
+         WHERE id=$1 RETURNING coordinator_leased_until",
+    )
+    .bind(f.plan.run_id)
+    .fetch_one(&mut *lock)
     .await
     .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    let pool = db.clone();
+    let renew = tokio::spawn(async move { renew(&pool, lease).await });
+    crate::db::test_support::wait_for_lease_expiry(&db, &mut lock, expires).await;
     lock.commit().await.unwrap();
+    let error = renew.await.unwrap().unwrap_err();
     assert!(
-        renew.await.unwrap().is_err(),
-        "expired authority was resurrected after waiting for the row lock"
+        error.to_string().contains("lost its live creation lease"),
+        "{error:#}"
     );
 }
 

@@ -26,14 +26,14 @@ use super::*;
 
 /// Allow cold worker startup and request dispatch under instrumented CI load.
 pub(super) const REQUEST_WAIT: Duration = Duration::from_secs(60);
+pub(super) const HELD_RESPONSE_TIMEOUT: Duration = Duration::from_secs(90);
 
 pub(super) struct Agent {
     pub url: String,
     pub calls: Arc<AtomicUsize>,
     pub cancellations: Arc<AtomicUsize>,
-    pub delay: Arc<AtomicUsize>,
     entered: Arc<tokio::sync::Notify>,
-    pub hold_response: watch::Sender<bool>,
+    pub release_responses_through: watch::Sender<usize>,
     pub drop_receipt: Arc<std::sync::atomic::AtomicBool>,
     pub receipt_gate: Arc<tokio::sync::Semaphore>,
     pub hold_receipt: Arc<std::sync::atomic::AtomicBool>,
@@ -46,15 +46,14 @@ impl Agent {
         let url = format!("http://{}/invoke", listener.local_addr()?);
         let calls = Arc::new(AtomicUsize::new(0));
         let cancellations = Arc::new(AtomicUsize::new(0));
-        let delay = Arc::new(AtomicUsize::new(0));
         let entered = Arc::new(tokio::sync::Notify::new());
-        let (hold_response, response_held) = watch::channel(false);
+        let (release_responses_through, released) = watch::channel(usize::MAX);
         let drop_receipt = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let receipt_gate = Arc::new(tokio::sync::Semaphore::new(0));
         let hold_receipt = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel = CancellationToken::new();
         let stopped = cancel.clone();
-        let (count, latency, signal) = (calls.clone(), delay.clone(), entered.clone());
+        let (count, signal) = (calls.clone(), entered.clone());
         let stops = cancellations.clone();
         let drop_response = drop_receipt.clone();
         let (gate, hold) = (receipt_gate.clone(), hold_receipt.clone());
@@ -71,13 +70,13 @@ impl Agent {
                     },
                     accepted=listener.accept(),if connections.len()<16=>{
                         let (mut socket,_)=accepted?;
-                        let (count,latency,signal)=(count.clone(),latency.clone(),signal.clone());
+                        let (count,signal)=(count.clone(),signal.clone());
                         let stops = stops.clone();
                         let drop_response = drop_response.clone();
                         let (gate, hold) = (gate.clone(), hold.clone());
-                        let mut response_held = response_held.clone();
+                        let mut released = released.clone();
                         connections.spawn(async move {
-                            tokio::time::timeout(Duration::from_secs(15),async move {
+                            tokio::time::timeout(HELD_RESPONSE_TIMEOUT + Duration::from_secs(15),async move {
                                 let mut raw=Vec::new();let mut buf=[0u8;2048];
                                 let split = loop {
                                     let n = socket.read(&mut buf).await?;
@@ -109,9 +108,9 @@ impl Agent {
                                 let input = if native { &body["case"]["input"] } else { &body["input"] };
                                 let expected=format!("authorization: bearer {}",input["owner"].as_str().context("owner input")?);
                                 let authorized=header.lines().any(|h|h.to_ascii_lowercase()==expected);
-                                count.fetch_add(1,Ordering::SeqCst);signal.notify_waiters();
-                                response_held.wait_for(|held| !held).await?;
-                                tokio::time::sleep(Duration::from_millis(latency.load(Ordering::SeqCst) as u64)).await;
+                                let call = count.fetch_add(1,Ordering::SeqCst) + 1;
+                                signal.notify_waiters();
+                                released.wait_for(|through| call <= *through).await?;
                                 if native && authorized {
                                     if hold.load(Ordering::SeqCst) {
                                         gate.acquire().await?.forget();
@@ -143,9 +142,8 @@ impl Agent {
             url,
             calls,
             cancellations,
-            delay,
             entered,
-            hold_response,
+            release_responses_through,
             drop_receipt,
             receipt_gate,
             hold_receipt,

@@ -167,7 +167,14 @@ async fn fences_recheck_expiry_after_registration_and_ack_lock_waits(db: PgPool)
         let (row, lease) = fixture(&db).await;
         let objects = vec![segment(&row, 0, 1), segment(&row, 1, 2)];
         checkpoints::plan(&db, lease, &objects).await.unwrap();
-        sqlx::query("UPDATE dataset_uploads SET leased_until=clock_timestamp()+interval '2 seconds' WHERE id=$1").bind(row.id).execute(&db).await.unwrap();
+        let expires = sqlx::query_scalar(
+            "UPDATE dataset_uploads SET leased_until=clock_timestamp()+interval '6 seconds'
+             WHERE id=$1 RETURNING leased_until",
+        )
+        .bind(row.id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
         let mut lock = db.begin().await.unwrap();
         sqlx::query("SELECT id FROM dataset_uploads WHERE id=$1 FOR UPDATE")
             .bind(row.id)
@@ -182,18 +189,15 @@ async fn fences_recheck_expiry_after_registration_and_ack_lock_waits(db: PgPool)
                 checkpoints::plan(&pool, lease, &objects).await.map(|_| ())
             }
         });
-        tokio::time::timeout(std::time::Duration::from_secs(1),async {
-            loop {
-                let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%dataset_uploads%' AND query LIKE '%FOR UPDATE%')").fetch_one(&db).await.unwrap();
-                if waiting {break;} tokio::task::yield_now().await;
-            }
-        }).await.unwrap();
-        sqlx::query("SELECT pg_sleep(2.1)")
-            .execute(&mut *lock)
-            .await
-            .unwrap();
+        crate::db::test_support::wait_for_lease_expiry(&db, &mut lock, expires).await;
         lock.commit().await.unwrap();
-        assert!(task.await.unwrap().is_err());
+        let error = task.await.unwrap().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("authority expired during lock acquisition"),
+            "{error:#}"
+        );
         let progress = load(&db, row.id).await.unwrap();
         assert_eq!((progress.case_cursor, progress.segment_count), (0, 0));
     }

@@ -158,8 +158,8 @@ async fn forward(
         remote.write_all(&received[..boundary]).await?;
         remote.write_all(b"x").await?;
         faults.send_modify(|count| *count += 1);
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        return Ok(()); // incomplete request closes both sockets
+        // Hold both sockets until the test cancels the upload or drops the proxy.
+        return std::future::pending().await;
     }
     let mut body = received[boundary..].to_vec();
     anyhow::ensure!(body.len() <= length, "unexpected request body");
@@ -193,8 +193,8 @@ async fn forward(
     socket.write_all(head.as_bytes()).await?;
     if selected == 3 && method == "GET" {
         faults.send_modify(|count| *count += 1);
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        return Ok(());
+        // Withhold the body so the client controls timeout or cancellation.
+        return std::future::pending().await;
     }
     socket.write_all(&bytes).await?;
     if method == "GET" {

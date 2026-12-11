@@ -518,10 +518,16 @@ async fn ceph_fault_contract() -> anyhow::Result<()> {
         );
         proxy.set(3);
         let mut budget = Budget::standard();
-        budget.no_progress = Duration::from_millis(50);
+        budget.no_progress = Duration::from_secs(3);
         let before = *proxy.faults.borrow();
-        expect_kind(store.read(&r, budget, &cancel).await, ErrorKind::Timeout)?;
-        wait_for_proxy_fault(&proxy, before).await?;
+        let read = store.read(&r, budget, &cancel);
+        tokio::pin!(read);
+        tokio::select! {
+            biased;
+            fault = wait_for_proxy_fault(&proxy, before) => fault?,
+            _ = &mut read => anyhow::bail!("read completed before the proxy stalled the response body"),
+        }
+        expect_kind(read.await, ErrorKind::Timeout)?;
         proxy.set(3);
         let before = *proxy.faults.borrow();
         let token = CancellationToken::new();

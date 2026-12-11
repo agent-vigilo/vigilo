@@ -414,11 +414,14 @@ async fn plan_group_rechecks_expiry_after_registration_and_ack_lock_waits(db: Pg
             batches::plan(&db, lease, &objects).await.unwrap();
         }
         let mut lock = db.begin().await.unwrap();
-        sqlx::query("UPDATE runs SET coordinator_leased_until=clock_timestamp()+interval '1 second' WHERE id=$1").bind(f.plan.run_id).execute(&mut *lock).await.unwrap();
-        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut *lock)
-            .await
-            .unwrap();
+        let expires = sqlx::query_scalar(
+            "UPDATE runs SET coordinator_leased_until=clock_timestamp()+interval '6 seconds'
+             WHERE id=$1 RETURNING coordinator_leased_until",
+        )
+        .bind(f.plan.run_id)
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
         let pool = db.clone();
         let task = tokio::spawn(async move {
             if acknowledgement {
@@ -427,13 +430,13 @@ async fn plan_group_rechecks_expiry_after_registration_and_ack_lock_waits(db: Pg
                 batches::plan(&pool, lease, &objects).await.map(|_| ())
             }
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5),async {loop {
-            let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))").bind(blocker).fetch_one(&db).await.unwrap();
-            if waiting {break;} tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }}).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        crate::db::test_support::wait_for_lease_expiry(&db, &mut lock, expires).await;
         lock.commit().await.unwrap();
-        assert!(task.await.unwrap().is_err());
+        let error = task.await.unwrap().unwrap_err();
+        assert!(
+            error.to_string().contains("lost its live creation lease"),
+            "{error:#}"
+        );
         assert_eq!(
             load(&db, f.plan.run_id)
                 .await
