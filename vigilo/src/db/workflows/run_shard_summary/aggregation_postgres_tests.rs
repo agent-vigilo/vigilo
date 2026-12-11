@@ -78,6 +78,7 @@ async fn initialized_aggregation_has_bounded_query_cost(pool: PgPool) {
     eprintln!("progress/final/sealed aggregation SQL submissions: {query_counts:?}");
 
     // An exact retry after an uncertain handoff observes the committed seal.
+    wait_for_aggregation_claim_release(&pool, run, 4).await;
     let result =
         aggregation::advance_shard_summary_page(&pool, Uuid::nil(), run, 4, 1, Some("primary"))
             .await
@@ -842,35 +843,24 @@ async fn aggregation_uses_discovered_ownership_and_scopes_rotation(pool: PgPool)
         .await
         .unwrap();
     let work = async {
-        assert!(
-            aggregation::advance_shard_summary_page(
+        for (owner, epoch, alias) in [
+            (Uuid::now_v7(), 1, None),
+            (tenant, 2, None),
+            (tenant, 1, Some("wrong")),
+        ] {
+            let error = aggregation::advance_shard_summary_page(
                 &restricted,
-                Uuid::now_v7(),
+                owner,
                 runs[0],
                 4,
-                1,
-                None
+                epoch,
+                alias,
             )
             .await
-            .is_err()
-        );
-        assert!(
-            aggregation::advance_shard_summary_page(&restricted, tenant, runs[0], 4, 2, None)
-                .await
-                .is_err()
-        );
-        assert!(
-            aggregation::advance_shard_summary_page(
-                &restricted,
-                tenant,
-                runs[0],
-                4,
-                1,
-                Some("wrong")
-            )
-            .await
-            .is_err()
-        );
+            .unwrap_err();
+            assert!(error.to_string().contains("lost local write admission"));
+            wait_for_aggregation_claim_release(&pool, runs[0], 4).await;
+        }
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "REVOKE UPDATE ON run_chunk_settlement_consumptions FROM {role}"
         )))

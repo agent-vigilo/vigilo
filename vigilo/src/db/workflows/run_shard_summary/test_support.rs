@@ -89,6 +89,21 @@ pub(crate) fn type_catalog_reads(statements: &[String]) -> usize {
         .count()
 }
 
+/// Waits for SQLx's queued rollback to release a prior aggregation claim.
+/// The standalone statement releases its own transaction lock on completion.
+pub(super) async fn wait_for_aggregation_claim_release(pool: &PgPool, run_id: Uuid, shard: i16) {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text || ':summary',$2::bigint))")
+            .bind(run_id)
+            .bind(i64::from(shard))
+            .execute(pool),
+    )
+    .await
+    .expect("aggregation must release its claim after rollback")
+    .unwrap();
+}
+
 #[tokio::test]
 async fn query_recorder_observes_callsites_first_used_on_an_unrecorded_thread() {
     fn emit_query_event() {

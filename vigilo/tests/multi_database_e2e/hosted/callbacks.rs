@@ -81,7 +81,7 @@ async fn exercise(fixture: &mut Fixture) -> anyhow::Result<()> {
         *url = probe.url.clone();
         fixture.probes.push(probe);
     }
-    fixture.construct_runtime().await?;
+    fixture.construct_runtime(2).await?;
     let runtime = fixture.runtime.clone().unwrap();
     let service = runtime.invocations().context("callback service")?;
     let coordinator = runtime.coordinator();

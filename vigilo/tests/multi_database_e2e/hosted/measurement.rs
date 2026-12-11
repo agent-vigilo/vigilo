@@ -253,7 +253,7 @@ impl Fixture {
         }
         let startup = Instant::now();
         if !self.standalone {
-            self.construct_runtime().await?;
+            self.construct_runtime(2).await?;
         }
         let startup_ms = startup.elapsed().as_secs_f64() * 1000.0;
         let owner = *self.owners.keys().next().unwrap();

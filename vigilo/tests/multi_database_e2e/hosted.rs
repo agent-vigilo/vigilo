@@ -87,7 +87,7 @@ impl Fixture {
     async fn setup(&mut self) -> anyhow::Result<()> {
         self.setup_resources().await?;
         if !self.standalone {
-            self.construct_runtime().await?;
+            self.construct_runtime(2).await?;
         }
         Ok(())
     }
@@ -120,7 +120,7 @@ impl Fixture {
         self.host = Arc::new(host);
         Ok(())
     }
-    async fn construct_runtime(&mut self) -> anyhow::Result<()> {
+    async fn construct_runtime(&mut self, worker_max_inflight_chunks: u16) -> anyhow::Result<()> {
         let mut broker = BrokerConfig::new(std::env::var("MESSAGING_URL")?);
         broker.namespace = Some(self.namespace.clone());
         let mut config = HostedConfig::new(
@@ -139,7 +139,7 @@ impl Fixture {
             &registry,
         )?);
         config.coordinator.tick_seconds = 1;
-        config.worker_max_inflight_chunks = 2;
+        config.worker_max_inflight_chunks = worker_max_inflight_chunks;
         config.callback_issuer = self.callback_issuer.clone().map(|value| value as _);
         self.runtime = Some(HostedRuntime::new(config).await?);
         Ok(())
@@ -274,6 +274,18 @@ impl Fixture {
             profile,
         })
     }
+
+    /// Give a deliberately held response time to wait for the test's observation.
+    fn input_with_held_agent_response(
+        &self,
+        run: Uuid,
+        upload: Uuid,
+    ) -> anyhow::Result<PrepareRun> {
+        let mut input = self.input(run, upload)?;
+        input.profile["defaults"]["request_timeout_secs"] =
+            json!(agent::HELD_RESPONSE_TIMEOUT.as_secs());
+        Ok(input)
+    }
     async fn await_terminal(
         &self,
         owner: Uuid,
@@ -299,7 +311,7 @@ impl Fixture {
             approved: Default::default(),
         });
         Arc::get_mut(&mut self.host).unwrap().destination = Some(policy.clone());
-        self.construct_runtime().await?;
+        self.construct_runtime(1).await?;
         let owners: Vec<_> = self.owners.keys().copied().collect();
         let mut runs = Vec::new();
         let mut uploads = BTreeMap::new();
@@ -337,7 +349,10 @@ impl Fixture {
             self.host.deny.store(false, Ordering::SeqCst);
             let prepared = user
                 .runs()
-                .prepare_run(self.input(run, upload)?, &self.stop)
+                .prepare_run(
+                    self.input_with_held_agent_response(run, upload)?,
+                    &self.stop,
+                )
                 .await?;
             self.runtime.as_ref().unwrap().coordinator().once().await?;
             let chunks: i64 = sqlx::query_scalar("SELECT count(*) FROM run_chunks WHERE run_id=$1")
@@ -370,8 +385,26 @@ impl Fixture {
             self.tasks
                 .push(tokio::spawn(async move { coordinator.run(stopped).await }));
         }
+        // Each worker holds at most one chunk. Keep its agent calls open until
+        // both workers have independently claimed work from the shared queue.
+        self.agent.release_responses_through.send(0)?;
         self.start_worker();
         self.start_worker();
+        tokio::time::timeout(agent::REQUEST_WAIT, async {
+            loop {
+                let workers: i64 =
+                    sqlx::query_scalar("SELECT count(DISTINCT worker_id) FROM execution_attempts")
+                        .fetch_one(&self.db.admin[1])
+                        .await?;
+                if workers == 2 {
+                    return anyhow::Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .context("both shared-client workers must claim work")??;
+        self.agent.release_responses_through.send(usize::MAX)?;
         for &(owner, run) in &runs {
             let status = self.await_terminal(owner, run).await?;
             anyhow::ensure!(status.gate_passed, "hosted run failed: {status:?}");
@@ -403,11 +436,6 @@ impl Fixture {
             self.coordinator_handles[0].once().await,
             Err(vigilo::operations::Error::Conflict(_))
         ));
-        let workers: i64 =
-            sqlx::query_scalar("SELECT count(DISTINCT worker_id) FROM execution_attempts")
-                .fetch_one(&self.db.admin[1])
-                .await?;
-        assert!(workers >= 2, "both shared-client workers must execute work");
         Box::pin(self.failure_scenarios(owners[0], uploads[&owners[0]])).await?;
         Ok(())
     }
@@ -458,6 +486,9 @@ impl Fixture {
         anyhow::bail!("fixture cleanup exceeded ledger page limit")
     }
     async fn cleanup(&mut self) -> anyhow::Result<()> {
+        self.agent
+            .release_responses_through
+            .send_replace(usize::MAX);
         let services = self.stop_services().await;
         let runtime = tokio::time::timeout(Duration::from_secs(20), async {
             if let Some(runtime) = self.runtime.take() {

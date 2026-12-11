@@ -434,7 +434,7 @@ async fn concurrent_database_drain_wins_before_move_target_reservation(pool: PgP
     .unwrap()
     .unwrap();
     let reservation_pool = pool.clone();
-    let mut reservation = tokio::spawn(async move {
+    let reservation = tokio::spawn(async move {
         reserve_active_move_target_and_mark_copying(
             &reservation_pool,
             run_id,
@@ -445,7 +445,7 @@ async fn concurrent_database_drain_wins_before_move_target_reservation(pool: PgP
         )
         .await
     });
-    tokio::select! {         result = &mut reservation => {             panic!("move target reservation bypassed the placement lifecycle lock: {result:?}");         }         () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}     }
+    crate::db::test_support::wait_for_blocked_transaction(&pool, &mut lifecycle_tx).await;
     lifecycle_tx.commit().await.unwrap();
     let error = reservation.await.unwrap().unwrap_err();
     assert!(
@@ -484,9 +484,9 @@ async fn concurrent_move_target_reservation_wins_before_database_drain(pool: PgP
     .unwrap()
     .unwrap();
     let database_router = database_router_with_isolated_control_pool(pool.clone()).await;
-    let mut drain =
+    let drain =
         tokio::spawn(async move { drain_database_placement(&database_router, "shard_001").await });
-    tokio::select! {         result = &mut drain => {             panic!("database drain bypassed the move target reservation: {result:?}");         }         () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}     }
+    crate::db::test_support::wait_for_blocked_transaction(&pool, &mut reservation_tx).await;
     reservation_tx.commit().await.unwrap();
     let error = drain.await.unwrap().unwrap_err();
     assert!(
@@ -514,7 +514,7 @@ async fn concurrent_drain_serializes_before_move_activation(pool: PgPool) {
         .unwrap()
         .unwrap();
     let activation_pool = pool.clone();
-    let mut activation = tokio::spawn(async move {
+    let activation = tokio::spawn(async move {
         activate_moved_shard_placement_on_target(
             &activation_pool,
             run_id,
@@ -525,7 +525,7 @@ async fn concurrent_drain_serializes_before_move_activation(pool: PgPool) {
         )
         .await
     });
-    tokio::select! {         result = &mut activation => {             panic!("move activation bypassed the placement lifecycle lock: {result:?}");         }         () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}     }
+    crate::db::test_support::wait_for_blocked_transaction(&pool, &mut lifecycle_tx).await;
     database_placements::update_database_placement_status(
         &mut lifecycle_tx,
         "shard_001",
