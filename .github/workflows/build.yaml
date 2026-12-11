@@ -3,9 +3,11 @@ name: Build
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -21,6 +23,7 @@ jobs:
   all-go:
     name: All Systems Go
     runs-on: ubuntu-latest
+    if: ${{ always() }}
     needs:
       - rustfmt
       - clippy
@@ -35,7 +38,15 @@ jobs:
       - evaluator-compatibility-tests
       - documentation-checks
     steps:
-      - run: exit 0
+      - name: Require every Build job to pass
+        env:
+          PASSED: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped') }}
+        run: test "$PASSED" = true
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify Build checkout ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
   rustfmt:
     name: Rustfmt

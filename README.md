@@ -1,4 +1,4 @@
-[![Build](https://github.com/agent-vigilo/vigilo/actions/workflows/build.yaml/badge.svg?branch=main)](https://github.com/agent-vigilo/vigilo/actions/workflows/build.yaml)
+[![Build](https://github.com/agent-vigilo/vigilo/actions/workflows/build.yaml/badge.svg?event=pull_request)](https://github.com/agent-vigilo/vigilo/actions/workflows/build.yaml)
 [![Coverage Status](https://codecov.io/gh/agent-vigilo/vigilo/graph/badge.svg?token=CL93O7DW9C)](https://codecov.io/gh/agent-vigilo/vigilo)
 [![Crates.io](https://img.shields.io/crates/v/vigilo.svg)](https://crates.io/crates/vigilo)
 [![Documentation](https://img.shields.io/badge/docs-agentvigilo.com-blue.svg)](https://agentvigilo.com/docs/guides/getting-started)
@@ -257,8 +257,10 @@ The pre-commit hook runs nightly rustfmt only. The pre-push hook runs clippy, th
 
 Run the affected distributed scenario locally before pushing runtime or fixture
 changes. The shared runner builds the Wasm fixture, waits for test services on
-disposable loopback ports, and fails if the requested test is absent. It
-requires Bash 4 or later, Python 3, Docker Compose, and the `wasm32-wasip2` Rust target.
+disposable loopback ports, and migrates one database template on each
+PostgreSQL server. Tests clone those templates into isolated databases. The
+runner fails if the requested test is absent. It requires Bash 4 or later,
+Python 3, Docker Compose, and the `wasm32-wasip2` Rust target.
 Coverage runs also require `cargo-llvm-cov` and the `llvm-tools-preview` component.
 
 ```bash
@@ -316,13 +318,14 @@ test agent dependencies described above. Configure the repository secret
 
 ## Crate Releases
 
-Publishing a GitHub release tagged `vX.Y.Z` runs **Publish Vigilo Crate**.
-The workflow checks out the release commit, verifies the tag against
-`vigilo/Cargo.toml`, and requires a successful **Build** workflow for that exact
-commit (a push or manual run). It publishes or reuses a signed core evaluator
-collection, verifies that setup from the packaged CLI installs that collection
-into a clean registry, and publishes the `vigilo` crate. The release run records
-the collection it verified.
+**Build** runs on pull requests to `main`. Publishing a GitHub release tagged
+`vX.Y.Z` runs **Publish Vigilo Crate**. It checks the tag against
+`vigilo/Cargo.toml` and reuses a successful **Build** only if it tested the exact
+tagged commit. If verification is missing, the release runs **Build** before
+publishing any artifacts. It publishes or reuses a signed core evaluator
+collection, verifies that the packaged CLI installs it into a clean registry,
+and publishes the `vigilo` crate. The release run records the collection it
+verified.
 
 Configure the GitHub environment `crates-io` with the required reviewers and
 release-tag deployment restrictions for your repository. Add the secret
@@ -335,8 +338,8 @@ Release procedure:
 1. Commit the release changes, including the crate version and lockfile. Run
    `bash scripts/testing/distributed-e2e.sh --coverage all` on that commit
    before pushing it.
-2. Push the release commit and wait for **Build** to pass for that commit.
-3. Tag that commit as `vX.Y.Z` and publish its GitHub release.
+2. Wait for the pull request's **Build** to pass, then merge it.
+3. Tag the landed commit as `vX.Y.Z` and publish its GitHub release.
 4. Approve the `crates-io` environment deployment when required, then check the
    publish job's result.
 

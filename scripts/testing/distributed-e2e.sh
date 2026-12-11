@@ -5,9 +5,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 coverage=()
 test_command=(cargo test)
+setup_command=(cargo run)
 if [[ ${1:-} == --coverage ]]; then
     coverage=(--coverage)
     test_command=(cargo llvm-cov --no-report)
+    setup_command=(cargo llvm-cov run --no-report)
     shift
 fi
 
@@ -158,6 +160,15 @@ secret_key = 'DEV_S3_SECRET_ACCESS_KEY'
 CONFIG
 sed "s/alias = 'cases'/alias = 'registry'/; s/prefix = 'runtime-tests'/prefix = 'registry-tests'/" \
     "$VIGILO_STORAGE_CONFIG" > "$VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG"
+
+# Each server is disposable. Finish schema setup before any test can clone it
+# or contend for locks with another fixture's migration.
+for endpoint in "$primary" "$shard"; do
+    DATABASE_URL="postgresql://postgres:password@$endpoint/template1?$tenant_options" \
+        "${setup_command[@]}" -p vigilo --locked -- --config System.toml setup --skip-evaluators \
+        2>&1 | tee -a "$logs/templates.log"
+done
+export VIGILO_E2E_USE_MIGRATED_TEMPLATE=1
 
 # Exercise the colored output that the GitHub runner emits.
 export NO_COLOR=
