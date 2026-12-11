@@ -26,17 +26,7 @@ impl Fixture {
         Ok(run)
     }
     async fn calls_after(&self, before: usize, extra: usize) -> anyhow::Result<()> {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let signal = self.agent.entered.notified();
-                if self.agent.calls.load(Ordering::SeqCst) >= before + extra {
-                    break;
-                }
-                signal.await;
-            }
-        })
-        .await
-        .context("agent did not receive admitted work")
+        self.agent.wait_for_calls(before + extra).await
     }
     pub(super) async fn failure_scenarios(
         &mut self,

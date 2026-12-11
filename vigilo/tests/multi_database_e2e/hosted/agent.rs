@@ -24,12 +24,15 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
+/// Allow cold worker startup and request dispatch under instrumented CI load.
+pub(super) const REQUEST_WAIT: Duration = Duration::from_secs(60);
+
 pub(super) struct Agent {
     pub url: String,
     pub calls: Arc<AtomicUsize>,
     pub cancellations: Arc<AtomicUsize>,
     pub delay: Arc<AtomicUsize>,
-    pub entered: Arc<tokio::sync::Notify>,
+    entered: Arc<tokio::sync::Notify>,
     pub hold_response: watch::Sender<bool>,
     pub drop_receipt: Arc<std::sync::atomic::AtomicBool>,
     pub receipt_gate: Arc<tokio::sync::Semaphore>,
@@ -106,7 +109,7 @@ impl Agent {
                                 let input = if native { &body["case"]["input"] } else { &body["input"] };
                                 let expected=format!("authorization: bearer {}",input["owner"].as_str().context("owner input")?);
                                 let authorized=header.lines().any(|h|h.to_ascii_lowercase()==expected);
-                                count.fetch_add(1,Ordering::SeqCst);signal.notify_one();
+                                count.fetch_add(1,Ordering::SeqCst);signal.notify_waiters();
                                 response_held.wait_for(|held| !held).await?;
                                 tokio::time::sleep(Duration::from_millis(latency.load(Ordering::SeqCst) as u64)).await;
                                 if native && authorized {
@@ -150,10 +153,35 @@ impl Agent {
             task: Some(task),
         })
     }
+    /// Wait for the recorded call count, including calls that arrived before
+    /// the waiter started. The notification only prompts another observation.
+    pub(super) async fn wait_for_calls(&self, expected: usize) -> anyhow::Result<()> {
+        tokio::time::timeout(REQUEST_WAIT, async {
+            loop {
+                let notification = self.entered.notified();
+                tokio::pin!(notification);
+                notification.as_mut().enable();
+                if self.calls.load(Ordering::SeqCst) >= expected {
+                    break;
+                }
+                notification.await;
+            }
+        })
+        .await
+        .with_context(|| {
+            format!(
+                "agent received {} of {expected} expected calls",
+                self.calls.load(Ordering::SeqCst)
+            )
+        })
+    }
+
     pub async fn close(&mut self) -> anyhow::Result<()> {
         self.cancel.cancel();
         if let Some(task) = self.task.take() {
-            tokio::time::timeout(Duration::from_secs(5), task).await???;
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .context("agent fixture shutdown deadline")???;
         }
         Ok(())
     }
@@ -204,6 +232,7 @@ async fn agent_accepts_work_after_a_partial_request_disconnects() -> anyhow::Res
             .await?;
         assert_eq!(response.status(), reqwest::StatusCode::OK);
     }
+    agent.wait_for_calls(2).await?;
     assert_eq!(agent.calls.load(Ordering::SeqCst), 2);
     agent.close().await
 }

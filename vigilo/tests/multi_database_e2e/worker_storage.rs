@@ -152,9 +152,11 @@ async fn observe(
     }
     stopped?;
     completion??;
-    if retry {
-        tokio::time::timeout(Duration::from_secs(1), proxy.entered.notified()).await?;
-    }
+    assert_eq!(
+        *proxy.faults.borrow(),
+        usize::from(retry),
+        "{name}: injected read faults"
+    );
     let traffic = proxy.traffic.lock().unwrap().clone();
     assert_eq!(traffic.gets, proxy.count()); // This endpoint receives only GETs.
     assert!(traffic.gets > 0 && traffic.bytes > 0);

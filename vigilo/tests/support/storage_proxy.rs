@@ -24,7 +24,7 @@ use tokio::{
         TcpListener,
         TcpStream,
     },
-    sync::Notify,
+    sync::watch,
     task::JoinSet,
 };
 
@@ -41,7 +41,8 @@ pub struct Proxy {
     pub endpoint: String,
     pub mode: Arc<AtomicU8>,
     pub requests: Arc<AtomicUsize>,
-    pub entered: Arc<Notify>,
+    /// Lifetime count of injected delayed faults, retained across mode changes.
+    pub faults: watch::Receiver<usize>,
     pub traffic: Arc<Mutex<Traffic>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -56,14 +57,9 @@ impl Proxy {
         let endpoint = format!("http://{}", listener.local_addr()?);
         let mode = Arc::new(AtomicU8::new(0));
         let requests = Arc::new(AtomicUsize::new(0));
-        let entered = Arc::new(Notify::new());
+        let (fault_count, faults) = watch::channel(0);
         let traffic = Arc::new(Mutex::new(Traffic::default()));
-        let (m, r, n, t) = (
-            mode.clone(),
-            requests.clone(),
-            entered.clone(),
-            traffic.clone(),
-        );
+        let (m, r, n, t) = (mode.clone(), requests.clone(), fault_count, traffic.clone());
         let task = tokio::spawn(async move {
             let mut tasks = JoinSet::new();
             loop {
@@ -77,7 +73,7 @@ impl Proxy {
             endpoint,
             mode,
             requests,
-            entered,
+            faults,
             traffic,
             task,
         })
@@ -96,7 +92,7 @@ async fn forward(
     upstream: String,
     mode: Arc<AtomicU8>,
     requests: Arc<AtomicUsize>,
-    entered: Arc<Notify>,
+    faults: watch::Sender<usize>,
     traffic: Arc<Mutex<Traffic>>,
 ) -> anyhow::Result<()> {
     let mut received = Vec::new();
@@ -145,7 +141,7 @@ async fn forward(
     // Delay one terminal read failure to measure serial recovery head-of-line
     // blocking; subsequent requests use the real store unchanged.
     if selected == 5 && request_index == 0 && method == "GET" {
-        entered.notify_one();
+        faults.send_modify(|count| *count += 1);
         tokio::time::sleep(Duration::from_secs(2)).await;
         socket
             .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -161,7 +157,7 @@ async fn forward(
         .await?;
         remote.write_all(&received[..boundary]).await?;
         remote.write_all(b"x").await?;
-        entered.notify_one();
+        faults.send_modify(|count| *count += 1);
         tokio::time::sleep(Duration::from_millis(200)).await;
         return Ok(()); // incomplete request closes both sockets
     }
@@ -196,7 +192,7 @@ async fn forward(
     );
     socket.write_all(head.as_bytes()).await?;
     if selected == 3 && method == "GET" {
-        entered.notify_one();
+        faults.send_modify(|count| *count += 1);
         tokio::time::sleep(Duration::from_secs(2)).await;
         return Ok(());
     }

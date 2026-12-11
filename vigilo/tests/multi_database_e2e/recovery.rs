@@ -1017,7 +1017,11 @@ async fn delayed_root_failure_releases_owner_and_next_run_recovers() -> anyhow::
         "recovery failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    tokio::time::timeout(Duration::from_secs(1), proxy.entered.notified()).await?;
+    assert_eq!(
+        *proxy.faults.borrow(),
+        1,
+        "recovery did not exercise the delayed missing object"
+    );
     assert!(proxy.count() > 1, "healthy plan must read storage too");
     let (status, owner, expiry): (String, Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>) =
         sqlx::query_as(
