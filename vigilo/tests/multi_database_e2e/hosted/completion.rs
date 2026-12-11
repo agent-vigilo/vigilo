@@ -154,7 +154,7 @@ impl Fixture {
             .await?;
         user.runs().accept_run(prepared, &self.stop).await?;
         if mixed {
-            drive_targeted_completion(&runtime, owner, other, run, &self.stop).await?;
+            drive_targeted_completion(&runtime, &self.host, owner, other, run, &self.stop).await?;
         } else {
             let stop = self.stop.clone();
             self.tasks
@@ -255,6 +255,7 @@ impl Fixture {
 /// verify that stale or out-of-scope requests cannot advance its state.
 async fn drive_targeted_completion(
     runtime: &HostedRuntime,
+    host: &resources::Host,
     owner: Uuid,
     other: Uuid,
     run_id: Uuid,
@@ -323,21 +324,39 @@ async fn drive_targeted_completion(
     assert!(!coordinator.finalize_run(run).await?);
 
     assert!(coordinator.publish_execution_outbox(SHARD_ALIAS).await? > 0);
-    assert_eq!(runtime.worker().once().await?, 1);
+    assert!(matches!(
+        coordinator.aggregate_run_shard(shard).await?,
+        AggregationProgress::CaughtUp | AggregationProgress::Deferred
+    ));
+    // Force the first delivery to need a retry before it can write a receipt.
+    let worker = runtime.worker();
+    host.deny.store(true, Ordering::SeqCst);
+    let first_delivery = Box::pin(worker.once()).await;
+    host.deny.store(false, Ordering::SeqCst);
+    assert_eq!(first_delivery?, 1);
     assert!(matches!(
         coordinator.aggregate_run_shard(&stale).await,
         Err(Error::Dependency(_))
     ));
-    let mut progress = coordinator.aggregate_run_shard(shard).await?;
-    for _ in 0..3 {
-        if progress == AggregationProgress::Sealed {
-            break;
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let progress = coordinator.aggregate_run_shard(shard).await?;
+            if progress == AggregationProgress::Sealed {
+                return Ok::<_, Error>(());
+            }
+            assert!(!coordinator.finalize_run(run).await?);
+            // A processed delivery can leave work waiting for redelivery.
+            if matches!(
+                progress,
+                AggregationProgress::Deferred | AggregationProgress::CaughtUp
+            ) && Box::pin(worker.once()).await? == 0
+            {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
         }
-        assert_eq!(progress, AggregationProgress::Advanced);
-        assert!(!coordinator.finalize_run(run).await?);
-        progress = coordinator.aggregate_run_shard(shard).await?;
-    }
-    assert_eq!(progress, AggregationProgress::Sealed);
+    })
+    .await
+    .with_context(|| format!("run {run_id} shard {} did not seal", shard.run_shard))??;
     assert_eq!(
         coordinator.aggregate_run_shard(shard).await?,
         AggregationProgress::Sealed
