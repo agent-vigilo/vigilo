@@ -443,6 +443,19 @@ async fn signed_storage_contract() -> anyhow::Result<()> {
 #[path = "support/storage_proxy.rs"]
 mod storage_proxy;
 
+/// Wait for a fault injected after this operation's starting observation.
+async fn wait_for_proxy_fault(proxy: &storage_proxy::Proxy, before: usize) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let mut faults = proxy.faults.clone();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        faults.wait_for(|count| *count > before),
+    )
+    .await
+    .context("storage proxy did not inject the expected fault")??;
+    Ok(())
+}
+
 /// Faults are injected on signed requests forwarded to the selected local Ceph
 /// service, rather than substituting an application-level fake adapter.
 #[tokio::test]
@@ -506,27 +519,31 @@ async fn ceph_fault_contract() -> anyhow::Result<()> {
         proxy.set(3);
         let mut budget = Budget::standard();
         budget.no_progress = Duration::from_millis(50);
+        let before = *proxy.faults.borrow();
         expect_kind(store.read(&r, budget, &cancel).await, ErrorKind::Timeout)?;
-        let _ = tokio::time::timeout(Duration::from_millis(1), proxy.entered.notified()).await;
+        wait_for_proxy_fault(&proxy, before).await?;
         proxy.set(3);
+        let before = *proxy.faults.borrow();
         let token = CancellationToken::new();
         let stop = token.clone();
-        let (result, ()) = tokio::join!(store.read(&r, Budget::standard(), &token), async {
-            let _ = tokio::time::timeout(Duration::from_secs(5), proxy.entered.notified()).await;
+        let (result, fault) = tokio::join!(store.read(&r, Budget::standard(), &token), async {
+            let fault = wait_for_proxy_fault(&proxy, before).await;
             stop.cancel();
+            fault
         });
+        fault?;
         expect_kind(result, ErrorKind::Cancelled)?;
         anyhow::ensure!(
             proxy.count() == 1,
             "read cancellation did not reach transport"
         );
-        let _ = tokio::time::timeout(Duration::from_millis(1), proxy.entered.notified()).await;
         proxy.set(4);
+        let before = *proxy.faults.borrow();
         let mut other = r.clone();
         other.key = "cases/interrupted".into();
         let token = CancellationToken::new();
         let stop = token.clone();
-        let (result, ()) = tokio::join!(
+        let (result, fault) = tokio::join!(
             store.create(
                 &other,
                 input(&vec![b'x'; 1024 * 1024]),
@@ -534,11 +551,12 @@ async fn ceph_fault_contract() -> anyhow::Result<()> {
                 &token
             ),
             async {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(5), proxy.entered.notified()).await;
+                let fault = wait_for_proxy_fault(&proxy, before).await;
                 stop.cancel();
+                fault
             }
         );
+        fault?;
         match result {
             Err(e) => {
                 anyhow::ensure!(

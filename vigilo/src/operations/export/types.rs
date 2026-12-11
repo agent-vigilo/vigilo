@@ -14,6 +14,26 @@ use serde::{
 use serde_json::Value;
 use uuid::Uuid;
 
+/// Logical identity of an execution, stable across changes to its database placement.
+/// The reference carries no caller permissions.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionRef {
+    pub run_id: Uuid,
+    pub run_shard: i16,
+    pub execution_id: Uuid,
+}
+
+impl From<&ExecutionMetadata> for ExecutionRef {
+    fn from(execution: &ExecutionMetadata) -> Self {
+        Self {
+            run_id: execution.run_id,
+            run_shard: execution.run_shard,
+            execution_id: execution.id,
+        }
+    }
+}
+
 /// Explicit ExecutionMetadata projection; access is checked for every page.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +59,23 @@ pub struct ExecutionMetadata {
     pub updated_at: DateTime<Utc>,
 }
 
+/// One execution and its visible authoritative outcome from a single read.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionDetail {
+    pub execution: ExecutionMetadata,
+    /// Present when the current attempt has a visible authoritative aggregate.
+    pub outcome: Option<ExecutionOutcome>,
+}
+
+/// The authoritative outcome and optional score for the current attempt.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionOutcome {
+    pub overall_status: String,
+    pub aggregate_score: Option<f64>,
+}
+
 /// Explicit AttemptMetadata projection; access is checked for every page.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +94,16 @@ pub struct AttemptMetadata {
     pub completed_at: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
     pub evidence_state: String,
+}
+
+/// One attempt and the visible aggregate score stored for that exact attempt.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttemptDetail {
+    pub attempt: AttemptMetadata,
+    /// Present when a visible stored aggregate has a score and identifies this attempt.
+    /// Use the attempt's evidence state to interpret a score from prior work.
+    pub aggregate_score: Option<f64>,
 }
 
 /// Explicit AggregateMetadata projection; access is checked for every page.

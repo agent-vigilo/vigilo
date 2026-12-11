@@ -5,7 +5,10 @@
 //! including direct partition and inherited grants. Every page rebinds caller
 //! identity and discovers routes afresh. No connection or transaction is in a cursor.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    ops::RangeInclusive,
+};
 
 use sqlx::{
     PgConnection,
@@ -14,15 +17,19 @@ use sqlx::{
 use uuid::Uuid;
 
 use super::{
+    ExecutionDetail,
+    ExecutionRef,
     ExportCollection,
     ExportCursor,
     ExportLimits,
     ExportPage,
+    MAX_EXPORT_BYTES,
     Position,
     sql,
 };
 use crate::{
     db::scope,
+    models::run_chunk::RUN_SHARD_COUNT,
     operations::{
         Error,
         UserClient,
@@ -35,7 +42,7 @@ use crate::{
 /// host authenticates callers; deployment policy owns row-level authorization.
 #[derive(Clone)]
 pub struct ExportClient {
-    client: UserClient,
+    pub(super) client: UserClient,
 }
 /// Content and diagnostic reads on a separate fixed credential domain. The host
 /// authorizes each operation; constructing this handle is not end-user input.
@@ -81,6 +88,41 @@ impl ExportClient {
             ));
         }
         hosted(&self.client, context, run_id, collection, limits, cursor).await
+    }
+
+    /// Reads one execution by its logical reference. Only an authoritative
+    /// aggregate for the visible current attempt can supply an outcome.
+    /// The byte budget must be 1 byte through 16 MiB and covers the larger of
+    /// the database and compact JSON encodings. Absent or inaccessible records
+    /// return [`Error::ExecutionNotFound`].
+    pub async fn read_execution(
+        &self,
+        context: UserContext,
+        reference: ExecutionRef,
+        max_bytes: u32,
+    ) -> Result<ExecutionDetail, Error> {
+        if !(1..=MAX_EXPORT_BYTES).contains(&max_bytes) {
+            return Err(Error::InvalidInput("invalid execution detail byte budget"));
+        }
+        let (alias, pool) = execution_route(&self.client, context, reference).await?;
+        let mut tx = scope::begin_read(&pool, context, reference.run_id)
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?;
+        let (admitted, found, body): (bool, bool, Option<String>) =
+            sqlx::query_as(sql::EXECUTION_DETAIL)
+                .bind(reference.run_id)
+                .bind(reference.run_shard)
+                .bind(reference.execution_id)
+                .bind(alias)
+                .bind(max_bytes as i32)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| Error::Dependency(error.into()))?;
+        tx.commit()
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?;
+        check_execution_access(reference, admitted, found)?;
+        super::decode_bounded_detail(body, max_bytes, "execution detail exceeds byte budget")
     }
 
     /// Closes these shared export pools, including clones. In-flight reads finish
@@ -222,6 +264,45 @@ fn dependency(error: anyhow::Error) -> Error {
     }
 }
 
+/// Resolves the caller's current placement for one execution reference.
+pub(super) async fn execution_route(
+    client: &UserClient,
+    context: UserContext,
+    reference: ExecutionRef,
+) -> Result<(String, PgPool), Error> {
+    let not_found = || Error::ExecutionNotFound(reference.execution_id);
+    let routes = hosted_routes(
+        client,
+        context,
+        reference.run_id,
+        reference.run_shard..=reference.run_shard,
+    )
+    .await
+    .map_err(|error| match dependency(error) {
+        Error::NotFound(_) => not_found(),
+        other => other,
+    })?;
+    let (_, alias, pool) = routes.into_iter().next().ok_or_else(not_found)?;
+    Ok((alias, pool))
+}
+
+/// Interprets the local admission and parent visibility from the data snapshot.
+pub(super) fn check_execution_access(
+    reference: ExecutionRef,
+    admitted: bool,
+    found: bool,
+) -> Result<(), Error> {
+    if !admitted {
+        return Err(Error::Dependency(anyhow::anyhow!(
+            "execution read route is no longer locally admitted"
+        )));
+    }
+    if !found {
+        return Err(Error::ExecutionNotFound(reference.execution_id));
+    }
+    Ok(())
+}
+
 async fn hosted(
     client: &UserClient,
     context: UserContext,
@@ -231,41 +312,68 @@ async fn hosted(
     cursor: Option<&ExportCursor>,
 ) -> Result<ExportPage, Error> {
     let start = Position::start(run_id, collection, Some(context), cursor)?;
-    let routes = async {
-        let mut tx = scope::begin(&client.control, context, run_id).await?;
-        type CatalogRow=(Option<i16>,Option<String>,Option<String>,Option<String>);
-        let routes:Vec<CatalogRow>=sqlx::query_as("SELECT s.run_shard,s.database_alias,d.role,d.status FROM runs r LEFT JOIN shard_placements s ON s.run_id=r.id LEFT JOIN database_placements d ON d.alias=s.database_alias WHERE r.id=$1 ORDER BY s.run_shard")
-            .bind(run_id).fetch_all(&mut *tx).await?;
-        if routes.is_empty() { return Err(anyhow::Error::from(Error::NotFound(run_id))); }
-        tx.commit().await?;
-        let mut resolved = Vec::with_capacity(routes.len());
-        for (shard, alias, role, status) in routes {
-            let (Some(shard),Some(alias))=(shard,alias) else { continue; };
-            anyhow::ensure!(
-                matches!(role.as_deref(), Some("shard" | "control_and_shard"))
-                    && matches!(status.as_deref(), Some("active" | "draining")),
-                "execution placement unavailable"
-            );
-            let pool = if alias == client.control_alias {
-                client.control.clone()
-            } else {
-                client
-                    .execution
-                    .get(&alias)
-                    .ok_or(Error::InvalidConfiguration(
-                        "execution placement has no export credential binding",
-                    ))?
-                    .clone()
-            };
-            resolved.push((shard, alias, pool));
-        }
-        Ok::<_, anyhow::Error>(resolved)
-    }
-    .await
-    .map_err(dependency)?;
+    let routes = hosted_routes(client, context, run_id, 0..=RUN_SHARD_COUNT - 1)
+        .await
+        .map_err(dependency)?;
     read(routes, start, limits, Some(context))
         .await
         .map_err(dependency)
+}
+
+/// Resolves the requested logical shards under current control-database policy.
+/// Equal bounds look up one placement by its primary key. A visible run with no
+/// visible route in range yields an empty list. Execution reads must also check
+/// local admission and caller policy on the selected database.
+pub(super) async fn hosted_routes(
+    client: &UserClient,
+    context: UserContext,
+    run_id: Uuid,
+    shards: RangeInclusive<i16>,
+) -> anyhow::Result<Vec<(i16, String, PgPool)>> {
+    if *shards.start() < 0 || *shards.end() >= RUN_SHARD_COUNT || shards.is_empty() {
+        return Err(Error::InvalidInput("invalid execution shard range").into());
+    }
+    type CatalogRow = (Option<i16>, Option<String>, Option<String>, Option<String>);
+    let mut tx = scope::begin(&client.control, context, run_id).await?;
+    let routes: Vec<CatalogRow> = sqlx::query_as(
+        "SELECT s.run_shard, s.database_alias, d.role, d.status
+         FROM runs r
+         LEFT JOIN shard_placements s ON s.run_id = r.id AND s.run_shard BETWEEN $2 AND $3
+         LEFT JOIN database_placements d ON d.alias = s.database_alias
+         WHERE r.id = $1 ORDER BY s.run_shard",
+    )
+    .bind(run_id)
+    .bind(shards.start())
+    .bind(shards.end())
+    .fetch_all(&mut *tx)
+    .await?;
+    if routes.is_empty() {
+        return Err(Error::NotFound(run_id).into());
+    }
+    tx.commit().await?;
+    let mut resolved = Vec::with_capacity(routes.len());
+    for (shard, alias, role, status) in routes {
+        let (Some(shard), Some(alias)) = (shard, alias) else {
+            continue;
+        };
+        anyhow::ensure!(
+            matches!(role.as_deref(), Some("shard" | "control_and_shard"))
+                && matches!(status.as_deref(), Some("active" | "draining")),
+            "execution placement unavailable"
+        );
+        let pool = if alias == client.control_alias {
+            &client.control
+        } else {
+            client
+                .execution
+                .get(&alias)
+                .ok_or(Error::InvalidConfiguration(
+                    "execution placement has no export credential binding",
+                ))?
+        };
+        resolved.push((shard, alias, pool.clone()));
+    }
+    Ok(resolved)
 }
 
 pub(super) async fn standalone(

@@ -31,6 +31,14 @@ Library callers use `Client::run_results` or the caller-bound
 route was discovered and every discovered route supplied a summary. For final
 results, check the run status and published scorecard.
 
+Call `HostedUser::run_scorecard(run_id, max_bytes)` or
+`UserClient::run_scorecard(context, run_id, max_bytes)` to read only the
+published document. This operation checks current caller scope in the control
+database. The byte limit applies to the database's JSON encoding and accepts
+values from 1 byte through 16 MiB. The result is `Published` with the document,
+`Absent` when no scorecard is visible, or `TooLarge` when the visible document
+exceeds the limit. An unknown or invisible run returns `NotFound`.
+
 ## Execution Flow
 
 <Mermaid value={executionFlowDiagram} />

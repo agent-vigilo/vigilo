@@ -5,9 +5,19 @@
 //! resolves current ownership/routing before a short execution read; errors return
 //! no successful partial page. Interfaces own serialization and delivery.
 
+mod attempts;
+mod evaluator_results;
 mod reader;
 mod sql;
 mod types;
+pub use attempts::{
+    AttemptCursor,
+    AttemptPage,
+};
+pub use evaluator_results::{
+    EvaluatorResultCursor,
+    EvaluatorResultPage,
+};
 pub use reader::{
     ExportClient,
     SensitiveExportClient,
@@ -20,17 +30,23 @@ pub use types::{
     AggregateContent,
     AggregateMetadata,
     AttemptContent,
+    AttemptDetail,
     AttemptMetadata,
     EvaluatorResultContent,
     EvaluatorResultMetadata,
     ExecutionContent,
+    ExecutionDetail,
     ExecutionMetadata,
+    ExecutionOutcome,
+    ExecutionRef,
     ExportDiagnostic,
     ExportRecord,
 };
 use uuid::Uuid;
 
 use super::Error;
+
+const MAX_EXPORT_BYTES: u32 = 16 * 1024 * 1024;
 
 /// An independently paginated collection. Content and diagnostics require the
 /// sensitive reader; ordinary readers cannot upgrade authority through this value.
@@ -76,7 +92,7 @@ impl ExportLimits {
     /// Requires 1–10,000 records and 2 bytes–16 MiB per page. Invalid budgets
     /// return `Error::InvalidInput` before any database work.
     pub fn new(rows: u32, bytes: u32) -> Result<Self, Error> {
-        if !(1..=10_000).contains(&rows) || !(2..=16 * 1024 * 1024).contains(&bytes) {
+        if !(1..=10_000).contains(&rows) || !(2..=MAX_EXPORT_BYTES).contains(&bytes) {
             return Err(Error::InvalidInput(
                 "export limits exceed bounded page budgets",
             ));
@@ -328,4 +344,41 @@ fn encoded_size(value: &impl Serialize) -> Result<usize, serde_json::Error> {
     let mut counter = Counter(0);
     serde_json::to_writer(&mut counter, value)?;
     Ok(counter.0)
+}
+
+/// Decodes an admitted detail and checks its compact JSON size as well.
+fn decode_bounded_detail<T: serde::de::DeserializeOwned + Serialize>(
+    body: Option<String>,
+    max_bytes: u32,
+    over_budget: &'static str,
+) -> Result<T, Error> {
+    let body = body.ok_or(Error::InvalidInput(over_budget))?;
+    let detail = serde_json::from_str(&body).map_err(|error| Error::Dependency(error.into()))?;
+    let encoded = encoded_size(&detail).map_err(|error| Error::Dependency(error.into()))?;
+    if encoded > max_bytes as usize {
+        return Err(Error::InvalidInput(over_budget));
+    }
+    Ok(detail)
+}
+
+/// Appends an admitted record if its compact encoding also fits the page.
+/// A withheld or over-budget record ends the prefix at the last delivered key.
+fn append_page_record<T: serde::de::DeserializeOwned + Serialize>(
+    body: Option<String>,
+    items: &mut Vec<T>,
+    encoded_bytes: &mut usize,
+    limits: ExportLimits,
+) -> Result<bool, Error> {
+    let Some(body) = body else {
+        return Ok(false);
+    };
+    let item = serde_json::from_str(&body).map_err(|error| Error::Dependency(error.into()))?;
+    let compact = encoded_size(&item).map_err(|error| Error::Dependency(error.into()))?;
+    let cost = body.len().max(compact) + usize::from(!items.is_empty());
+    if *encoded_bytes + cost > limits.bytes() as usize {
+        return Ok(false);
+    }
+    items.push(item);
+    *encoded_bytes += cost;
+    Ok(true)
 }

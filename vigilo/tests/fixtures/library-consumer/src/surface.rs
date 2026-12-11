@@ -139,6 +139,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
     ));
     operation::<operations::RunStatus>(restricted.run_status(caller, id));
     operation::<operations::RunResults>(restricted.run_results(caller, id));
+    operation::<operations::ScorecardRead>(restricted.run_scorecard(caller, id, 16_384));
     let _ = |page: operations::RunPage| -> Vec<operations::RunListItem> { page.items };
     operation::<operations::RunPage>(
         restricted.list_runs(caller, operations::ListRunsRequest::default()),
@@ -191,6 +192,32 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
         execution_databases: Default::default(),
     };
     let ordinary = export::ExportClient::new(config()).unwrap();
+    let _ = |execution: &export::ExecutionMetadata| export::ExecutionRef::from(execution);
+    let reference = export::ExecutionRef {
+        run_id: id,
+        run_shard: 0,
+        execution_id: id,
+    };
+    let _ = export::AttemptCursor::parse;
+    let _ = export::EvaluatorResultCursor::parse;
+    operation::<export::EvaluatorResultMetadata>(
+        ordinary.read_evaluator_result(caller, reference, id, id, 16_384),
+    );
+    operation::<export::EvaluatorResultPage>(ordinary.list_evaluator_results(
+        caller,
+        reference,
+        id,
+        Default::default(),
+        None,
+    ));
+    operation::<export::AttemptDetail>(ordinary.read_attempt(caller, reference, id, 16_384));
+    operation::<export::AttemptPage>(ordinary.list_attempts(
+        caller,
+        reference,
+        Default::default(),
+        None,
+    ));
+    operation::<export::ExecutionDetail>(ordinary.read_execution(caller, reference, 16_384));
     operation::<export::ExportPage>(ordinary.page(
         caller,
         id,
@@ -312,6 +339,7 @@ fn hosted(runtime: &HostedRuntime, user: &HostedUser, cancel: CancellationToken)
     let _ = user.runs();
     operation::<operations::RunStatus>(user.run_status(id));
     operation::<operations::RunResults>(user.run_results(id));
+    operation::<operations::ScorecardRead>(user.run_scorecard(id, 16_384));
     operation::<operations::ControlOutcome>(
         user.control_run(id, operations::ExecutionControl::Paused),
     );

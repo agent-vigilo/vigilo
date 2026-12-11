@@ -10,7 +10,7 @@
 //!
 //! # Release compatibility
 //!
-//! Pin the exact `vigilo` crate version (for example, `vigilo = "=0.5.0"`)
+//! Pin the exact `vigilo` crate version (for example, `vigilo = "=0.6.0"`)
 //! and check in the host application's `Cargo.lock`. Deploy the host,
 //! coordinator and workers with the same tested Vigilo release when they
 //! share an installation. Pin each tested artifact by digest in your
@@ -80,6 +80,7 @@ pub use results::{
     ResultsDetails,
     ResultsSummary,
     RunResults,
+    ScorecardRead,
 };
 pub use status::{
     CreationProgress,
@@ -135,6 +136,15 @@ pub enum Error {
     /// The requested run does not exist in the accessible store.
     #[error("run '{0}' was not found")]
     NotFound(Uuid),
+    /// The execution reference is absent or invisible to the caller.
+    #[error("execution '{0}' was not found")]
+    ExecutionNotFound(Uuid),
+    /// The attempt is absent from the requested execution or invisible to the caller.
+    #[error("attempt '{0}' was not found")]
+    AttemptNotFound(Uuid),
+    /// The result is absent from the requested attempt or invisible to the caller.
+    #[error("evaluator result '{0}' was not found")]
+    EvaluatorResultNotFound(Uuid),
     /// A dataset upload is absent or not visible to the current caller.
     #[error("dataset upload '{0}' was not found")]
     DatasetNotFound(Uuid),

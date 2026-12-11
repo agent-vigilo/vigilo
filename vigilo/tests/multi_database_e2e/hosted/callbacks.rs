@@ -6,6 +6,7 @@ use chrono::{
     DateTime,
     Utc,
 };
+use tokio::task::JoinSet;
 use vigilo::operations::{
     Error,
     invocations::{
@@ -113,14 +114,35 @@ async fn exercise(fixture: &mut Fixture) -> anyhow::Result<()> {
         user.runs().accept_run(prepared, &fixture.stop).await?;
         coordinator.once().await?;
 
+        let hold_receipt = !recover && !expire && !revoke;
         fixture
             .agent
             .hold_receipt
-            .store(!recover && !expire && !revoke, Ordering::SeqCst);
+            .store(hold_receipt, Ordering::SeqCst);
         fixture.agent.drop_receipt.store(recover, Ordering::SeqCst);
+        let expected = fixture.agent.calls.load(Ordering::SeqCst) + 1;
         let worker = runtime.worker();
-        let submitted = tokio::spawn(async move { worker.once().await });
-        tokio::time::timeout(Duration::from_secs(10), fixture.agent.entered.notified()).await?;
+        let mut submitted = JoinSet::new();
+        let submission = submitted.spawn(async move { worker.once().await });
+        if hold_receipt {
+            tokio::select! {
+                biased;
+                observed = fixture.agent.wait_for_calls(expected) => {
+                    observed.with_context(|| format!("callback run {run} did not reach the agent"))?;
+                }
+                completed = submitted.join_next() => {
+                    let deliveries = completed.context("callback submission task missing")???;
+                    anyhow::bail!("callback worker finished before the held receipt with {deliveries} deliveries");
+                }
+            }
+        } else {
+            assert_eq!(finish_submission(&mut submitted, run).await?, 1);
+        }
+        assert_eq!(
+            fixture.agent.calls.load(Ordering::SeqCst),
+            expected,
+            "initial callback submission for run {run}"
+        );
         let (target, deadline) = issuer.issued.lock().unwrap().last().unwrap().clone();
         assert_eq!(target.run_id, run);
         assert_eq!(target.tenant_id, owner);
@@ -136,7 +158,6 @@ async fn exercise(fixture: &mut Fixture) -> anyhow::Result<()> {
 
         let body = outcome(target.invocation_id, "good safe");
         if revoke {
-            assert_eq!(submitted.await??, 1);
             user.control_run(run, vigilo::operations::ExecutionControl::Revoked)
                 .await?;
             coordinator.once().await?;
@@ -157,7 +178,6 @@ async fn exercise(fixture: &mut Fixture) -> anyhow::Result<()> {
             continue;
         }
         if recover || expire {
-            assert_eq!(submitted.await??, 1);
             if recover {
                 sqlx::query("UPDATE execution_attempts SET invocation_claim_until=now()-interval '1 second',invocation_next_at=now()-interval '1 second' WHERE id=$1")
                     .bind(target.attempt_id).execute(&db).await?;
@@ -169,8 +189,11 @@ async fn exercise(fixture: &mut Fixture) -> anyhow::Result<()> {
             service.advance(&target).await?;
             assert_eq!(observed(fixture, 0), before, "advance used the control DB");
             if recover {
-                tokio::time::timeout(Duration::from_secs(5), fixture.agent.entered.notified())
-                    .await?;
+                assert_eq!(
+                    fixture.agent.calls.load(Ordering::SeqCst),
+                    expected + 1,
+                    "callback recovery for run {run} returned without resubmitting exactly once"
+                );
                 {
                     let issued = issuer.issued.lock().unwrap();
                     assert_eq!(issued[issued.len() - 2], (target.clone(), deadline));
@@ -187,12 +210,12 @@ async fn exercise(fixture: &mut Fixture) -> anyhow::Result<()> {
             verify_delivery(fixture, &service, &target, &body, other, expire).await?;
         } else {
             assert!(
-                !submitted.is_finished(),
+                !submission.is_finished(),
                 "completion should precede the receipt"
             );
             verify_delivery(fixture, &service, &target, &body, other, false).await?;
             fixture.agent.receipt_gate.add_permits(1);
-            assert_eq!(submitted.await??, 1);
+            assert_eq!(finish_submission(&mut submitted, run).await?, 1);
         }
 
         // The worker that submitted the invocation has exited. A bounded,
@@ -240,6 +263,17 @@ async fn exercise(fixture: &mut Fixture) -> anyhow::Result<()> {
         assert_eq!(count, i64::from(!expire));
     }
     Ok(())
+}
+
+async fn finish_submission(
+    worker: &mut JoinSet<Result<usize, Error>>,
+    run: Uuid,
+) -> anyhow::Result<usize> {
+    tokio::time::timeout(agent::REQUEST_WAIT, worker.join_next())
+        .await
+        .with_context(|| format!("callback worker for run {run} did not finish"))?
+        .context("callback submission task missing")??
+        .map_err(Into::into)
 }
 
 async fn verify_delivery(

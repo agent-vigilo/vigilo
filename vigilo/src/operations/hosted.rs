@@ -339,6 +339,15 @@ impl HostedUser {
     pub async fn run_results(&self, id: Uuid) -> Result<super::RunResults, Error> {
         self.status.run_results(self.context, id).await
     }
+    /// Reads the published scorecard with the caller's current authority and
+    /// a byte budget. Only the control database participates in this read.
+    pub async fn run_scorecard(
+        &self,
+        id: Uuid,
+        max_bytes: u32,
+    ) -> Result<super::ScorecardRead, Error> {
+        self.status.run_scorecard(self.context, id, max_bytes).await
+    }
     /// Durable intent only; scheduler delivery and quiescence are asynchronous.
     pub async fn control_run(
         &self,
