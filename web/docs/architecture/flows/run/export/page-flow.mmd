@@ -47,3 +47,9 @@ sequenceDiagram
     Reader->>Execution: Check admission and parents, then seek results after the cursor
     Execution-->>Reader: Bounded evaluator result metadata and lookahead
     Reader-->>Host: Evaluator result page and optional continuation, or error
+    Host->>Reader: Execution reference, attempt ID, result ID, byte budget, caller context
+    Reader->>Control: Resolve the visible run and exact shard placement
+    Control-->>Reader: Current placement
+    Reader->>Execution: Check admission and parents, then read the exact evaluator result
+    Execution-->>Reader: Bounded evaluator result metadata from one snapshot
+    Reader-->>Host: Evaluator result metadata or error

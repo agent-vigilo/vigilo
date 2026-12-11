@@ -62,3 +62,16 @@ flowchart TD
     ReadResults -- First result exceeds budget --> Invalid
     ReadResults -- Fits --> ResultsPage([Return evaluator results and optional continuation])
     ReadResults -. Admission or database failure .-> Failed
+
+    SingleResult([Read one evaluator result]) --> ResultBudget{Reference and byte budget valid?}
+    ResultBudget -- No --> Invalid
+    ResultBudget -- Yes --> ExactPlacement[Resolve the visible run and exact shard]
+    ExactPlacement -- Invisible or absent --> Missing
+    ExactPlacement -. Route or database failure .-> Failed
+    ExactPlacement -- Available --> ExactResult[Check admission and parents, then read the exact result]
+    ExactResult -- Execution invisible or absent --> Missing
+    ExactResult -- Attempt invisible or absent --> AttemptMissing
+    ExactResult -- Result invisible or absent --> ResultMissing([EvaluatorResultNotFound])
+    ExactResult -- Over budget --> Invalid
+    ExactResult -- Fits --> ResultDetail([Return evaluator result metadata])
+    ExactResult -. Admission or database failure .-> Failed

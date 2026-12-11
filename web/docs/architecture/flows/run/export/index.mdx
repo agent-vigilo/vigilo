@@ -193,6 +193,18 @@ attempt, and returned results. A visible attempt can return an empty page.
 A missing or invisible execution returns `ExecutionNotFound`. An attempt that
 is missing, invisible, or belongs to a different execution returns `AttemptNotFound`.
 
+### Read one evaluator result
+
+Call `ExportClient::read_evaluator_result(caller, reference, attempt_id,
+result_id, max_bytes)` to read one result's metadata, outcome, and score. Use
+the IDs from an evaluator result page. Each read checks that the result belongs
+to the requested attempt and execution, and the byte budget follows the same
+rules as `read_execution`.
+
+A missing or invisible execution or attempt returns its corresponding not-found
+error. A result that is missing, invisible, or belongs to a different parent
+returns `EvaluatorResultNotFound`.
+
 ## Related
 
 - [Run results flow](/docs/architecture/flows/run/results/)

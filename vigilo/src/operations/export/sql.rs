@@ -70,6 +70,44 @@ macro_rules! evaluator_result_metadata {
     };
 }
 
+macro_rules! visible_result_parents {
+    () => {
+        concat!(
+            "admission AS (",
+            exact_shard_admission!(),
+            "),
+             parent AS MATERIALIZED (",
+            visible_execution!(),
+            "),
+             attempt AS MATERIALIZED (
+                 SELECT a.id, a.status FROM parent e
+                 JOIN execution_attempts a ON a.run_id=$1 AND a.run_shard=$2
+                     AND a.id=$5 AND a.execution_id=e.id
+             )"
+        )
+    };
+}
+
+/// Reads one exact result under the same visible parent chain as the page.
+/// The result's size and metadata are evaluated in the same local snapshot.
+pub(super) const EVALUATOR_RESULT_DETAIL: &str = concat!(
+    "WITH ",
+    visible_result_parents!(),
+    ", detail AS MATERIALIZED (
+        SELECT ",
+    evaluator_result_metadata!(),
+    "::text AS body
+        FROM evaluator_results t
+        JOIN parent e ON e.id=t.execution_id
+        JOIN attempt a ON a.id=t.attempt_id
+        LEFT JOIN execution_aggregates g ON g.run_id=$1 AND g.run_shard=$2 AND g.execution_id=e.id
+        WHERE t.run_id=$1 AND t.run_shard=$2 AND t.id=$6
+    )
+    SELECT admission.valid, EXISTS (SELECT 1 FROM parent), EXISTS (SELECT 1 FROM attempt),
+        body IS NOT NULL, CASE WHEN octet_length(body)<=$7 THEN body END
+    FROM admission LEFT JOIN detail ON true"
+);
+
 /// The same joins size and load only candidates belonging to the visible parent chain.
 macro_rules! evaluator_result_page_rows {
     () => {
@@ -83,12 +121,9 @@ macro_rules! evaluator_result_page_rows {
 /// Seeks within one attempt, sizes a bounded prefix, and transfers just the
 /// admitted result metadata. The local route and parent checks share its snapshot.
 pub(super) const EVALUATOR_RESULT_PAGE: &str = concat!(
-    "WITH admission AS (", exact_shard_admission!(), "),
-    parent AS MATERIALIZED (", visible_execution!(), "),
-    attempt AS MATERIALIZED (
-        SELECT a.id, a.status FROM parent e
-        JOIN execution_attempts a ON a.run_id=$1 AND a.run_shard=$2 AND a.id=$5 AND a.execution_id=e.id
-    ), candidates AS MATERIALIZED (
+    "WITH ",
+    visible_result_parents!(),
+    ", candidates AS MATERIALIZED (
         SELECT t.id FROM evaluator_results t
         WHERE t.run_id=$1 AND t.run_shard=$2 AND t.attempt_id=$5 AND t.execution_id=$3
             AND EXISTS (SELECT 1 FROM attempt)
@@ -96,16 +131,24 @@ pub(super) const EVALUATOR_RESULT_PAGE: &str = concat!(
             AND t.id IS DISTINCT FROM $6
         ORDER BY t.id LIMIT ($7::bigint + 1)
     ), sizes AS MATERIALIZED (
-        SELECT t.id, octet_length(", evaluator_result_metadata!(), "::text) AS bytes
-        FROM candidates c", evaluator_result_page_rows!(), "
+        SELECT t.id, octet_length(",
+    evaluator_result_metadata!(),
+    "::text) AS bytes
+        FROM candidates c",
+    evaluator_result_page_rows!(),
+    "
     ), budget AS MATERIALIZED (
         SELECT id, row_number() OVER (ORDER BY id) AS ordinal,
             sum(bytes + 1) OVER (ORDER BY id) AS used FROM sizes
     ), selected AS MATERIALIZED (
         SELECT id FROM budget WHERE ordinal<=$7 AND used<=$8
     ), bodies AS MATERIALIZED (
-        SELECT t.id, ", evaluator_result_metadata!(), "::text AS body
-        FROM selected c", evaluator_result_page_rows!(), "
+        SELECT t.id, ",
+    evaluator_result_metadata!(),
+    "::text AS body
+        FROM selected c",
+    evaluator_result_page_rows!(),
+    "
     )
     SELECT admission.valid, EXISTS (SELECT 1 FROM parent), EXISTS (SELECT 1 FROM attempt),
         budget.id, bodies.body

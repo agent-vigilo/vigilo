@@ -200,6 +200,9 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
     };
     let _ = export::AttemptCursor::parse;
     let _ = export::EvaluatorResultCursor::parse;
+    operation::<export::EvaluatorResultMetadata>(
+        ordinary.read_evaluator_result(caller, reference, id, id, 16_384),
+    );
     operation::<export::EvaluatorResultPage>(ordinary.list_evaluator_results(
         caller,
         reference,

@@ -142,6 +142,9 @@ pub enum Error {
     /// The attempt is absent from the requested execution or invisible to the caller.
     #[error("attempt '{0}' was not found")]
     AttemptNotFound(Uuid),
+    /// The result is absent from the requested attempt or invisible to the caller.
+    #[error("evaluator result '{0}' was not found")]
+    EvaluatorResultNotFound(Uuid),
     /// A dataset upload is absent or not visible to the current caller.
     #[error("dataset upload '{0}' was not found")]
     DatasetNotFound(Uuid),

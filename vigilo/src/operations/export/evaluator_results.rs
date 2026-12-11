@@ -1,6 +1,6 @@
-//! Bounded evaluator result pages for one visible attempt. A cursor carries the
-//! caller, full parent reference, and last delivered result ID. Each page resolves
+//! Bounded evaluator result reads for one visible attempt. Each read resolves
 //! current placement and checks the whole parent chain in the data snapshot.
+//! A cursor carries the caller, parent reference, and last delivered result ID.
 
 use serde::{
     Deserialize,
@@ -13,7 +13,9 @@ use super::{
     ExecutionRef,
     ExportClient,
     ExportLimits,
+    MAX_EXPORT_BYTES,
     append_page_record,
+    decode_bounded_detail,
     reader::{
         check_execution_access,
         execution_route,
@@ -87,6 +89,54 @@ pub struct EvaluatorResultPage {
 }
 
 impl ExportClient {
+    /// Reads one result under its exact execution and attempt. The byte budget
+    /// is 1 byte through 16 MiB. Missing or invisible records return the
+    /// corresponding execution, attempt, or evaluator result not-found error.
+    pub async fn read_evaluator_result(
+        &self,
+        context: UserContext,
+        reference: ExecutionRef,
+        attempt_id: Uuid,
+        result_id: Uuid,
+        max_bytes: u32,
+    ) -> Result<EvaluatorResultMetadata, Error> {
+        if !(1..=MAX_EXPORT_BYTES).contains(&max_bytes) {
+            return Err(Error::InvalidInput("invalid evaluator result byte budget"));
+        }
+        let (alias, pool) = execution_route(&self.client, context, reference).await?;
+        let mut tx = scope::begin_read(&pool, context, reference.run_id)
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?;
+        let (admitted, execution_found, attempt_found, result_found, body): (
+            bool,
+            bool,
+            bool,
+            bool,
+            Option<String>,
+        ) = sqlx::query_as(sql::EVALUATOR_RESULT_DETAIL)
+            .bind(reference.run_id)
+            .bind(reference.run_shard)
+            .bind(reference.execution_id)
+            .bind(alias)
+            .bind(attempt_id)
+            .bind(result_id)
+            .bind(max_bytes as i32)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?;
+        tx.commit()
+            .await
+            .map_err(|error| Error::Dependency(error.into()))?;
+        check_execution_access(reference, admitted, execution_found)?;
+        if !attempt_found {
+            return Err(Error::AttemptNotFound(attempt_id));
+        }
+        if !result_found {
+            return Err(Error::EvaluatorResultNotFound(result_id));
+        }
+        decode_bounded_detail(body, max_bytes, "evaluator result exceeds byte budget")
+    }
+
     /// Lists one attempt's evaluator outcomes and scores within row and byte
     /// limits. Each page checks the run, execution, attempt and result policies.
     /// A visible attempt can return an empty page. A missing or hidden execution
