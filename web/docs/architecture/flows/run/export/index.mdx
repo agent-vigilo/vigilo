@@ -181,6 +181,18 @@ The byte budget uses the same rules as `read_execution`. A missing or invisible
 parent returns `ExecutionNotFound`. An attempt that is missing, invisible, or
 belongs to a different execution returns `AttemptNotFound`.
 
+### List evaluator results for one attempt
+
+Call `ExportClient::list_evaluator_results(caller, reference, attempt_id,
+limits, cursor)` for visible evaluator outcomes and scores, ordered by result
+ID. Pass `None` for the first page and the returned `EvaluatorResultCursor` to
+continue with the same caller, execution reference, and attempt ID.
+
+Each page applies row and byte limits and checks access to the run, execution,
+attempt, and returned results. A visible attempt can return an empty page.
+A missing or invisible execution returns `ExecutionNotFound`. An attempt that
+is missing, invisible, or belongs to a different execution returns `AttemptNotFound`.
+
 ## Related
 
 - [Run results flow](/docs/architecture/flows/run/results/)

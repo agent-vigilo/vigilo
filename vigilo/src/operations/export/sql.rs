@@ -60,6 +60,59 @@ macro_rules! visible_execution {
     };
 }
 
+macro_rules! evaluator_result_metadata {
+    () => {
+        concat!(
+            "json_build_object('id',t.id,'run_id',t.run_id,'run_shard',t.run_shard,'execution_id',t.execution_id,'attempt_id',t.attempt_id,'binding_id',t.binding_id,'evaluator_id',t.evaluator_id,'evaluator_version',t.evaluator_version,'evaluator_profile_id',t.evaluator_profile_id,'evaluator_profile_version',t.evaluator_profile_version,'evaluator_interface_version',t.evaluator_interface_version,'evaluator_runtime_version',t.evaluator_runtime_version,'dimension',t.dimension,'outcome',t.outcome,'judgment',t.judgment,'blocking',t.blocking,'measurement_kind',t.measurement_kind,'raw_boolean',t.raw_boolean,'raw_numeric',t.raw_numeric,'normalized_score',t.normalized_score,'normalization_policy_hash',t.normalization_policy_hash,'pass_threshold',t.pass_threshold,'weight',t.weight,'created_at',t.created_at,'evidence_state',",
+            evidence_state!("e", "a"),
+            ")"
+        )
+    };
+}
+
+/// The same joins size and load only candidates belonging to the visible parent chain.
+macro_rules! evaluator_result_page_rows {
+    () => {
+        " JOIN evaluator_results t ON t.run_id=$1 AND t.run_shard=$2 AND t.id=c.id
+          JOIN parent e ON e.id=t.execution_id
+          JOIN attempt a ON a.id=t.attempt_id
+          LEFT JOIN execution_aggregates g ON g.run_id=$1 AND g.run_shard=$2 AND g.execution_id=e.id"
+    };
+}
+
+/// Seeks within one attempt, sizes a bounded prefix, and transfers just the
+/// admitted result metadata. The local route and parent checks share its snapshot.
+pub(super) const EVALUATOR_RESULT_PAGE: &str = concat!(
+    "WITH admission AS (", exact_shard_admission!(), "),
+    parent AS MATERIALIZED (", visible_execution!(), "),
+    attempt AS MATERIALIZED (
+        SELECT a.id, a.status FROM parent e
+        JOIN execution_attempts a ON a.run_id=$1 AND a.run_shard=$2 AND a.id=$5 AND a.execution_id=e.id
+    ), candidates AS MATERIALIZED (
+        SELECT t.id FROM evaluator_results t
+        WHERE t.run_id=$1 AND t.run_shard=$2 AND t.attempt_id=$5 AND t.execution_id=$3
+            AND EXISTS (SELECT 1 FROM attempt)
+            AND t.id>=COALESCE($6, '00000000-0000-0000-0000-000000000000'::uuid)
+            AND t.id IS DISTINCT FROM $6
+        ORDER BY t.id LIMIT ($7::bigint + 1)
+    ), sizes AS MATERIALIZED (
+        SELECT t.id, octet_length(", evaluator_result_metadata!(), "::text) AS bytes
+        FROM candidates c", evaluator_result_page_rows!(), "
+    ), budget AS MATERIALIZED (
+        SELECT id, row_number() OVER (ORDER BY id) AS ordinal,
+            sum(bytes + 1) OVER (ORDER BY id) AS used FROM sizes
+    ), selected AS MATERIALIZED (
+        SELECT id FROM budget WHERE ordinal<=$7 AND used<=$8
+    ), bodies AS MATERIALIZED (
+        SELECT t.id, ", evaluator_result_metadata!(), "::text AS body
+        FROM selected c", evaluator_result_page_rows!(), "
+    )
+    SELECT admission.valid, EXISTS (SELECT 1 FROM parent), EXISTS (SELECT 1 FROM attempt),
+        budget.id, bodies.body
+    FROM admission LEFT JOIN budget ON true LEFT JOIN bodies ON bodies.id=budget.id
+    ORDER BY budget.id"
+);
+
 /// Projects one exact execution and its current authoritative outcome in the
 /// same snapshot as local shard admission. Oversized bodies stay on the server.
 pub(super) const EXECUTION_DETAIL: &str = concat!(
@@ -178,9 +231,9 @@ pub(super) fn projection(collection: ExportCollection) -> Projection {
             key: "id",
             joins: " LEFT JOIN executions e ON (e.run_id,e.run_shard,e.id)=(t.run_id,t.run_shard,t.execution_id) AND e.run_shard=ANY($2::smallint[]) LEFT JOIN execution_attempts a ON (a.run_id,a.run_shard,a.id)=(t.run_id,t.run_shard,t.attempt_id) AND a.run_shard=ANY($2::smallint[]) LEFT JOIN execution_aggregates g ON (g.run_id,g.run_shard,g.execution_id)=(t.run_id,t.run_shard,t.execution_id) AND g.run_shard=ANY($2::smallint[])",
             body: concat!(
-                "json_build_object('type','evaluator_result_metadata','data',json_build_object('id',t.id,'run_id',t.run_id,'run_shard',t.run_shard,'execution_id',t.execution_id,'attempt_id',t.attempt_id,'binding_id',t.binding_id,'evaluator_id',t.evaluator_id,'evaluator_version',t.evaluator_version,'evaluator_profile_id',t.evaluator_profile_id,'evaluator_profile_version',t.evaluator_profile_version,'evaluator_interface_version',t.evaluator_interface_version,'evaluator_runtime_version',t.evaluator_runtime_version,'dimension',t.dimension,'outcome',t.outcome,'judgment',t.judgment,'blocking',t.blocking,'measurement_kind',t.measurement_kind,'raw_boolean',t.raw_boolean,'raw_numeric',t.raw_numeric,'normalized_score',t.normalized_score,'normalization_policy_hash',t.normalization_policy_hash,'pass_threshold',t.pass_threshold,'weight',t.weight,'created_at',t.created_at,'evidence_state',",
-                evidence_state!("e", "a"),
-                "))::text"
+                "json_build_object('type','evaluator_result_metadata','data',",
+                evaluator_result_metadata!(),
+                ")::text"
             ),
         },
         ExportCollection::ExecutionContent => Projection {

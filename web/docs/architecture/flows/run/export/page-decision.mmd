@@ -50,3 +50,15 @@ flowchart TD
     ReadAttempt -- Over budget --> Invalid
     ReadAttempt -- Fits --> SingleAttemptResult([Return attempt detail])
     ReadAttempt -. Admission or database failure .-> Failed
+
+    EvaluatorResults([List evaluator results for one attempt]) --> ResultCursor{Cursor matches caller and attempt?}
+    ResultCursor -- No --> Invalid
+    ResultCursor -- Yes or first page --> ResultPlacement[Resolve the visible run and exact shard]
+    ResultPlacement -- Invisible or absent --> Missing
+    ResultPlacement -. Route or database failure .-> Failed
+    ResultPlacement -- Available --> ReadResults[Check admission and parents, then fetch a bounded result page]
+    ReadResults -- Execution invisible or absent --> Missing
+    ReadResults -- Attempt invisible or absent --> AttemptMissing
+    ReadResults -- First result exceeds budget --> Invalid
+    ReadResults -- Fits --> ResultsPage([Return evaluator results and optional continuation])
+    ReadResults -. Admission or database failure .-> Failed

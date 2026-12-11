@@ -15,8 +15,8 @@ use super::{
     ExportClient,
     ExportLimits,
     MAX_EXPORT_BYTES,
+    append_page_record,
     decode_bounded_detail,
-    encoded_size,
     reader::{
         check_execution_access,
         execution_route,
@@ -181,17 +181,8 @@ impl ExportClient {
             if attempt_no.is_none() {
                 break;
             }
-            if let Some(body) = body {
-                let item =
-                    serde_json::from_str(&body).map_err(|error| Error::Dependency(error.into()))?;
-                let compact =
-                    encoded_size(&item).map_err(|error| Error::Dependency(error.into()))?;
-                let cost = body.len().max(compact) + usize::from(!page.items.is_empty());
-                if page.encoded_bytes + cost <= limits.bytes() as usize {
-                    page.items.push(item);
-                    page.encoded_bytes += cost;
-                    continue;
-                }
+            if append_page_record(body, &mut page.items, &mut page.encoded_bytes, limits)? {
+                continue;
             }
             let last = page.items.last().ok_or(Error::InvalidInput(
                 "attempt record exceeds page byte budget",

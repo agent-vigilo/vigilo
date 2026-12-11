@@ -1231,6 +1231,140 @@ async fn attempt_pages_preserve_retry_history_and_enforce_cursor_scope(pool: PgP
     }
 }
 
+async fn seed_result(
+    pool: &PgPool,
+    tenant: Uuid,
+    reference: ExecutionRef,
+    attempt_id: Uuid,
+    id: Uuid,
+    binding: &str,
+) {
+    sqlx::query(
+        "INSERT INTO evaluator_results(tenant_id,id,run_id,run_shard,execution_id,attempt_id,
+             binding_id,evaluator_id,evaluator_version,evaluator_profile_id,evaluator_profile_version,
+             dimension,outcome,judgment,measurement_kind,raw_boolean,normalized_score,
+             normalization_policy_hash,pass_threshold,raw_evaluator_output)
+         VALUES($1,$2,$3,$4,$5,$6,$7,gen_random_uuid(),'1','profile','1',
+                'quality','completed','passed','binary',true,0.75,'hash',0.5,$8)",
+    )
+    .bind(tenant)
+    .bind(id)
+    .bind(reference.run_id)
+    .bind(reference.run_shard)
+    .bind(reference.execution_id)
+    .bind(attempt_id)
+    .bind(binding)
+    .bind(serde_json::json!({"private":"PRIVATE-CANARY"}))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn evaluator_result_pages_enforce_attempt_scope_and_budgets(pool: PgPool) {
+    use futures_util::FutureExt;
+
+    let (tenant, run, _) = fixture(&pool).await;
+    let executions: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM executions WHERE run_id=$1 ORDER BY id")
+            .bind(run)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let reference = ExecutionRef {
+        run_id: run,
+        run_shard: 0,
+        execution_id: executions[0],
+    };
+    let sibling = ExecutionRef {
+        execution_id: executions[1],
+        ..reference
+    };
+    let caller = UserContext::new(tenant, Uuid::now_v7()).unwrap();
+    let (config, role) = restricted(&pool, false).await;
+    let client = ExportClient::new(config).unwrap();
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let attempt = Uuid::now_v7();
+        let retry = Uuid::now_v7();
+        sqlx::query("INSERT INTO execution_attempts(tenant_id,id,run_id,run_shard,execution_id,attempt_no,status) VALUES($1,$2,$3,0,$4,1,'completed'),($1,$5,$3,0,$4,2,'completed')")
+            .bind(tenant).bind(attempt).bind(run).bind(reference.execution_id).bind(retry)
+            .execute(&pool).await.unwrap();
+        let one = ExportLimits::new(1, 4096).unwrap();
+        let empty = client.list_evaluator_results(caller, reference, attempt, one, None).await.unwrap();
+        assert!(empty.items.is_empty() && empty.next.is_none());
+        assert!(matches!(client.list_evaluator_results(caller, sibling, attempt, one, None).await,
+            Err(Error::AttemptNotFound(found)) if found == attempt));
+
+        let first = Uuid::nil();
+        let second = Uuid::now_v7();
+        seed_result(&pool, tenant, reference, attempt, second, "second").await;
+        seed_result(&pool, tenant, reference, attempt, first, "first").await;
+        seed_result(&pool, tenant, reference, retry, Uuid::now_v7(), "retry").await;
+        // The separate foreign keys allow this inconsistent pair; the read must reject it.
+        seed_result(&pool, tenant, sibling, attempt, Uuid::now_v7(), "wrong-execution").await;
+        sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=2 WHERE run_id=$1 AND run_shard=0 AND id=$3")
+            .bind(run).bind(retry).bind(reference.execution_id).execute(&pool).await.unwrap();
+
+        let (page, queries) = record_queries(client.list_evaluator_results(caller, reference, attempt, one, None)).await;
+        let page = page.unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, first);
+        assert_eq!(page.items[0].normalized_score, Some(0.75));
+        assert_eq!(page.items[0].evidence_state, "stale");
+        assert!(!serde_json::to_string(&page).unwrap().contains("PRIVATE-CANARY"));
+        assert_eq!(queries.iter().filter(|query| !query.starts_with("BEGIN")).count(), 4);
+        let cursor = EvaluatorResultCursor::parse(page.next.as_ref().unwrap().as_str()).unwrap();
+        assert!(EvaluatorResultCursor::parse("{}").is_err());
+        let byte_limit = ExportLimits::new(10, page.encoded_bytes as u32).unwrap();
+        let byte_page = client.list_evaluator_results(caller, reference, attempt, byte_limit, None).await.unwrap();
+        assert_eq!(byte_page.items.len(), 1);
+        assert!(byte_page.next.is_some());
+        assert!(matches!(client.list_evaluator_results(caller, reference, attempt, ExportLimits::new(10,2).unwrap(), None).await,
+            Err(Error::InvalidInput(_))));
+
+        let other_actor = UserContext::new(tenant, Uuid::now_v7()).unwrap();
+        let other_tenant = UserContext::new(Uuid::now_v7(), caller.actor_id()).unwrap();
+        for (context, key, id) in [
+            (other_actor, reference, attempt), (other_tenant, reference, attempt),
+            (caller, sibling, attempt), (caller, reference, retry),
+            (caller, ExecutionRef { run_shard: 1, ..reference }, attempt),
+            (caller, ExecutionRef { run_id: Uuid::now_v7(), ..reference }, attempt),
+        ] {
+            let (result, queries) = record_queries(client.list_evaluator_results(context, key, id, one, Some(&cursor))).await;
+            assert!(matches!(result, Err(Error::InvalidInput(_))));
+            assert!(queries.is_empty());
+        }
+
+        let next = client.list_evaluator_results(caller, reference, attempt, one, Some(&cursor)).await.unwrap();
+        assert_eq!(next.items.len(), 1);
+        assert_eq!(next.items[0].id, second);
+        assert!(next.next.is_none());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY {role} ON evaluator_results USING (false)")))
+            .execute(&pool).await.unwrap();
+        let hidden = client.list_evaluator_results(caller, reference, attempt, one, Some(&cursor)).await.unwrap();
+        assert!(hidden.items.is_empty() && hidden.next.is_none());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY {role} ON execution_attempts USING (false)")))
+            .execute(&pool).await.unwrap();
+        assert!(matches!(client.list_evaluator_results(caller, reference, attempt, one, Some(&cursor)).await,
+            Err(Error::AttemptNotFound(id)) if id == attempt));
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY {role} ON executions USING (false)")))
+            .execute(&pool).await.unwrap();
+        assert!(matches!(client.list_evaluator_results(caller, reference, attempt, one, Some(&cursor)).await,
+            Err(Error::ExecutionNotFound(id)) if id == reference.execution_id));
+    }).catch_unwind().await;
+    client.close().await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP OWNED BY {role}; DROP ROLE {role}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn hosted_export_uses_fixed_remote_binding_and_rechecks_placement(pool: PgPool) {
@@ -1325,6 +1459,14 @@ async fn hosted_export_uses_fixed_remote_binding_and_rechecks_placement(pool: Pg
         let (attempt, queries) = record_queries(client.read_attempt(context, reference, attempt_ids[0], 4096)).await;
         assert_eq!(attempt.unwrap().attempt.id, attempt_ids[0]);
         assert_eq!(queries.iter().filter(|query| !query.starts_with("BEGIN")).count(), 4);
+        let result_ids = [Uuid::nil(), Uuid::now_v7()];
+        for database in [&pool, &remote] {
+            seed_result(database, tenant, reference, attempt_ids[0], result_ids[0], "first").await;
+            seed_result(database, tenant, reference, attempt_ids[0], result_ids[1], "second").await;
+        }
+        let result_page = client.list_evaluator_results(context, reference, attempt_ids[0], one, None).await.unwrap();
+        assert_eq!(result_page.items[0].id, result_ids[0]);
+        let result_cursor = result_page.next.unwrap();
 
         // Model a completed cutover while the same client and reference stay in use.
         sqlx::query("UPDATE local_shard_admissions SET state='closed' WHERE run_id=$1 AND run_shard=$2")
@@ -1332,6 +1474,7 @@ async fn hosted_export_uses_fixed_remote_binding_and_rechecks_placement(pool: Pg
         assert!(matches!(client.read_execution(context, reference, 4096).await, Err(Error::Dependency(_))));
         assert!(matches!(client.list_attempts(context, reference, one, Some(&cursor)).await, Err(Error::Dependency(_))));
         assert!(matches!(client.read_attempt(context, reference, attempt_ids[0], 4096).await, Err(Error::Dependency(_))));
+        assert!(matches!(client.list_evaluator_results(context, reference, attempt_ids[0], one, Some(&result_cursor)).await, Err(Error::Dependency(_))));
         sqlx::query("UPDATE shard_placements SET database_alias='primary', route_version=route_version+1, write_epoch=write_epoch+1 WHERE run_id=$1 AND run_shard=$2")
             .bind(run).bind(reference.run_shard).execute(&pool).await.unwrap();
         let (routes, queries) = record_queries(lookup(context)).await;
@@ -1347,6 +1490,9 @@ async fn hosted_export_uses_fixed_remote_binding_and_rechecks_placement(pool: Pg
         assert!(resumed.next.is_none());
         let attempt = client.read_attempt(context, reference, attempt_ids[0], 4096).await.unwrap();
         assert_eq!(attempt.attempt.id, attempt_ids[0]);
+        let result_page = client.list_evaluator_results(context, reference, attempt_ids[0], one, Some(&result_cursor)).await.unwrap();
+        assert_eq!(result_page.items[0].id, result_ids[1]);
+        assert!(result_page.next.is_none());
 
         let wrong_tenant = UserContext::new(Uuid::now_v7(), context.actor_id()).unwrap();
         assert!(matches!(

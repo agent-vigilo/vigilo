@@ -199,6 +199,14 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
         execution_id: id,
     };
     let _ = export::AttemptCursor::parse;
+    let _ = export::EvaluatorResultCursor::parse;
+    operation::<export::EvaluatorResultPage>(ordinary.list_evaluator_results(
+        caller,
+        reference,
+        id,
+        Default::default(),
+        None,
+    ));
     operation::<export::AttemptDetail>(ordinary.read_attempt(caller, reference, id, 16_384));
     operation::<export::AttemptPage>(ordinary.list_attempts(
         caller,

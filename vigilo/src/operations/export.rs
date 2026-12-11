@@ -6,12 +6,17 @@
 //! no successful partial page. Interfaces own serialization and delivery.
 
 mod attempts;
+mod evaluator_results;
 mod reader;
 mod sql;
 mod types;
 pub use attempts::{
     AttemptCursor,
     AttemptPage,
+};
+pub use evaluator_results::{
+    EvaluatorResultCursor,
+    EvaluatorResultPage,
 };
 pub use reader::{
     ExportClient,
@@ -354,4 +359,26 @@ fn decode_bounded_detail<T: serde::de::DeserializeOwned + Serialize>(
         return Err(Error::InvalidInput(over_budget));
     }
     Ok(detail)
+}
+
+/// Appends an admitted record if its compact encoding also fits the page.
+/// A withheld or over-budget record ends the prefix at the last delivered key.
+fn append_page_record<T: serde::de::DeserializeOwned + Serialize>(
+    body: Option<String>,
+    items: &mut Vec<T>,
+    encoded_bytes: &mut usize,
+    limits: ExportLimits,
+) -> Result<bool, Error> {
+    let Some(body) = body else {
+        return Ok(false);
+    };
+    let item = serde_json::from_str(&body).map_err(|error| Error::Dependency(error.into()))?;
+    let compact = encoded_size(&item).map_err(|error| Error::Dependency(error.into()))?;
+    let cost = body.len().max(compact) + usize::from(!items.is_empty());
+    if *encoded_bytes + cost > limits.bytes() as usize {
+        return Ok(false);
+    }
+    items.push(item);
+    *encoded_bytes += cost;
+    Ok(true)
 }
