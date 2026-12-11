@@ -343,21 +343,7 @@ async fn changed_membership_and_stale_ownership_cannot_seal(pool: PgPool) {
             .to_string()
             .contains("admission")
     );
-    // SQLx queues rollback when the rejected transaction is dropped. Wait for
-    // its claim to be released before requiring progress from the nonblocking
-    // aggregator; another pool connection can otherwise correctly defer.
-    // This standalone statement releases its own transaction lock on completion.
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        sqlx::query(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text || ':summary', 4))",
-        )
-        .bind(run)
-        .execute(&pool),
-    )
-    .await
-    .expect("rejected aggregation must release its claim after rollback")
-    .unwrap();
+    wait_for_aggregation_claim_release(&pool, run, 4).await;
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM run_chunk_settlement_consumptions WHERE run_id=$1 AND consumed"
