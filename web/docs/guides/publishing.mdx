@@ -252,9 +252,10 @@ collection pinned when resuming a specific installation.
 ### Releasing A Collection
 
 Publishing the versioned Vigilo GitHub release starts the crate release
-workflow. After the release commit passes CI, the workflow calls **Release
-Core Evaluators** to test and build the evaluator packages and compare
-them with the latest published collection. A collection release lists
+workflow. It reuses CI for the exact tagged commit or runs **Build** if needed.
+Once verification succeeds, the workflow calls **Release Core Evaluators** to
+test and build the evaluator packages and compare them with the latest
+published collection. A collection release lists
 added, updated, and removed evaluator versions in its release notes.
 The workflow reuses an unchanged collection when it has `BLAKE3SUMS` and its
 manifest signature verifies against a public key bundled with the new CLI.

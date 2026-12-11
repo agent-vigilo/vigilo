@@ -1,6 +1,8 @@
 # Add isolated distributed test dependencies to docker-compose.single.yml.
 x-test-postgres: &test-postgres
   image: postgres:16-alpine
+  # Runtime recovery can lock many partitions while other fixtures are active.
+  command: ["postgres", "-c", "max_locks_per_transaction=256"]
   environment:
     POSTGRES_USER: postgres
     POSTGRES_PASSWORD: password

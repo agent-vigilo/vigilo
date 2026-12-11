@@ -54,19 +54,16 @@ impl Databases {
     }
     pub async fn setup(&mut self, restricted: bool) -> anyhow::Result<()> {
         for i in 0..2 {
-            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-                "CREATE DATABASE {}",
-                self.names[i]
-            )))
-            .execute(&self.bases[i])
-            .await?;
+            create_fixture_database(&self.bases[i], &self.names[i]).await?;
             let mut url = self.bases[i].connect_options().to_url_lossy();
             url.set_path(&self.names[i]);
             url.set_query(None);
             self.urls.push(url.to_string());
             let pool = connect(url.as_str()).await?;
             self.admin.push(pool);
-            migrate(&self.admin[i]).await?;
+            if !uses_migrated_template() {
+                migrate(&self.admin[i]).await?;
+            }
         }
         seed_sentiment_evaluator(&self.urls[0]).await?;
         sqlx::query("UPDATE database_placements SET database_url_env='DATABASE_URL',role='control' WHERE alias='primary'").execute(&self.admin[0]).await?;

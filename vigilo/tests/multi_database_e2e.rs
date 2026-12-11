@@ -1340,7 +1340,7 @@ impl E2eFixture {
         let agent = MockAgent::start(broker_ca.as_deref())?;
         let primary = connect(&config.primary_url).await?;
         let shard = connect(&config.shard_url).await?;
-        if !with_system_file {
+        if !with_system_file && !uses_migrated_template() {
             migrate(&primary).await?;
             migrate(&shard).await?;
         }
@@ -1414,8 +1414,20 @@ impl IntegrationConfig {
     }
 
     async fn isolated(mut self) -> anyhow::Result<Self> {
-        (self.primary_url, self.shard_url) =
-            support::isolated_postgres_urls(&self.primary_url, &self.shard_url).await?;
+        if uses_migrated_template() {
+            for address in [&mut self.primary_url, &mut self.shard_url] {
+                let mut url = url::Url::parse(address)?;
+                let database = format!("vigilo_test_{}", Uuid::now_v7().simple());
+                let base = connect(address).await?;
+                create_fixture_database(&base, &database).await?;
+                base.close().await;
+                url.set_path(&database);
+                *address = url.into();
+            }
+        } else {
+            (self.primary_url, self.shard_url) =
+                support::isolated_postgres_urls(&self.primary_url, &self.shard_url).await?;
+        }
         Ok(self)
     }
 }
@@ -1590,6 +1602,27 @@ fn handle_agent_request(stream: &mut (impl Read + Write)) -> anyhow::Result<()> 
 
 async fn connect(url: &str) -> anyhow::Result<PgPool> {
     Ok(PgPoolOptions::new().max_connections(5).connect(url).await?)
+}
+
+/// The distributed runner configures this only after migrating both templates.
+fn uses_migrated_template() -> bool {
+    std::env::var("VIGILO_E2E_USE_MIGRATED_TEMPLATE").as_deref() == Ok("1")
+}
+
+/// Clone PostgreSQL's template1 into a generated fixture database.
+async fn create_fixture_database(pool: &PgPool, database: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        database.len() <= 63
+            && database.starts_with(|ch: char| ch.is_ascii_lowercase())
+            && database
+                .bytes()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == b'_'),
+        "invalid fixture database name"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
