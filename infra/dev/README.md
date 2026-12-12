@@ -62,10 +62,10 @@ docker compose --env-file infra/dev/.env.single \
   up setup
 ```
 
-Compose passes `--skip-evaluators` to its database setup jobs. To run the
-example, install the signed official collection with `vigilo setup` using
-the host database and storage bindings. The [quickstart](../../web/docs/guides/getting-started.mdx)
-includes the shell environment and exact commands.
+Compose passes `--skip-evaluators` to its database setup jobs. The
+[quickstart](../../web/docs/guides/getting-started.mdx#docker-compose-quickstart)
+shows how to install the signed official collection and test the bundled
+evaluator from inside Compose.
 
 Start the full single-database runtime:
 
@@ -75,12 +75,25 @@ docker compose --env-file infra/dev/.env.single \
   up -d
 ```
 
-Host-side commands use published ports:
+Host-side commands use published ports and the credentials in `.env.single`.
+Load the environment before running Vigilo from your host. In Bash:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:password@localhost:5432/agent_vigilo
-export MESSAGING_URL=amqp://guest:guest@localhost:5672
+set -a
+. infra/dev/.env.single
+set +a
 export VIGILO_SYSTEM_CONFIG="$PWD/System.toml"
+```
+
+In PowerShell:
+
+```powershell
+Get-Content infra/dev/.env.single | ForEach-Object {
+  if ($_ -match '^([A-Z_][A-Z0-9_]*)=(.*)$') {
+    Set-Item -Path "Env:$($Matches[1])" -Value $Matches[2]
+  }
+}
+$env:VIGILO_SYSTEM_CONFIG = (Resolve-Path System.toml).Path
 ```
 
 ## Local Evaluator Bootstrap

@@ -1,7 +1,7 @@
 ---
 sidebar_label: Getting Started
 title: Getting Started
-description: Run your first Agent Vigilo evaluation and see how evaluators, runs, workers, and gates fit together.
+description: Run your first evaluator with Docker Compose or configure Vigilo for your own services.
 sidebar_position: 1
 keywords:
   - Agent Vigilo getting started
@@ -14,90 +14,88 @@ keywords:
 
 # Getting Started
 
-Run the bundled sentiment evaluation against a local llama.cpp agent. The example profile selects the agent and evaluator, the dataset supplies the cases, and the run scorecard tells you whether the release gate passed.
+- [Docker Compose quickstart](#docker-compose-quickstart) is the fastest way to try Vigilo or develop an evaluator. Run your first evaluator in about five minutes with cached images and a cached build.
+- [Use your own services](#use-your-own-services) to run Vigilo with your PostgreSQL, RabbitMQ, and object storage.
 
-## Prerequisites
+## Docker Compose quickstart
 
-From a checkout of the Vigilo repository, you need Rust and Cargo for the CLI, Docker Compose for the local stack, and the Qwen GGUF model at `models/qwen2.5-0.5b-instruct-q4_k_m.gguf`. Run the commands from the repository root.
+Run these commands from the repository root with Docker Compose. The first start also pulls images, compiles Vigilo in Docker, and downloads the signed official evaluator collection. The quickstart uses sample input, so you can start before downloading a model.
+
+The development stack uses plaintext service connections. For your own deployment, follow the [post-quantum configuration and verification guide](../architecture/security.mdx#post-quantum-deployment).
+
+Start PostgreSQL and Ceph, then open a shell with the cluster's configuration and the repository mounted at `/workspace`.
+
+```shell
+docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml up -d --wait postgres ceph
+docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml run --rm --no-deps setup bash
+```
+
+In that shell, apply database setup, install the signed evaluators, and test the bundled sentiment evaluator.
+
+```bash
+cargo run --locked -p vigilo -- setup
+cargo run --locked -p vigilo -- evaluator test 'vigilo/sentiment-basic-en:0.1.0' \
+  --input-file evaluators/sentiment-basic-en/example-input.json
+exit
+```
+
+The command loads the evaluator from the cluster registry and prints its measurement for the sample input. From here, [create your own evaluator](./creating-evaluators.mdx), continue with a full run against a local agent, or [stop the stack](#stop-the-stack).
 
 ## Start the local stack
 
-:::warning[The development stack uses plaintext]
+To run the bundled dataset through the coordinator and worker, put the Qwen GGUF model at `models/qwen2.5-0.5b-instruct-q4_k_m.gguf`. The example profile selects the llama.cpp agent and the bundled evaluator. Its scorecard tells you whether the release gate passed.
 
-The repository's `System.toml` permits local HTTP, AMQP, and plaintext database connections. For a protected deployment, use the [post-quantum configuration and verification guide](../architecture/security.mdx#post-quantum-deployment).
+From the repository root on your host, start the rest of the stack and open the coordinator's shell to issue Vigilo commands against it.
 
-:::
-
-Load the development database URL and storage credentials into the shell where you will run the CLI. In Bash:
-
-```bash
-set -a
-. infra/dev/.env.single
-set +a
-export VIGILO_SYSTEM_CONFIG="$PWD/System.toml"
-```
-
-<details>
-<summary>PowerShell environment setup</summary>
-
-```powershell
-Get-Content infra/dev/.env.single | ForEach-Object {
-  if ($_ -match '^([A-Z_][A-Z0-9_]*)=(.*)$') {
-    Set-Item -Path "Env:$($Matches[1])" -Value $Matches[2]
-  }
-}
-$env:VIGILO_SYSTEM_CONFIG = (Resolve-Path System.toml).Path
-```
-
-</details>
-
-Start the services and wait for PostgreSQL and Ceph to be ready. Compose applies
-the database migrations. Run setup with evaluators enabled to install the signed
-official collection from GitHub Releases. The example uses
-`vigilo/sentiment-basic-en:0.1.0`.
-
-```bash
-docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml up -d --wait postgres ceph
-cargo run -p vigilo -- setup
+```shell
 docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml up -d
+docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml exec coordinator bash
 ```
 
-## Validate the example
+### Validate the example
 
 ```bash
-cargo run -p vigilo -- run validate --profile-file example/profile.yaml --dataset-file example/dataset.yaml
+cargo run --locked -p vigilo -- run validate --profile-file example/profile.yaml --dataset-file example/dataset.yaml
 ```
 
 Validation checks that each case matches a profile group and that its evaluator is available in the registry.
 
-## Create a run and read its result
+### Create a run and read its result
 
 ```bash
-cargo run -p vigilo -- run create --profile-file example/profile.yaml --dataset-file example/dataset.yaml
+cargo run --locked -p vigilo -- run create --profile-file example/profile.yaml --dataset-file example/dataset.yaml
 ```
 
 Copy the returned `run_id`. Replace `RUN_ID` below with that value. The first command watches the run until it finishes. The second shows the scorecard, including when the gate fails.
 
 ```bash
-cargo run -p vigilo -- run watch RUN_ID --timeout-seconds 900
-cargo run -p vigilo -- run results RUN_ID
+cargo run --locked -p vigilo -- run watch RUN_ID --timeout-seconds 900
+cargo run --locked -p vigilo -- run results RUN_ID
 ```
 
-## Use it as a gate
+### Use it as a gate
 
 In CI, use the exit status of `run watch`. A failed gate, failed run, or timeout exits with an error. To investigate a result, export the case and evaluator evidence:
 
 ```bash
-cargo run -p vigilo -- run export RUN_ID --format jsonl > results.jsonl
+cargo run --locked -p vigilo -- run export RUN_ID --format jsonl > results.jsonl
 ```
 
 The example's `quality_release` gate requires complete coverage, zero errors or abstentions, and a mean quality score of at least 0.85. See [how scores are calculated](../configuration/run-profile.mdx#result-calculation) to interpret the results.
 
-To stop the local stack and keep its data volumes for another run:
+## Stop the stack
 
-```bash
+Run this from the host to stop the stack and keep its data volumes. Exit the container shell first if it is still open.
+
+```shell
 docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml down
 ```
+
+## Use your own services
+
+Install the released CLI with `cargo install vigilo --locked`. Configure your database, messaging, and storage in [System.toml](../configuration/system-toml.mdx), then run `vigilo --config /path/to/System.toml setup`. Use the same configuration for the coordinator, workers, and CLI commands. Supply connection URLs and credentials through the variables and bindings referenced by that file.
+
+See the [CLI reference](./cli-reference.mdx) for commands to start the runtime and submit runs from your host or CI.
 
 ## Next steps
 

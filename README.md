@@ -51,8 +51,8 @@ A run completes after exact chunk settlement, including when retained results ar
 
 ## Start Here
 
-- [Getting started](https://agentvigilo.com/docs/guides/getting-started): run your first evaluation.
-- [System.toml](System.toml) selects the standalone development services.
+- [Docker Compose quickstart](https://agentvigilo.com/docs/guides/getting-started#docker-compose-quickstart) runs your first evaluator in about five minutes with cached images and a cached build.
+- [Use your own services](https://agentvigilo.com/docs/guides/getting-started#use-your-own-services) with the installed CLI and a `System.toml` for your deployment.
 - [CLI reference](https://agentvigilo.com/docs/guides/cli-reference): canonical commands for evaluators, runs, databases, and rebalancing.
 - [Architecture overview](https://agentvigilo.com/docs/architecture/structure/): containers, components, flows, and state diagrams.
 - [Scale-out and shard migration](https://agentvigilo.com/docs/architecture/scaling): 128 logical run shards and expansion guidance.
