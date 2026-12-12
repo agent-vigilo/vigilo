@@ -355,7 +355,7 @@ not qualify as performance evidence.
 
 For a candidate change:
 
-1. Run the affected correctness tiers from the [test-tier guide](../README.md#test-tiers).
+1. Run the affected correctness tiers from the [test-tier guide](../CONTRIBUTING.md#test-tiers).
 2. Build immutable baseline and candidate snapshots for the exclusive canonical host.
 3. Compare the affected workload contracts under a published gating profile:
 
@@ -722,7 +722,7 @@ counters immediately around the worker, before its oracle, and reports control a
 execution categories separately. Run that opt-in matrix alone on its PostgreSQL
 server so resets or statistics eviction cannot invalidate its observations.
 
-With the [distributed test services](../README.md#test-tiers) configured and
+With the [distributed test services](../CONTRIBUTING.md#test-tiers) configured and
 `pg_stat_statements` installed in `public` on both databases, run the routed matrix:
 
 ```bash
