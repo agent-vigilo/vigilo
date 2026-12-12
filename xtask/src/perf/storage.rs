@@ -268,7 +268,12 @@ fn verify_bytes(reference: &Value, bytes: &[u8]) -> Result<()> {
     );
     Ok(())
 }
-fn parse_segment(bytes: &[u8], dataset: &str, start: i32, end: i32) -> Result<Vec<Value>> {
+pub(super) fn parse_segment(
+    bytes: &[u8],
+    dataset: &str,
+    start: i32,
+    end: i32,
+) -> Result<Vec<Value>> {
     ensure!(bytes.last() == Some(&b'\n'), "fixture segment is truncated");
     let mut lines = bytes[..bytes.len() - 1].split(|c| *c == b'\n');
     let header: Value = serde_json::from_slice(lines.next().context("missing segment header")?)?;

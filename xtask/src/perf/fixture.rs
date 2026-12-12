@@ -331,7 +331,7 @@ fn dataset_value(identity: &str, case_count: usize, payload_bytes: usize) -> Val
     })
 }
 
-fn stable_uuid(value: &str) -> Uuid {
+pub(super) fn stable_uuid(value: &str) -> Uuid {
     let digest = blake3::derive_key("vigilo performance fixture UUID v1", value.as_bytes());
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest[..16]);

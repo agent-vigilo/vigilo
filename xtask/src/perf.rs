@@ -36,6 +36,7 @@
 mod artifact;
 mod build;
 mod calibration;
+mod case_storage;
 mod check;
 mod command;
 mod config;
@@ -85,6 +86,8 @@ pub struct PerfArgs {
 
 #[derive(Debug, Subcommand)]
 enum PerfCommand {
+    /// Measure sequential case segment rewrites and local reads across publications.
+    CaseStorage(case_storage::Args),
     /// Verify that the harness is safe and ready before local or CI use.
     Check(check::CheckArgs),
     /// Create a reusable, verified test subject from one Vigilo revision.
@@ -121,6 +124,7 @@ pub struct FixtureArgs {
 /// Dispatches a parsed performance-harness command and returns its process code.
 pub fn run(args: PerfArgs) -> Result<u8> {
     match args.command {
+        PerfCommand::CaseStorage(args) => case_storage::execute(args),
         PerfCommand::Check(args) => check::execute(args),
         PerfCommand::Build(args) => build::execute(args),
         PerfCommand::Run(args) => command::run_single(args),

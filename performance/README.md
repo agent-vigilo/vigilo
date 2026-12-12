@@ -16,6 +16,35 @@ Cancellation, terminal reads, exports, shard movement, rebalance, and logical
 placement workloads add routed database clones only when their selected tuple
 requires them. Their setup remains outside the measured process boundary.
 
+## Benchmark decisions
+
+The [case storage comparison](decisions/case-storage.md) records the alternatives,
+how to compare them, and what evidence supports a storage decision. Keep the
+reviewed measurements and rationale in Git so they outlive individual runs.
+
+### Sequential case storage
+
+```bash
+cargo perf case-storage --cases 1000 --payload 1024 --publications 100
+```
+
+This service-free command measures segment rewrites on local disk. Choose
+1,000 or 10,000 cases with 1,024 or 16,384 bytes of padding, or 50,000 cases
+with 1,024 bytes. Each append and edit history accepts 1–100 publications.
+The command prints the BLAKE3 digest and path of `case-storage.json` under
+`target/perf/runs`. It removes the temporary segments after each history.
+
+The benchmark checks its encoder against the canonical segment fixture, then
+flattens synthetic files in order. Each publication rebuilds the segments and
+writes only missing digests. Verification rereads the published data outside
+the write timer. Cold reads start without an application buffer. Warm reads
+decode the same buffer again. Both can benefit from the OS page cache.
+
+Use these results to compare segment counts and bytes. The local timings
+include fixture encoding or parsing and exclude production ingestion, SQL,
+index writes and object storage network traffic. Use the ingestion profiles
+for service-backed creation measurements.
+
 ## Module Overview
 
 - `build` snapshots the release executable and workspace-independent setup
