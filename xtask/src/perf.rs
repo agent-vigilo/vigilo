@@ -86,7 +86,7 @@ pub struct PerfArgs {
 
 #[derive(Debug, Subcommand)]
 enum PerfCommand {
-    /// Measure sequential case segment rewrites and local reads across publications.
+    /// Measure case segment rewrites and local reads across publications.
     CaseStorage(case_storage::Args),
     /// Verify that the harness is safe and ready before local or CI use.
     Check(check::CheckArgs),

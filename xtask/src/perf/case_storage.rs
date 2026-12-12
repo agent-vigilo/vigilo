@@ -1,4 +1,4 @@
-//! Service-free sequential segment benchmark. Replay deterministic file edits
+//! Service-free sequential and per-file segment benchmark. Replay deterministic file edits
 //! against a local content-addressed directory. Only segment bytes are in scope:
 //! SQL, index objects, network and production CLI overhead belong to service runs.
 //! The storage oracle independently checks each publication before accepting it.
@@ -34,6 +34,9 @@ const DATASET: &str = "018f1111-1111-7111-8111-111111111111";
 
 #[derive(Debug, clap::Args, Serialize)]
 pub(super) struct Args {
+    /// Segment the flattened dataset or restart segment positions in each file.
+    #[arg(long, value_enum, default_value_t = Layout::Sequential)]
+    layout: Layout,
     /// Initial case count from the ingestion baseline.
     #[arg(long, default_value_t = 1000)]
     cases: usize,
@@ -43,6 +46,13 @@ pub(super) struct Args {
     /// Number of incremental publications per history.
     #[arg(long, default_value_t = 100)]
     publications: usize,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+enum Layout {
+    Sequential,
+    PerFile,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -124,6 +134,11 @@ fn change(files: &mut Files, kind: Change, n: usize, step: usize) {
 
 #[derive(Debug, Clone)]
 struct Segment {
+    // Only the encoded position belongs to the immutable object. Global
+    // positions live in the publication and may shift without rewriting it.
+    global: usize,
+    local: usize,
+    count: usize,
     digest: String,
     size: usize,
 }
@@ -135,6 +150,8 @@ struct Sample {
     written: usize,
     written_bytes: usize,
     publish_us: u64,
+    cold_scan_reads: usize,
+    cold_scan_bytes: usize,
 }
 
 fn encode(start: usize, records: &[Case], padding: &str) -> Result<Vec<u8>> {
@@ -185,32 +202,53 @@ fn preflight() -> Result<()> {
     Ok(())
 }
 
-fn publish(dir: &Path, files: &Files, padding: &str) -> Result<(Vec<Segment>, Sample)> {
+fn publish(
+    dir: &Path,
+    files: &Files,
+    padding: &str,
+    layout: Layout,
+) -> Result<(Vec<Segment>, Sample)> {
     let mut sample = Sample::default();
     let mut segments = Vec::new();
     let mut cases = files.iter().flatten().copied();
+    let mut global = 0;
     let started = Instant::now();
-    loop {
-        let records: Vec<_> = cases.by_ref().take(WIDTH).collect();
-        if records.is_empty() {
-            break;
+    let lengths: Vec<_> = match layout {
+        Layout::Sequential => vec![files.iter().map(Vec::len).sum()],
+        Layout::PerFile => files.iter().map(Vec::len).collect(),
+    };
+    for length in lengths {
+        for local in (0..length).step_by(WIDTH) {
+            let count = WIDTH.min(length - local);
+            let records: Vec<_> = cases.by_ref().take(count).collect();
+            let bytes = encode(local, &records, padding)?;
+            let digest = blake3::hash(&bytes).to_hex().to_string();
+            let path = dir.join(&digest);
+            if !path.try_exists()? {
+                fs::write(path, &bytes)?;
+                sample.written += 1;
+                sample.written_bytes += bytes.len();
+            }
+            sample.bytes += bytes.len();
+            segments.push(Segment {
+                global,
+                local,
+                count,
+                digest,
+                size: bytes.len(),
+            });
+            global += count;
         }
-        let bytes = encode(segments.len() * WIDTH, &records, padding)?;
-        let digest = blake3::hash(&bytes).to_hex().to_string();
-        let path = dir.join(&digest);
-        if !path.try_exists()? {
-            fs::write(path, &bytes)?;
-            sample.written += 1;
-            sample.written_bytes += bytes.len();
-        }
-        sample.bytes += bytes.len();
-        segments.push(Segment {
-            digest,
-            size: bytes.len(),
-        });
     }
     sample.publish_us = started.elapsed().as_micros().try_into()?;
     sample.segments = segments.len();
+    // Count one fetch per distinct chunk touching a segment. Check this
+    // projection against actual local reads at each timed checkpoint.
+    for segment in &segments {
+        let reads = (segment.global + segment.count - 1) / WIDTH - segment.global / WIDTH + 1;
+        sample.cold_scan_reads += reads;
+        sample.cold_scan_bytes += reads * segment.size;
+    }
     Ok((segments, sample))
 }
 
@@ -228,66 +266,139 @@ fn read(dir: &Path, segment: &Segment) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn verify(dir: &Path, segments: &[Segment], files: &Files, padding: &str) -> Result<()> {
+fn decode(segment: &Segment, bytes: &[u8]) -> Result<Vec<Value>> {
+    parse_segment(
+        bytes,
+        DATASET,
+        segment.local.try_into()?,
+        (segment.local + segment.count).try_into()?,
+    )
+}
+
+fn verify(
+    dir: &Path,
+    segments: &[Segment],
+    files: &Files,
+    padding: &str,
+    layout: Layout,
+) -> Result<()> {
     let mut expected = files.iter().flatten();
-    let count = expected.clone().count();
-    ensure!(
-        segments.len() == count.div_ceil(WIDTH),
-        "unexpected segment count"
-    );
-    for (i, segment) in segments.iter().enumerate() {
-        let start = i * WIDTH;
-        let bytes = read(dir, segment)?;
-        let records = parse_segment(
-            &bytes,
-            DATASET,
-            start.try_into()?,
-            count.min(start + WIDTH).try_into()?,
-        )?;
-        for record in records {
+    let count = files.iter().map(Vec::len).sum::<usize>();
+    let mut global = 0;
+    let mut file_start = 0;
+    let mut file_end = 0;
+    let mut lengths = files.iter().map(Vec::len);
+    for segment in segments {
+        let (local, remaining) = match layout {
+            Layout::Sequential => (global, count - global),
+            Layout::PerFile => {
+                while global == file_end {
+                    file_start = file_end;
+                    file_end += lengths
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("extra file segment"))?;
+                }
+                (global - file_start, file_end - global)
+            }
+        };
+        ensure!(
+            segment.global == global
+                && segment.local == local
+                && segment.count == remaining.min(WIDTH)
+                && remaining > 0,
+            "incorrect segment boundary"
+        );
+        for record in decode(segment, &read(dir, segment)?)? {
             ensure!(
                 Some(&record["source"])
                     == expected.next().map(|case| case.source(padding)).as_ref(),
                 "unexpected case or revision"
             );
         }
+        global += segment.count;
     }
-    ensure!(expected.next().is_none(), "incomplete snapshot");
+    ensure!(
+        global == count && expected.next().is_none(),
+        "incomplete snapshot"
+    );
     Ok(())
 }
 
 // A cold access starts with no application buffer. The immediate replay
 // reuses the verified bytes. Neither measurement evicts the OS page cache.
-fn scan(dir: &Path, segments: &[Segment], count: usize) -> Result<Value> {
+fn scan(
+    dir: &Path,
+    segments: &[Segment],
+    files: &Files,
+    padding: &str,
+    sample: &Sample,
+) -> Result<Value> {
     let mut cold = Vec::new();
     let mut warm = Vec::new();
-    for (i, segment) in segments.iter().enumerate() {
-        let start = i * WIDTH;
+    let mut reads = 0;
+    let mut traffic = 0;
+    let mut expected = files.iter().flatten();
+    let count = expected.clone().count();
+    for start in (0..count).step_by(WIDTH) {
         let end = count.min(start + WIDTH);
+        let first = segments.partition_point(|s| s.global + s.count <= start);
+        let last = segments.partition_point(|s| s.global < end);
+        let span = &segments[first..last];
+        ensure!(
+            (1..=4).contains(&span.len()),
+            "chunk exceeds the four-segment buffer budget"
+        );
         let now = Instant::now();
-        let bytes = read(dir, segment)?;
-        std::hint::black_box(parse_segment(
-            &bytes,
-            DATASET,
-            start.try_into()?,
-            end.try_into()?,
-        )?);
+        let buffers = span
+            .iter()
+            .map(|s| read(dir, s))
+            .collect::<Result<Vec<_>>>()?;
+        let decode_chunk = || -> Result<Vec<Value>> {
+            let mut result = Vec::with_capacity(end - start);
+            for (segment, bytes) in span.iter().zip(&buffers) {
+                let records = decode(segment, bytes)?;
+                result.extend(
+                    records
+                        .into_iter()
+                        .take(end - segment.global)
+                        .skip(start.saturating_sub(segment.global)),
+                );
+            }
+            Ok(result)
+        };
+        let records = decode_chunk()?;
         cold.push(now.elapsed().as_nanos() as u64);
         let now = Instant::now();
-        std::hint::black_box(parse_segment(
-            &bytes,
-            DATASET,
-            start.try_into()?,
-            end.try_into()?,
-        )?);
+        let replay = decode_chunk()?;
         warm.push(now.elapsed().as_nanos() as u64);
+        reads += buffers.len();
+        traffic += buffers.iter().map(Vec::len).sum::<usize>();
+        ensure!(
+            records.len() == end - start && records == replay,
+            "incorrect chunk replay"
+        );
+        for record in records {
+            ensure!(
+                Some(&record["source"])
+                    == expected.next().map(|case| case.source(padding)).as_ref(),
+                "incorrect chunk membership"
+            );
+        }
     }
+    ensure!(
+        expected.next().is_none()
+            && reads == sample.cold_scan_reads
+            && traffic == sample.cold_scan_bytes,
+        "cold scan disagrees with publication"
+    );
     fn distribution(mut ns: Vec<u64>) -> Value {
         ns.sort_unstable();
         json!({"p50_ns":ns[ns.len().div_ceil(2)-1],"p95_ns":ns[(ns.len()*95).div_ceil(100)-1],
             "total_ns":ns.iter().sum::<u64>()})
     }
-    Ok(json!({"chunks":segments.len(),"cold":distribution(cold),"warm":distribution(warm)}))
+    Ok(
+        json!({"chunks":cold.len(),"segment_reads":reads,"bytes":traffic,"cold":distribution(cold),"warm":distribution(warm)}),
+    )
 }
 
 fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<Value>> {
@@ -295,8 +406,8 @@ fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<V
     let dir = scratch.path();
     let padding = "x".repeat(args.payload);
     let base = initial(shape, args.cases);
-    let (original, fresh) = publish(dir, &base, &padding)?;
-    verify(dir, &original, &base, &padding)?;
+    let (original, fresh) = publish(dir, &base, &padding, args.layout)?;
+    verify(dir, &original, &base, &padding, args.layout)?;
     let pinned: BTreeSet<_> = original.iter().map(|s| &s.digest).collect();
     let mut rows =
         vec![json!({"shape":shape,"history":kind,"change":Change::Fresh,"step":0,"sample":fresh})];
@@ -306,12 +417,12 @@ fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<V
     let steps = if repeated { args.publications } else { 1 };
     for step in 1..=steps {
         change(&mut files, kind, args.cases, step);
-        let (segments, sample) = publish(dir, &files, &padding)?;
-        verify(dir, &segments, &files, &padding)?;
+        let (segments, sample) = publish(dir, &files, &padding, args.layout)?;
+        verify(dir, &segments, &files, &padding, args.layout)?;
         let mut row =
             json!({"shape":shape,"history":kind,"change":kind,"step":step,"sample":sample});
         if repeated && (matches!(step, 1 | 10 | 50 | 100) || step == steps) {
-            row["reads"] = scan(dir, &segments, files.iter().map(Vec::len).sum())?;
+            row["reads"] = scan(dir, &segments, &files, &padding, &sample)?;
         }
         rows.push(row);
         // Retain the initial snapshot and the latest publication only.
@@ -323,7 +434,7 @@ fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<V
         }
         previous = segments;
     }
-    verify(dir, &original, &base, &padding)?;
+    verify(dir, &original, &base, &padding, args.layout)?;
     scratch.close()?;
     Ok(rows)
 }
@@ -369,7 +480,7 @@ pub(super) fn execute(args: Args) -> Result<u8> {
     let report = output.join("case-storage.json");
     artifact::atomic_json(
         &report,
-        &json!({"schema":"case-storage-comparison/v1","layout":"sequential",
+        &json!({"schema":"case-storage-comparison/v1","layout":args.layout,
         "seed":SEED,"args":args,"segment_cases":WIDTH,"segment_bytes":MAX_BYTES,
         "benchmark_blake3":blake3::hash(include_bytes!("case_storage.rs")).to_hex().to_string(),
         "platform":std::env::consts::OS,"arch":std::env::consts::ARCH,
@@ -388,18 +499,52 @@ mod tests {
         preflight()?;
         let temp = tempfile::tempdir()?;
         let mut files = initial(Shape::Single, 1000);
-        let (first, fresh) = publish(temp.path(), &files, "")?;
+        let (first, fresh) = publish(temp.path(), &files, "", Layout::Sequential)?;
         assert_eq!(fresh.written, 10);
         let original = files.clone();
-        assert_eq!(publish(temp.path(), &files, "")?.1.written, 0);
+        assert_eq!(
+            publish(temp.path(), &files, "", Layout::Sequential)?
+                .1
+                .written,
+            0
+        );
         change(&mut files, Change::Insert, 1000, 1);
-        let (next, sample) = publish(temp.path(), &files, "")?;
+        let (next, sample) = publish(temp.path(), &files, "", Layout::Sequential)?;
         assert_eq!((sample.segments, sample.written), (11, 6));
-        verify(temp.path(), &first, &original, "")?;
-        verify(temp.path(), &next, &files, "")?;
-        assert!(verify(temp.path(), &next, &original, "").is_err());
+        verify(temp.path(), &first, &original, "", Layout::Sequential)?;
+        verify(temp.path(), &next, &files, "", Layout::Sequential)?;
+        assert!(verify(temp.path(), &next, &original, "", Layout::Sequential).is_err());
         fs::write(temp.path().join(&first[0].digest), b"bad")?;
-        assert!(verify(temp.path(), &first, &original, "").is_err());
+        assert!(verify(temp.path(), &first, &original, "", Layout::Sequential).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn file_boundaries_isolate_changes_and_preserve_cross_file_reads() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let mut files = initial(Shape::Balanced, 1000);
+        let base = files.clone();
+        let (first, _) = publish(dir, &base, "", Layout::PerFile)?;
+        files[0].push(Case {
+            id: 1000,
+            revision: 0,
+        });
+        let (mut next, sample) = publish(dir, &files, "", Layout::PerFile)?;
+        assert_eq!((sample.written, sample.segments), (1, 11));
+        assert_eq!(sample.cold_scan_reads, 20);
+        verify(dir, &next, &files, "", Layout::PerFile)?;
+        let reads = scan(dir, &next, &files, "", &sample)?;
+        assert_eq!(reads["chunks"], 11);
+        assert_eq!(reads["segment_reads"], 20);
+        assert!(verify(dir, &next, &files, "", Layout::Sequential).is_err());
+        next[2].local = 101;
+        assert!(verify(dir, &next, &files, "", Layout::PerFile).is_err());
+        files.reverse();
+        let (reordered, stats) = publish(dir, &files, "", Layout::PerFile)?;
+        assert_eq!(stats.written, 0);
+        verify(dir, &reordered, &files, "", Layout::PerFile)?;
+        verify(dir, &first, &base, "", Layout::PerFile)?;
         Ok(())
     }
 
@@ -407,6 +552,7 @@ mod tests {
     fn replay_checks_changes_and_removes_owned_files() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let args = Args {
+            layout: Layout::Sequential,
             cases: 1000,
             payload: 1024,
             publications: 2,

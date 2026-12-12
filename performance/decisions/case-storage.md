@@ -1,7 +1,8 @@
 # Case storage across dataset publications
 
 **Open.** The [sequential baseline](2026-12-12-sequential-storage.md) measures
-local segment rewrites. No alternative layout has been measured yet.
+local segment rewrites. The [independent file comparison](2026-12-12-per-file-storage.md)
+shows how much category appends save and when extra reads consume those savings.
 
 Does writing only changed cases save enough work to justify extra worker reads
 and compaction? The answer depends on how often people edit a dataset and
