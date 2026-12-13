@@ -1,34 +1,19 @@
 # Case storage across dataset publications
 
-**Open.** The [sequential baseline](2026-12-12-sequential-storage.md) measures
-local segment rewrites. The [independent file comparison](2026-12-12-per-file-storage.md)
-shows how much category appends save and when extra reads consume those savings.
-The [ordered page comparison](2026-12-12-ordered-pages.md) tests whether local
-splits keep middle insertions cheap over repeated publications.
-The [append-only comparison](2026-12-12-append-only.md) includes deletion
-markers, compaction traffic and a side-by-side comparison of all four layouts.
-The [execution chunk comparison](2026-12-12-chunk-alignment.md) measures how
-changing worker task boundaries affects object reads and task counts.
-The [database comparison](2026-12-12-chunk-cost.md) measures the extra
-work to schedule, lease and settle smaller chunks.
-The [case browsing comparison](2026-12-12-case-browsing.md) separates cursor
-queries from the storage cost of loading full cases in page order.
-The [scale comparison](2026-12-12-case-scale.md) repeats the ten-file
-histories at larger case counts and payload sizes.
-The [Ceph comparison](2026-12-12-case-ceph.md) measures signed object
-requests, throughput and fixed versus packed scans on the local gateway.
-The [concurrent worker comparison](2026-12-12-case-workers.md) combines
-gateway reads with dispatch, leasing and settlement for both plans.
-The [retention comparison](2026-12-12-case-retention.md) measures how
-older publications and pinned runs affect storage reclamation.
-The [publication comparison](2026-12-12-case-publication.md) separates
-client CPU, peak memory and PostgreSQL index loading from segment writes.
-The [workload comparison](2026-12-12-case-crossover.md) identifies when
-run frequency, browsing and retention change the preferred layout.
+**Decided 2026-12-13.** Use ordered copy-on-write pages per file, fixed
+100-case execution chunks and cursor-based metadata lists with case bodies
+on demand. The [architecture decision](2026-12-13-case-storage.md) explains
+the reference workload, the cost of extra reads and when to revisit the
+choice. The physical browsing index remains a separate implementation decision.
 
-Does writing only changed cases save enough work to justify extra worker reads
-and compaction? The answer depends on how often people edit a dataset and
-how many times they run each publication.
+## Benchmark evidence
+
+| Question | Comparisons |
+| --- | --- |
+| How far does an edit propagate? | [Sequential](2026-12-12-sequential-storage.md), [per-file](2026-12-12-per-file-storage.md), [ordered pages](2026-12-12-ordered-pages.md), [append-only](2026-12-12-append-only.md) |
+| Should tasks follow storage boundaries? | [Chunk alignment](2026-12-12-chunk-alignment.md), [database work](2026-12-12-chunk-cost.md), [concurrent workers](2026-12-12-case-workers.md) |
+| How much does reading cost? | [Cursor browsing](2026-12-12-case-browsing.md), [larger datasets](2026-12-12-case-scale.md), [Ceph requests](2026-12-12-case-ceph.md) |
+| What changes the layout choice? | [Retention](2026-12-12-case-retention.md), [publication resources](2026-12-12-case-publication.md), [workload crossover](2026-12-12-case-crossover.md) |
 
 ## Alternatives
 

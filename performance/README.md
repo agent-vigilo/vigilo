@@ -18,9 +18,10 @@ requires them. Their setup remains outside the measured process boundary.
 
 ## Benchmark decisions
 
-The [case storage comparison](decisions/case-storage.md) records the alternatives,
-how to compare them, and what evidence supports a storage decision. Keep the
-reviewed measurements and rationale in Git so they outlive individual runs.
+The [case storage decision](decisions/2026-12-13-case-storage.md) selects
+ordered copy-on-write pages for multi-file datasets and keeps execution
+chunks independent of page boundaries. The [evidence index](decisions/case-storage.md)
+links the measurements and comparison protocol.
 
 ### Case storage layouts
 
