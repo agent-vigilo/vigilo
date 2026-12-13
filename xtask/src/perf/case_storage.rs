@@ -7,6 +7,7 @@ mod alignment;
 mod append_only;
 mod browsing;
 pub(super) mod ceph;
+pub(super) mod crossover;
 
 use std::{
     collections::{

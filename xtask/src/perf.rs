@@ -95,6 +95,8 @@ enum PerfCommand {
     CasePublicationTrial(case_storage::publication::Trial),
     /// Measure unique storage and reclamation across pinned publications.
     CaseRetention(case_storage::BrowsingArgs),
+    /// Compare bytes and requests as publication, browsing and run frequencies change.
+    CaseCrossover(case_storage::crossover::Inputs),
     /// Compare cursor traversal and case reads using an isolated local PostgreSQL index.
     CaseBrowsing(case_storage::BrowsingArgs),
     /// Measure verified segment uploads and serial scans on local Ceph.
@@ -141,6 +143,7 @@ pub fn run(args: PerfArgs) -> Result<u8> {
         PerfCommand::CasePublicationTrial(args) => case_storage::publication::trial(args),
         PerfCommand::CaseStorage(args) => case_storage::execute(args),
         PerfCommand::CaseRetention(args) => case_storage::case_retention(args),
+        PerfCommand::CaseCrossover(args) => case_storage::crossover::execute(args),
         PerfCommand::CaseBrowsing(args) => case_storage::browse(args),
         PerfCommand::CaseCeph(args) => case_storage::ceph::execute(args),
         PerfCommand::CaseWorkers(args) => case_storage::ceph::workers::execute(args),

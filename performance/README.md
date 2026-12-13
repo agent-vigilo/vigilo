@@ -288,6 +288,27 @@ excludes broker delivery, agent calls and evaluator runtime. The harness
 checks case membership, first attempts, results, settlement receipts and
 gateway traffic before publishing a report under `target/perf/runs`.
 
+### Case storage crossover
+
+The [workload comparison](decisions/2026-12-12-case-crossover.md) uses
+existing release reports. Set `BROWSING` to a verified
+[case browsing](#case-storage-at-scale) report. Set `RETENTION` to a
+[retention](#publication-retention) report with the same initial count
+and payload size when comparing delayed cleanup.
+
+```bash
+cargo perf case-crossover --browsing "$BROWSING"
+cargo perf case-crossover --browsing "$BROWSING" --retention "$RETENTION"
+```
+
+The offline command reads up to 32 MiB per input and writes
+`case-crossover.json` under `target/perf/runs`. Each history contains
+the publication and scan totals for 100 changes in `layouts` order.
+Each scenario reports bytes and requests at zero, one and ten full runs
+per publication. Pairwise thresholds are exact fractions. A null threshold
+means the lines never switch order for nonnegative run counts. Check
+`at_zero` and `eventual` for the cheaper side or a tie.
+
 ## Module Overview
 
 - `build` snapshots the release executable and workspace-independent setup
