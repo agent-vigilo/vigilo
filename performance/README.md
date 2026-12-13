@@ -59,18 +59,34 @@ records in authored order and packs them into fresh segments. All layouts
 write only missing digests. The encoder must match the canonical fixture.
 Verification rereads each publication outside the write timer.
 
-All layouts read 100 consecutive cases per chunk, including chunks that span
-files. For each publication, `cold_scan_reads` and `cold_scan_bytes` predict the
-traffic for one complete pass with no buffer shared between chunks. At
+### Execution chunk alignment
+
+Each command compares four ways of grouping the same cases into worker tasks.
+Every task receives 1–100 consecutive cases in authored order. A run of records
+from one segment ends when the next case comes from a different storage object.
+The same object can appear again later in a revision log.
+
+| Policy | Where a new task starts |
+| --- | --- |
+| `fixed` | Every 100 cases across the dataset, matching the current worker plan. |
+| `file` | At each source file and every 100 cases within it. |
+| `segment` | At each change of storage object. |
+| `packed` | When adding the next whole run of records would exceed 100 cases. |
+
+Each publication's `alignment` section reports tasks (`chunks`), one-case tasks
+(`singletons`), total cases, object reads and bytes per policy. These are
+projections for a full scan with no buffer shared between tasks. The original
+`cold_scan_reads` and `cold_scan_bytes` fields describe the fixed control. At
 publications 1, 10, 50, 100 and the final step of each repeated history,
-the benchmark checks those counts against local reads and verifies the exact
-cases returned. Warm reads decode the same chunk's buffers again. Both paths
-can benefit from the OS page cache.
+the benchmark checks each policy against actual local reads and verifies
+case order and content. Warm reads decode the same buffers again in batches
+of up to four objects. Both paths can benefit from the OS page cache.
+Compare full-scan time as well as per-task latency when task counts differ.
 
 For append-only runs, `sample.written_bytes` counts foreground writes.
 Add `maintenance.written_bytes` and `maintenance.read.bytes` for the total
-publication traffic. On compaction steps, `before` and `reads` measure the
-same scan before and after compaction. The projected cold scan uses the final
+publication traffic. On compaction steps, `before_alignment` and `alignment`
+measure each policy before and after compaction. The projected cold scan uses the final
 layout. Cleanup counts only objects released after verifying the replacement
 and excluding anything pinned by the original publication.
 

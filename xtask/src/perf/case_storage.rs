@@ -3,6 +3,7 @@
 //! SQL, index objects, network and production CLI overhead belong to service runs.
 //! The storage oracle independently checks each publication before accepting it.
 
+mod alignment;
 mod append_only;
 
 use std::{
@@ -463,82 +464,25 @@ fn verify(
     Ok(())
 }
 
-// A cold access starts with no application buffer. The immediate replay
-// reuses the verified bytes. Neither measurement evicts the OS page cache.
 fn scan(
     dir: &Path,
     segments: &[Segment],
     files: &Files,
     padding: &str,
     sample: &Sample,
+    timed: bool,
 ) -> Result<Value> {
-    let mut cold = Vec::new();
-    let mut warm = Vec::new();
-    let mut reads = 0;
-    let mut traffic = 0;
-    let mut expected = files.iter().flat_map(|f| &f.cases);
-    let count = expected.clone().count();
-    for start in (0..count).step_by(WIDTH) {
-        let end = count.min(start + WIDTH);
-        let first = segments.partition_point(|s| s.global + s.count <= start);
-        let last = segments.partition_point(|s| s.global < end);
-        let span = &segments[first..last];
-        ensure!(
-            (1..=4).contains(&span.len()),
-            "chunk exceeds the four-segment buffer budget"
-        );
-        let now = Instant::now();
-        let buffers = span
-            .iter()
-            .map(|s| read(dir, s))
-            .collect::<Result<Vec<_>>>()?;
-        let decode_chunk = || -> Result<Vec<Value>> {
-            let mut result = Vec::with_capacity(end - start);
-            for (segment, bytes) in span.iter().zip(&buffers) {
-                let records = decode(segment, bytes)?;
-                result.extend(
-                    records
-                        .into_iter()
-                        .take(end - segment.global)
-                        .skip(start.saturating_sub(segment.global)),
-                );
-            }
-            Ok(result)
-        };
-        let records = decode_chunk()?;
-        cold.push(now.elapsed().as_nanos() as u64);
-        let now = Instant::now();
-        let replay = decode_chunk()?;
-        warm.push(now.elapsed().as_nanos() as u64);
-        reads += buffers.len();
-        traffic += buffers.iter().map(Vec::len).sum::<usize>();
-        ensure!(
-            records.len() == end - start && records == replay,
-            "incorrect chunk replay"
-        );
-        for record in records {
-            ensure!(
-                Some(&record["source"])
-                    == expected.next().map(|case| case.source(padding)).as_ref(),
-                "incorrect chunk membership"
-            );
-        }
-    }
+    let locations: Vec<_> = segments
+        .iter()
+        .flat_map(|s| (0..s.count).map(move |i| (s, i)))
+        .collect();
+    let result = alignment::compare(dir, &locations, files, padding, timed)?;
     ensure!(
-        expected.next().is_none()
-            && reads == sample.cold_scan_reads
-            && traffic == sample.cold_scan_bytes,
+        result["fixed"]["segment_reads"] == sample.cold_scan_reads
+            && result["fixed"]["bytes"] == sample.cold_scan_bytes,
         "cold scan disagrees with publication"
     );
-    Ok(
-        json!({"chunks":cold.len(),"segment_reads":reads,"bytes":traffic,"cold":distribution(cold),"warm":distribution(warm)}),
-    )
-}
-
-fn distribution(mut ns: Vec<u64>) -> Value {
-    ns.sort_unstable();
-    json!({"p50_ns":ns[ns.len().div_ceil(2)-1],"p95_ns":ns[(ns.len()*95).div_ceil(100)-1],
-            "total_ns":ns.iter().sum::<u64>()})
+    Ok(result)
 }
 
 fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<Value>> {
@@ -552,9 +496,11 @@ fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<V
     let mut index = PageIndex::new();
     let (original, fresh) = publish(dir, &base, &padding, args.layout, &mut index)?;
     verify(dir, &original, &base, &padding, args.layout)?;
+    let comparison = scan(dir, &original, &base, &padding, &fresh, false)?;
     let pinned: BTreeSet<_> = original.iter().map(|s| &s.digest).collect();
-    let mut rows =
-        vec![json!({"shape":shape,"history":kind,"change":Change::Fresh,"step":0,"sample":fresh})];
+    let mut rows = vec![
+        json!({"shape":shape,"history":kind,"change":Change::Fresh,"step":0,"sample":fresh,"alignment":comparison}),
+    ];
     let mut previous = Vec::<Segment>::new();
     let mut files = base.clone();
     let steps = kind.steps(args);
@@ -564,8 +510,10 @@ fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<V
         verify(dir, &segments, &files, &padding, args.layout)?;
         let mut row =
             json!({"shape":shape,"history":kind,"change":kind,"step":step,"sample":sample});
-        if kind.checkpoint(step, steps) {
-            row["reads"] = scan(dir, &segments, &files, &padding, &sample)?;
+        let timed = kind.checkpoint(step, steps);
+        row["alignment"] = scan(dir, &segments, &files, &padding, &sample, timed)?;
+        if timed {
+            row["reads"] = row["alignment"]["fixed"].clone();
         }
         rows.push(row);
         // Retain the initial snapshot and the latest publication only.
@@ -631,6 +579,7 @@ pub(super) fn execute(args: Args) -> Result<u8> {
     let mut source = blake3::Hasher::new();
     source.update(include_bytes!("case_storage.rs"));
     source.update(include_bytes!("case_storage/append_only.rs"));
+    source.update(include_bytes!("case_storage/alignment.rs"));
     artifact::atomic_json(
         &report,
         &json!({"schema":"case-storage-comparison/v1","layout":args.layout,
@@ -708,7 +657,10 @@ mod tests {
         assert_eq!((sample.written, sample.segments), (1, 11));
         assert_eq!(sample.cold_scan_reads, 20);
         verify(dir, &next, &files, "", Layout::PerFile)?;
-        let reads = scan(dir, &next, &files, "", &sample)?;
+        let comparison = scan(dir, &next, &files, "", &sample, true)?;
+        let reads = &comparison["fixed"];
+        assert_eq!(comparison["segment"]["chunks"], 11);
+        assert_eq!(comparison["segment"]["segment_reads"], 11);
         assert_eq!(reads["chunks"], 11);
         assert_eq!(reads["segment_reads"], 20);
         assert!(verify(dir, &next, &files, "", Layout::Sequential).is_err());
@@ -737,7 +689,7 @@ mod tests {
         assert_eq!((next[5].count, next[6].count), (50, 51));
         assert_eq!(next[7].digest, first[6].digest);
         verify(dir, &next, &files, "", layout)?;
-        scan(dir, &next, &files, "", &sample)?;
+        scan(dir, &next, &files, "", &sample, true)?;
         change(&mut files, Change::MiddleInserts, 1000, 2);
         let (mut latest, sample) = publish(dir, &files, "", layout, &mut index)?;
         assert_eq!(sample.written, 1);

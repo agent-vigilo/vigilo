@@ -3,7 +3,13 @@
 //! log independently before accepting a snapshot. Compact only the affected
 //! files, keeping the original and pre-compaction objects until verified.
 
-use super::*;
+use super::{
+    alignment::{
+        Traffic,
+        fetch,
+    },
+    *,
+};
 
 const DELTA_LIMIT: usize = 8;
 
@@ -154,70 +160,6 @@ fn verify_log(dir: &Path, logs: &Snapshot, files: &Files, padding: &str) -> Resu
     Ok(())
 }
 
-#[derive(Default, Serialize)]
-struct Traffic {
-    reads: usize,
-    bytes: usize,
-}
-
-type Location<'a> = (&'a Segment, usize);
-
-/// Fetch each touched object once per chunk. Replay batches immediately so
-/// even fragmented chunks retain at most four encoded segment buffers.
-fn fetch(
-    dir: &Path,
-    chunk: &[Location<'_>],
-    traffic: &mut Traffic,
-    replay: bool,
-) -> Result<(Vec<Value>, u64, u64)> {
-    let mut groups = BTreeMap::new();
-    for (position, &(segment, offset)) in chunk.iter().enumerate() {
-        groups
-            .entry(&segment.digest)
-            .or_insert_with(|| (segment, Vec::new()))
-            .1
-            .push((position, offset));
-    }
-    let groups: Vec<_> = groups.into_values().collect();
-    let mut result = vec![Value::Null; chunk.len()];
-    let mut cold = 0;
-    let mut warm = 0;
-    for batch in groups.chunks(4) {
-        let now = Instant::now();
-        let buffers = batch
-            .iter()
-            .map(|(segment, _)| read(dir, segment))
-            .collect::<Result<Vec<_>>>()?;
-        let unpack = |output: &mut [Value]| -> Result<()> {
-            for ((segment, positions), bytes) in batch.iter().zip(&buffers) {
-                let mut records = decode(segment, bytes)?;
-                for &(position, offset) in positions {
-                    output[position] =
-                        records.get_mut(offset).context("bad log offset")?["source"].take();
-                }
-            }
-            Ok(())
-        };
-        unpack(&mut result)?;
-        cold += now.elapsed().as_nanos() as u64;
-        if replay {
-            let mut repeated = vec![Value::Null; chunk.len()];
-            let now = Instant::now();
-            unpack(&mut repeated)?;
-            warm += now.elapsed().as_nanos() as u64;
-            for (_, positions) in batch {
-                ensure!(
-                    positions.iter().all(|&(i, _)| repeated[i] == result[i]),
-                    "incorrect warm replay"
-                );
-            }
-        }
-        traffic.reads += batch.len();
-        traffic.bytes += buffers.iter().map(Vec::len).sum::<usize>();
-    }
-    Ok((result, cold, warm))
-}
-
 fn measure(
     dir: &Path,
     logs: &Snapshot,
@@ -228,48 +170,17 @@ fn measure(
 ) -> Result<Value> {
     sample.segments = logs.iter().map(|l| l.objects.len()).sum();
     sample.bytes = logs.iter().flat_map(|l| &l.objects).map(|s| s.size).sum();
-    let mut cold = Vec::new();
-    let mut warm = Vec::new();
-    let mut expected = files.iter().flat_map(|f| &f.cases);
-    let mut traffic = Traffic::default();
-    let mut locations = logs.iter().flat_map(Log::locations);
-    loop {
-        let chunk: Vec<_> = locations.by_ref().take(WIDTH).collect();
-        if chunk.is_empty() {
-            break;
-        }
-        let mut ids = BTreeSet::new();
-        for (segment, _) in &chunk {
-            if ids.insert(&segment.digest) {
-                sample.cold_scan_reads += 1;
-                sample.cold_scan_bytes += segment.size;
-            }
-        }
-        if timed {
-            let (sources, c, w) = fetch(dir, &chunk, &mut traffic, true)?;
-            for src in sources {
-                ensure!(
-                    Some(src) == expected.next().map(|c| c.source(padding)),
-                    "wrong chunk content"
-                );
-            }
-            cold.push(c);
-            warm.push(w);
-        }
-    }
-    if !timed {
-        return Ok(Value::Null);
-    }
-    ensure!(
-        expected.next().is_none()
-            && traffic.reads == sample.cold_scan_reads
-            && traffic.bytes == sample.cold_scan_bytes,
-        "incorrect scan"
-    );
-    Ok(
-        json!({"chunks":cold.len(),"segment_reads":traffic.reads,"bytes":traffic.bytes,
-        "cold":distribution(cold),"warm":distribution(warm)}),
-    )
+    let locations: Vec<_> = logs.iter().flat_map(Log::locations).collect();
+    let result = alignment::compare(dir, &locations, files, padding, timed)?;
+    sample.cold_scan_reads = result["fixed"]["segment_reads"]
+        .as_u64()
+        .context("missing read count")?
+        .try_into()?;
+    sample.cold_scan_bytes = result["fixed"]["bytes"]
+        .as_u64()
+        .context("missing byte count")?
+        .try_into()?;
+    Ok(result)
 }
 
 /// Build replacement objects from verified storage reads, never from the
@@ -377,11 +288,11 @@ pub(super) fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> R
     let base = initial(shape, args.cases);
     let mut logs = Vec::new();
     let mut fresh = publish_logs(dir, &mut logs, &base, &padding)?;
-    measure(dir, &logs, &base, &padding, &mut fresh, false)?;
+    let comparison = measure(dir, &logs, &base, &padding, &mut fresh, false)?;
     let pinned = logs.clone();
     let mut rows = vec![
         json!({"shape":shape,"history":kind,"change":Change::Fresh,"step":0,"sample":fresh,
-        "delta_limit":DELTA_LIMIT}),
+        "alignment":comparison,"delta_limit":DELTA_LIMIT}),
     ];
     let mut files = base.clone();
     let steps = kind.steps(args);
@@ -392,7 +303,8 @@ pub(super) fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> R
         let trigger = logs.iter().any(|log| log.deltas >= DELTA_LIMIT);
         if trigger {
             let mut before = Sample::default();
-            row["before"] = measure(dir, &logs, &files, &padding, &mut before, true)?;
+            row["before_alignment"] = measure(dir, &logs, &files, &padding, &mut before, true)?;
+            row["before"] = row["before_alignment"]["fixed"].clone();
             row["maintenance"] = maintenance(dir, &mut logs, &pinned, &files, &padding)?;
         }
         let reads = measure(
@@ -403,9 +315,10 @@ pub(super) fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> R
             &mut sample,
             trigger || kind.checkpoint(step, steps),
         )?;
-        if !reads.is_null() {
-            row["reads"] = reads;
+        if trigger || kind.checkpoint(step, steps) {
+            row["reads"] = reads["fixed"].clone();
         }
+        row["alignment"] = reads;
         row["sample"] = serde_json::to_value(sample)?;
         rows.push(row);
     }

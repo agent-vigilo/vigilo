@@ -7,6 +7,8 @@ The [ordered page comparison](2026-12-12-ordered-pages.md) tests whether local
 splits keep middle insertions cheap over repeated publications.
 The [append-only comparison](2026-12-12-append-only.md) includes deletion
 markers, compaction traffic and a side-by-side comparison of all four layouts.
+The [execution chunk comparison](2026-12-12-chunk-alignment.md) measures how
+changing worker task boundaries affects object reads and task counts.
 
 Does writing only changed cases save enough work to justify extra worker reads
 and compaction? The answer depends on how often people edit a dataset and
