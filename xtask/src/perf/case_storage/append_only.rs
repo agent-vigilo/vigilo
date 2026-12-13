@@ -11,6 +11,9 @@ use super::{
     *,
 };
 
+mod retention;
+pub(in crate::perf) use retention::case_retention;
+
 const DELTA_LIMIT: usize = 8;
 
 #[derive(Clone, Copy)]

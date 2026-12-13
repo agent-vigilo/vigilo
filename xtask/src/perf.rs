@@ -88,6 +88,8 @@ pub struct PerfArgs {
 enum PerfCommand {
     /// Measure case segment rewrites and local reads across publications.
     CaseStorage(case_storage::Args),
+    /// Measure unique storage and reclamation across pinned publications.
+    CaseRetention(case_storage::BrowsingArgs),
     /// Compare cursor traversal and case reads using an isolated local PostgreSQL index.
     CaseBrowsing(case_storage::BrowsingArgs),
     /// Measure verified segment uploads and serial scans on local Ceph.
@@ -131,6 +133,7 @@ pub struct FixtureArgs {
 pub fn run(args: PerfArgs) -> Result<u8> {
     match args.command {
         PerfCommand::CaseStorage(args) => case_storage::execute(args),
+        PerfCommand::CaseRetention(args) => case_storage::case_retention(args),
         PerfCommand::CaseBrowsing(args) => case_storage::browse(args),
         PerfCommand::CaseCeph(args) => case_storage::ceph::execute(args),
         PerfCommand::CaseWorkers(args) => case_storage::ceph::workers::execute(args),

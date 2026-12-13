@@ -23,6 +23,7 @@ use anyhow::{
     Result,
     ensure,
 };
+pub(super) use append_only::case_retention;
 pub(super) use browsing::{
     BrowsingArgs,
     browse,

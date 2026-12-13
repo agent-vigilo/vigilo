@@ -59,6 +59,28 @@ records in authored order and packs them into fresh segments. All layouts
 write only missing digests. The encoder must match the canonical fixture.
 Verification rereads each publication outside the write timer.
 
+### Publication retention
+
+The [retention comparison](decisions/2026-12-12-case-retention.md) counts
+unique object bytes on local disk as publications and run pins expire.
+It uses ten equal files, 100 changes per history and all four layouts.
+The append-only comparison also runs without compaction.
+
+```bash
+cargo build --locked --release -p xtask --jobs 8
+target/release/xtask perf case-retention --cases 1000 --payload 1024
+target/release/xtask perf case-retention --cases 10000 --payload 1024
+target/release/xtask perf case-retention --cases 1000 --payload 16384
+```
+
+These three sizes bound scratch usage while retaining full histories.
+The fixture keeps the initial publication and publication 50 pinned as
+it narrows the history to the last ten publications and then the latest.
+It releases both pins before removing the latest publication. At each
+step it checks the exact object inventory and replays every survivor.
+The report under `target/perf/runs` records bytes, object counts,
+compaction traffic and deletion time. Deletion time excludes verification.
+
 ### Execution chunk alignment
 
 Each command compares four ways of grouping the same cases into worker tasks.
