@@ -2,8 +2,13 @@
 //! Each campaign owns one PostgreSQL table. A second session commits a
 //! reordered publication between page requests. The source files, not the
 //! database, determine the expected sequence and content of every page.
+//! At scale, verify every indexed location and project full traffic, then
+//! compare the projection with reads of evenly spaced pages.
 
-use std::time::Duration;
+use std::{
+    sync::Arc,
+    time::Duration,
+};
 
 use base64::{
     Engine,
@@ -18,7 +23,37 @@ use serde::Deserialize;
 use super::*;
 
 const PAGE: usize = 50;
-const PADDING: usize = 1024;
+const PUBLICATIONS: usize = 100;
+const BODY_SAMPLES: usize = 5;
+
+#[derive(Clone, Copy, Debug, clap::Args)]
+pub(in crate::perf) struct BrowsingArgs {
+    /// Initial case count from the ingestion baseline.
+    #[arg(long, default_value_t = 1000)]
+    cases: usize,
+    /// Payload padding in bytes.
+    #[arg(long, default_value_t = 1024)]
+    payload: usize,
+}
+
+impl BrowsingArgs {
+    fn storage(self, layout: Layout) -> Args {
+        Args {
+            layout,
+            cases: self.cases,
+            payload: self.payload,
+            publications: PUBLICATIONS,
+        }
+    }
+
+    /// Keep full reads for the original fixture. At scale, include the first
+    /// and last page plus the three quartiles, even with a short final page.
+    fn read_body(self, page: usize, pages: usize) -> bool {
+        self.cases == 1000
+            || pages <= BODY_SAMPLES
+            || (0..BODY_SAMPLES).any(|i| page == i * (pages - 1) / (BODY_SAMPLES - 1))
+    }
+}
 
 #[derive(Clone, Copy, Serialize, Debug)]
 enum Order {
@@ -72,16 +107,17 @@ impl Scope {
     }
 }
 
-struct Entry<'a> {
+struct Entry {
     ordinal: i32,
     file: i32,
     case: Case,
     id: uuid::Uuid,
-    segment: &'a Segment,
+    segment: Arc<Segment>,
     slot: i32,
 }
 
-fn entries<'a>(files: &Files, locations: &[(&'a Segment, usize)]) -> Result<Vec<Entry<'a>>> {
+fn entries(files: &Files, locations: &[(&Segment, usize)]) -> Result<Vec<Entry>> {
+    let mut objects = BTreeMap::new();
     let cases = files
         .iter()
         .flat_map(|f| f.cases.iter().map(move |&case| (f.key, case)));
@@ -99,14 +135,18 @@ fn entries<'a>(files: &Files, locations: &[(&'a Segment, usize)]) -> Result<Vec<
                 file: file.try_into()?,
                 case,
                 id: stable_uuid(&format!("case-storage:{}", case.id)),
-                segment,
+                segment: Arc::clone(
+                    objects
+                        .entry(&segment.digest)
+                        .or_insert_with(|| Arc::new(segment.clone())),
+                ),
                 slot: slot.try_into()?,
             })
         })
         .collect()
 }
 
-fn expected<'a>(rows: &'a [Entry<'a>], scope: Scope) -> Vec<&'a Entry<'a>> {
+fn expected(rows: &[Entry], scope: Scope) -> Vec<&Entry> {
     let mut result: Vec<_> = rows
         .iter()
         .filter(|r| scope.file.is_none_or(|f| r.file == f))
@@ -158,7 +198,7 @@ impl Index {
         })
     }
 
-    fn load(&mut self, publication: uuid::Uuid, rows: &[Entry<'_>]) -> Result<()> {
+    fn load(&mut self, publication: uuid::Uuid, rows: &[Entry]) -> Result<()> {
         let mut tx = self.writer.transaction()?;
         let insert = tx.prepare(&format!(
             "INSERT INTO {} SELECT $1::text::uuid,ordinal,file_no,id::uuid,revision,digest,slot
@@ -211,13 +251,14 @@ impl Index {
         &mut self,
         dir: &Path,
         scope: Scope,
-        rows: &[Entry<'_>],
+        rows: &[Entry],
         warmup: bool,
+        args: BrowsingArgs,
     ) -> Result<Value> {
         let wanted = expected(rows, scope);
         let objects: BTreeMap<_, _> = rows
             .iter()
-            .map(|r| (r.segment.digest.as_str(), r.segment))
+            .map(|r| (r.segment.digest.as_str(), r.segment.as_ref()))
             .collect();
         let key = match scope.order {
             Order::Authored => "ordinal",
@@ -234,7 +275,7 @@ impl Index {
             AND ({key},id)>($2,$3::text::uuid) ORDER BY {key},id LIMIT $4",
             self.table
         ))?;
-        let padding = "x".repeat(PADDING);
+        let padding = "x".repeat(args.payload);
         let mut pages = Vec::new();
         let mut token: Option<String> = None;
         let mut offset = 0;
@@ -307,17 +348,27 @@ impl Index {
                     actual.5.try_into()?,
                 ));
             }
-            let mut traffic = alignment::Traffic::default();
-            let (sources, cold, warm) = alignment::fetch(dir, &locations, &mut traffic, true)?;
-            ensure!(
-                sources.len() == count
-                    && sources
-                        .iter()
-                        .zip(slice)
-                        .all(|(s, r)| s == &r.case.source(&padding)),
-                "incorrect case body"
-            );
-            pages.push(json!({"count":count,"index_ns":index_ns,"cold_ns":cold,"warm_ns":warm,"traffic":traffic}));
+            let traffic = alignment::project(&locations)?;
+            let mut observation = json!({"count":count,"index_ns":index_ns,"traffic":traffic});
+            if args.read_body(pages.len(), wanted.len().div_ceil(PAGE)) {
+                let mut actual = alignment::Traffic::default();
+                let (sources, cold, warm) = alignment::fetch(dir, &locations, &mut actual, true)?;
+                ensure!(
+                    actual == traffic,
+                    "projected page traffic differs from fetched objects"
+                );
+                ensure!(
+                    sources.len() == count
+                        && sources
+                            .iter()
+                            .zip(slice)
+                            .all(|(s, r)| s == &r.case.source(&padding)),
+                    "incorrect case body"
+                );
+                observation["cold_ns"] = cold.into();
+                observation["warm_ns"] = warm.into();
+            }
+            pages.push(observation);
             if token.is_none() {
                 break;
             }
@@ -330,69 +381,140 @@ impl Index {
     }
 }
 
-fn campaign(output: &Path, index: &mut Index) -> Result<Vec<Value>> {
+/// Keep compact metadata and links to immutable objects until the serial
+/// database pass. Replay cleanup can then release its own names normally.
+struct Snapshot {
+    step: usize,
+    rows: Vec<Entry>,
+}
+
+struct History {
+    layout: Layout,
+    kind: Change,
+    dir: tempfile::TempDir,
+    snapshots: Vec<Snapshot>,
+    storage: Vec<Value>,
+}
+
+fn prepare(output: &Path, args: BrowsingArgs, layout: Layout, kind: Change) -> Result<History> {
+    let dir = tempfile::tempdir_in(output)?;
+    let mut snapshots = Vec::new();
+    let mut linked = BTreeSet::new();
+    let storage = history(
+        output,
+        &args.storage(layout),
+        Shape::Balanced,
+        kind,
+        &mut |step, src, files, locations| {
+            let rows = entries(files, locations)?;
+            for row in &rows {
+                let digest = &row.segment.digest;
+                if linked.insert(digest.clone()) {
+                    fs::hard_link(src.join(digest), dir.path().join(digest))?;
+                }
+            }
+            snapshots.push(Snapshot { step, rows });
+            Ok(())
+        },
+    )?;
+    ensure!(
+        snapshots.iter().map(|s| s.step).eq([1, 10, 50, 100]),
+        "incomplete history"
+    );
+    Ok(History {
+        layout,
+        kind,
+        dir,
+        snapshots,
+        storage,
+    })
+}
+
+fn campaign(
+    output: &Path,
+    index: &mut Index,
+    args: BrowsingArgs,
+) -> Result<(Vec<Value>, Vec<Value>)> {
     let mut samples = Vec::new();
-    for layout in [
+    let mut storage = Vec::new();
+    let jobs: Vec<_> = [
         Layout::Sequential,
         Layout::PerFile,
         Layout::CopyOnWrite,
         Layout::AppendOnly,
-    ] {
-        let args = Args {
+    ]
+    .into_iter()
+    .flat_map(|layout| {
+        [Change::Append, Change::MiddleInserts, Change::Edit].map(|kind| (layout, kind))
+    })
+    .collect();
+    // Overlap independent fixture preparation only. No other fixture work
+    // competes with the timed queries and page reads.
+    for batch in jobs.chunks(6) {
+        eprintln!("Preparing {} case histories", batch.len());
+        let prepared = std::thread::scope(|scope| {
+            let tasks: Vec<_> = batch
+                .iter()
+                .map(|&(layout, kind)| scope.spawn(move || prepare(output, args, layout, kind)))
+                .collect();
+            tasks
+                .into_iter()
+                .map(|task| {
+                    task.join()
+                        .map_err(|_| anyhow::anyhow!("case history panicked"))?
+                })
+                .collect::<Result<Vec<_>>>()
+        })?;
+        for History {
             layout,
-            cases: 1000,
-            payload: PADDING,
-            publications: 100,
-        };
-        for kind in [Change::Append, Change::MiddleInserts, Change::Edit] {
+            kind,
+            dir,
+            snapshots,
+            storage: replay,
+        } in prepared
+        {
+            storage.push(json!({"layout":layout,"history":kind,"samples":replay}));
             eprintln!("Checking {layout:?} {kind:?}");
-            history(
-                output,
-                &args,
-                Shape::Balanced,
-                kind,
-                &mut |step, dir, files, locations| {
-                    let rows = entries(files, locations)?;
-                    let publication = stable_uuid(&format!("{layout:?}/{kind:?}/{step}"));
-                    index.load(publication, &rows)?;
-                    let scopes = [
-                        (Order::Authored, None),
-                        (Order::Revision, None),
-                        (Order::Revision, Some(0)),
-                    ]
-                    .map(|(order, file)| Scope {
-                        actor: 1,
-                        publication,
-                        order,
-                        file,
-                    });
-                    for scope in scopes {
-                        index.traverse(dir, scope, &rows, true)?;
-                    }
-                    // Time all orders against the same four visible publications.
-                    index
-                        .writer
-                        .batch_execute(&format!("ANALYZE {}", index.table))?;
-                    let mut traversals = Vec::new();
-                    for scope in scopes {
-                        traversals.push(index.traverse(dir, scope, &rows, false)?);
-                    }
-                    samples.push(
-                        json!({"layout":layout,"history":kind,"step":step,"traversals":traversals}),
-                    );
-                    index
-                        .writer
-                        .batch_execute(&format!("TRUNCATE {}", index.table))?;
-                    Ok(())
-                },
-            )?;
+            for Snapshot { step, rows } in snapshots {
+                let publication = stable_uuid(&format!("{layout:?}/{kind:?}/{step}"));
+                index.load(publication, &rows)?;
+                let scopes = [
+                    (Order::Authored, None),
+                    (Order::Revision, None),
+                    (Order::Revision, Some(0)),
+                ]
+                .map(|(order, file)| Scope {
+                    actor: 1,
+                    publication,
+                    order,
+                    file,
+                });
+                for scope in scopes {
+                    index.traverse(dir.path(), scope, &rows, true, args)?;
+                }
+                index
+                    .writer
+                    .batch_execute(&format!("ANALYZE {}", index.table))?;
+                let mut traversals = Vec::new();
+                for scope in scopes {
+                    traversals.push(index.traverse(dir.path(), scope, &rows, false, args)?);
+                }
+                samples.push(
+                    json!({"layout":layout,"history":kind,"step":step,"traversals":traversals}),
+                );
+                index
+                    .writer
+                    .batch_execute(&format!("TRUNCATE {}", index.table))?;
+            }
+            dir.close()?;
         }
     }
     ensure!(samples.len() == 48, "incomplete browsing comparison");
-    Ok(samples)
+    Ok((samples, storage))
 }
 
-pub(in crate::perf) fn browse() -> Result<u8> {
+pub(in crate::perf) fn browse(args: BrowsingArgs) -> Result<u8> {
+    validate(&args.storage(Layout::Sequential))?;
     preflight()?;
     let root = artifact::workspace_root()?;
     let _lease = artifact::CampaignLease::acquire(&root)?;
@@ -402,12 +524,12 @@ pub(in crate::perf) fn browse() -> Result<u8> {
     );
     let output = artifact::create_run_dir(&root, Some(Path::new(&run)), "case-browsing")?;
     let mut index = Index::new()?;
-    let result = campaign(&output, &mut index);
+    let result = campaign(&output, &mut index, args);
     index
         .writer
         .batch_execute(&format!("DROP TABLE {}", index.table))
         .context("remove owned browsing index")?;
-    let samples = result?;
+    let (samples, storage) = result?;
     let report = output.join("case-browsing.json");
     let mut source = blake3::Hasher::new();
     source.update(include_bytes!("../case_storage.rs"));
@@ -417,7 +539,8 @@ pub(in crate::perf) fn browse() -> Result<u8> {
     artifact::atomic_json(
         &report,
         &json!({"schema":"case-browsing/v1","page_size":PAGE,
-        "cases":1000,"files":10,"seed":SEED,"padding":PADDING,"publications":100,
+        "cases":args.cases,"files":10,"seed":SEED,"padding":args.payload,"publications":PUBLICATIONS,
+        "body_samples_per_traversal":if args.cases==1000 {None}else{Some(BODY_SAMPLES)},"storage":storage,
         "benchmark_blake3":source.finalize().to_hex().to_string(),
         "debug_assertions":cfg!(debug_assertions),"samples":samples}),
     )?;
@@ -432,6 +555,56 @@ pub(in crate::perf) fn browse() -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_sampling_covers_both_ends_and_retains_the_small_control() {
+        let args = BrowsingArgs {
+            cases: 50000,
+            payload: 1024,
+        };
+        let sampled = |n| (0..n).filter(|&i| args.read_body(i, n)).collect::<Vec<_>>();
+        assert_eq!(sampled(1), [0]);
+        assert_eq!(sampled(4), [0, 1, 2, 3]);
+        assert_eq!(sampled(1001), [0, 250, 500, 750, 1000]);
+        assert_eq!(sampled(200), [0, 49, 99, 149, 199]);
+        assert!(validate(&args.storage(Layout::Sequential)).is_ok());
+        assert!(
+            validate(
+                &BrowsingArgs {
+                    payload: 16384,
+                    ..args
+                }
+                .storage(Layout::Sequential)
+            )
+            .is_err()
+        );
+        let small = BrowsingArgs {
+            cases: 1000,
+            ..args
+        };
+        assert!((0..20).all(|i| small.read_body(i, 20)));
+    }
+
+    #[test]
+    fn projected_page_deduplicates_revisited_objects_and_rejects_bad_slots() -> Result<()> {
+        let a = Segment {
+            global: 0,
+            local: 0,
+            count: 100,
+            digest: "first".into(),
+            size: 101,
+        };
+        let b = Segment {
+            digest: "second".into(),
+            size: 83,
+            ..a.clone()
+        };
+        let page = [(&a, 0), (&b, 25), (&a, 99)];
+        let counts = serde_json::to_value(alignment::project(&page)?)?;
+        assert_eq!(counts, json!({"reads":2,"bytes":184}));
+        assert!(alignment::project(&[(&a, 100)]).is_err());
+        Ok(())
+    }
 
     fn scope() -> Scope {
         Scope {

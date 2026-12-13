@@ -145,11 +145,37 @@ The following Bash example creates a disposable database.
 ```
 
 The command prints the BLAKE3 digest and workspace-relative path of
-`case-browsing.json`. Each traversal records per-page index time, cold
-segment time and warm replay time in nanoseconds, plus cold object reads
-and bytes. Scope filters and case counts appear beside the pages. The
-command removes the local fixture objects and drops its table before
-writing the report. The service-free `case-storage` command needs no database.
+`case-browsing.json`. The report includes the underlying publication histories
+in `storage` and the cursor traversals in `samples`. The command removes its
+fixture objects and drops its table before writing the report. The
+service-free `case-storage` command needs no database.
+
+### Case storage at scale
+
+For the [scale comparison](decisions/2026-12-12-case-scale.md), replace the
+`cargo perf case-browsing` line in the preceding example with these commands.
+Use a local filesystem that supports hard links under `target/perf/runs`.
+
+```bash
+cargo build --release --locked -p xtask
+for size in 1000 10000 50000; do
+  target/release/xtask perf case-browsing --cases "$size" --payload 1024
+done
+for size in 1000 10000; do
+  target/release/xtask perf case-browsing --cases "$size" --payload 16384
+done
+```
+
+Each run prepares six independent histories at a time. Use their object
+counts and bytes for storage comparisons. Their preparation times include
+contention. Hard links retain verified checkpoint objects until the serial
+browsing pass finishes.
+
+Every page records `index_ns` and projected cold `traffic` in object reads
+and bytes. At 1,000 cases every page also records `cold_ns` and `warm_ns`.
+Larger fixtures fetch the first and last page and the three intervening
+quartiles per traversal. Each fetch must match the projected traffic and
+source content. Missing timing fields indicate an unsampled page.
 
 ## Module Overview
 

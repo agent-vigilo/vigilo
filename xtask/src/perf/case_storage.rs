@@ -22,7 +22,10 @@ use anyhow::{
     Result,
     ensure,
 };
-pub(super) use browsing::browse;
+pub(super) use browsing::{
+    BrowsingArgs,
+    browse,
+};
 use serde::Serialize;
 use serde_json::{
     Value,

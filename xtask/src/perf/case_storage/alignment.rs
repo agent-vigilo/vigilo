@@ -5,13 +5,27 @@
 
 use super::*;
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, PartialEq, Debug)]
 pub(super) struct Traffic {
     reads: usize,
     bytes: usize,
 }
 
 type Location<'a> = (&'a Segment, usize);
+
+/// A cold page fetches each distinct object once, even for a scattered sort.
+pub(super) fn project(chunk: &[Location<'_>]) -> Result<Traffic> {
+    let mut projected = Traffic::default();
+    let mut seen = BTreeSet::new();
+    for &(segment, offset) in chunk {
+        ensure!(offset < segment.count, "invalid record location");
+        if seen.insert(&segment.digest) {
+            projected.reads += 1;
+            projected.bytes += segment.size;
+        }
+    }
+    Ok(projected)
+}
 
 /// Fetch each touched object once per chunk. Replay batches immediately so
 /// even fragmented chunks retain at most four encoded segment buffers.
@@ -136,14 +150,9 @@ fn scan(
     for &count in lengths {
         let (chunk, rest) = remaining.split_at(count);
         remaining = rest;
-        let mut seen = BTreeSet::new();
-        for &(segment, offset) in chunk {
-            ensure!(offset < segment.count, "invalid record location");
-            if seen.insert(&segment.digest) {
-                projected.reads += 1;
-                projected.bytes += segment.size;
-            }
-        }
+        let traffic = project(chunk)?;
+        projected.reads += traffic.reads;
+        projected.bytes += traffic.bytes;
         if timed {
             let (sources, c, w) = fetch(dir, chunk, &mut actual, true)?;
             ensure!(sources.len() == count, "chunk size mismatch");
