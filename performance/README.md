@@ -95,6 +95,27 @@ include fixture encoding or parsing and exclude production ingestion, SQL,
 index writes and object storage network traffic. Use the ingestion profiles
 for service-backed creation measurements.
 
+### Execution chunk database cost
+
+Use an isolated PostgreSQL 16 test server with the SQLx test `DATABASE_URL`
+and permission to create databases. Run this comparison alone. Each sample
+dispatches and settles 1,100 cases on one connection. SQLx owns the temporary
+database. The [decision record](decisions/2026-12-12-chunk-cost.md) defines
+the seven plans and the timing boundaries.
+
+```bash
+set -eo pipefail
+mkdir -p target/perf/runs
+out=$(mktemp -d target/perf/runs/chunk-cost-XXXXXXXX)
+VIGILO_CHUNK_BENCHMARK=1 cargo test -p vigilo --locked --lib chunk_lifecycle_cost \
+  -- --ignored --nocapture --test-threads=1 | grep '^CHUNK_COST ' | cut -d' ' -f2- > "$out/samples.json"
+b3sum "$out/samples.json"
+```
+
+The test verifies every plan before the timed rounds and validates each
+sample before emitting the report. Without the environment variable the
+PostgreSQL tier checks one uneven plan and emits no measurements.
+
 ## Module Overview
 
 - `build` snapshots the release executable and workspace-independent setup
