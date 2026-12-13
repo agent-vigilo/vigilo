@@ -21,6 +21,8 @@ The [concurrent worker comparison](2026-12-12-case-workers.md) combines
 gateway reads with dispatch, leasing and settlement for both plans.
 The [retention comparison](2026-12-12-case-retention.md) measures how
 older publications and pinned runs affect storage reclamation.
+The [publication comparison](2026-12-12-case-publication.md) separates
+client CPU, peak memory and PostgreSQL index loading from segment writes.
 
 Does writing only changed cases save enough work to justify extra worker reads
 and compaction? The answer depends on how often people edit a dataset and

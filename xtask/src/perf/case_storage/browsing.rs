@@ -22,6 +22,8 @@ use serde::Deserialize;
 
 use super::*;
 
+pub(in crate::perf) mod publication;
+
 const PAGE: usize = 50;
 const PUBLICATIONS: usize = 100;
 const BODY_SAMPLES: usize = 5;

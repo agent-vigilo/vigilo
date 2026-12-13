@@ -88,6 +88,11 @@ pub struct PerfArgs {
 enum PerfCommand {
     /// Measure case segment rewrites and local reads across publications.
     CaseStorage(case_storage::Args),
+    /// Measure source scans, publication resources and PostgreSQL index construction.
+    CasePublication(case_storage::BrowsingArgs),
+    /// Run one isolated client sample for the case publication campaign.
+    #[command(hide = true)]
+    CasePublicationTrial(case_storage::publication::Trial),
     /// Measure unique storage and reclamation across pinned publications.
     CaseRetention(case_storage::BrowsingArgs),
     /// Compare cursor traversal and case reads using an isolated local PostgreSQL index.
@@ -132,6 +137,8 @@ pub struct FixtureArgs {
 /// Dispatches a parsed performance-harness command and returns its process code.
 pub fn run(args: PerfArgs) -> Result<u8> {
     match args.command {
+        PerfCommand::CasePublication(args) => case_storage::publication::execute(args),
+        PerfCommand::CasePublicationTrial(args) => case_storage::publication::trial(args),
         PerfCommand::CaseStorage(args) => case_storage::execute(args),
         PerfCommand::CaseRetention(args) => case_storage::case_retention(args),
         PerfCommand::CaseBrowsing(args) => case_storage::browse(args),

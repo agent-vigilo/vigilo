@@ -24,14 +24,14 @@ struct Slot {
 }
 
 #[derive(Clone, Default)]
-struct Log {
+pub(super) struct Log {
     key: usize,
     objects: Vec<Segment>,
     live: Vec<Slot>,
     deltas: usize,
 }
 
-type Snapshot = Vec<Log>;
+pub(super) type Snapshot = Vec<Log>;
 
 fn store(dir: &Path, bytes: &[u8], count: usize, sample: &mut Sample) -> Result<Segment> {
     ensure!(bytes.len() <= MAX_BYTES, "oversize log object");
@@ -100,7 +100,7 @@ impl Log {
         Ok(())
     }
 
-    fn locations(&self) -> impl Iterator<Item = (&Segment, usize)> {
+    pub(super) fn locations(&self) -> impl Iterator<Item = (&Segment, usize)> {
         self.live
             .iter()
             .map(|s| (&self.objects[s.object], s.offset))
@@ -108,7 +108,7 @@ impl Log {
 }
 
 /// Rebuild latest membership from disk without trusting the live record index.
-fn verify_log(dir: &Path, logs: &Snapshot, files: &Files, padding: &str) -> Result<()> {
+pub(super) fn verify_log(dir: &Path, logs: &Snapshot, files: &Files, padding: &str) -> Result<()> {
     ensure!(logs.len() == files.len(), "file count mismatch");
     let mut seen = BTreeSet::new();
     for (log, file) in logs.iter().zip(files) {
@@ -262,6 +262,18 @@ fn maintenance(
 }
 
 fn publish_logs(dir: &Path, logs: &mut Snapshot, files: &Files, padding: &str) -> Result<Sample> {
+    let sample = write_logs(dir, logs, files, padding)?;
+    verify_log(dir, logs, files, padding)?;
+    Ok(sample)
+}
+
+/// The resource benchmark verifies the completed log outside its write timer.
+pub(super) fn write_logs(
+    dir: &Path,
+    logs: &mut Snapshot,
+    files: &Files,
+    padding: &str,
+) -> Result<Sample> {
     let started = Instant::now();
     let mut sample = Sample::default();
     let mut keys = BTreeSet::new();
@@ -280,7 +292,6 @@ fn publish_logs(dir: &Path, logs: &mut Snapshot, files: &Files, padding: &str) -
         log.publish(dir, file, padding, &mut sample)?;
     }
     sample.publish_us = started.elapsed().as_micros().try_into()?;
-    verify_log(dir, logs, files, padding)?;
     Ok(sample)
 }
 

@@ -27,6 +27,7 @@ pub(super) use append_only::case_retention;
 pub(super) use browsing::{
     BrowsingArgs,
     browse,
+    publication,
 };
 use serde::Serialize;
 use serde_json::{
@@ -78,7 +79,7 @@ enum Shape {
     Uneven,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, clap::ValueEnum)]
 enum Change {
     Fresh,
     Unchanged,

@@ -172,6 +172,32 @@ in `storage` and the cursor traversals in `samples`. The command removes its
 fixture objects and drops its table before writing the report. The
 service-free `case-storage` command needs no database.
 
+### Case publication resources
+
+The [publication comparison](decisions/2026-12-12-case-publication.md)
+measures the work to scan ten JSONL files, write local segments, build
+case locations and load the PostgreSQL browsing index. Use the disposable
+PostgreSQL example above. Replace its `cargo perf case-browsing` line
+with the following commands.
+
+```bash
+cargo build --locked --release -p xtask --jobs 8
+for size in 1000 10000 50000; do
+  target/release/xtask perf case-publication --cases "$size" --payload 1024
+done
+for size in 1000 10000; do
+  target/release/xtask perf case-publication --cases "$size" --payload 16384
+done
+```
+
+Each sample runs in its own client process. The command verifies each
+layout before four measured rounds and rotates layout order each round.
+Every sample checks the stored cases and reads back the complete index
+before the parent clears the table. The report `case-publication.json`
+records wall time and Unix client CPU time in nanoseconds. Linux also
+reports client peak resident bytes through the index load, including
+fixture preparation. Unsupported resource counters are null.
+
 ### Case storage at scale
 
 For the [scale comparison](decisions/2026-12-12-case-scale.md), replace the
