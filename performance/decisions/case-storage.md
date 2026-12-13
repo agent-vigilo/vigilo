@@ -3,6 +3,8 @@
 **Open.** The [sequential baseline](2026-12-12-sequential-storage.md) measures
 local segment rewrites. The [independent file comparison](2026-12-12-per-file-storage.md)
 shows how much category appends save and when extra reads consume those savings.
+The [ordered page comparison](2026-12-12-ordered-pages.md) tests whether local
+splits keep middle insertions cheap over repeated publications.
 
 Does writing only changed cases save enough work to justify extra worker reads
 and compaction? The answer depends on how often people edit a dataset and
@@ -27,9 +29,9 @@ backend, segment limits, cache budgets and snapshot retention constant.
 1. Start with the [ingestion baseline](../profiles/ingestion-baseline-v1.toml)
    sizes and payloads. Compare one large file, balanced files and uneven files
    with a few frequently edited categories.
-2. Measure fresh and unchanged uploads. Replay two seeded histories of 100
-   publications each. Append to individual categories in one history and
-   scatter edits throughout the other. Isolate middle inserts, deletions,
+2. Measure fresh and unchanged uploads. Replay three histories of 100
+   publications each. Append to individual categories, scatter edits, and
+   repeatedly insert at the first file's midpoint. Isolate single inserts, deletions,
    file reordering and moves between files so their costs remain visible.
 3. At publications 1, 10, 50 and 100, read cold and warm 100-case chunks
    within and across file boundaries. Measure full scans and cursor traversal

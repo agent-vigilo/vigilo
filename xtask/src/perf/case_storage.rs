@@ -1,16 +1,20 @@
-//! Service-free sequential and per-file segment benchmark. Replay deterministic file edits
+//! Service-free case storage layout comparison. Replay deterministic file edits
 //! against a local content-addressed directory. Only segment bytes are in scope:
 //! SQL, index objects, network and production CLI overhead belong to service runs.
 //! The storage oracle independently checks each publication before accepting it.
 
 use std::{
-    collections::BTreeSet,
+    collections::{
+        BTreeMap,
+        BTreeSet,
+    },
     fs,
     path::Path,
     time::Instant,
 };
 
 use anyhow::{
+    Context,
     Result,
     ensure,
 };
@@ -34,7 +38,7 @@ const DATASET: &str = "018f1111-1111-7111-8111-111111111111";
 
 #[derive(Debug, clap::Args, Serialize)]
 pub(super) struct Args {
-    /// Segment the flattened dataset or restart segment positions in each file.
+    /// Choose sequential, independent file or ordered copy-on-write segmentation.
     #[arg(long, value_enum, default_value_t = Layout::Sequential)]
     layout: Layout,
     /// Initial case count from the ingestion baseline.
@@ -43,7 +47,7 @@ pub(super) struct Args {
     /// Input padding in bytes.
     #[arg(long, default_value_t = 1024)]
     payload: usize,
-    /// Number of incremental publications per history.
+    /// Number of incremental publications per append, edit or middle-insert history.
     #[arg(long, default_value_t = 100)]
     publications: usize,
 }
@@ -53,6 +57,7 @@ pub(super) struct Args {
 enum Layout {
     Sequential,
     PerFile,
+    CopyOnWrite,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -67,6 +72,7 @@ enum Change {
     Fresh,
     Unchanged,
     Insert,
+    MiddleInserts,
     Delete,
     Reorder,
     Move,
@@ -87,7 +93,14 @@ impl Case {
     }
 }
 
-type Files = Vec<Vec<Case>>;
+#[derive(Clone)]
+struct SourceFile {
+    // Stable stand-in for the source path, independent of publication order.
+    key: usize,
+    cases: Vec<Case>,
+}
+
+type Files = Vec<SourceFile>;
 
 fn initial(shape: Shape, n: usize) -> Files {
     let sizes = match shape {
@@ -98,7 +111,11 @@ fn initial(shape: Shape, n: usize) -> Files {
     let mut cases = (0..n).map(|id| Case { id, revision: 0 });
     sizes
         .into_iter()
-        .map(|size| cases.by_ref().take(size).collect())
+        .enumerate()
+        .map(|(key, size)| SourceFile {
+            key,
+            cases: cases.by_ref().take(size).collect(),
+        })
         .collect()
 }
 
@@ -111,23 +128,28 @@ fn change(files: &mut Files, kind: Change, n: usize, step: usize) {
     let file = (SEED + step * 17) % files.len();
     match kind {
         Change::Fresh | Change::Unchanged => (),
-        Change::Append => files[file].push(new),
-        Change::Insert => {
-            let index = files[0].len() / 2;
-            files[0].insert(index, new);
+        Change::Append => files[file].cases.push(new),
+        Change::Insert | Change::MiddleInserts => {
+            let index = files[0].cases.len() / 2;
+            files[0].cases.insert(index, new);
         }
         Change::Delete => {
-            let index = files[0].len() / 2;
-            files[0].remove(index);
+            let index = files[0].cases.len() / 2;
+            files[0].cases.remove(index);
         }
         Change::Reorder => files.reverse(),
         Change::Move => {
-            let item = files[0].remove(0);
-            files.last_mut().unwrap().push(item);
+            let item = files[0].cases.remove(0);
+            files.last_mut().unwrap().cases.push(item);
         }
         Change::Edit => {
             let index = (SEED + step * 7919) % n;
-            files.iter_mut().flatten().nth(index).unwrap().revision = step;
+            files
+                .iter_mut()
+                .flat_map(|f| &mut f.cases)
+                .nth(index)
+                .unwrap()
+                .revision = step;
         }
     }
 }
@@ -202,43 +224,133 @@ fn preflight() -> Result<()> {
     Ok(())
 }
 
+/// The benchmark holds only IDs and page lengths from the preceding publication.
+/// Every layout still encodes the full input and writes only missing digests.
+#[derive(Default)]
+struct FilePages {
+    ids: Vec<usize>,
+    counts: Vec<usize>,
+}
+
+type PageIndex = BTreeMap<usize, FilePages>;
+
+impl FilePages {
+    /// Each fixture step inserts or deletes at most one ID per file. Refuse
+    /// other transitions rather than silently repacking unaffected pages.
+    fn update(&mut self, file: &SourceFile) -> Result<()> {
+        let ids: Vec<_> = file.cases.iter().map(|case| case.id).collect();
+        if self.ids.is_empty() {
+            self.counts = ids.chunks(WIDTH).map(<[usize]>::len).collect();
+        } else if self.ids != ids {
+            let pos = self
+                .ids
+                .iter()
+                .zip(&ids)
+                .take_while(|(a, b)| a == b)
+                .count();
+            let inserting = ids.len() == self.ids.len() + 1 && ids[pos + 1..] == self.ids[pos..];
+            let deleting = self.ids.len() == ids.len() + 1 && self.ids[pos + 1..] == ids[pos..];
+            ensure!(
+                inserting || deleting,
+                "unsupported multi-change page history"
+            );
+            if pos == self.ids.len() {
+                // Preserve a full tail on append. A partially filled tail grows in place.
+                let tail = self.counts.last_mut().context("missing tail page")?;
+                if *tail == WIDTH {
+                    self.counts.push(1)
+                } else {
+                    *tail += 1
+                }
+            } else {
+                // At a boundary the insertion belongs to the page on the right.
+                let mut end = 0;
+                let page = self
+                    .counts
+                    .iter()
+                    .position(|n| {
+                        end += n;
+                        pos < end
+                    })
+                    .context("missing changed page")?;
+                if deleting {
+                    self.counts[page] -= 1;
+                    if self.counts[page] == 0 {
+                        self.counts.remove(page);
+                    }
+                } else if self.counts[page] == WIDTH {
+                    self.counts[page] = WIDTH / 2;
+                    self.counts.insert(page + 1, WIDTH + 1 - WIDTH / 2);
+                } else {
+                    self.counts[page] += 1;
+                }
+            }
+        }
+        self.ids = ids;
+        Ok(())
+    }
+}
+
+/// Each pair is the starting ordinal encoded in the object and its case count.
+/// Page-relative ordinals let later objects survive movement as a unit.
+fn boundaries(files: &Files, layout: Layout, index: &mut PageIndex) -> Result<Vec<(usize, usize)>> {
+    let mut result = Vec::new();
+    let mut fixed = |length: usize| {
+        result.extend(
+            (0..length)
+                .step_by(WIDTH)
+                .map(|start| (start, WIDTH.min(length - start))),
+        );
+    };
+    match layout {
+        Layout::Sequential => fixed(files.iter().map(|file| file.cases.len()).sum()),
+        Layout::PerFile => {
+            for file in files {
+                fixed(file.cases.len());
+            }
+        }
+        Layout::CopyOnWrite => {
+            for file in files {
+                let pages = index.entry(file.key).or_default();
+                pages.update(file)?;
+                result.extend(pages.counts.iter().map(|count| (0, *count)));
+            }
+        }
+    }
+    Ok(result)
+}
+
 fn publish(
     dir: &Path,
     files: &Files,
     padding: &str,
     layout: Layout,
+    index: &mut PageIndex,
 ) -> Result<(Vec<Segment>, Sample)> {
     let mut sample = Sample::default();
     let mut segments = Vec::new();
-    let mut cases = files.iter().flatten().copied();
+    let mut cases = files.iter().flat_map(|f| &f.cases).copied();
     let mut global = 0;
     let started = Instant::now();
-    let lengths: Vec<_> = match layout {
-        Layout::Sequential => vec![files.iter().map(Vec::len).sum()],
-        Layout::PerFile => files.iter().map(Vec::len).collect(),
-    };
-    for length in lengths {
-        for local in (0..length).step_by(WIDTH) {
-            let count = WIDTH.min(length - local);
-            let records: Vec<_> = cases.by_ref().take(count).collect();
-            let bytes = encode(local, &records, padding)?;
-            let digest = blake3::hash(&bytes).to_hex().to_string();
-            let path = dir.join(&digest);
-            if !path.try_exists()? {
-                fs::write(path, &bytes)?;
-                sample.written += 1;
-                sample.written_bytes += bytes.len();
-            }
-            sample.bytes += bytes.len();
-            segments.push(Segment {
-                global,
-                local,
-                count,
-                digest,
-                size: bytes.len(),
-            });
-            global += count;
+    for (local, count) in boundaries(files, layout, index)? {
+        let records: Vec<_> = cases.by_ref().take(count).collect();
+        let bytes = encode(local, &records, padding)?;
+        let digest = blake3::hash(&bytes).to_hex().to_string();
+        let path = dir.join(&digest);
+        if !path.try_exists()? {
+            fs::write(path, &bytes)?;
+            sample.written += 1;
+            sample.written_bytes += bytes.len();
         }
+        sample.bytes += bytes.len();
+        segments.push(Segment {
+            global,
+            local,
+            count,
+            digest,
+            size: bytes.len(),
+        });
+        global += count;
     }
     sample.publish_us = started.elapsed().as_micros().try_into()?;
     sample.segments = segments.len();
@@ -282,30 +394,36 @@ fn verify(
     padding: &str,
     layout: Layout,
 ) -> Result<()> {
-    let mut expected = files.iter().flatten();
-    let count = files.iter().map(Vec::len).sum::<usize>();
+    let mut expected = files.iter().flat_map(|f| &f.cases);
+    let count = files.iter().map(|f| f.cases.len()).sum::<usize>();
     let mut global = 0;
     let mut file_start = 0;
     let mut file_end = 0;
-    let mut lengths = files.iter().map(Vec::len);
+    let mut lengths = files.iter().map(|f| f.cases.len());
     for segment in segments {
         let (local, remaining) = match layout {
             Layout::Sequential => (global, count - global),
-            Layout::PerFile => {
+            Layout::PerFile | Layout::CopyOnWrite => {
                 while global == file_end {
                     file_start = file_end;
                     file_end += lengths
                         .next()
                         .ok_or_else(|| anyhow::anyhow!("extra file segment"))?;
                 }
-                (global - file_start, file_end - global)
+                let local = if matches!(layout, Layout::CopyOnWrite) {
+                    0
+                } else {
+                    global - file_start
+                };
+                (local, file_end - global)
             }
         };
+        let valid_count = match layout {
+            Layout::CopyOnWrite => (1..=remaining.min(WIDTH)).contains(&segment.count),
+            _ => segment.count == remaining.min(WIDTH),
+        };
         ensure!(
-            segment.global == global
-                && segment.local == local
-                && segment.count == remaining.min(WIDTH)
-                && remaining > 0,
+            segment.global == global && segment.local == local && valid_count && remaining > 0,
             "incorrect segment boundary"
         );
         for record in decode(segment, &read(dir, segment)?)? {
@@ -337,7 +455,7 @@ fn scan(
     let mut warm = Vec::new();
     let mut reads = 0;
     let mut traffic = 0;
-    let mut expected = files.iter().flatten();
+    let mut expected = files.iter().flat_map(|f| &f.cases);
     let count = expected.clone().count();
     for start in (0..count).step_by(WIDTH) {
         let end = count.min(start + WIDTH);
@@ -406,18 +524,19 @@ fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<V
     let dir = scratch.path();
     let padding = "x".repeat(args.payload);
     let base = initial(shape, args.cases);
-    let (original, fresh) = publish(dir, &base, &padding, args.layout)?;
+    let mut index = PageIndex::new();
+    let (original, fresh) = publish(dir, &base, &padding, args.layout, &mut index)?;
     verify(dir, &original, &base, &padding, args.layout)?;
     let pinned: BTreeSet<_> = original.iter().map(|s| &s.digest).collect();
     let mut rows =
         vec![json!({"shape":shape,"history":kind,"change":Change::Fresh,"step":0,"sample":fresh})];
     let mut previous = Vec::<Segment>::new();
     let mut files = base.clone();
-    let repeated = matches!(kind, Change::Append | Change::Edit);
+    let repeated = matches!(kind, Change::Append | Change::Edit | Change::MiddleInserts);
     let steps = if repeated { args.publications } else { 1 };
     for step in 1..=steps {
         change(&mut files, kind, args.cases, step);
-        let (segments, sample) = publish(dir, &files, &padding, args.layout)?;
+        let (segments, sample) = publish(dir, &files, &padding, args.layout, &mut index)?;
         verify(dir, &segments, &files, &padding, args.layout)?;
         let mut row =
             json!({"shape":shape,"history":kind,"change":kind,"step":step,"sample":sample});
@@ -465,6 +584,7 @@ pub(super) fn execute(args: Args) -> Result<u8> {
         for kind in [
             Change::Unchanged,
             Change::Insert,
+            Change::MiddleInserts,
             Change::Delete,
             Change::Reorder,
             Change::Move,
@@ -499,17 +619,35 @@ mod tests {
         preflight()?;
         let temp = tempfile::tempdir()?;
         let mut files = initial(Shape::Single, 1000);
-        let (first, fresh) = publish(temp.path(), &files, "", Layout::Sequential)?;
+        let (first, fresh) = publish(
+            temp.path(),
+            &files,
+            "",
+            Layout::Sequential,
+            &mut PageIndex::new(),
+        )?;
         assert_eq!(fresh.written, 10);
         let original = files.clone();
         assert_eq!(
-            publish(temp.path(), &files, "", Layout::Sequential)?
-                .1
-                .written,
+            publish(
+                temp.path(),
+                &files,
+                "",
+                Layout::Sequential,
+                &mut PageIndex::new()
+            )?
+            .1
+            .written,
             0
         );
         change(&mut files, Change::Insert, 1000, 1);
-        let (next, sample) = publish(temp.path(), &files, "", Layout::Sequential)?;
+        let (next, sample) = publish(
+            temp.path(),
+            &files,
+            "",
+            Layout::Sequential,
+            &mut PageIndex::new(),
+        )?;
         assert_eq!((sample.segments, sample.written), (11, 6));
         verify(temp.path(), &first, &original, "", Layout::Sequential)?;
         verify(temp.path(), &next, &files, "", Layout::Sequential)?;
@@ -525,12 +663,12 @@ mod tests {
         let dir = temp.path();
         let mut files = initial(Shape::Balanced, 1000);
         let base = files.clone();
-        let (first, _) = publish(dir, &base, "", Layout::PerFile)?;
-        files[0].push(Case {
+        let (first, _) = publish(dir, &base, "", Layout::PerFile, &mut PageIndex::new())?;
+        files[0].cases.push(Case {
             id: 1000,
             revision: 0,
         });
-        let (mut next, sample) = publish(dir, &files, "", Layout::PerFile)?;
+        let (mut next, sample) = publish(dir, &files, "", Layout::PerFile, &mut PageIndex::new())?;
         assert_eq!((sample.written, sample.segments), (1, 11));
         assert_eq!(sample.cold_scan_reads, 20);
         verify(dir, &next, &files, "", Layout::PerFile)?;
@@ -541,10 +679,58 @@ mod tests {
         next[2].local = 101;
         assert!(verify(dir, &next, &files, "", Layout::PerFile).is_err());
         files.reverse();
-        let (reordered, stats) = publish(dir, &files, "", Layout::PerFile)?;
+        let (reordered, stats) = publish(dir, &files, "", Layout::PerFile, &mut PageIndex::new())?;
         assert_eq!(stats.written, 0);
         verify(dir, &reordered, &files, "", Layout::PerFile)?;
         verify(dir, &first, &base, "", Layout::PerFile)?;
+        Ok(())
+    }
+
+    #[test]
+    fn copy_on_write_splits_only_the_edited_page_and_pins_the_original() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let mut files = initial(Shape::Single, 1000);
+        let base = files.clone();
+        let layout = Layout::CopyOnWrite;
+        let mut index = PageIndex::new();
+        let (first, _) = publish(dir, &files, "", layout, &mut index)?;
+        change(&mut files, Change::MiddleInserts, 1000, 1);
+        let (next, sample) = publish(dir, &files, "", layout, &mut index)?;
+        assert_eq!((sample.segments, sample.written), (11, 2));
+        assert_eq!((next[5].count, next[6].count), (50, 51));
+        assert_eq!(next[7].digest, first[6].digest);
+        verify(dir, &next, &files, "", layout)?;
+        scan(dir, &next, &files, "", &sample)?;
+        change(&mut files, Change::MiddleInserts, 1000, 2);
+        let (mut latest, sample) = publish(dir, &files, "", layout, &mut index)?;
+        assert_eq!(sample.written, 1);
+        assert_eq!(latest[6].digest, next[6].digest);
+        verify(dir, &latest, &files, "", layout)?;
+        latest[5].count = 0;
+        assert!(verify(dir, &latest, &files, "", layout).is_err());
+        verify(dir, &first, &base, "", layout)?;
+        Ok(())
+    }
+
+    #[test]
+    fn copy_on_write_keeps_file_identity_and_rejects_unmodelled_edits() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut files = initial(Shape::Uneven, 1000);
+        let layout = Layout::CopyOnWrite;
+        let mut index = PageIndex::new();
+        let dir = temp.path();
+        publish(dir, &files, "", layout, &mut index)?;
+        change(&mut files, Change::Delete, 1000, 1);
+        let (after_delete, sample) = publish(dir, &files, "", layout, &mut index)?;
+        assert_eq!(sample.written, 1);
+        verify(dir, &after_delete, &files, "", layout)?;
+        files.reverse();
+        let (after_reorder, sample) = publish(dir, &files, "", layout, &mut index)?;
+        assert_eq!(sample.written, 0);
+        verify(dir, &after_reorder, &files, "", layout)?;
+        files[0].cases.swap(0, 1);
+        assert!(publish(dir, &files, "", layout, &mut index).is_err());
         Ok(())
     }
 

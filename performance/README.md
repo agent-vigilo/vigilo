@@ -27,24 +27,36 @@ reviewed measurements and rationale in Git so they outlive individual runs.
 ```bash
 cargo perf case-storage --layout sequential --cases 1000 --payload 1024 --publications 100
 cargo perf case-storage --layout per-file --cases 1000 --payload 1024 --publications 100
+cargo perf case-storage --layout copy-on-write --cases 1000 --payload 1024 --publications 100
 ```
 
 This service-free command measures segment rewrites on local disk. Choose
 1,000 or 10,000 cases with 1,024 or 16,384 bytes of padding, or 50,000 cases
-with 1,024 bytes. Each append and edit history accepts 1–100 publications.
+with 1,024 bytes. Each append, edit and middle-insert history accepts 1–100
+publications. Repeated middle inserts target the midpoint of the first file.
 The command prints the BLAKE3 digest and path of `case-storage.json` under
 `target/perf/runs`. It removes the temporary segments after each history.
 
-The default `sequential` layout flattens the synthetic files before segmentation.
-The `per-file` layout restarts segment boundaries and record positions at each
-file. Both use the same edit history, preserve authored order and write only
-missing digests. The encoder must match the canonical fixture. Verification
-rereads each publication outside the write timer.
+| Layout | How it places cases |
+| --- | --- |
+| `sequential` (default) | Flatten files in authored order and segment the whole dataset. |
+| `per-file` | Restart segment boundaries and record positions at each file. |
+| `copy-on-write` | Keep each file's previous page boundaries. Number records within each page so later pages can move without changing their bytes. |
 
-Both layouts read 100 consecutive cases per chunk, including chunks that span
+The copy-on-write benchmark tracks ordered IDs and page lengths in memory.
+It supports one insertion or deletion per file per step, in-place edits and
+whole-file reordering. A middle insertion into a full page splits it into 50
+and 51 cases. Appending fills the tail or starts a new page. Deletion removes
+empty pages and leaves partially filled pages in place.
+
+Every layout re-encodes the same cases and writes only missing digests.
+The encoder must match the canonical fixture. Verification rereads each
+publication outside the write timer.
+
+All layouts read 100 consecutive cases per chunk, including chunks that span
 files. For each publication, `cold_scan_reads` and `cold_scan_bytes` predict the
 traffic for one complete pass with no buffer shared between chunks. At
-publications 1, 10, 50, 100 and the final step of each append and edit history,
+publications 1, 10, 50, 100 and the final step of each repeated history,
 the benchmark checks those counts against local reads and verifies the exact
 cases returned. Warm reads decode the same chunk's buffers again. Both paths
 can benefit from the OS page cache.
