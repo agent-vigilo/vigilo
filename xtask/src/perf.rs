@@ -92,6 +92,8 @@ enum PerfCommand {
     CaseBrowsing(case_storage::BrowsingArgs),
     /// Measure verified segment uploads and serial scans on local Ceph.
     CaseCeph(case_storage::BrowsingArgs),
+    /// Compare concurrent chunk processing with isolated PostgreSQL and Ceph.
+    CaseWorkers(case_storage::BrowsingArgs),
     /// Verify that the harness is safe and ready before local or CI use.
     Check(check::CheckArgs),
     /// Create a reusable, verified test subject from one Vigilo revision.
@@ -131,6 +133,7 @@ pub fn run(args: PerfArgs) -> Result<u8> {
         PerfCommand::CaseStorage(args) => case_storage::execute(args),
         PerfCommand::CaseBrowsing(args) => case_storage::browse(args),
         PerfCommand::CaseCeph(args) => case_storage::ceph::execute(args),
+        PerfCommand::CaseWorkers(args) => case_storage::ceph::workers::execute(args),
         PerfCommand::Check(args) => check::execute(args),
         PerfCommand::Build(args) => build::execute(args),
         PerfCommand::Run(args) => command::run_single(args),

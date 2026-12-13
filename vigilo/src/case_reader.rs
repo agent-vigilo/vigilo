@@ -437,7 +437,7 @@ impl PreparedCases<'_> {
         Ok(Some(cases))
     }
 }
-fn worker_case(
+pub(crate) fn worker_case(
     record: CaseRecord,
     case: crate::contracts::run::DatasetCase,
 ) -> Result<WorkerCaseBatchItem> {

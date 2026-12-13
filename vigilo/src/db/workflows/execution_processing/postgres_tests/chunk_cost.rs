@@ -18,12 +18,20 @@ use crate::{
     models::run_chunk::run_shard_for_chunk_index,
 };
 
+#[path = "chunk_cost/concurrent.rs"]
+mod concurrent;
+
 const CASES: i32 = 1100;
 const LEASE: i32 = 120;
 
 #[derive(Default, serde::Serialize)]
 struct Sample {
     dispatch_us: u64,
+    chunks: usize,
+    cases: usize,
+    reads: usize,
+    bytes: usize,
+    read_us: u64,
     lease_us: u64,
     allocation_us: u64,
     heartbeat_us: u64,
@@ -77,6 +85,30 @@ async fn chunk_lifecycle_cost(pool: PgPool) {
 
 async fn measure(db: &PgPool, widths: &[i32]) -> Sample {
     assert_eq!(widths.iter().sum::<i32>(), CASES);
+    let mut sample = Sample::default();
+    let (run, jobs) = dispatch(db, widths, &mut sample).await;
+    let worker_id = Uuid::now_v7();
+    for job in &jobs {
+        process(db, *job, worker_id, &mut sample, None).await;
+    }
+    check(db, run, &jobs, None).await;
+    sample
+}
+
+#[derive(Clone, Copy)]
+struct Job {
+    run: Uuid,
+    id: Uuid,
+    shard: i16,
+    offset: i32,
+    width: i32,
+}
+
+async fn dispatch(db: &PgPool, widths: &[i32], sample: &mut Sample) -> (Uuid, Vec<Job>) {
+    assert!(
+        !widths.is_empty()
+            && run_shard_for_chunk_index(widths.len() - 1) as usize == widths.len() - 1
+    );
     assert!(widths.iter().all(|w| (1..=100).contains(w)));
     let shards: Vec<_> = (0..widths.len())
         .map(|i| (run_shard_for_chunk_index(i), 1))
@@ -85,7 +117,6 @@ async fn measure(db: &PgPool, widths: &[i32]) -> Sample {
     sqlx::query("UPDATE runs SET config_snapshot = '{\"run_plan\":{\"digest\":\"accepted-root\"}}' WHERE id=$1")
         .bind(run).execute(db).await.unwrap();
     let router = fixture::fixed_dispatch_router(db, 1);
-    let mut sample = Sample::default();
     let start = Instant::now();
     for _ in widths {
         let claim = run_dispatch::claim_next_dispatch_route(db, &[])
@@ -112,155 +143,200 @@ async fn measure(db: &PgPool, widths: &[i32]) -> Sample {
             .await
             .unwrap();
     assert_eq!(ids.len(), widths.len());
-    let worker_id = Uuid::now_v7();
+    let mut offset = 0;
+    let jobs = ids
+        .into_iter()
+        .zip(widths)
+        .enumerate()
+        .map(|(i, (id, &width))| {
+            let job = Job {
+                run,
+                id,
+                shard: shards[i].0,
+                offset,
+                width,
+            };
+            offset += width;
+            job
+        })
+        .collect();
+    (run, jobs)
+}
+
+async fn check(db: &PgPool, run: Uuid, jobs: &[Job], ids: Option<&[Uuid]>) {
+    let mut expected = Vec::new();
+    for job in jobs {
+        for i in job.offset..job.offset + job.width {
+            let id = ids.map_or_else(|| Uuid::from_u128(i as u128 + 1), |ids| ids[i as usize]);
+            expected.push((id, job.id));
+        }
+    }
+    expected.sort_unstable();
+    verify(db, run, &expected, jobs.len()).await;
+}
+
+async fn process(
+    db: &PgPool,
+    job: Job,
+    worker_id: Uuid,
+    sample: &mut Sample,
+    source: Option<&concurrent::Source>,
+) {
+    let Job {
+        run,
+        id,
+        shard,
+        offset,
+        width,
+    } = job;
+    let router = fixture::fixed_dispatch_router(db, 1);
     let profile = run_profile(vec![case_group(
         "default",
         "classification",
-        vec!["sentiment"],
+        if source.is_some() {
+            vec![]
+        } else {
+            vec!["sentiment"]
+        },
         "test/evaluator:1.0.0",
         AggregationMethod::WeightedMean,
     )]);
-    let mut offset = 0;
-    let mut expected = Vec::new();
-    for (i, (&id, &width)) in ids.iter().zip(widths).enumerate() {
-        let shard = shards[i].0;
-        let route = ExecutionWriteRoute {
-            pool: db.clone(),
-            hint: LocalShardRouteHint {
-                run_id: run,
-                run_shard: shard,
-                database_alias: "primary".into(),
-                write_epoch: 1,
-            },
-        };
-        let identity = chunk_processing::AcceptedWork {
-            tenant_id: Uuid::nil(),
-            plan_digest: "accepted-root",
-        };
-        let start = Instant::now();
-        let chunk = chunk_processing::claim_hinted_chunk_for_processing(
-            &router,
-            &route,
-            id,
-            LEASE,
-            Some(&identity),
-        )
+    let route = ExecutionWriteRoute {
+        pool: db.clone(),
+        hint: LocalShardRouteHint {
+            run_id: run,
+            run_shard: shard,
+            database_alias: "primary".into(),
+            write_epoch: 1,
+        },
+    };
+    let identity = chunk_processing::AcceptedWork {
+        tenant_id: Uuid::nil(),
+        plan_digest: "accepted-root",
+    };
+    let start = Instant::now();
+    let chunk = chunk_processing::claim_hinted_chunk_for_processing(
+        &router,
+        &route,
+        id,
+        LEASE,
+        Some(&identity),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let chunk = chunk_processing::extend_chunk_lease(db, &chunk, LEASE)
         .await
         .unwrap()
         .unwrap();
-        let chunk = chunk_processing::extend_chunk_lease(db, &chunk, LEASE)
-            .await
-            .unwrap()
-            .unwrap();
-        sample.lease_us += elapsed(start);
-        assert_eq!(
-            (chunk.ordinal_start, chunk.ordinal_end),
-            (offset, offset + width)
-        );
-        let cases: Vec<_> = (offset..offset + width)
+    sample.lease_us += elapsed(start);
+    assert_eq!(
+        (chunk.ordinal_start, chunk.ordinal_end),
+        (offset, offset + width)
+    );
+    let cases: Vec<_> = if let Some(source) = source {
+        let start = Instant::now();
+        let cases = source.read(job, sample).await.unwrap();
+        sample.read_us += elapsed(start);
+        cases
+    } else {
+        (offset..offset + width)
             .map(|n| {
                 let mut case = worker_case(None);
                 case.case_ordinal = n;
                 case.case_id = Uuid::from_u128(n as u128 + 1);
-                expected.push((case.case_id, id));
                 case
             })
-            .collect();
-        offset += width;
-        let plans: Vec<_> = cases
-            .iter()
-            .map(|case| evaluation_plan_for_case(&profile, case).unwrap())
-            .collect();
-        let lease = AttemptLeaseContext {
-            worker_id,
-            worker_host: None,
-            queue_message_id: Uuid::now_v7(),
-            broker_message_id: None,
-            lease_seconds: LEASE,
-        };
-        let start = Instant::now();
-        let allocations =
-            allocate_execution_attempts_for_cases(db, &chunk, &lease, &profile, &cases, &plans)
-                .await
-                .unwrap();
-        sample.allocation_us += elapsed(start);
-        assert_eq!(allocations.len(), cases.len());
-        let start = Instant::now();
-        let (chunk, renewed) =
-            super::super::renew_chunk_and_attempt_leases(db, &chunk, worker_id, LEASE, LEASE)
-                .await
-                .unwrap()
-                .unwrap();
-        sample.heartbeat_us += elapsed(start);
-        assert_eq!(renewed, width as u64);
-        let mut transitions = Vec::new();
-        let mut results = Vec::new();
-        for a in allocations {
-            assert!(a.should_process && a.attempt_no == 1);
-            let attempt_id = a.attempt_id.unwrap();
-            results.push(CompletedExecutionPersistence {
-                execution_id: a.execution_id,
-                attempt_id,
-                attempt_no: 1,
-                result_rows: Vec::new(),
-                overall_status: "passed".into(),
-                aggregate_score: Some(1.0),
-                evaluator_result_count: 0,
-                dimension_scores: json!({}),
-                blocking_failures: json!([]),
-                summary: json!({}),
-            });
-            transitions.push(ExecutionTerminalTransition {
-                http_policy_revisions: Default::default(),
-                execution_id: a.execution_id,
-                attempt_id,
-                attempt_no: 1,
-                completed: true,
-                error_message: None,
-                requires_worker_lease: true,
-                agent_invocation: None,
-                agent_failure: None,
-                response_evidence: None,
-            });
-        }
-        let case_ids: Vec<_> = cases.iter().map(|c| c.case_id).collect();
-        let start = Instant::now();
-        persist_completed_execution_results_batch(db, &chunk, worker_id, &results)
+            .collect()
+    };
+    sample.chunks += 1;
+    sample.cases += cases.len();
+    let plans: Vec<_> = cases
+        .iter()
+        .map(|case| evaluation_plan_for_case(&profile, case).unwrap())
+        .collect();
+    let lease = AttemptLeaseContext {
+        worker_id,
+        worker_host: None,
+        queue_message_id: Uuid::now_v7(),
+        broker_message_id: None,
+        lease_seconds: LEASE,
+    };
+    let start = Instant::now();
+    let allocations =
+        allocate_execution_attempts_for_cases(db, &chunk, &lease, &profile, &cases, &plans)
             .await
             .unwrap();
-        sample.results_us += elapsed(start);
-        let start = Instant::now();
-        finalize_execution_terminal_transitions(
-            db,
-            chunk.tenant_id,
-            run,
-            shard,
-            worker_id,
-            1,
-            &transitions,
-        )
-        .await
-        .unwrap();
-        let state = super::super::summarize_chunk_execution_state(
-            db,
-            chunk.tenant_id,
-            run,
-            shard,
-            &case_ids,
-        )
-        .await
-        .unwrap();
-        assert_eq!(state.open_execution_count, 0);
-        assert_eq!(
-            chunk_processing::mark_chunk_completed_and_settle(db, &chunk)
-                .await
-                .unwrap(),
-            1
-        );
-        sample.settlement_us += elapsed(start);
+    sample.allocation_us += elapsed(start);
+    assert_eq!(allocations.len(), cases.len());
+    let start = Instant::now();
+    let (chunk, renewed) =
+        super::super::renew_chunk_and_attempt_leases(db, &chunk, worker_id, LEASE, LEASE)
+            .await
+            .unwrap()
+            .unwrap();
+    sample.heartbeat_us += elapsed(start);
+    assert_eq!(renewed, width as u64);
+    let mut transitions = Vec::new();
+    let mut results = Vec::new();
+    for a in allocations {
+        assert!(a.should_process && a.attempt_no == 1);
+        let attempt_id = a.attempt_id.unwrap();
+        results.push(CompletedExecutionPersistence {
+            execution_id: a.execution_id,
+            attempt_id,
+            attempt_no: 1,
+            result_rows: Vec::new(),
+            overall_status: "passed".into(),
+            aggregate_score: Some(1.0),
+            evaluator_result_count: 0,
+            dimension_scores: json!({}),
+            blocking_failures: json!([]),
+            summary: json!({}),
+        });
+        transitions.push(ExecutionTerminalTransition {
+            http_policy_revisions: Default::default(),
+            execution_id: a.execution_id,
+            attempt_id,
+            attempt_no: 1,
+            completed: true,
+            error_message: None,
+            requires_worker_lease: true,
+            agent_invocation: None,
+            agent_failure: None,
+            response_evidence: None,
+        });
     }
-    verify(db, run, &expected, widths.len()).await;
-    sample
+    let case_ids: Vec<_> = cases.iter().map(|c| c.case_id).collect();
+    let start = Instant::now();
+    persist_completed_execution_results_batch(db, &chunk, worker_id, &results)
+        .await
+        .unwrap();
+    sample.results_us += elapsed(start);
+    let start = Instant::now();
+    finalize_execution_terminal_transitions(
+        db,
+        chunk.tenant_id,
+        run,
+        shard,
+        worker_id,
+        1,
+        &transitions,
+    )
+    .await
+    .unwrap();
+    let state =
+        super::super::summarize_chunk_execution_state(db, chunk.tenant_id, run, shard, &case_ids)
+            .await
+            .unwrap();
+    assert_eq!(state.open_execution_count, 0);
+    assert_eq!(
+        chunk_processing::mark_chunk_completed_and_settle(db, &chunk)
+            .await
+            .unwrap(),
+        1
+    );
+    sample.settlement_us += elapsed(start);
 }
 
 async fn verify(db: &PgPool, run: Uuid, expected: &[(Uuid, Uuid)], chunks: usize) {
@@ -273,6 +349,17 @@ async fn verify(db: &PgPool, run: Uuid, expected: &[(Uuid, Uuid)], chunks: usize
          ORDER BY e.case_id")
         .bind(run).fetch_all(db).await.unwrap();
     assert_eq!(actual, expected);
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM executions WHERE run_id=$1),
+                (SELECT count(*) FROM execution_attempts WHERE run_id=$1),
+                (SELECT count(*) FROM execution_aggregates WHERE run_id=$1)",
+    )
+    .bind(run)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let n = expected.len() as i64;
+    assert_eq!(counts, (n, n, n));
     let settled: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM run_chunk_settlements s
          JOIN run_chunks c ON (c.run_id,c.run_shard,c.id)=(s.run_id,s.run_shard,s.chunk_id)

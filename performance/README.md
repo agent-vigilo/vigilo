@@ -212,6 +212,34 @@ Divide payload bytes by summed request seconds for serial payload throughput.
 The report includes verification counts separately so they can be excluded
 from timed comparisons.
 
+### Concurrent case workers
+
+The [worker comparison](decisions/2026-12-12-case-workers.md) measures
+serial dispatch followed by one, two or four concurrent workers. It owns
+an isolated Docker Compose stack and runs the optimized PostgreSQL test
+fixture through Cargo. Run from the workspace root with Docker available.
+
+```bash
+cargo build --locked --release -p xtask --jobs 8
+for size in 1000 10000; do
+  target/release/xtask perf case-workers --cases "$size" --payload 1024
+  target/release/xtask perf case-workers --cases "$size" --payload 16384
+done
+```
+
+Choose 1,000 or 10,000 initial cases and 1,024 or 16,384 padding bytes.
+Both sizes keep each chunk on a separate shard. The fixture verifies both
+plans with four workers in round zero. Exclude that round from timing.
+The two measured rounds reverse worker count and policy order.
+
+`case-workers.json` records microseconds for dispatch, worker wall time
+and their sum. Per-worker timings overlap. Each worker uses its own
+database connection and storage client. Workers pull dispatched chunks
+from an in-memory queue and persist synthetic passing results. This
+excludes broker delivery, agent calls and evaluator runtime. The harness
+checks case membership, first attempts, results, settlement receipts and
+gateway traffic before publishing a report under `target/perf/runs`.
+
 ## Module Overview
 
 - `build` snapshots the release executable and workspace-independent setup

@@ -397,15 +397,20 @@ impl Snapshot {
     }
 }
 
-struct History {
+pub(super) struct History {
     layout: Layout,
     kind: Change,
-    dir: tempfile::TempDir,
-    snapshots: Vec<Snapshot>,
+    pub(super) dir: tempfile::TempDir,
+    pub(super) snapshots: Vec<Snapshot>,
     storage: Vec<Value>,
 }
 
-fn prepare(output: &Path, args: BrowsingArgs, layout: Layout, kind: Change) -> Result<History> {
+pub(super) fn prepare(
+    output: &Path,
+    args: BrowsingArgs,
+    layout: Layout,
+    kind: Change,
+) -> Result<History> {
     let dir = tempfile::tempdir_in(output)?;
     let mut snapshots = Vec::new();
     let mut linked = BTreeSet::new();

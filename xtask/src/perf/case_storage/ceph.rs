@@ -15,6 +15,8 @@ use super::{
     *,
 };
 
+pub(in crate::perf) mod workers;
+
 const ROUNDS: usize = 4;
 const STEPS: [usize; 2] = [50, 100];
 
