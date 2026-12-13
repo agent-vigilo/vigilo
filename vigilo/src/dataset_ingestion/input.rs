@@ -46,14 +46,10 @@ use crate::contracts::{
             DatasetIdentity,
             DatasetIdentityBuilder,
             canonical_json,
-            case_hash,
         },
         *,
     },
-    run::{
-        DatasetCase,
-        RunDataset,
-    },
+    run::RunDataset,
 };
 
 static PREPARATION: std::sync::OnceLock<Arc<Semaphore>> = std::sync::OnceLock::new();
@@ -270,7 +266,6 @@ fn prepare_sync(
     let ids = tempfile::tempdir()?;
     let mut idfile = BufWriter::new(File::create(ids.path().join("ids"))?);
     let mut quota = Quota { used: 0 };
-    let mut count = 0_i32;
     let mut source_bytes = header_bytes;
     loop {
         cancelled(cancel)?;
@@ -290,13 +285,7 @@ fn prepare_sync(
             ensure!(source_bytes <= SOURCE_CAP, "dataset source exceeds 8 GiB");
             strict_json(&raw)?
         };
-        let case: DatasetCase = serde_json::from_value(source.clone())?;
-        let record = CaseRecord {
-            case_ordinal: count,
-            case_hash: case_hash(&case)?,
-            source,
-        };
-        identity.push(&record)?;
+        let (record, id) = identity.push_source(source)?;
         // The segment builder also checks envelope/header fit later. Bound each
         // canonical record here before committing bytes to the validation spool.
         let encoded = serde_json::to_vec(&canonical_json(&serde_json::to_value(&record)?))?;
@@ -307,15 +296,14 @@ fn prepare_sync(
         quota.add(encoded.len() + 1 + 16)?;
         output.write_all(&encoded)?;
         output.write_all(b"\n")?;
-        idfile.write_all(case.id.as_bytes())?;
-        count = count.checked_add(1).context("case count exceeds i32")?;
+        idfile.write_all(id.as_bytes())?;
     }
     output.flush()?;
     idfile.flush()?;
     drop(output);
     drop(idfile);
-    unique_ids(ids.path(), count as usize, &mut quota, cancel)?;
     let (dataset_hash, dataset_version_id, case_count) = identity.finish()?;
+    unique_ids(ids.path(), case_count as usize, &mut quota, cancel)?;
     Ok((
         records,
         fields,
@@ -582,6 +570,35 @@ mod tests {
             assert_eq!(identity.case_count, 3);
         }
     }
+
+    #[test]
+    fn preparation_hashes_each_case_once_and_spools_exact_records() {
+        use crate::contracts::case_storage::identity::CASE_HASH_COUNT;
+
+        let json = include_bytes!("../cli/commands/run/fixtures/dataset-identity.json");
+        let expected = include_bytes!("../../fixtures/examples/case-storage/cases.jsonl");
+        let (_, records) =
+            expected.split_at(expected.iter().position(|b| *b == b'\n').unwrap() + 1);
+        let before = CASE_HASH_COUNT.get();
+        let (file, _, identity, _) = prepare_text(json, InputFormat::Json).unwrap();
+        assert_eq!(std::fs::read(file.path()).unwrap(), records);
+        assert_eq!(CASE_HASH_COUNT.get() - before, identity.case_count as usize);
+        let path = file.path().to_owned();
+        drop(file);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn preparation_rejects_blank_task_type_before_spooling() {
+        let mut input: Value = serde_json::from_slice(include_bytes!(
+            "../cli/commands/run/fixtures/dataset-identity.json"
+        ))
+        .unwrap();
+        input["cases"][1]["task_type"] = json!("  ");
+        let error = prepare_text(&jsonl(input), InputFormat::Jsonl).unwrap_err();
+        assert!(error.to_string().contains("case task_type is empty"));
+    }
+
     #[test]
     fn invalid_suffix_duplicate_ids_and_fields_fail_before_upload() {
         let value: Value = serde_json::from_slice(include_bytes!(

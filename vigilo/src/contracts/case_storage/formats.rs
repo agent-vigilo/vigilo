@@ -537,12 +537,18 @@ pub(crate) struct CaseRecord {
 }
 
 impl CaseRecord {
+    /// Check the same source fields when creating a record or verifying stored bytes.
+    pub(super) fn parse_source(source: &Value) -> Result<super::super::run::DatasetCase> {
+        let case: super::super::run::DatasetCase = serde_json::from_value(source.clone())?;
+        ensure!(!case.task_type.trim().is_empty(), "case task_type is empty");
+        Ok(case)
+    }
+
     /// Validates typed case shape without replacing original source fields/defaults.
     pub(crate) fn validate(&self) -> Result<super::super::run::DatasetCase> {
         ensure!(self.case_ordinal >= 0, "negative case ordinal");
         validate_digest(&self.case_hash)?;
-        let case: super::super::run::DatasetCase = serde_json::from_value(self.source.clone())?;
-        ensure!(!case.task_type.trim().is_empty(), "case task_type is empty");
+        let case = Self::parse_source(&self.source)?;
         ensure!(
             super::identity::case_hash(&case)? == self.case_hash,
             "normalized case hash mismatch"

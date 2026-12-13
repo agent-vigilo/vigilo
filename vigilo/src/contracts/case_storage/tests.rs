@@ -109,6 +109,43 @@ fn rejects<T: StorageDocument>(value: Value) {
 }
 
 #[test]
+fn publication_verifies_each_stored_case_once() {
+    let limits = FormatLimits::default();
+    let object = reference(StorageFormat::CaseSegment, SEGMENT);
+    let reader = read_segment(&object, SEGMENT, &limits).unwrap();
+    let mut identity = DatasetIdentityBuilder::new(&source(), &limits).unwrap();
+    let before = identity::CASE_HASH_COUNT.get();
+    identity.push_segment(reader).unwrap();
+    let hashes = identity::CASE_HASH_COUNT.get() - before;
+    let root = manifest();
+    identity.verify(&root, &limits).unwrap();
+    assert_eq!(hashes, root.case_count as usize);
+}
+
+#[test]
+fn publication_rejects_partial_segments_and_changed_content_with_a_valid_object_digest() {
+    let limits = FormatLimits::default();
+    let object = reference(StorageFormat::CaseSegment, SEGMENT);
+    let mut reader = read_segment(&object, SEGMENT, &limits).unwrap();
+    reader.next().unwrap().unwrap();
+    let mut identity = DatasetIdentityBuilder::new(&source(), &limits).unwrap();
+    assert!(identity.push_segment(reader).is_err());
+
+    let changed = std::str::from_utf8(SEGMENT)
+        .unwrap()
+        .replacen("classification", "changed", 1);
+    let bytes = changed.as_bytes();
+    let reader = read_segment(
+        &reference(StorageFormat::CaseSegment, bytes),
+        bytes,
+        &limits,
+    )
+    .unwrap();
+    let error = identity.push_segment(reader).unwrap_err();
+    assert!(error.to_string().contains("normalized case hash mismatch"));
+}
+
+#[test]
 fn downloadable_dataset_objects_and_identities_are_exact() {
     let limits = FormatLimits::default();
     let root: ObjectRef = serde_json::from_slice(REFERENCE).unwrap();
@@ -235,6 +272,7 @@ fn segment_limits_count_header_lf_and_utf8_and_split_without_consuming() {
     let dataset_id = manifest().dataset_id;
     let mut limits = FormatLimits::default();
     limits.segment.max_cases = 1;
+    let before = identity::CASE_HASH_COUNT.get();
     let mut builder = CaseSegmentBuilder::new(dataset_id, 0, &limits).unwrap();
     assert!(builder.try_push(&records[0]).unwrap());
     assert!(!builder.try_push(&records[1]).unwrap());
@@ -242,13 +280,22 @@ fn segment_limits_count_header_lf_and_utf8_and_split_without_consuming() {
     let mut builder = CaseSegmentBuilder::new(dataset_id, 1, &limits).unwrap();
     assert!(builder.try_push(&records[1]).unwrap());
     let second = builder.finish().unwrap();
+    assert_eq!(identity::CASE_HASH_COUNT.get() - before, 2);
     assert!(first.ends_with(b"\n") && second.ends_with(b"\n"));
     let mut limits = FormatLimits::default();
     limits.segment.max_bytes = first.len();
+    let before = identity::CASE_HASH_COUNT.get();
     let mut builder = CaseSegmentBuilder::new(dataset_id, 0, &limits).unwrap();
     assert!(builder.try_push(&records[0]).unwrap());
     assert!(!builder.try_push(&records[1]).unwrap());
     assert_eq!(builder.finish().unwrap(), first);
+    assert_eq!(identity::CASE_HASH_COUNT.get() - before, 1);
+    let mut retry = CaseSegmentBuilder::new(dataset_id, 1, &limits).unwrap();
+    let mut changed = records[1].clone();
+    changed.source["input"] = json!("changed");
+    assert!(retry.try_push(&changed).is_err());
+    assert!(retry.try_push(&records[1]).unwrap());
+    assert_eq!(retry.finish().unwrap(), second);
     limits.segment.max_bytes -= 1;
     let mut builder = CaseSegmentBuilder::new(dataset_id, 0, &limits).unwrap();
     assert!(builder.try_push(&records[0]).is_err());

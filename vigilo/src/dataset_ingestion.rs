@@ -305,9 +305,7 @@ pub(crate) async fn ingest<'a>(
                     && Some(reader.header().ordinal_end) == segment.range_end,
                 "segment header disagrees with acknowledged membership"
             );
-            for record in reader {
-                identity.push(&record?)?;
-            }
+            identity.push_segment(reader)?;
             after = segment.range_start.context("missing segment range")?;
             next = segment.range_end.context("missing segment range")?;
         }

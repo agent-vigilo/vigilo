@@ -254,9 +254,10 @@ impl CaseSegmentBuilder {
             .end
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("segment end exceeds i32"))?;
+        if self.ids.len() == self.limits.segment.max_cases {
+            return Ok(false);
+        }
         let encoded = compact(record, self.limits.segment.max_bytes)?;
-        let case = record.validate()?;
-        ensure!(!self.ids.contains(&case.id), "duplicate case ID in segment");
         let header = compact(&self.header(end), self.limits.segment.max_bytes)?;
         let new_bytes = header
             .len()
@@ -265,15 +266,17 @@ impl CaseSegmentBuilder {
             .and_then(|n| n.checked_add(encoded.len()))
             .and_then(|n| n.checked_add(1))
             .ok_or_else(|| anyhow::anyhow!("segment byte count overflow"))?;
-        if self.ids.len() == self.limits.segment.max_cases
-            || new_bytes > self.limits.segment.max_bytes
-        {
+        if new_bytes > self.limits.segment.max_bytes {
             ensure!(
                 !self.ids.is_empty(),
                 "single case plus header exceeds segment byte limit"
             );
             return Ok(false);
         }
+        // A split retries this record. Verify it once, before the accepting
+        // segment mutates any state.
+        let case = record.validate()?;
+        ensure!(!self.ids.contains(&case.id), "duplicate case ID in segment");
         self.records.extend_from_slice(&encoded);
         self.records.push(b'\n');
         self.ids.insert(case.id);
@@ -371,6 +374,14 @@ impl<'a> DecodedCaseSegment<'a> {
 impl Iterator for CaseSegmentReader<'_> {
     type Item = Result<CaseRecord>;
     fn next(&mut self) -> Option<Self::Item> {
+        self.next_with_id()
+            .map(|result| result.map(|(record, _)| record))
+    }
+}
+
+impl CaseSegmentReader<'_> {
+    /// Return the UUID checked for uniqueness alongside its validated record.
+    pub(super) fn next_with_id(&mut self) -> Option<Result<(CaseRecord, Uuid)>> {
         if self.terminal {
             return None;
         }
@@ -395,7 +406,7 @@ impl Iterator for CaseSegmentReader<'_> {
             let case = record.validate()?;
             ensure!(self.ids.insert(case.id), "duplicate case ID in segment");
             self.ordinal += 1;
-            Ok(Some(record))
+            Ok(Some((record, case.id)))
         })();
         match result {
             Ok(record) => record.map(Ok),
@@ -406,9 +417,7 @@ impl Iterator for CaseSegmentReader<'_> {
             }
         }
     }
-}
 
-impl CaseSegmentReader<'_> {
     /// Returns the immutable header used to validate record membership.
     pub(crate) fn header(&self) -> &CaseSegmentHeader {
         &self.header

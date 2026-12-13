@@ -88,7 +88,14 @@ pub(crate) fn normalized_case_payload(case: &DatasetCase) -> Result<Value> {
     }))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CASE_HASH_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn case_hash(case: &DatasetCase) -> Result<String> {
+    #[cfg(test)]
+    CASE_HASH_COUNT.set(CASE_HASH_COUNT.get() + 1);
     hash_serialized_json(&normalized_case_payload(case)?)
 }
 
@@ -173,8 +180,51 @@ impl DatasetIdentityBuilder {
         })
     }
 
-    /// Appends one verified source record in submitted order without retaining it.
+    /// Construct and fold a fresh record together so a caller cannot supply an
+    /// unchecked digest. The ID is returned for the external uniqueness check.
+    pub(crate) fn push_source(&mut self, source: Value) -> Result<(CaseRecord, Uuid)> {
+        let case = CaseRecord::parse_source(&source)?;
+        let record = CaseRecord {
+            case_ordinal: self.ordinal,
+            case_hash: case_hash(&case)?,
+            source,
+        };
+        super::codec::compact(&record, self.record_bytes)?;
+        self.append(&record, case.id)?;
+        Ok((record, case.id))
+    }
+
+    /// Recheck stored content through the segment reader. Consume the entire
+    /// segment, using the ID from the reader's validation of each record.
+    pub(crate) fn push_segment(
+        &mut self,
+        mut reader: super::codec::CaseSegmentReader<'_>,
+    ) -> Result<()> {
+        ensure!(
+            reader.header().dataset_id == self.dataset_id
+                && reader.header().ordinal_start == self.ordinal,
+            "segment does not match dataset identity or position"
+        );
+        while let Some(result) = reader.next_with_id() {
+            let (record, id) = result?;
+            self.append(&record, id)?;
+        }
+        ensure!(
+            reader.header().ordinal_end == self.ordinal,
+            "incomplete segment membership"
+        );
+        reader.validate_remaining()
+    }
+
+    /// Independently verify records that arrive without a segment reader.
     pub(crate) fn push(&mut self, record: &CaseRecord) -> Result<()> {
+        // Bound caller-constructed records before typed validation clones values.
+        super::codec::compact(record, self.record_bytes)?;
+        let case = record.validate()?;
+        self.append(record, case.id)
+    }
+
+    fn append(&mut self, record: &CaseRecord, id: Uuid) -> Result<()> {
         ensure!(
             record.case_ordinal == self.ordinal,
             "dataset identity ordinal gap or overlap"
@@ -183,12 +233,9 @@ impl DatasetIdentityBuilder {
             .ordinal
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("dataset case count exceeds i32"))?;
-        // Bound caller-constructed records before typed validation clones values.
-        super::codec::compact(record, self.record_bytes)?;
-        let case = record.validate()?;
         let source = serde_json::to_vec(&canonical_json(&record.source))?;
         let membership = serde_json::to_vec(
-            &json!({ "case_id": case.id, "case_ordinal": record.case_ordinal, "case_hash": record.case_hash }),
+            &json!({ "case_id": id, "case_ordinal": record.case_ordinal, "case_hash": record.case_hash }),
         )?;
         if self.ordinal > 0 {
             self.source.update(b",");
