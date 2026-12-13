@@ -3,6 +3,8 @@
 //! SQL, index objects, network and production CLI overhead belong to service runs.
 //! The storage oracle independently checks each publication before accepting it.
 
+mod append_only;
+
 use std::{
     collections::{
         BTreeMap,
@@ -38,7 +40,7 @@ const DATASET: &str = "018f1111-1111-7111-8111-111111111111";
 
 #[derive(Debug, clap::Args, Serialize)]
 pub(super) struct Args {
-    /// Choose sequential, independent file or ordered copy-on-write segmentation.
+    /// Choose a storage layout for the same ordered publication histories.
     #[arg(long, value_enum, default_value_t = Layout::Sequential)]
     layout: Layout,
     /// Initial case count from the ingestion baseline.
@@ -58,6 +60,7 @@ enum Layout {
     Sequential,
     PerFile,
     CopyOnWrite,
+    AppendOnly,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -78,6 +81,22 @@ enum Change {
     Move,
     Append,
     Edit,
+}
+
+impl Change {
+    fn repeated(self) -> bool {
+        matches!(self, Self::Append | Self::Edit | Self::MiddleInserts)
+    }
+    fn steps(self, args: &Args) -> usize {
+        if self.repeated() {
+            args.publications
+        } else {
+            1
+        }
+    }
+    fn checkpoint(self, step: usize, steps: usize) -> bool {
+        self.repeated() && (matches!(step, 1 | 10 | 50 | 100) || step == steps)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +322,7 @@ fn boundaries(files: &Files, layout: Layout, index: &mut PageIndex) -> Result<Ve
         );
     };
     match layout {
+        Layout::AppendOnly => anyhow::bail!("append-only logs have no fixed page boundaries"),
         Layout::Sequential => fixed(files.iter().map(|file| file.cases.len()).sum()),
         Layout::PerFile => {
             for file in files {
@@ -402,6 +422,7 @@ fn verify(
     let mut lengths = files.iter().map(|f| f.cases.len());
     for segment in segments {
         let (local, remaining) = match layout {
+            Layout::AppendOnly => anyhow::bail!("append-only storage requires log replay"),
             Layout::Sequential => (global, count - global),
             Layout::PerFile | Layout::CopyOnWrite => {
                 while global == file_end {
@@ -509,17 +530,21 @@ fn scan(
             && traffic == sample.cold_scan_bytes,
         "cold scan disagrees with publication"
     );
-    fn distribution(mut ns: Vec<u64>) -> Value {
-        ns.sort_unstable();
-        json!({"p50_ns":ns[ns.len().div_ceil(2)-1],"p95_ns":ns[(ns.len()*95).div_ceil(100)-1],
-            "total_ns":ns.iter().sum::<u64>()})
-    }
     Ok(
         json!({"chunks":cold.len(),"segment_reads":reads,"bytes":traffic,"cold":distribution(cold),"warm":distribution(warm)}),
     )
 }
 
+fn distribution(mut ns: Vec<u64>) -> Value {
+    ns.sort_unstable();
+    json!({"p50_ns":ns[ns.len().div_ceil(2)-1],"p95_ns":ns[(ns.len()*95).div_ceil(100)-1],
+            "total_ns":ns.iter().sum::<u64>()})
+}
+
 fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<Value>> {
+    if matches!(args.layout, Layout::AppendOnly) {
+        return append_only::history(root, args, shape, kind);
+    }
     let scratch = tempfile::tempdir_in(root)?;
     let dir = scratch.path();
     let padding = "x".repeat(args.payload);
@@ -532,15 +557,14 @@ fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<V
         vec![json!({"shape":shape,"history":kind,"change":Change::Fresh,"step":0,"sample":fresh})];
     let mut previous = Vec::<Segment>::new();
     let mut files = base.clone();
-    let repeated = matches!(kind, Change::Append | Change::Edit | Change::MiddleInserts);
-    let steps = if repeated { args.publications } else { 1 };
+    let steps = kind.steps(args);
     for step in 1..=steps {
         change(&mut files, kind, args.cases, step);
         let (segments, sample) = publish(dir, &files, &padding, args.layout, &mut index)?;
         verify(dir, &segments, &files, &padding, args.layout)?;
         let mut row =
             json!({"shape":shape,"history":kind,"change":kind,"step":step,"sample":sample});
-        if repeated && (matches!(step, 1 | 10 | 50 | 100) || step == steps) {
+        if kind.checkpoint(step, steps) {
             row["reads"] = scan(dir, &segments, &files, &padding, &sample)?;
         }
         rows.push(row);
@@ -604,11 +628,14 @@ pub(super) fn execute(args: Args) -> Result<u8> {
         }
     }
     let report = output.join("case-storage.json");
+    let mut source = blake3::Hasher::new();
+    source.update(include_bytes!("case_storage.rs"));
+    source.update(include_bytes!("case_storage/append_only.rs"));
     artifact::atomic_json(
         &report,
         &json!({"schema":"case-storage-comparison/v1","layout":args.layout,
         "seed":SEED,"args":args,"segment_cases":WIDTH,"segment_bytes":MAX_BYTES,
-        "benchmark_blake3":blake3::hash(include_bytes!("case_storage.rs")).to_hex().to_string(),
+        "benchmark_blake3":source.finalize().to_hex().to_string(),
         "debug_assertions":cfg!(debug_assertions),"samples":rows}),
     )?;
     println!(

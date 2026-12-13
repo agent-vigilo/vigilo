@@ -28,6 +28,7 @@ reviewed measurements and rationale in Git so they outlive individual runs.
 cargo perf case-storage --layout sequential --cases 1000 --payload 1024 --publications 100
 cargo perf case-storage --layout per-file --cases 1000 --payload 1024 --publications 100
 cargo perf case-storage --layout copy-on-write --cases 1000 --payload 1024 --publications 100
+cargo perf case-storage --layout append-only --cases 1000 --payload 1024 --publications 100
 ```
 
 This service-free command measures segment rewrites on local disk. Choose
@@ -42,6 +43,7 @@ The command prints the BLAKE3 digest and workspace-relative path of `case-storag
 | `sequential` (default) | Flatten files in authored order and segment the whole dataset. |
 | `per-file` | Restart segment boundaries and record positions at each file. |
 | `copy-on-write` | Keep each file's previous page boundaries. Number records within each page so later pages can move without changing their bytes. |
+| `append-only` | Append new and revised cases to each file's log. Use deletion markers and an ordered index of live records. |
 
 The copy-on-write benchmark tracks ordered IDs and page lengths in memory.
 It supports one insertion or deletion per file per step, in-place edits and
@@ -49,9 +51,13 @@ whole-file reordering. A middle insertion into a full page splits it into 50
 and 51 cases. Appending fills the tail or starts a new page. Deletion removes
 empty pages and leaves partially filled pages in place.
 
-Every layout re-encodes the same cases and writes only missing digests.
-The encoder must match the canonical fixture. Verification rereads each
-publication outside the write timer.
+The first three layouts re-encode every case. The append-only benchmark
+compares fixture IDs and revision numbers in memory and encodes changed cases.
+A cross-file move writes a deletion marker in the old file and a record in the
+new one. After eight new objects in a file, the benchmark reads its live
+records in authored order and packs them into fresh segments. All layouts
+write only missing digests. The encoder must match the canonical fixture.
+Verification rereads each publication outside the write timer.
 
 All layouts read 100 consecutive cases per chunk, including chunks that span
 files. For each publication, `cold_scan_reads` and `cold_scan_bytes` predict the
@@ -60,6 +66,13 @@ publications 1, 10, 50, 100 and the final step of each repeated history,
 the benchmark checks those counts against local reads and verifies the exact
 cases returned. Warm reads decode the same chunk's buffers again. Both paths
 can benefit from the OS page cache.
+
+For append-only runs, `sample.written_bytes` counts foreground writes.
+Add `maintenance.written_bytes` and `maintenance.read.bytes` for the total
+publication traffic. On compaction steps, `before` and `reads` measure the
+same scan before and after compaction. The projected cold scan uses the final
+layout. Cleanup counts only objects released after verifying the replacement
+and excluding anything pinned by the original publication.
 
 Use these results to compare segment counts and bytes. The local timings
 include fixture encoding or parsing and exclude production ingestion, SQL,
