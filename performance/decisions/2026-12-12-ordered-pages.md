@@ -97,16 +97,16 @@ cargo perf case-storage --layout sequential --cases 1000 --payload 1024 --public
 - Base revision `96266f9a800e1ec52a830c2dd6afd17344c5a0a5` with the benchmark
   in this change. Benchmark source BLAKE3
   `fcbcd4d419703fc62208d1e166627809fff1c1ac00880931c59cc44017eaffe4`.
-- Copy-on-write campaign `case-storage-1797120012185-20`, report BLAKE3
+- Copy-on-write report BLAKE3
   `9012db1861e10d4135af988fcbc151487dfc38be350b128a8c2ad4ac6c7af6a4`.
-- Per-file campaign `case-storage-1797120157232-31`, report BLAKE3
+- Per-file report BLAKE3
   `9575ab2abb23993864e11d4f12b6b7f3c0ce285bf2af35d1037d713771fac004`.
-- Sequential campaign `case-storage-1797120297111-42`, report BLAKE3
+- Sequential report BLAKE3
   `db0d9acd2b3d0be91ca538a5537e4059a09ea44ab5359c08a60ef158118f317b`.
 - All 935 snapshots per layout passed verification. Both controls reproduced
   the segment counts, byte totals and projected reads for all 632 snapshots
   shared with the [previous comparison](2026-12-12-per-file-storage.md).
-- Linux x86_64, Intel Core i9-11900H, Rust 1.99.0, Cargo dev profile.
+- Local disk, Cargo dev profile.
   Seed 20261024, 1,024 bytes of padding, 100 cases or 8 MiB per object.
   Each history retains its initial and latest publications. No compaction
   runs. The OS page cache stays enabled.

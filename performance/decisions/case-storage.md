@@ -69,12 +69,13 @@ workload, document where it changes and why the selected workload matters.
 Keep a dated comparison beside this record for each decision or reassessment.
 Link it here and preserve earlier results. Include the following in Git.
 
-- The tested revisions, exact commands, profile, fixture seed, environment,
-  cache policy, retention and compaction settings.
+- The tested revisions, reproducible commands, build profile, fixture seed,
+  storage backend, cache policy, retention and compaction settings.
 - A compact table of measured values by layout and workload, including the
   control, failed checks, uncertainty and any unmeasured cases.
-- The campaign identifiers and BLAKE3 digests of the source reports. Keep
-  raw runs under `target/perf/runs` and omit credentials and host-specific paths.
+- Identify source reports by their BLAKE3 digests. Keep raw runs under
+  `target/perf/runs`. Omit local run IDs, machine details, absolute paths,
+  personal identifiers and credentials from published records.
 - The decision, evidence for it, trade-offs, rejected alternatives and
   conditions that would justify revisiting it. Record an inconclusive result
   when the evidence cannot distinguish the alternatives.

@@ -34,7 +34,7 @@ This service-free command measures segment rewrites on local disk. Choose
 1,000 or 10,000 cases with 1,024 or 16,384 bytes of padding, or 50,000 cases
 with 1,024 bytes. Each append, edit and middle-insert history accepts 1–100
 publications. Repeated middle inserts target the midpoint of the first file.
-The command prints the BLAKE3 digest and path of `case-storage.json` under
+The command prints the BLAKE3 digest and workspace-relative path of `case-storage.json` under
 `target/perf/runs`. It removes the temporary segments after each history.
 
 | Layout | How it places cases |

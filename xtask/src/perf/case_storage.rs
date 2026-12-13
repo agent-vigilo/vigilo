@@ -578,7 +578,13 @@ pub(super) fn execute(args: Args) -> Result<u8> {
     preflight()?;
     let root = artifact::workspace_root()?;
     let _lease = artifact::CampaignLease::acquire(&root)?;
-    let output = artifact::create_run_dir(&root, None, "case-storage")?;
+    // The printed report location can be shared without exposing the host
+    // path, process ID or exact time of the run.
+    let run = format!(
+        "target/perf/runs/case-storage-{:032x}",
+        rand::random::<u128>()
+    );
+    let output = artifact::create_run_dir(&root, Some(Path::new(&run)), "case-storage")?;
     let mut rows = Vec::new();
     for shape in [Shape::Single, Shape::Balanced, Shape::Uneven] {
         for kind in [
@@ -603,10 +609,13 @@ pub(super) fn execute(args: Args) -> Result<u8> {
         &json!({"schema":"case-storage-comparison/v1","layout":args.layout,
         "seed":SEED,"args":args,"segment_cases":WIDTH,"segment_bytes":MAX_BYTES,
         "benchmark_blake3":blake3::hash(include_bytes!("case_storage.rs")).to_hex().to_string(),
-        "platform":std::env::consts::OS,"arch":std::env::consts::ARCH,
         "debug_assertions":cfg!(debug_assertions),"samples":rows}),
     )?;
-    println!("{} {}", artifact::digest_file(&report)?, report.display());
+    println!(
+        "{} {}",
+        artifact::digest_file(&report)?,
+        report.strip_prefix(&root)?.display()
+    );
     Ok(EXIT_PASS)
 }
 

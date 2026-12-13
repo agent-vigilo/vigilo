@@ -40,9 +40,9 @@ cargo perf case-storage --cases 1000 --payload 1024 --publications 100
 - Base revision `4dab4d716893a30dfdae11d92eaa5d40e722d181` with the benchmark
   in this change. Benchmark source BLAKE3
   `1aa5d770150ca486f541387fa1c02b31c13d20acc2924b54dcc7cb6647465c25`.
-- Campaign `case-storage-1797113417799-2`, report BLAKE3
+- Sequential report BLAKE3
   `01fbf6693c8482854b2f7f1d029ef16018b5c291b685ad24a398b9c997bab698`.
-- Linux x86_64, Intel Core i9-11900H, Rust 1.99.0, Cargo dev profile.
+- Local disk, Cargo dev profile.
   Seed 20261024, 1,024 bytes of padding, 100 cases or 8 MiB per segment.
   Uneven files start with 500, 250, 125 and 125 cases. Category selection
   cycles evenly across files. Edits use a fixed stride of 7,919 modulo 1,000.
