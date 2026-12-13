@@ -1,11 +1,12 @@
 //! Replay deterministic edits against local content-addressed storage.
-//! Layout comparisons stay service-free. The separate browsing command
-//! observes verified snapshots at checkpoints using a PostgreSQL index.
+//! Layout comparisons stay service-free. Separate commands use the same
+//! verified checkpoints for PostgreSQL browsing and Ceph traffic measurements.
 //! The storage oracle independently checks each publication before accepting it.
 
 mod alignment;
 mod append_only;
 mod browsing;
+pub(super) mod ceph;
 
 use std::{
     collections::{

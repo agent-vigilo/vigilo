@@ -185,6 +185,21 @@ impl Reader {
         Ok(())
     }
 
+    /// Install a new object under the isolated campaign prefix, refusing
+    /// collisions so a repeated write cannot replace previously verified data.
+    pub(super) fn put_fixture(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
+        self.runtime.block_on(
+            self.client
+                .put_object()
+                .bucket("vigilo-perf")
+                .key(format!("{}/{key}", self.prefix))
+                .if_none_match("*")
+                .body(ByteStream::from(bytes))
+                .send(),
+        )?;
+        Ok(())
+    }
+
     fn read(&self, reference: &Value) -> Result<Vec<u8>> {
         ensure!(
             reference["storage_alias"] == "cases" && reference["hash_scheme"] == "blake3-256",
@@ -194,6 +209,13 @@ impl Reader {
         let count = reference["byte_count"]
             .as_u64()
             .context("missing object byte count")?;
+        let bytes = self.get_fixture(key, count)?;
+        verify_bytes(reference, &bytes)?;
+        Ok(bytes)
+    }
+
+    /// Time the bounded transfer separately from the caller's digest and codec checks.
+    pub(super) fn get_fixture(&self, key: &str, count: u64) -> Result<Vec<u8>> {
         ensure!(
             count > 0 && count <= 64 * 1024 * 1024,
             "fixture object exceeds 64 MiB"
@@ -214,7 +236,7 @@ impl Reader {
                 );
                 bytes.extend_from_slice(&part);
             }
-            verify_bytes(reference, &bytes)?;
+            ensure!(bytes.len() as u64 == count, "truncated fixture object");
             Ok(bytes)
         })
     }

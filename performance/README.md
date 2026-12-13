@@ -177,6 +177,41 @@ Larger fixtures fetch the first and last page and the three intervening
 quartiles per traversal. Each fetch must match the projected traffic and
 source content. Missing timing fields indicate an unsampled page.
 
+### Ceph case traffic
+
+The [Ceph comparison](decisions/2026-12-12-case-ceph.md) measures signed
+object requests against the local performance Compose stack. Run it alone
+with Docker and Compose available. Use a filesystem that supports hard
+links under `target/perf/runs`. Each invocation provisions and removes its
+own stack. It accepts the same dimensions as `case-browsing`.
+
+```bash
+cargo build --locked --release -p xtask
+for size in 1000 10000 50000; do
+  target/release/xtask perf case-ceph --cases "$size" --payload 1024
+done
+for size in 1000 10000; do
+  target/release/xtask perf case-ceph --cases "$size" --payload 16384
+done
+```
+
+Each layout and edit history gets its own object prefix. Step 50 uploads
+the live objects. Step 100 uploads only new digests relative to step 50.
+The command verifies the snapshot, then alternates fixed and packed scans
+over four pairs. It checks GET and PUT counts and payload bytes against
+Ceph gateway counters, including the verification GETs. Before measurement,
+two known payloads must establish the same GET byte counter convention,
+either an exact count or one fewer byte per request. The report preserves
+the probes, raw counters and received bytes. Any discrepancy from that
+convention or cleanup failure prevents publication of `case-ceph.json`.
+
+Request latency covers the signed operation through acknowledgement or
+body consumption. Task latency also includes digest verification, decoding
+and reordering. Each distribution records p50, p95 and total nanoseconds.
+Divide payload bytes by summed request seconds for serial payload throughput.
+The report includes verification counts separately so they can be excluded
+from timed comparisons.
+
 ## Module Overview
 
 - `build` snapshots the release executable and workspace-independent setup

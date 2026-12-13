@@ -37,7 +37,7 @@ pub(in crate::perf) struct BrowsingArgs {
 }
 
 impl BrowsingArgs {
-    fn storage(self, layout: Layout) -> Args {
+    pub(super) fn storage(self, layout: Layout) -> Args {
         Args {
             layout,
             cases: self.cases,
@@ -383,9 +383,18 @@ impl Index {
 
 /// Keep compact metadata and links to immutable objects until the serial
 /// database pass. Replay cleanup can then release its own names normally.
-struct Snapshot {
-    step: usize,
+pub(super) struct Snapshot {
+    pub(super) step: usize,
     rows: Vec<Entry>,
+}
+
+impl Snapshot {
+    pub(super) fn locations(&self) -> Vec<(&Segment, usize)> {
+        self.rows
+            .iter()
+            .map(|row| (row.segment.as_ref(), row.slot as usize))
+            .collect()
+    }
 }
 
 struct History {
@@ -430,13 +439,13 @@ fn prepare(output: &Path, args: BrowsingArgs, layout: Layout, kind: Change) -> R
     })
 }
 
-fn campaign(
+/// Finish each batch of independent local histories before starting any
+/// service measurements. The checkpoint links live only during the visit.
+pub(super) fn visit_histories(
     output: &Path,
-    index: &mut Index,
     args: BrowsingArgs,
-) -> Result<(Vec<Value>, Vec<Value>)> {
-    let mut samples = Vec::new();
-    let mut storage = Vec::new();
+    mut visit: impl FnMut(Layout, Change, &Path, Vec<Snapshot>, Vec<Value>) -> Result<()>,
+) -> Result<()> {
     let jobs: Vec<_> = [
         Layout::Sequential,
         Layout::PerFile,
@@ -473,42 +482,55 @@ fn campaign(
             storage: replay,
         } in prepared
         {
-            storage.push(json!({"layout":layout,"history":kind,"samples":replay}));
-            eprintln!("Checking {layout:?} {kind:?}");
-            for Snapshot { step, rows } in snapshots {
-                let publication = stable_uuid(&format!("{layout:?}/{kind:?}/{step}"));
-                index.load(publication, &rows)?;
-                let scopes = [
-                    (Order::Authored, None),
-                    (Order::Revision, None),
-                    (Order::Revision, Some(0)),
-                ]
-                .map(|(order, file)| Scope {
-                    actor: 1,
-                    publication,
-                    order,
-                    file,
-                });
-                for scope in scopes {
-                    index.traverse(dir.path(), scope, &rows, true, args)?;
-                }
-                index
-                    .writer
-                    .batch_execute(&format!("ANALYZE {}", index.table))?;
-                let mut traversals = Vec::new();
-                for scope in scopes {
-                    traversals.push(index.traverse(dir.path(), scope, &rows, false, args)?);
-                }
-                samples.push(
-                    json!({"layout":layout,"history":kind,"step":step,"traversals":traversals}),
-                );
-                index
-                    .writer
-                    .batch_execute(&format!("TRUNCATE {}", index.table))?;
-            }
+            visit(layout, kind, dir.path(), snapshots, replay)?;
             dir.close()?;
         }
     }
+    Ok(())
+}
+
+fn campaign(
+    output: &Path,
+    index: &mut Index,
+    args: BrowsingArgs,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let mut samples = Vec::new();
+    let mut storage = Vec::new();
+    visit_histories(output, args, |layout, kind, dir, snapshots, replay| {
+        storage.push(json!({"layout":layout,"history":kind,"samples":replay}));
+        eprintln!("Checking {layout:?} {kind:?}");
+        for Snapshot { step, rows } in snapshots {
+            let publication = stable_uuid(&format!("{layout:?}/{kind:?}/{step}"));
+            index.load(publication, &rows)?;
+            let scopes = [
+                (Order::Authored, None),
+                (Order::Revision, None),
+                (Order::Revision, Some(0)),
+            ]
+            .map(|(order, file)| Scope {
+                actor: 1,
+                publication,
+                order,
+                file,
+            });
+            for scope in scopes {
+                index.traverse(dir, scope, &rows, true, args)?;
+            }
+            index
+                .writer
+                .batch_execute(&format!("ANALYZE {}", index.table))?;
+            let mut traversals = Vec::new();
+            for scope in scopes {
+                traversals.push(index.traverse(dir, scope, &rows, false, args)?);
+            }
+            samples
+                .push(json!({"layout":layout,"history":kind,"step":step,"traversals":traversals}));
+            index
+                .writer
+                .batch_execute(&format!("TRUNCATE {}", index.table))?;
+        }
+        Ok(())
+    })?;
     ensure!(samples.len() == 48, "incomplete browsing comparison");
     Ok((samples, storage))
 }

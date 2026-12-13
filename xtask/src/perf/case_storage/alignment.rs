@@ -35,6 +35,16 @@ pub(super) fn fetch(
     traffic: &mut Traffic,
     replay: bool,
 ) -> Result<(Vec<Value>, u64, u64)> {
+    fetch_with(chunk, traffic, replay, |segment| read(dir, segment))
+}
+
+/// Keep request grouping, decode and ordering identical for disk and Ceph.
+pub(super) fn fetch_with(
+    chunk: &[Location<'_>],
+    traffic: &mut Traffic,
+    replay: bool,
+    mut load: impl FnMut(&Segment) -> Result<Vec<u8>>,
+) -> Result<(Vec<Value>, u64, u64)> {
     let mut groups = BTreeMap::new();
     for (position, &(segment, offset)) in chunk.iter().enumerate() {
         groups
@@ -51,7 +61,7 @@ pub(super) fn fetch(
         let now = Instant::now();
         let buffers = batch
             .iter()
-            .map(|(segment, _)| read(dir, segment))
+            .map(|(segment, _)| load(segment))
             .collect::<Result<Vec<_>>>()?;
         let unpack = |output: &mut [Value]| -> Result<()> {
             for ((segment, positions), bytes) in batch.iter().zip(&buffers) {
@@ -83,14 +93,14 @@ pub(super) fn fetch(
     Ok((result, cold, warm))
 }
 
-fn distribution(mut ns: Vec<u64>) -> Value {
+pub(super) fn distribution(mut ns: Vec<u64>) -> Value {
     ns.sort_unstable();
     json!({"p50_ns":ns[ns.len().div_ceil(2)-1],"p95_ns":ns[(ns.len()*95).div_ceil(100)-1],
             "total_ns":ns.iter().sum::<u64>()})
 }
 
 #[derive(Clone, Copy)]
-enum Policy {
+pub(super) enum Policy {
     Fixed,
     File,
     Segment,
@@ -99,7 +109,11 @@ enum Policy {
 
 /// Return nonempty, contiguous chunk lengths in publication order. A segment
 /// can recur after another revision, so only consecutive locations coalesce.
-fn plan(policy: Policy, locations: &[Location<'_>], files: &Files) -> Result<Vec<usize>> {
+pub(super) fn plan(
+    policy: Policy,
+    locations: &[Location<'_>],
+    files: &Files,
+) -> Result<Vec<usize>> {
     let mut chunks = Vec::new();
     match policy {
         Policy::Fixed => chunks.extend(locations.chunks(WIDTH).map(<[_]>::len)),

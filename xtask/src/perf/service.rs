@@ -1246,7 +1246,7 @@ impl ServiceHarness {
 
     /// Reads only the campaign-owned gateway's object counters outside timing.
     /// Docker and gateway commands share a deadline and bounded output capture.
-    fn storage_counters(&self) -> Result<BTreeMap<String, u64>> {
+    pub(super) fn storage_counters(&self) -> Result<BTreeMap<String, u64>> {
         let container = self
             .manifest
             .containers
@@ -2249,7 +2249,7 @@ fn parse_storage_counters(value: &Value) -> Result<BTreeMap<String, u64>> {
     .collect()
 }
 
-fn storage_counter_delta(
+pub(super) fn storage_counter_delta(
     current: &BTreeMap<String, u64>,
     baseline: &BTreeMap<String, u64>,
 ) -> Result<BTreeMap<String, u64>> {
