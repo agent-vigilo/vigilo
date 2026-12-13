@@ -116,6 +116,41 @@ The test verifies every plan before the timed rounds and validates each
 sample before emitting the report. Without the environment variable the
 PostgreSQL tier checks one uneven plan and emits no measurements.
 
+### Case browsing
+
+`cargo perf case-browsing` compares metadata pages from a PostgreSQL index
+and the extra storage work to fetch the cases on each page. It replays the
+same ten-file histories on all four layouts. The [decision record](decisions/2026-12-12-case-browsing.md)
+describes the workload, cursor checks and timing boundaries.
+
+Use an isolated PostgreSQL 16 instance on loopback. The benchmark connects
+as `postgres` to `vigilo_perf_browse` and uses a randomly named table.
+The following Bash example creates a disposable database.
+
+```bash
+(
+  set -eu
+  export VIGILO_PERF_PG_PASSWORD=$(openssl rand -hex 24)
+  db=$(docker run --rm -d -p 127.0.0.1::5432 \
+    -e POSTGRES_DB=vigilo_perf_browse -e POSTGRES_PASSWORD="$VIGILO_PERF_PG_PASSWORD" \
+    postgres:16-alpine)
+  trap 'docker stop "$db" >/dev/null' EXIT
+  export VIGILO_PERF_PG_PORT=$(docker port "$db" 5432/tcp | cut -d: -f2)
+  for attempt in {1..30}; do
+    docker exec "$db" pg_isready -h 127.0.0.1 -U postgres -d vigilo_perf_browse && break
+    sleep 1
+  done
+  cargo perf case-browsing
+)
+```
+
+The command prints the BLAKE3 digest and workspace-relative path of
+`case-browsing.json`. Each traversal records per-page index time, cold
+segment time and warm replay time in nanoseconds, plus cold object reads
+and bytes. Scope filters and case counts appear beside the pages. The
+command removes the local fixture objects and drops its table before
+writing the report. The service-free `case-storage` command needs no database.
+
 ## Module Overview
 
 - `build` snapshots the release executable and workspace-independent setup

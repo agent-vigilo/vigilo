@@ -88,6 +88,8 @@ pub struct PerfArgs {
 enum PerfCommand {
     /// Measure case segment rewrites and local reads across publications.
     CaseStorage(case_storage::Args),
+    /// Compare cursor traversal and case reads using an isolated local PostgreSQL index.
+    CaseBrowsing,
     /// Verify that the harness is safe and ready before local or CI use.
     Check(check::CheckArgs),
     /// Create a reusable, verified test subject from one Vigilo revision.
@@ -125,6 +127,7 @@ pub struct FixtureArgs {
 pub fn run(args: PerfArgs) -> Result<u8> {
     match args.command {
         PerfCommand::CaseStorage(args) => case_storage::execute(args),
+        PerfCommand::CaseBrowsing => case_storage::browse(),
         PerfCommand::Check(args) => check::execute(args),
         PerfCommand::Build(args) => build::execute(args),
         PerfCommand::Run(args) => command::run_single(args),

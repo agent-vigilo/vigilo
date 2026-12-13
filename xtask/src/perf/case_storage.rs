@@ -1,10 +1,11 @@
-//! Service-free case storage layout comparison. Replay deterministic file edits
-//! against a local content-addressed directory. Only segment bytes are in scope:
-//! SQL, index objects, network and production CLI overhead belong to service runs.
+//! Replay deterministic edits against local content-addressed storage.
+//! Layout comparisons stay service-free. The separate browsing command
+//! observes verified snapshots at checkpoints using a PostgreSQL index.
 //! The storage oracle independently checks each publication before accepting it.
 
 mod alignment;
 mod append_only;
+mod browsing;
 
 use std::{
     collections::{
@@ -21,6 +22,7 @@ use anyhow::{
     Result,
     ensure,
 };
+pub(super) use browsing::browse;
 use serde::Serialize;
 use serde_json::{
     Value,
@@ -464,6 +466,13 @@ fn verify(
     Ok(())
 }
 
+fn locations(segments: &[Segment]) -> Vec<(&Segment, usize)> {
+    segments
+        .iter()
+        .flat_map(|s| (0..s.count).map(move |i| (s, i)))
+        .collect()
+}
+
 fn scan(
     dir: &Path,
     segments: &[Segment],
@@ -472,10 +481,7 @@ fn scan(
     sample: &Sample,
     timed: bool,
 ) -> Result<Value> {
-    let locations: Vec<_> = segments
-        .iter()
-        .flat_map(|s| (0..s.count).map(move |i| (s, i)))
-        .collect();
+    let locations = locations(segments);
     let result = alignment::compare(dir, &locations, files, padding, timed)?;
     ensure!(
         result["fixed"]["segment_reads"] == sample.cold_scan_reads
@@ -485,9 +491,17 @@ fn scan(
     Ok(result)
 }
 
-fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<Value>> {
+type Checkpoint<'a> = dyn FnMut(usize, &Path, &Files, &[(&Segment, usize)]) -> Result<()> + 'a;
+
+fn history(
+    root: &Path,
+    args: &Args,
+    shape: Shape,
+    kind: Change,
+    checkpoint: &mut Checkpoint<'_>,
+) -> Result<Vec<Value>> {
     if matches!(args.layout, Layout::AppendOnly) {
-        return append_only::history(root, args, shape, kind);
+        return append_only::history(root, args, shape, kind, checkpoint);
     }
     let scratch = tempfile::tempdir_in(root)?;
     let dir = scratch.path();
@@ -513,6 +527,7 @@ fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<V
         let timed = kind.checkpoint(step, steps);
         row["alignment"] = scan(dir, &segments, &files, &padding, &sample, timed)?;
         if timed {
+            checkpoint(step, dir, &files, &locations(&segments))?;
             row["reads"] = row["alignment"]["fixed"].clone();
         }
         rows.push(row);
@@ -572,7 +587,9 @@ pub(super) fn execute(args: Args) -> Result<u8> {
             if matches!(shape, Shape::Single) && matches!(kind, Change::Reorder | Change::Move) {
                 continue;
             }
-            rows.extend(history(&output, &args, shape, kind)?);
+            rows.extend(history(&output, &args, shape, kind, &mut |_, _, _, _| {
+                Ok(())
+            })?);
         }
     }
     let report = output.join("case-storage.json");
@@ -738,7 +755,13 @@ mod tests {
             (Change::Edit, 1),
             (Change::Append, 1),
         ] {
-            let rows = history(temp.path(), &args, Shape::Single, kind)?;
+            let rows = history(
+                temp.path(),
+                &args,
+                Shape::Single,
+                kind,
+                &mut |_, _, _, _| Ok(()),
+            )?;
             assert_eq!(rows[1]["sample"]["written"], written);
             assert_eq!(fs::read_dir(temp.path())?.count(), 0);
         }

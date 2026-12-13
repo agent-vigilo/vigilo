@@ -11,6 +11,8 @@ The [execution chunk comparison](2026-12-12-chunk-alignment.md) measures how
 changing worker task boundaries affects object reads and task counts.
 The [database comparison](2026-12-12-chunk-cost.md) measures the extra
 work to schedule, lease and settle smaller chunks.
+The [case browsing comparison](2026-12-12-case-browsing.md) separates cursor
+queries from the storage cost of loading full cases in page order.
 
 Does writing only changed cases save enough work to justify extra worker reads
 and compaction? The answer depends on how often people edit a dataset and

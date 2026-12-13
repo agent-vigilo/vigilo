@@ -281,7 +281,13 @@ fn publish_logs(dir: &Path, logs: &mut Snapshot, files: &Files, padding: &str) -
     Ok(sample)
 }
 
-pub(super) fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> Result<Vec<Value>> {
+pub(super) fn history(
+    root: &Path,
+    args: &Args,
+    shape: Shape,
+    kind: Change,
+    checkpoint: &mut Checkpoint<'_>,
+) -> Result<Vec<Value>> {
     let scratch = tempfile::tempdir_in(root)?;
     let dir = scratch.path();
     let padding = "x".repeat(args.payload);
@@ -315,6 +321,10 @@ pub(super) fn history(root: &Path, args: &Args, shape: Shape, kind: Change) -> R
             &mut sample,
             trigger || kind.checkpoint(step, steps),
         )?;
+        if kind.checkpoint(step, steps) {
+            let locations: Vec<_> = logs.iter().flat_map(Log::locations).collect();
+            checkpoint(step, dir, &files, &locations)?;
+        }
         if trigger || kind.checkpoint(step, steps) {
             row["reads"] = reads["fixed"].clone();
         }
@@ -366,7 +376,13 @@ mod tests {
             payload: 32,
             publications: DELTA_LIMIT + 1,
         };
-        let rows = history(root.path(), &args, Shape::Single, Change::Edit)?;
+        let rows = history(
+            root.path(),
+            &args,
+            Shape::Single,
+            Change::Edit,
+            &mut |_, _, _, _| Ok(()),
+        )?;
         assert!(rows[DELTA_LIMIT - 1].get("maintenance").is_none());
         let row = &rows[DELTA_LIMIT];
         assert_eq!(row["before"]["segment_reads"], DELTA_LIMIT + 1);
