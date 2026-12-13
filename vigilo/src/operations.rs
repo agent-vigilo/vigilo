@@ -133,6 +133,9 @@ pub enum Error {
     /// Invalid operator configuration; no service connection was attempted.
     #[error("invalid operation configuration: {0}")]
     InvalidConfiguration(&'static str),
+    /// A worker or profile byte budget exceeds the supported range.
+    #[error("invalid agent HTTP limit: {0}")]
+    AgentHttpLimit(String),
     /// The requested run does not exist in the accessible store.
     #[error("run '{0}' was not found")]
     NotFound(Uuid),

@@ -85,8 +85,9 @@ mapping configuration from the packet. The raw-output and evaluator-evidence fla
 control evaluator results and diagnostics; they do not silently discard a full
 response packet. See [persistence settings](/docs/configuration/run-profile#persistence).
 
-Workers reject an effective response limit above 4 MiB before calling the agent;
-profiles can explicitly lower a larger worker ceiling. Packets allow at most 4 MiB of original bytes, 20 MiB of total binary payload,
+Worker configuration rejects response ceilings above 4 MiB. A profile can
+lower the ceiling. Workers check the effective limit before calling the agent.
+Packets allow at most 4 MiB of original bytes, 20 MiB of total binary payload,
 2 MiB of serialized metadata, 4096 mapped items, 8192 content parts, 63 distinct
 decoded resources and 16 MiB of logical mapped content. Repeated references count
 against logical content limits, preventing amplification during reconstruction.

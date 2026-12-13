@@ -388,10 +388,16 @@ pub mod parsers {
 #[derive(Debug, Clone, Copy, Args)]
 pub(crate) struct AgentHttpOptions {
     /// Maximum serialized agent request body in bytes
-    #[arg(long, env = "VIGILO_AGENT_MAX_REQUEST_BYTES", default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES, value_parser = clap::value_parser!(u64).range(1..=crate::agent_client::limits::MAX_BODY_BYTES))]
+    #[arg(long, env = "VIGILO_AGENT_MAX_REQUEST_BYTES", default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES, value_parser = clap::value_parser!(u64).range(1..=crate::agent_client::limits::MAX_REQUEST_BYTES))]
     agent_max_request_bytes: u64,
-    /// Maximum agent response body in bytes, including error responses
-    #[arg(long, env = "VIGILO_AGENT_MAX_RESPONSE_BYTES", default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES, value_parser = clap::value_parser!(u64).range(1..=crate::agent_client::limits::MAX_BODY_BYTES))]
+    /// Maximum agent response evidence in bytes, including error responses
+    #[arg(
+        long,
+        env = "VIGILO_AGENT_MAX_RESPONSE_BYTES",
+        value_name = format!("EVIDENCE_BYTES 1..={}", crate::agent_client::limits::MAX_RESPONSE_BYTES),
+        default_value_t = crate::agent_client::limits::DEFAULT_BODY_BYTES,
+        value_parser = clap::value_parser!(u64).range(1..=crate::agent_client::limits::MAX_RESPONSE_BYTES)
+    )]
     agent_max_response_bytes: u64,
 }
 

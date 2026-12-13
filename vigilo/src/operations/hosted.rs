@@ -559,11 +559,17 @@ fn validate_worker_options(
     host: Option<&str>,
     wasm: &WasmOptions,
 ) -> Result<(), Error> {
-    let bounded = |v: u64| (1..=64 * 1024 * 1024).contains(&v);
+    if agent.max_response_bytes == 0 {
+        return Err(Error::InvalidConfiguration(
+            "agent_http.max_response_bytes=0 must be positive",
+        ));
+    }
+    agent
+        .validate()
+        .map_err(|error| Error::AgentHttpLimit(error.to_string()))?;
     if !(1..=1024).contains(&max_inflight)
         || !(1..=3600).contains(&policy_age)
-        || !bounded(agent.max_request_bytes)
-        || !bounded(agent.max_response_bytes)
+        || agent.max_request_bytes > 64 * 1024 * 1024
         || host.is_some_and(|s| s.is_empty() || s.len() > 255 || s.chars().any(char::is_control))
     {
         return Err(Error::InvalidConfiguration(

@@ -57,13 +57,9 @@ pub(crate) fn validate_limits(
         Failure,
         Kind,
     };
-    let effective = limits
+    limits
         .resolve(profile.harness.http())
         .map_err(|error| Failure::terminal(Kind::Configuration, error))?;
-    if effective.max_response_bytes > 4 * 1024 * 1024 {
-        return Err(Failure::terminal(Kind::Configuration,
-            "response evidence supports at most 4 MiB; set harness.http.max_response_bytes accordingly").into());
-    }
     Ok(())
 }
 
@@ -146,9 +142,10 @@ mod tests {
                 .retryable
         );
         profile.harness.http_mut().max_response_bytes = Some(4 * 1024 * 1024);
-        validate_limits(ceilings, &profile).unwrap();
-        profile.harness.http_mut().max_response_bytes = Some(0);
         assert!(validate_limits(ceilings, &profile).is_err());
+        validate_limits(Default::default(), &profile).unwrap();
+        profile.harness.http_mut().max_response_bytes = Some(0);
+        assert!(validate_limits(Default::default(), &profile).is_err());
         profile.harness.http_mut().max_response_bytes = None;
         validate_limits(Default::default(), &profile).unwrap();
         let provenance = Provenance {

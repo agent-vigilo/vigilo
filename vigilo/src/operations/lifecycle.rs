@@ -229,8 +229,12 @@ impl RunClient {
         {
             return Err(Error::InvalidInput("profile exceeds 8 MiB"));
         }
-        serde_json::from_value::<RunProfile>(input.profile.clone())
+        let profile = serde_json::from_value::<RunProfile>(input.profile.clone())
             .map_err(|_| Error::InvalidInput("invalid run profile"))?;
+        self.context
+            .agent_http_limits()
+            .resolve_response(profile.harness.http())
+            .map_err(|error| Error::AgentHttpLimit(error.to_string()))?;
         self.prepare_input(input, cancel)
             .await
             .map_err(Error::Dependency)
@@ -478,6 +482,34 @@ mod tests {
         super::super::Client::new(super::super::Config::new("postgresql://localhost:1/vigilo".into())).unwrap()
             .runs("adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='tests'\nregion='us-east-1'\n[credential_variables]\naccess_key='TEST_ACCESS'\nsecret_key='TEST_SECRET'\n").unwrap()
     }
+    #[tokio::test]
+    async fn response_limit_rejects_profile_before_dataset_lookup() {
+        let mut client = client();
+        client.context =
+            client
+                .context
+                .with_agent_http_limits(crate::agent_client::limits::Limits {
+                    max_response_bytes: 1024,
+                    ..Default::default()
+                });
+        let mut profile: serde_json::Value =
+            serde_yaml::from_str(crate::contracts::run::PROFILE_FIXTURE).unwrap();
+        profile["harness"]["http"]["max_response_bytes"] = serde_json::json!(1025);
+        let input = PrepareRun {
+            run_id: Uuid::now_v7(),
+            dataset_upload_id: Uuid::now_v7(),
+            profile,
+        };
+        let error = client
+            .prepare_run(input, &CancellationToken::new())
+            .await
+            .err()
+            .unwrap();
+        for part in ["harness.http.max_response_bytes", "1025", "1024", "worker"] {
+            assert!(error.to_string().contains(part), "{error}");
+        }
+    }
+
     #[tokio::test]
     async fn invalid_input_and_precancelled_work_never_require_services() {
         let client = client();

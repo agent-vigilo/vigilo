@@ -473,24 +473,36 @@ async fn oversized_request_and_profile_fail_before_connection() {
             .to_string()
             .contains("request serialization")
     );
-    p.harness.http_mut().max_response_bytes = Some(11);
-    let result = agent_client::invoke(
-        agent_client::Services {
-            destination: None,
-            resources: None,
-            client: &client(),
-            limits,
-            credentials: &agent_client::credentials::Provider::default(),
-        },
-        Uuid::nil(),
-        Uuid::nil(),
-        Uuid::nil(),
-        &p,
-        &case(),
-    )
-    .await
-    .map(|invocation| invocation.output);
-    assert!(result.unwrap_err().to_string().contains("worker ceiling"));
+    for (limits, requested, reason) in [
+        (limits, 11, "worker ceiling"),
+        (
+            Limits {
+                max_response_bytes: 4_194_305,
+                ..Default::default()
+            },
+            1,
+            "buffered evidence",
+        ),
+    ] {
+        p.harness.http_mut().max_response_bytes = Some(requested);
+        let result = agent_client::invoke(
+            agent_client::Services {
+                destination: None,
+                resources: None,
+                client: &client(),
+                limits,
+                credentials: &agent_client::credentials::Provider::default(),
+            },
+            Uuid::nil(),
+            Uuid::nil(),
+            Uuid::nil(),
+            &p,
+            &case(),
+        )
+        .await
+        .map(|invocation| invocation.output);
+        assert!(result.unwrap_err().to_string().contains(reason));
+    }
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
             .await

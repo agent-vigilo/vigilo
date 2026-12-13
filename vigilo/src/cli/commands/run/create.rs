@@ -40,13 +40,11 @@ pub(super) async fn exec(
         }
     });
     let result = async {
+        let payload = create_blob::checked_profile(&context, profile, profile_file)?;
         let owner = context.run_storage_owner(storage_config.as_deref()).await?;
         let limits = FormatLimits::default();
         owner.validate(&limits)?;
         let db = context.dbr().await?.control().await?;
-        // Validate bounded profile/evaluator metadata before uploading input.
-        let payload = create_blob::profile_input(profile, profile_file)?;
-        let _: RunProfile = serde_json::from_value(payload.clone())?;
         let inline = match dataset {
             Some(raw) => {
                 anyhow::ensure!(raw.len() <= 8 * 1024 * 1024, "dataset exceeds 8 MiB");

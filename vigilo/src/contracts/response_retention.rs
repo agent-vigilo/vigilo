@@ -148,7 +148,9 @@ impl RetainedResponse {
     ) -> anyhow::Result<Self> {
         let full = matches!(retention, PersistenceMode::Full);
         ensure!(
-            body.is_none_or(|body| body.bytes().len() <= 4 * 1024 * 1024),
+            body.is_none_or(
+                |body| body.bytes().len() <= vigilo::invocation::wire::MAX_EVIDENCE_BYTES
+            ),
             "original response exceeds retention limit"
         );
         let configuration_hash = configuration_hash(configuration)?;
@@ -347,7 +349,7 @@ impl RetainedResponse {
             );
             if let Some(length) = self.metadata.original_length {
                 ensure!(
-                    length <= 4 * 1024 * 1024,
+                    length <= vigilo::invocation::wire::MAX_EVIDENCE_BYTES as u64,
                     "original response exceeds retention limit"
                 );
                 ensure!(

@@ -18,15 +18,18 @@ pub(super) async fn exec(
     dataset: Option<String>,
     dataset_file: Option<PathBuf>,
 ) -> anyhow::Result<()> {
-    let db = context.dbr().await?.control().await?;
-    let out = context.out().await?;
     let parsed = load_run_inputs(profile, profile_file, dataset, dataset_file)?;
+    context
+        .agent_http_limits()
+        .resolve_response(parsed.profile.harness.http())?;
     if matches!(
         parsed.profile.harness.completion(),
         vigilo::invocation::profile::Completion::Callback { .. }
     ) {
         parsed.profile.harness.validate(false)?;
     }
+    let db = context.dbr().await?.control().await?;
+    let out = context.out().await?;
     let executability = run_profile_validation::validate_profile_executability(
         db,
         &parsed.profile,

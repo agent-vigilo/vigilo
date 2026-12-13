@@ -40,6 +40,20 @@ fn bytes(value: &Value) -> Vec<u8> {
 }
 
 #[test]
+fn profile_response_limit_cannot_use_the_native_envelope_budget() {
+    let mut profile: Profile = serde_json::from_value(json!({
+        "agent": agent(),
+        "harness": {"kind":"direct_probe","http":{"url":"https://example.test/submit","max_request_bytes":8388608},"completion":{"kind":"inline"}}
+    })).unwrap();
+    profile.harness.http_mut().max_response_bytes = Some(MAX_EVIDENCE_BYTES as u64);
+    profile.validate(false).unwrap();
+    for value in [4_194_305, 0, MAX_OUTCOME_BYTES as u64, u64::MAX] {
+        profile.harness.http_mut().max_response_bytes = Some(value);
+        assert!(profile.validate(false).is_err(), "accepted {value}");
+    }
+}
+
+#[test]
 fn profile_validates_explicit_choices_and_deployment_support() {
     for kind in ["direct_probe", "delegated_trial"] {
         for completion in [

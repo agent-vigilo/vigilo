@@ -84,6 +84,37 @@ async fn invalid_configuration_precedes_database_or_broker_io() {
 }
 
 #[test]
+fn typed_worker_response_limit_matches_evidence_capacity() {
+    let check = |max_response_bytes| {
+        validate_worker_options(
+            1,
+            30,
+            AgentHttpLimits {
+                max_request_bytes: 64 * 1024 * 1024,
+                max_response_bytes,
+            },
+            None,
+            &WasmOptions::default(),
+        )
+    };
+    check(4_194_304).unwrap();
+    check(1).unwrap();
+    for value in [4_194_305, 0, u64::MAX] {
+        let message = check(value).unwrap_err().to_string();
+        assert!(
+            message.contains(&format!("max_response_bytes={value}")),
+            "{message}"
+        );
+        if value > 0 {
+            assert!(
+                message.contains("4194304") && message.contains("evidence"),
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
 fn explicit_broker_topology_has_no_ambient_namespace() {
     let config = BrokerConfig::new("amqps://host:fixture@broker.example/vhost?heartbeat=30".into());
     let default = config.config().unwrap();

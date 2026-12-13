@@ -7,7 +7,9 @@ use std::io::Write;
 use vigilo::invocation::profile::HttpEndpoint;
 
 pub(crate) const DEFAULT_BODY_BYTES: u64 = 4 * 1024 * 1024;
-pub(crate) const MAX_BODY_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_BYTES: u64 = 1024 * 1024 * 1024;
+/// All current completion modes must fit the original response evidence packet.
+pub(crate) const MAX_RESPONSE_BYTES: u64 = vigilo::invocation::wire::MAX_EVIDENCE_BYTES as u64;
 
 /// Worker ceilings, or effective limits after profile validation.
 #[derive(Debug, Clone, Copy)]
@@ -26,29 +28,62 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// Validate the worker independently of any profile that might lower its limits.
+    pub(crate) fn validate(self) -> anyhow::Result<()> {
+        self.validate_request()?;
+        self.validate_response()
+    }
+
+    fn validate_request(self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (1..=MAX_REQUEST_BYTES).contains(&self.max_request_bytes),
+            "runtime.agent.http.max_request_bytes={} outside HTTP request range 1..={MAX_REQUEST_BYTES}",
+            self.max_request_bytes
+        );
+        Ok(())
+    }
+
+    fn validate_response(self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (1..=MAX_RESPONSE_BYTES).contains(&self.max_response_bytes),
+            "runtime.agent.http.max_response_bytes={} outside buffered evidence range 1..={MAX_RESPONSE_BYTES}",
+            self.max_response_bytes
+        );
+        Ok(())
+    }
+
+    /// Check evidence capacity during preparation without assuming the executing
+    /// worker's process-local request serialization budget.
+    pub(crate) fn resolve_response(self, profile: &HttpEndpoint) -> anyhow::Result<u64> {
+        self.validate_response()?;
+        resolve_override(
+            "max_response_bytes",
+            profile.max_response_bytes,
+            self.max_response_bytes,
+        )
+    }
+
     /// Reject invalid or excessive overrides before doing network I/O.
     pub(crate) fn resolve(self, profile: &HttpEndpoint) -> anyhow::Result<Self> {
-        fn resolve(name: &str, requested: Option<u64>, ceiling: u64) -> anyhow::Result<u64> {
-            let value = requested.unwrap_or(ceiling);
-            anyhow::ensure!(
-                value > 0 && value <= ceiling,
-                "harness.http.{name} must be between 1 and worker ceiling {ceiling}"
-            );
-            Ok(value)
-        }
+        self.validate_request()?;
         Ok(Self {
-            max_request_bytes: resolve(
+            max_request_bytes: resolve_override(
                 "max_request_bytes",
                 profile.max_request_bytes,
                 self.max_request_bytes,
             )?,
-            max_response_bytes: resolve(
-                "max_response_bytes",
-                profile.max_response_bytes,
-                self.max_response_bytes,
-            )?,
+            max_response_bytes: self.resolve_response(profile)?,
         })
     }
+}
+
+fn resolve_override(name: &str, requested: Option<u64>, ceiling: u64) -> anyhow::Result<u64> {
+    let value = requested.unwrap_or(ceiling);
+    anyhow::ensure!(
+        value > 0 && value <= ceiling,
+        "harness.http.{name}={value} must be between 1 and worker ceiling {ceiling}"
+    );
+    Ok(value)
 }
 
 /// Collect bytes only while they fit; never append a partial oversized chunk.
@@ -140,6 +175,7 @@ mod tests {
         assert!(ceilings.resolve(&profile).is_err());
         profile.max_response_bytes = None;
         profile.max_request_bytes = Some(11);
+        assert_eq!(ceilings.resolve_response(&profile).unwrap(), 20);
         assert!(ceilings.resolve(&profile).is_err());
         profile.max_request_bytes = Some(0);
         assert!(ceilings.resolve(&profile).is_err());

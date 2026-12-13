@@ -36,30 +36,36 @@ runtime defaults for outbound HTTP limits and TLS.
 Workers and coordinators use the ceilings in `runtime.agent.http`. The worker
 also accepts these process-local options:
 
-| Flag | Environment variable | Default |
-| --- | --- | --- |
-| `--agent-max-request-bytes` | `VIGILO_AGENT_MAX_REQUEST_BYTES` | 4 MiB (4,194,304 bytes) |
-| `--agent-max-response-bytes` | `VIGILO_AGENT_MAX_RESPONSE_BYTES` | 4 MiB (4,194,304 bytes) |
+| Flag | Environment variable | Default | Accepted range |
+|---|---|---|---|
+| `--agent-max-request-bytes` | `VIGILO_AGENT_MAX_REQUEST_BYTES` | 4 MiB | 1 byte to 1 GiB |
+| `--agent-max-response-bytes` | `VIGILO_AGENT_MAX_RESPONSE_BYTES` | 4 MiB | 1 byte to 4 MiB |
 
-Values must be between 1 byte and 1 GiB. A run profile can request lower limits
-through `harness.http.max_request_bytes` and `harness.http.max_response_bytes`.
-Omitted values use the executing worker's ceilings. A worker rejects zero or
-above-ceiling overrides before sending a request; it does not silently clamp them.
-Use consistent ceilings across workers serving the same workload.
+Use integer byte counts in `System.toml`. The same ranges apply to CLI flags
+and environment variables. Embedded workers accept requests up to 64 MiB
+and responses up to 4 MiB.
+
+A profile can lower these limits with `harness.http.max_request_bytes` and
+`harness.http.max_response_bytes`. Omitted values inherit the worker limits.
+Set consistent ceilings on the processes that prepare and execute runs.
+Workers recheck the profile against their own limits before calling the agent.
 
 The [response evidence contract](/docs/architecture/state/response-evidence#retention-and-limits)
-supports at most 4 MiB of original response bytes. Workers reject a larger effective
-response limit before invocation. When the process ceiling is higher, set an explicit
-profile response limit of 4 MiB or less; increasing a transport ceiling does not
-increase the evidence contract's capacity.
+allows up to 4 MiB (4,194,304 bytes) of original response data. Native
+outcomes have a separate 8 MiB envelope limit. The decoded evidence still
+has to fit the effective response limit.
 
-Request limits count serialized JSON body bytes, including escaping and UTF-8,
-but not HTTP headers. Responses are bounded while reading, including non-success
-responses, without relying on Content-Length. Transfer framing is not counted.
-The client does not enable automatic content decompression. Oversized bodies
-produce terminal invocation-limit errors without retrying the same body; they
-are not evaluator scores. Unauthenticated error excerpts remain limited to 512 characters; credential-bearing
-requests omit them.
+Request limits count serialized JSON body bytes, including escaping and UTF-8.
+HTTP headers and transfer framing are excluded.
+
+Vigilo checks responses as they arrive, including error bodies and responses
+without a `Content-Length` header. For gzip and zlib-wrapped deflate, the
+encoded body can use up to 64 KiB extra for encoding overhead. The decoded
+body must fit the applicable response or native envelope limit.
+
+An oversized body ends the invocation without a retry or evaluator score.
+Error excerpts are capped at 512 characters and omitted for requests with
+credentials.
 
 Existing request timeouts still apply. These byte ceilings do not bound the whole
 process: concurrent calls, request construction, parsed output, and evaluator copies

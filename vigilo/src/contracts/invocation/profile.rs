@@ -203,6 +203,13 @@ fn post() -> String {
 
 impl HttpEndpoint {
     fn validate(&self) -> Result<()> {
+        if let Some(value) = self.max_response_bytes {
+            let ceiling = super::wire::MAX_EVIDENCE_BYTES as u64;
+            ensure!(
+                (1..=ceiling).contains(&value),
+                "harness.http.max_response_bytes={value} outside buffered evidence range 1..={ceiling}"
+            );
+        }
         endpoint_url(&self.url)?;
         reqwest::Method::from_bytes(self.method.as_bytes())?;
         ensure!(

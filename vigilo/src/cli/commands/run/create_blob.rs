@@ -20,10 +20,7 @@ use crate::{
 
 /// A bounded profile source; input configuration cannot become a dataset-sized
 /// allocation merely because a wrong file was supplied to plan preparation.
-pub(super) fn profile_input(
-    inline: Option<String>,
-    file: Option<PathBuf>,
-) -> anyhow::Result<Value> {
+fn profile_input(inline: Option<String>, file: Option<PathBuf>) -> anyhow::Result<Value> {
     use std::io::Read;
     let raw = match (inline, file) {
         (Some(raw), None) => raw,
@@ -44,6 +41,21 @@ pub(super) fn profile_input(
     );
     Ok(value)
 }
+
+/// Reject incompatible response limits before opening storage or uploading cases.
+pub(super) fn checked_profile(
+    context: &Context,
+    inline: Option<String>,
+    file: Option<PathBuf>,
+) -> anyhow::Result<Value> {
+    let payload = profile_input(inline, file)?;
+    let profile: RunProfile = serde_json::from_value(payload.clone())?;
+    context
+        .agent_http_limits()
+        .resolve_response(profile.harness.http())?;
+    Ok(payload)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn exec(
     context: Context,
@@ -64,9 +76,8 @@ pub(super) async fn exec(
         }
     });
     let result = async {
+        let payload = checked_profile(&context, profile, profile_file)?;
         let owner = context.run_storage_owner(storage_config.as_deref()).await?;
-        let payload = profile_input(profile, profile_file)?;
-        let _: RunProfile = serde_json::from_value(payload.clone())?;
         let db = context.dbr().await?.control().await?;
         let upload = dataset_upload::load(db, upload_id).await?;
         let catalog = dataset_upload::catalog(db, upload_id)
