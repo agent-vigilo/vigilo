@@ -398,6 +398,7 @@ mod tests {
                 metadata: BTreeMap::from([("source".to_string(), json!("test"))]),
             },
             actual: AgentOutput {
+                streamed_body: None,
                 captured_body: None,
                 mapping: None,
                 text: Some("positive".to_string()),

@@ -51,6 +51,7 @@ mod provenance;
 mod query_budget;
 mod reliability;
 mod report;
+mod response_storage;
 mod scaling;
 mod schedule;
 mod service;
@@ -86,6 +87,10 @@ pub struct PerfArgs {
 
 #[derive(Debug, Subcommand)]
 enum PerfCommand {
+    /// Compare response retention layouts on isolated PostgreSQL and Ceph.
+    ResponseStorage,
+    /// Compare exact byte ranges and whole packs on the same scoped response data.
+    ResponseRanges,
     /// Measure case segment rewrites and local reads across publications.
     CaseStorage(case_storage::Args),
     /// Measure source scans, publication resources and PostgreSQL index construction.
@@ -141,6 +146,8 @@ pub fn run(args: PerfArgs) -> Result<u8> {
     match args.command {
         PerfCommand::CasePublication(args) => case_storage::publication::execute(args),
         PerfCommand::CasePublicationTrial(args) => case_storage::publication::trial(args),
+        PerfCommand::ResponseStorage => response_storage::execute(),
+        PerfCommand::ResponseRanges => response_storage::ranges::execute(),
         PerfCommand::CaseStorage(args) => case_storage::execute(args),
         PerfCommand::CaseRetention(args) => case_storage::case_retention(args),
         PerfCommand::CaseCrossover(args) => case_storage::crossover::execute(args),

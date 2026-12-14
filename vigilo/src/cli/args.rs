@@ -406,6 +406,7 @@ impl AgentHttpOptions {
         crate::agent_client::limits::Limits {
             max_request_bytes: self.agent_max_request_bytes,
             max_response_bytes: self.agent_max_response_bytes,
+            max_streamed_response_bytes: None,
         }
     }
 }

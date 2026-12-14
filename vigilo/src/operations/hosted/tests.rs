@@ -92,6 +92,7 @@ fn typed_worker_response_limit_matches_evidence_capacity() {
             AgentHttpLimits {
                 max_request_bytes: 64 * 1024 * 1024,
                 max_response_bytes,
+                ..Default::default()
             },
             None,
             &WasmOptions::default(),

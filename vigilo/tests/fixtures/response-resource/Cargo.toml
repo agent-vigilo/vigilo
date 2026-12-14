@@ -12,4 +12,5 @@ abi-fixture = true
 crate-type = ["cdylib"]
 
 [dependencies]
+blake3 = "1.8.5"
 wit-bindgen = "0.57.1"

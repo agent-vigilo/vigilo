@@ -23,6 +23,41 @@ ordered copy-on-write pages for multi-file datasets and keeps execution
 chunks independent of page boundaries. The [evidence index](decisions/case-storage.md)
 links the measurements and comparison protocol.
 
+### Response storage
+
+Run each comparison separately with Docker and Compose available.
+
+```bash
+cargo build --locked --release -p xtask
+target/release/xtask perf response-storage
+target/release/xtask perf response-ranges
+```
+
+The [storage comparison](decisions/2026-12-13-response-storage.md)
+measures retention of a completed batch on a disposable PostgreSQL
+database and Ceph gateway. Each trial writes response locations and digests
+in one SQL statement. Width zero keeps responses up to 4 MiB in PostgreSQL.
+Widths 1, 10 and 100 store every body in Ceph, with at most that many
+consecutive responses per object and a 4 MiB packing limit. Larger bodies
+always get their own object.
+
+The command checks each layout before timing eight rounds in rotating order.
+It measures the write including verification, a metadata aggregate, the first
+response and the complete batch. Each read verifies the original response
+identity and bytes. The JSON report under `target/perf/runs` includes
+nanoseconds, PostgreSQL relation sizes and object traffic. Publication
+requires matching gateway counters and successful topology cleanup.
+Use these samples to compare storage costs. They exclude agent calls,
+Wasm execution, mapping and streaming capture.
+
+The [range retrieval comparison](decisions/2026-12-13-response-ranges.md)
+uses the same packed layouts. It pairs full object GETs with exact byte ranges
+for one response, ten randomly selected responses and a full scan. Each
+lookup checks tenant, run, shard and response identity. Each range must
+match the requested bounds, object size, byte count and response digest.
+The benchmark uses one local storage principal. It tests fixture ownership
+and retrieval costs without evaluating deployment access policies.
+
 ### Case storage layouts
 
 ```bash

@@ -371,6 +371,7 @@ impl SystemConfig {
             max_response_bytes: http
                 .max_response_bytes
                 .unwrap_or(defaults.max_response_bytes),
+            max_streamed_response_bytes: None,
         }
     }
 

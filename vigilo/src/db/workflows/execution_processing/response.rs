@@ -57,6 +57,13 @@ pub(crate) fn validate_limits(
         Failure,
         Kind,
     };
+    if profile.agent.config.get("response_media_type").is_some() {
+        return Err(Failure::terminal(
+            Kind::Configuration,
+            "streamed media requires a configured response retention path",
+        )
+        .into());
+    }
     limits
         .resolve(profile.harness.http())
         .map_err(|error| Failure::terminal(Kind::Configuration, error))?;

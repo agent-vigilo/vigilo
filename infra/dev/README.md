@@ -221,6 +221,10 @@ single-copy layout provides no storage redundancy and is not a production
 configuration. Ceph may report development-layout health warnings; Compose
 readiness uses the signed S3 bucket check.
 
+Development and performance stacks share the [Ceph configuration](ceph/ceph.conf).
+The gateway uses `tcp_nodelay=1` to avoid delays when sending small response
+bodies. Restart the Ceph service to pick up changes to this file.
+
 - Host endpoint: `http://localhost:3900` (override `DEV_S3_PORT` if occupied).
 - Container endpoint: `http://ceph:3900` on the Compose network.
 - Default bucket: `vigilo-dev`.

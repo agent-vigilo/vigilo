@@ -44,15 +44,15 @@ impl Transfers {
 }
 
 #[derive(Default)]
-struct Totals {
-    puts: u64,
-    written: u64,
-    gets: u64,
-    read: u64,
+pub(in crate::perf) struct Totals {
+    pub(in crate::perf) puts: u64,
+    pub(in crate::perf) written: u64,
+    pub(in crate::perf) gets: u64,
+    pub(in crate::perf) read: u64,
 }
 
 impl Totals {
-    fn check(&self, delta: &BTreeMap<String, u64>, gap: u64) -> Result<()> {
+    pub(in crate::perf) fn check(&self, delta: &BTreeMap<String, u64>, gap: u64) -> Result<()> {
         ensure!(gap <= 1, "invalid GET counter calibration");
         let reported = self
             .read
@@ -77,7 +77,7 @@ impl Totals {
 
 /// Some RGW builds report one less byte per full GET. Require a known
 /// convention from independent probes before accepting workload counters.
-fn byte_gap(probes: &[(u64, u64); 2]) -> Result<u64> {
+pub(in crate::perf) fn byte_gap(probes: &[(u64, u64); 2]) -> Result<u64> {
     let [(size, reported), (other, second)] = *probes;
     let gap = size
         .checked_sub(reported)
@@ -89,7 +89,10 @@ fn byte_gap(probes: &[(u64, u64); 2]) -> Result<u64> {
     Ok(gap)
 }
 
-fn calibrate(services: &ServiceHarness, reader: &Reader) -> Result<[(u64, u64); 2]> {
+pub(in crate::perf) fn calibrate(
+    services: &ServiceHarness,
+    reader: &Reader,
+) -> Result<[(u64, u64); 2]> {
     let mut probes = [(8, 0), (131_073, 0)];
     let mut before = services.storage_counters()?;
     for (size, reported) in &mut probes {

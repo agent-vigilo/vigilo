@@ -79,13 +79,20 @@ impl Guest for Evaluator {
                 .unwrap()
                 .is_empty()
         );
+        let large = body.byte_length > 4 * 1024 * 1024;
+        let mut hash = blake3::Hasher::new();
         let mut bytes = Vec::new();
         let mut offset = 0;
         while offset < body.byte_length {
-            let chunk = executor::read_resource(handle, offset, 3).unwrap();
+            let chunk =
+                executor::read_resource(handle, offset, if large { 65536 } else { 3 }).unwrap();
             assert!(!chunk.is_empty());
             offset += chunk.len() as u64;
-            bytes.extend(chunk);
+            if large {
+                hash.update(&chunk);
+            } else {
+                bytes.extend(chunk);
+            }
         }
         if input.evaluator_config_json.contains("trap") {
             panic!("requested fixture trap");
@@ -104,9 +111,17 @@ impl Guest for Evaluator {
                 content_hash: None,
                 interface_version: Some("1.0.0".into()),
             },
-            outcome: EvaluatorOutcome::Completed(Measurement::Binary(
-                mapped || bytes == [0, 255, 42, 10],
-            )),
+            outcome: EvaluatorOutcome::Completed(Measurement::Binary(if large {
+                let expected = format!(
+                    r#""{}:{}:{}""#,
+                    body.content_type.unwrap(),
+                    body.byte_length,
+                    hash.finalize().to_hex()
+                );
+                input.evaluator_config_json == expected
+            } else {
+                mapped || bytes == [0, 255, 42, 10]
+            })),
             diagnostics: vec![],
             metadata_json: handle.to_string(),
         })

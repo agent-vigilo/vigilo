@@ -16,6 +16,8 @@ pub(crate) const MAX_RESPONSE_BYTES: u64 = vigilo::invocation::wire::MAX_EVIDENC
 pub struct Limits {
     pub max_request_bytes: u64,
     pub max_response_bytes: u64,
+    /// Separate opt-in ceiling for explicitly declared raw media.
+    pub max_streamed_response_bytes: Option<u64>,
 }
 
 impl Default for Limits {
@@ -23,6 +25,7 @@ impl Default for Limits {
         Self {
             max_request_bytes: DEFAULT_BODY_BYTES,
             max_response_bytes: DEFAULT_BODY_BYTES,
+            max_streamed_response_bytes: None,
         }
     }
 }
@@ -44,6 +47,13 @@ impl Limits {
     }
 
     fn validate_response(self) -> anyhow::Result<()> {
+        if let Some(value) = self.max_streamed_response_bytes {
+            let ceiling = crate::contracts::evaluator::stream::MAX_BYTES;
+            anyhow::ensure!(
+                (1..=ceiling).contains(&value),
+                "runtime.agent.http.max_streamed_response_bytes={value} outside media spool range 1..={ceiling}"
+            );
+        }
         anyhow::ensure!(
             (1..=MAX_RESPONSE_BYTES).contains(&self.max_response_bytes),
             "runtime.agent.http.max_response_bytes={} outside buffered evidence range 1..={MAX_RESPONSE_BYTES}",
@@ -73,6 +83,10 @@ impl Limits {
                 self.max_request_bytes,
             )?,
             max_response_bytes: self.resolve_response(profile)?,
+            max_streamed_response_bytes: self
+                .max_streamed_response_bytes
+                .map(|cap| resolve_override("max_response_bytes", profile.max_response_bytes, cap))
+                .transpose()?,
         })
     }
 }
@@ -164,6 +178,7 @@ mod tests {
         let ceilings = Limits {
             max_request_bytes: 10,
             max_response_bytes: 20,
+            ..Default::default()
         };
         assert_eq!(ceilings.resolve(&profile).unwrap().max_response_bytes, 20);
         profile.max_request_bytes = Some(10);

@@ -342,8 +342,21 @@ async fn call_bytes(
 }
 
 async fn invoke_bytes(response: &[u8], limit: u64) -> anyhow::Result<agent_client::Invocation> {
+    invoke_media(response, limit, None).await
+}
+
+async fn invoke_media(
+    response: &[u8],
+    limit: u64,
+    media: Option<&str>,
+) -> anyhow::Result<agent_client::Invocation> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
+    let mut target = profile(&url);
+    if let Some(media) = media {
+        target.agent.config =
+            serde_json::json!({"request_format":"vigilo_case", "response_media_type": media});
+    }
     let response = response.to_owned();
     let mut server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -385,16 +398,22 @@ async fn invoke_bytes(response: &[u8], limit: u64) -> anyhow::Result<agent_clien
             credentials: &agent_client::credentials::Provider::default(),
             limits: Limits {
                 max_request_bytes: 4096,
-                max_response_bytes: limit,
+                max_response_bytes: if media.is_some() { 4_194_304 } else { limit },
+                max_streamed_response_bytes: media.map(|_| limit),
             },
         },
         Uuid::nil(),
         Uuid::nil(),
         Uuid::nil(),
-        &profile(&url),
+        &target,
         &case(),
     )
     .await;
+    if result.is_err() && media.is_some() {
+        server.abort();
+        let _ = server.await;
+        return result;
+    }
     match tokio::time::timeout(std::time::Duration::from_secs(3), &mut server).await {
         Ok(joined) => joined.expect("HTTP fixture failed"),
         Err(_) => {
@@ -450,6 +469,7 @@ async fn oversized_request_and_profile_fail_before_connection() {
     let limits = Limits {
         max_request_bytes: 1,
         max_response_bytes: 10,
+        ..Default::default()
     };
     let result = agent_client::invoke(
         agent_client::Services {
@@ -1482,4 +1502,37 @@ async fn read_headers(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Vec<u
         headers.push(stream.read_u8().await.unwrap());
     }
     headers
+}
+
+#[tokio::test]
+async fn streamed_response_above_inline_limit() {
+    let size = 4_194_305;
+    let mut response =
+        format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {size}\r\n\r\n")
+            .into_bytes();
+    response.resize(response.len() + size, 42);
+    let output = invoke_media(&response, size as u64, Some("image/png"))
+        .await
+        .unwrap()
+        .output;
+    assert!(output.captured_body.is_none());
+    let body = output.streamed_body.unwrap();
+    assert_eq!(body.len(), size as u64);
+    assert_eq!(
+        body.digest(),
+        blake3::hash(&response[response.len() - size..])
+            .to_hex()
+            .as_str()
+    );
+    assert_eq!(body.read(4_194_304, 1).unwrap(), [42]);
+    assert!(
+        invoke_media(&response, size as u64 - 1, Some("image/png"))
+            .await
+            .is_err()
+    );
+    assert!(
+        invoke_media(&response, size as u64, Some("video/mp4"))
+            .await
+            .is_err()
+    );
 }
