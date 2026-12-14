@@ -133,6 +133,8 @@ pub struct EvaluatorResultMetadata {
     pub attempt_id: Uuid,
     pub binding_id: String,
     pub evaluator_id: Uuid,
+    /// Exact evaluator identifier from the immutable run plan.
+    pub evaluator_ref: String,
     pub evaluator_version: String,
     pub evaluator_profile_id: String,
     pub evaluator_profile_version: String,

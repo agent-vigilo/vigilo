@@ -272,6 +272,7 @@ fn persisted_evaluator_manifest(
 pub(crate) struct RunEvaluatorCatalogEntry {
     pub(crate) http_policy: vigilo::evaluator_http::Snapshot,
     pub(crate) evaluator_id: Uuid,
+    pub(crate) evaluator_ref: String,
     pub(crate) evaluator_version: String,
     pub(crate) content_hash: String,
     pub(crate) abi: EvaluatorAbiIdentity,
@@ -368,6 +369,10 @@ pub(crate) fn build_pinned_evaluator_catalog(
                 evaluator.http_rules,
             )?,
             evaluator_id: evaluator.evaluator_id,
+            evaluator_ref: format!(
+                "{}/{}:{}",
+                identity.namespace, identity.name, identity.version
+            ),
             evaluator_version: identity.version,
             content_hash: evaluator.content_hash,
             abi: evaluator.abi,
@@ -1094,6 +1099,7 @@ async fn evaluate_case_execution(
                             attempt_id,
                             binding_id: binding.id.clone(),
                             evaluator_id: evaluator_entry.evaluator_id,
+                            evaluator_ref: evaluator_entry.evaluator_ref.clone(),
                             evaluator_version: evaluator_entry.evaluator_version.clone(),
                             evaluator_profile_id: profile_id.clone(),
                             evaluator_profile_version: profile_version.clone(),
@@ -2037,6 +2043,7 @@ mod tests {
         RunEvaluatorCatalogEntry {
             http_policy: vigilo::evaluator_http::Snapshot::new(Uuid::nil(), vec![]).unwrap(),
             evaluator_id: Uuid::nil(),
+            evaluator_ref: "test/score:1.0.0".to_string(),
             evaluator_version: "1.0.0".to_string(),
             content_hash: "artifact-hash".to_string(),
             abi: crate::evaluator_abi::current_identity(),

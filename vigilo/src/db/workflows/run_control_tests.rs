@@ -614,7 +614,7 @@ async fn control_delivery_allows_finishing_result_foreign_keys(pool: PgPool) {
             .execute(&mut *worker)
             .await
             .unwrap();
-        let result = sqlx::query("INSERT INTO evaluator_results(run_id,run_shard,execution_id,attempt_id,binding_id,evaluator_id,evaluator_version,evaluator_profile_id,evaluator_profile_version,dimension,outcome,error_code,error_message,normalization_policy_hash,pass_threshold) VALUES($1,0,$2,$3,'fixture',$2,'1','fixture','1','quality','error','fixture','retained','fixture',0.5)")
+        let result = sqlx::query("INSERT INTO evaluator_results(run_id,run_shard,execution_id,attempt_id,binding_id,evaluator_id,evaluator_ref,evaluator_version,evaluator_profile_id,evaluator_profile_version,dimension,outcome,error_code,error_message,normalization_policy_hash,pass_threshold) VALUES($1,0,$2,$3,'fixture',$2,'test/score:1','1','fixture','1','quality','error','fixture','retained','fixture',0.5)")
             .bind(run).bind(execution).bind(attempt).execute(&mut *worker).await;
         if result.is_ok() {
             worker.commit().await.unwrap();

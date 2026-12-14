@@ -207,6 +207,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
         caller,
         reference,
         id,
+        Some("vigilo/sentiment-basic-en:0.1.0"),
         Default::default(),
         None,
     ));

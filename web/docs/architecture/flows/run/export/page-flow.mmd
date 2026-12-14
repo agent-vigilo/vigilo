@@ -40,11 +40,11 @@ sequenceDiagram
     Reader->>Execution: Check admission and read the exact attempt under its execution
     Execution-->>Reader: Bounded attempt metadata and its stored score from one snapshot
     Reader-->>Host: Attempt detail or error
-    Host->>Reader: Execution reference, attempt ID, page limits, optional result cursor
-    Reader->>Reader: Check cursor caller and attempt scope
+    Host->>Reader: Execution reference, attempt ID, optional evaluator, page limits, result cursor
+    Reader->>Reader: Check evaluator format and cursor caller, attempt and filter scope
     Reader->>Control: Resolve the visible run and exact shard placement
     Control-->>Reader: Current placement
-    Reader->>Execution: Check admission and parents, then seek results after the cursor
+    Reader->>Execution: Check admission and parents, then seek matching results before applying limits
     Execution-->>Reader: Bounded evaluator result metadata and lookahead
     Reader-->>Host: Evaluator result page and optional continuation, or error
     Host->>Reader: Execution reference, attempt ID, result ID, byte budget, caller context

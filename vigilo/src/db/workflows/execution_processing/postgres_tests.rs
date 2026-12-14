@@ -70,6 +70,7 @@ async fn evaluator_invocation_and_diagnostics_persist_as_separate_rows(pool: PgP
         attempt_id: seed.attempt_id,
         binding_id: "quality_score".to_string(),
         evaluator_id: Uuid::now_v7(),
+        evaluator_ref: "test/score:1.0.0".to_string(),
         evaluator_version: "1.0.0".to_string(),
         evaluator_profile_id: "profile".to_string(),
         evaluator_profile_version: "1.0.0".to_string(),
@@ -154,7 +155,7 @@ async fn evaluator_invocation_and_diagnostics_persist_as_separate_rows(pool: PgP
         LEFT JOIN evaluator_diagnostics ed
           ON ed.run_id = er.run_id AND ed.run_shard = er.run_shard
          AND ed.evaluator_result_id = er.id
-        WHERE er.run_id = $1::uuid AND er.run_shard = $2 AND er.binding_id = $3
+        WHERE er.run_id = $1::uuid AND er.run_shard = $2 AND er.binding_id = $3 AND er.evaluator_ref='test/score:1.0.0'
         GROUP BY er.outcome, er.judgment, er.raw_numeric, er.normalized_score, er.raw_unit
         "#,
     )

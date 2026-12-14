@@ -449,7 +449,7 @@ async fn bounded_pages_preserve_records_and_reject_oversized_content(pool: PgPoo
     sqlx::query("INSERT INTO execution_attempts(tenant_id,id,run_id,run_shard,execution_id,attempt_no,status,outcome_summary) VALUES($1,$2,$3,0,$4,1,'completed',$5)").bind(tenant).bind(attempt).bind(run).bind(execution).bind(serde_json::json!({"private":"PRIVATE-CANARY"})).execute(&pool).await.unwrap();
     sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=1,status='completed' WHERE id=$1 AND run_id=$3").bind(execution).bind(attempt).bind(run).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO execution_aggregates(tenant_id,run_id,run_shard,execution_id,attempt_id,overall_status,aggregate_score,evaluator_result_count) VALUES($1,$2,0,$3,$4,'passed',1,1)").bind(tenant).bind(run).bind(execution).bind(attempt).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO evaluator_results(tenant_id,id,run_id,run_shard,execution_id,attempt_id,binding_id,evaluator_id,evaluator_version,evaluator_profile_id,evaluator_profile_version,dimension,outcome,judgment,measurement_kind,raw_boolean,normalized_score,normalization_policy_hash,pass_threshold,raw_evaluator_output) VALUES($1,$2,$3,0,$4,$5,'test',$6,'1','profile','1','quality','completed','passed','binary',true,1,'hash',0.5,$7)").bind(tenant).bind(result).bind(run).bind(execution).bind(attempt).bind(Uuid::now_v7()).bind(serde_json::json!({"private":"PRIVATE-CANARY"})).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO evaluator_results(tenant_id,id,run_id,run_shard,execution_id,attempt_id,binding_id,evaluator_id,evaluator_ref,evaluator_version,evaluator_profile_id,evaluator_profile_version,dimension,outcome,judgment,measurement_kind,raw_boolean,normalized_score,normalization_policy_hash,pass_threshold,raw_evaluator_output) VALUES($1,$2,$3,0,$4,$5,'test',$6,'test/score:1','1','profile','1','quality','completed','passed','binary',true,1,'hash',0.5,$7)").bind(tenant).bind(result).bind(run).bind(execution).bind(attempt).bind(Uuid::now_v7()).bind(serde_json::json!({"private":"PRIVATE-CANARY"})).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO evaluator_diagnostics(tenant_id,run_id,run_shard,evaluator_result_id,diagnostic_index,severity,category,evidence) VALUES($1,$2,0,$3,0,'low','test',$4)").bind(tenant).bind(run).bind(result).bind(serde_json::json!({"private":"PRIVATE-CANARY"})).execute(&pool).await.unwrap();
     for collection in [
         ExportCollection::Attempts,
@@ -1244,13 +1244,14 @@ async fn seed_result(
     attempt_id: Uuid,
     id: Uuid,
     binding: &str,
+    evaluator: &str,
 ) {
     sqlx::query(
         "INSERT INTO evaluator_results(tenant_id,id,run_id,run_shard,execution_id,attempt_id,
-             binding_id,evaluator_id,evaluator_version,evaluator_profile_id,evaluator_profile_version,
+             binding_id,evaluator_id,evaluator_ref,evaluator_version,evaluator_profile_id,evaluator_profile_version,
              dimension,outcome,judgment,measurement_kind,raw_boolean,normalized_score,
              normalization_policy_hash,pass_threshold,raw_evaluator_output)
-         VALUES($1,$2,$3,$4,$5,$6,$7,gen_random_uuid(),'1','profile','1',
+         VALUES($1,$2,$3,$4,$5,$6,$7,gen_random_uuid(),$9,split_part($9,':',2),'profile','1',
                 'quality','completed','passed','binary',true,0.75,'hash',0.5,$8)",
     )
     .bind(tenant)
@@ -1261,6 +1262,7 @@ async fn seed_result(
     .bind(attempt_id)
     .bind(binding)
     .bind(serde_json::json!({"private":"PRIVATE-CANARY"}))
+    .bind(evaluator)
     .execute(pool)
     .await
     .unwrap();
@@ -1297,24 +1299,24 @@ async fn evaluator_result_pages_enforce_attempt_scope_and_budgets(pool: PgPool) 
             .bind(tenant).bind(attempt).bind(run).bind(reference.execution_id).bind(retry)
             .execute(&pool).await.unwrap();
         let one = ExportLimits::new(1, 4096).unwrap();
-        let empty = client.list_evaluator_results(caller, reference, attempt, one, None).await.unwrap();
+        let empty = client.list_evaluator_results(caller, reference, attempt, None, one, None).await.unwrap();
         assert!(empty.items.is_empty() && empty.next.is_none());
-        assert!(matches!(client.list_evaluator_results(caller, sibling, attempt, one, None).await,
+        assert!(matches!(client.list_evaluator_results(caller, sibling, attempt, None, one, None).await,
             Err(Error::AttemptNotFound(found)) if found == attempt));
 
         let first = Uuid::nil();
         let second = Uuid::now_v7();
-        seed_result(&pool, tenant, reference, attempt, second, "second").await;
-        seed_result(&pool, tenant, reference, attempt, first, "first").await;
+        seed_result(&pool, tenant, reference, attempt, second, "second", "test/score:1").await;
+        seed_result(&pool, tenant, reference, attempt, first, "first", "test/score:1").await;
         let retry_result = Uuid::now_v7();
-        seed_result(&pool, tenant, reference, retry, retry_result, "retry").await;
+        seed_result(&pool, tenant, reference, retry, retry_result, "retry", "test/score:1").await;
         // The separate foreign keys allow this inconsistent pair; the read must reject it.
         let wrong_execution_result = Uuid::now_v7();
-        seed_result(&pool, tenant, sibling, attempt, wrong_execution_result, "wrong-execution").await;
+        seed_result(&pool, tenant, sibling, attempt, wrong_execution_result, "wrong-execution", "test/score:1").await;
         sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=2 WHERE run_id=$1 AND run_shard=0 AND id=$3")
             .bind(run).bind(retry).bind(reference.execution_id).execute(&pool).await.unwrap();
 
-        let (page, queries) = record_queries(client.list_evaluator_results(caller, reference, attempt, one, None)).await;
+        let (page, queries) = record_queries(client.list_evaluator_results(caller, reference, attempt, None, one, None)).await;
         let page = page.unwrap();
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].id, first);
@@ -1339,10 +1341,10 @@ async fn evaluator_result_pages_enforce_attempt_scope_and_budgets(pool: PgPool) 
         let cursor = EvaluatorResultCursor::parse(page.next.as_ref().unwrap().as_str()).unwrap();
         assert!(EvaluatorResultCursor::parse("{}").is_err());
         let byte_limit = ExportLimits::new(10, page.encoded_bytes as u32).unwrap();
-        let byte_page = client.list_evaluator_results(caller, reference, attempt, byte_limit, None).await.unwrap();
+        let byte_page = client.list_evaluator_results(caller, reference, attempt, None, byte_limit, None).await.unwrap();
         assert_eq!(byte_page.items.len(), 1);
         assert!(byte_page.next.is_some());
-        assert!(matches!(client.list_evaluator_results(caller, reference, attempt, ExportLimits::new(10,2).unwrap(), None).await,
+        assert!(matches!(client.list_evaluator_results(caller, reference, attempt, None, ExportLimits::new(10,2).unwrap(), None).await,
             Err(Error::InvalidInput(_))));
 
         let other_actor = UserContext::new(tenant, Uuid::now_v7()).unwrap();
@@ -1361,30 +1363,76 @@ async fn evaluator_result_pages_enforce_attempt_scope_and_budgets(pool: PgPool) 
             (caller, ExecutionRef { run_shard: 1, ..reference }, attempt),
             (caller, ExecutionRef { run_id: Uuid::now_v7(), ..reference }, attempt),
         ] {
-            let (result, queries) = record_queries(client.list_evaluator_results(context, key, id, one, Some(&cursor))).await;
+            let (result, queries) = record_queries(client.list_evaluator_results(context, key, id, None, one, Some(&cursor))).await;
             assert!(matches!(result, Err(Error::InvalidInput(_))));
             assert!(queries.is_empty());
         }
 
-        let next = client.list_evaluator_results(caller, reference, attempt, one, Some(&cursor)).await.unwrap();
+        let next = client.list_evaluator_results(caller, reference, attempt, None, one, Some(&cursor)).await.unwrap();
         assert_eq!(next.items.len(), 1);
         assert_eq!(next.items[0].id, second);
         assert!(next.next.is_none());
+        // Nonmatches before, between and after the two selected bindings must
+        // consume neither the page budget nor the last page's lookahead.
+        let filter = Some("test/score:2");
+        let evaluators = [
+            "other/score:2", "test/score:2", "test/score:1",
+            "test/check:2", "test/score:2", "test/score:20",
+        ];
+        for (n, evaluator) in evaluators.into_iter().enumerate() {
+            seed_result(&pool, tenant, reference, retry, Uuid::from_u128(n as u128 + 1),
+                &format!("binding-{n}"), evaluator).await;
+        }
+        let filtered = client.list_evaluator_results(caller, reference, retry, filter, one, None).await.unwrap();
+        assert_eq!(filtered.items.len(), 1);
+        assert_eq!(filtered.items[0].id, Uuid::from_u128(2));
+        assert_eq!(filtered.items[0].evaluator_ref, "test/score:2");
+        let token = EvaluatorResultCursor::parse(filtered.next.unwrap().as_str()).unwrap();
+        let final_page = client.list_evaluator_results(caller, reference, retry, filter, one, Some(&token)).await.unwrap();
+        assert_eq!(final_page.items.len(), 1);
+        assert_eq!(final_page.items[0].id, Uuid::from_u128(5));
+        assert!(final_page.next.is_none());
+
+        let exact = ExportLimits::new(10, filtered.encoded_bytes as u32).unwrap();
+        let bounded = client.list_evaluator_results(caller, reference, retry, filter, exact, None).await.unwrap();
+        assert_eq!(bounded.items.len(), 1);
+        assert_eq!(bounded.next.unwrap().as_str(), token.as_str());
+        let absent = client.list_evaluator_results(caller, reference, retry, Some("test/score:3"), one, None).await.unwrap();
+        assert!(absent.items.is_empty() && absent.next.is_none() && absent.encoded_bytes == 2);
+        assert!(matches!(client.list_evaluator_results(other_tenant, reference, retry, filter, one, None).await,
+            Err(Error::ExecutionNotFound(_))));
+        for (id, selection, continuation) in [
+            (retry, None, &token), (retry, Some("test/score:1"), &token), (attempt, filter, &cursor),
+        ] {
+            let (result, queries) = record_queries(client.list_evaluator_results(
+                caller, reference, id, selection, one, Some(continuation))).await;
+            assert!(matches!(result, Err(Error::InvalidInput(_))));
+            assert!(queries.is_empty());
+        }
+        for invalid in ["", "score:1", "test/score", " test/score:1", "test/score:", "test/score:1:2"] {
+            let (result, queries) = record_queries(client.list_evaluator_results(
+                caller, reference, retry, Some(invalid), one, None)).await;
+            assert!(matches!(result, Err(Error::InvalidInput(_))));
+            assert!(queries.is_empty());
+        }
+
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY {role} ON evaluator_results USING (false)")))
             .execute(&pool).await.unwrap();
-        let hidden = client.list_evaluator_results(caller, reference, attempt, one, Some(&cursor)).await.unwrap();
+        let hidden_filtered = client.list_evaluator_results(caller, reference, retry, filter, one, Some(&token)).await.unwrap();
+        assert!(hidden_filtered.items.is_empty() && hidden_filtered.next.is_none());
+        let hidden = client.list_evaluator_results(caller, reference, attempt, None, one, Some(&cursor)).await.unwrap();
         assert!(hidden.items.is_empty() && hidden.next.is_none());
         assert!(matches!(client.read_evaluator_result(caller, reference, attempt, first, 4096).await,
             Err(Error::EvaluatorResultNotFound(found)) if found == first));
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY {role} ON execution_attempts USING (false)")))
             .execute(&pool).await.unwrap();
-        assert!(matches!(client.list_evaluator_results(caller, reference, attempt, one, Some(&cursor)).await,
+        assert!(matches!(client.list_evaluator_results(caller, reference, attempt, None, one, Some(&cursor)).await,
             Err(Error::AttemptNotFound(id)) if id == attempt));
         assert!(matches!(client.read_evaluator_result(caller, reference, attempt, first, 4096).await,
             Err(Error::AttemptNotFound(found)) if found == attempt));
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY {role} ON executions USING (false)")))
             .execute(&pool).await.unwrap();
-        assert!(matches!(client.list_evaluator_results(caller, reference, attempt, one, Some(&cursor)).await,
+        assert!(matches!(client.list_evaluator_results(caller, reference, attempt, None, one, Some(&cursor)).await,
             Err(Error::ExecutionNotFound(id)) if id == reference.execution_id));
     }).catch_unwind().await;
     client.close().await;
@@ -1495,10 +1543,10 @@ async fn hosted_export_uses_fixed_remote_binding_and_rechecks_placement(pool: Pg
         assert_eq!(queries.iter().filter(|query| !query.starts_with("BEGIN")).count(), 4);
         let result_ids = [Uuid::nil(), Uuid::now_v7()];
         for database in [&pool, &remote] {
-            seed_result(database, tenant, reference, attempt_ids[0], result_ids[0], "first").await;
-            seed_result(database, tenant, reference, attempt_ids[0], result_ids[1], "second").await;
+            seed_result(database, tenant, reference, attempt_ids[0], result_ids[0], "first", "test/score:1").await;
+            seed_result(database, tenant, reference, attempt_ids[0], result_ids[1], "second", "test/score:1").await;
         }
-        let result_page = client.list_evaluator_results(context, reference, attempt_ids[0], one, None).await.unwrap();
+        let result_page = client.list_evaluator_results(context, reference, attempt_ids[0], None, one, None).await.unwrap();
         assert_eq!(result_page.items[0].id, result_ids[0]);
         let result_cursor = result_page.next.unwrap();
         let detail = client.read_evaluator_result(context, reference, attempt_ids[0], result_ids[1], 4096).await.unwrap();
@@ -1510,7 +1558,7 @@ async fn hosted_export_uses_fixed_remote_binding_and_rechecks_placement(pool: Pg
         assert!(matches!(client.read_execution(context, reference, 4096).await, Err(Error::Dependency(_))));
         assert!(matches!(client.list_attempts(context, reference, one, Some(&cursor)).await, Err(Error::Dependency(_))));
         assert!(matches!(client.read_attempt(context, reference, attempt_ids[0], 4096).await, Err(Error::Dependency(_))));
-        assert!(matches!(client.list_evaluator_results(context, reference, attempt_ids[0], one, Some(&result_cursor)).await, Err(Error::Dependency(_))));
+        assert!(matches!(client.list_evaluator_results(context, reference, attempt_ids[0], None, one, Some(&result_cursor)).await, Err(Error::Dependency(_))));
         assert!(matches!(client.read_evaluator_result(context, reference, attempt_ids[0], result_ids[1], 4096).await, Err(Error::Dependency(_))));
         sqlx::query("UPDATE shard_placements SET database_alias='primary', route_version=route_version+1, write_epoch=write_epoch+1 WHERE run_id=$1 AND run_shard=$2")
             .bind(run).bind(reference.run_shard).execute(&pool).await.unwrap();
@@ -1527,7 +1575,7 @@ async fn hosted_export_uses_fixed_remote_binding_and_rechecks_placement(pool: Pg
         assert!(resumed.next.is_none());
         let attempt = client.read_attempt(context, reference, attempt_ids[0], 4096).await.unwrap();
         assert_eq!(attempt.attempt.id, attempt_ids[0]);
-        let result_page = client.list_evaluator_results(context, reference, attempt_ids[0], one, Some(&result_cursor)).await.unwrap();
+        let result_page = client.list_evaluator_results(context, reference, attempt_ids[0], None, one, Some(&result_cursor)).await.unwrap();
         assert_eq!(result_page.items[0].id, result_ids[1]);
         let detail = client.read_evaluator_result(context, reference, attempt_ids[0], result_ids[1], 4096).await.unwrap();
         assert_eq!(detail.id, result_ids[1]);

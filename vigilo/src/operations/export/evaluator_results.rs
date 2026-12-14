@@ -1,6 +1,6 @@
 //! Bounded evaluator result reads for one visible attempt. Each read resolves
 //! current placement and checks the whole parent chain in the data snapshot.
-//! A cursor carries the caller, parent reference, and last delivered result ID.
+//! A cursor carries the caller, parent reference, evaluator filter digest and last result ID.
 
 use serde::{
     Deserialize,
@@ -76,6 +76,7 @@ struct EvaluatorResultPosition {
     attempt_id: Uuid,
     tenant_id: Uuid,
     actor_id: Uuid,
+    filter: Option<String>,
     after: Uuid,
 }
 
@@ -86,6 +87,23 @@ pub struct EvaluatorResultPage {
     pub items: Vec<EvaluatorResultMetadata>,
     pub next: Option<EvaluatorResultCursor>,
     pub encoded_bytes: usize,
+}
+
+/// Keep even a 4 KiB identifier within the cursor budget. The query always
+/// compares the exact text, never the digest or the current registry state.
+fn filter_digest(value: &str) -> Result<String, Error> {
+    let id = crate::operations::evaluators::EvaluatorId::parse(value)?;
+    if id.to_string() != value
+        || [id.namespace(), id.name(), id.version()]
+            .iter()
+            .any(|part| {
+                part.contains(['/', ':'])
+                    || part.chars().any(|c| c.is_whitespace() || c.is_control())
+            })
+    {
+        return Err(Error::InvalidInput("expected <namespace>/<name>:<version>"));
+    }
+    Ok(blake3::hash(value.as_bytes()).to_hex().to_string())
 }
 
 impl ExportClient {
@@ -139,6 +157,8 @@ impl ExportClient {
 
     /// Lists one attempt's evaluator outcomes and scores within row and byte
     /// limits. Each page checks the run, execution, attempt and result policies.
+    /// Pass an exact `<namespace>/<name>:<version>` or `None` for all evaluators.
+    /// Keep the same filter when continuing. Filtering precedes both limits.
     /// A visible attempt can return an empty page. A missing or hidden execution
     /// or attempt returns [`Error::ExecutionNotFound`] or [`Error::AttemptNotFound`].
     pub async fn list_evaluator_results(
@@ -146,14 +166,17 @@ impl ExportClient {
         context: UserContext,
         reference: ExecutionRef,
         attempt_id: Uuid,
+        evaluator: Option<&str>,
         limits: ExportLimits,
         cursor: Option<&EvaluatorResultCursor>,
     ) -> Result<EvaluatorResultPage, Error> {
+        let filter = evaluator.map(filter_digest).transpose()?;
         let after = match cursor {
             Some(cursor) => {
                 let position = EvaluatorResultCursor::position(cursor.as_str())?;
                 if position.reference != reference
                     || position.attempt_id != attempt_id
+                    || position.filter != filter
                     || position.tenant_id != context.tenant_id()
                     || position.actor_id != context.actor_id()
                 {
@@ -179,6 +202,7 @@ impl ExportClient {
             .bind(after)
             .bind(i64::from(limits.rows()))
             .bind(i64::from(limits.bytes()) - 1)
+            .bind(evaluator)
             .fetch_all(&mut *tx)
             .await
             .map_err(|error| Error::Dependency(error.into()))?;
@@ -211,6 +235,7 @@ impl ExportClient {
                 attempt_id,
                 tenant_id: context.tenant_id(),
                 actor_id: context.actor_id(),
+                filter,
                 after: last.id,
             };
             let token = serde_json::to_string(&position)
