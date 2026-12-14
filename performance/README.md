@@ -58,6 +58,26 @@ match the requested bounds, object size, byte count and response digest.
 The benchmark uses one local storage principal. It tests fixture ownership
 and retrieval costs without evaluating deployment access policies.
 
+### Concurrent response capture and replay
+
+On Linux with Docker and Compose, run the [media qualification](decisions/2026-12-13-response-storage.md#concurrent-capture-and-archive-replay)
+on its own disposable cluster.
+
+```bash
+bash scripts/testing/distributed-e2e.sh media-soak
+```
+
+The five-case correctness test runs first. The longer workload then scores
+120 cases per format, copies the completed run, verifies the archive and
+scores every archived response again. This uses several GiB of local
+storage. The runner removes the cluster and its volumes on exit.
+
+Use the `media_qualification` and `media_archive` lines from a successful
+run in `target/e2e-logs/run.*/tests.log`. The command fails on a missing
+case, incorrect score, byte mismatch or unexpected Ceph traffic. Timing
+and resource peaks are observations. The ordinary distributed suite
+keeps the five-case test.
+
 ### Case storage layouts
 
 ```bash

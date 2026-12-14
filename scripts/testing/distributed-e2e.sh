@@ -13,7 +13,12 @@ if [[ ${1:-} == --coverage ]]; then
     shift
 fi
 
+unset VIGILO_E2E_MEDIA_GATEWAY
 case "${1:-}" in
+    media-soak)
+        [[ $# == 1 ]] || exit 2
+        selector=(--exact media::raw_media_scores_and_retains_verified_objects)
+        ;;
     all|distributed-1|distributed-2|distributed-3|distributed-storage)
         [[ $# == 1 ]] || exit 2
         selector=("$1")
@@ -23,7 +28,7 @@ case "${1:-}" in
         selector=("$1" "$2")
         ;;
     *)
-        echo "Usage: bash scripts/testing/distributed-e2e.sh [--coverage] {all|distributed-1|distributed-2|distributed-3|distributed-storage|--exact TEST}" >&2
+        echo "Usage: bash scripts/testing/distributed-e2e.sh [--coverage] {all|media-soak|distributed-1|distributed-2|distributed-3|distributed-storage|--exact TEST}" >&2
         exit 2
         ;;
 esac
@@ -38,6 +43,10 @@ compose=(docker compose -p "$project" -f infra/dev/docker-compose.single.yml -f 
 scratch=$(mktemp -d)
 started=0
 replay=$(printf '%q ' bash scripts/testing/distributed-e2e.sh "${coverage[@]}" "${selector[@]}")
+
+if [[ $1 == media-soak ]]; then
+    replay=$(printf '%q ' bash scripts/testing/distributed-e2e.sh "${coverage[@]}" media-soak)
+fi
 
 cleanup() {
     local status=$?
@@ -55,7 +64,7 @@ cleanup() {
         if [[ -f $logs/tests.log ]]; then
             failed_test=$(sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' "$logs/tests.log")
         fi
-        if [[ -n $failed_test && $failed_test != *$'\n'* ]]; then
+        if [[ -z ${VIGILO_E2E_MEDIA_GATEWAY:-} && -n $failed_test && $failed_test != *$'\n'* ]]; then
             replay=$(printf '%q ' bash scripts/testing/distributed-e2e.sh "${coverage[@]}" --exact "$failed_test")
         fi
         printf 'Distributed E2E failed. Replay: %s\nLogs: %s\n' "$replay" "$logs" >&2
@@ -133,6 +142,11 @@ primary=$("${compose[@]}" port e2e-primary 5432)
 shard=$("${compose[@]}" port e2e-shard 5432)
 broker=$("${compose[@]}" port e2e-broker 5672)
 storage=$("${compose[@]}" port ceph 3900)
+if [[ $1 == media-soak ]]; then
+    VIGILO_E2E_MEDIA_GATEWAY=$("${compose[@]}" ps -q ceph)
+    [[ $VIGILO_E2E_MEDIA_GATEWAY =~ ^[a-f0-9]{64}$ ]]
+    export VIGILO_E2E_MEDIA_GATEWAY
+fi
 tenant_options='options=-c%20vigilo.tenant_id%3D00000000-0000-0000-0000-000000000000'
 export DATABASE_URL="postgresql://postgres:password@$primary/agent_vigilo?$tenant_options"
 export VIGILO_TEST_SHARD_001_DATABASE_URL="postgresql://postgres:password@$shard/agent_vigilo?$tenant_options"

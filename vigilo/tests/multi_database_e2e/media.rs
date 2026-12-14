@@ -96,43 +96,16 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
         let digest = blake3::hash(&data).to_hex().to_string();
         // The fifth response needs a permit released by an earlier case.
         let count = 5;
-        let profile_path = dir.path().join("profile.yaml");
-        let dataset_path = dir.path().join("dataset.yaml");
-        let mut profile: Value = serde_yaml::from_str(&profile_yaml(
+        let run = submit(
+            &cluster,
+            &config,
+            dir.path(),
             name,
             &cluster.agent.url,
-            "fixture/response-resource:0.1.0",
-        ))?;
-        profile["defaults"]["request_timeout_secs"] = json!(60);
-        profile["agent"].as_object_mut().unwrap().remove("response");
-        profile["agent"]["config"] = json!({"request_format":"vigilo_case"});
-        if streamed {
-            profile["agent"]["config"]["response_media_type"] = json!(media);
-            profile["harness"]["http"]["max_response_bytes"] = json!(5_242_880);
-        }
-        let binding = &mut profile["case_groups"][0]["evaluators"][0];
-        binding["normalization"] = json!({"method":"binary","false_score":0.0,"true_score":1.0});
-        binding["config"] = json!(format!("{media}:{}:{digest}", data.len()));
-        fs::write(&profile_path, serde_yaml::to_string(&profile)?)?;
-        let dataset = dataset_yaml(count, CaseMode::Passing)
-            .replace("this is good and reliable", &format!("return {media}"));
-        fs::write(&dataset_path, dataset)?;
-        let created = run_vigilo_json(
-            &cluster.config,
-            PRIMARY_ALIAS,
-            "single-default",
-            [
-                "--config",
-                path_arg(&config)?,
-                "run",
-                "create",
-                "--profile-file",
-                path_arg(&profile_path)?,
-                "--dataset-file",
-                path_arg(&dataset_path)?,
-            ],
+            media,
+            &data,
+            count,
         )?;
-        let run = Uuid::parse_str(created["data"]["run_id"].as_str().unwrap())?;
         if !streamed {
             use vigilo::operations::{
                 Client,
@@ -203,7 +176,63 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
             duration.as_millis()
         );
     }
+    if let Ok(gateway) = std::env::var("VIGILO_E2E_MEDIA_GATEWAY") {
+        Box::pin(soak::qualify(&cluster, &config, dir.path(), &gateway)).await?;
+    }
     Ok(())
+}
+
+#[path = "media_soak.rs"]
+mod soak;
+
+#[allow(clippy::too_many_arguments)]
+fn submit(
+    cluster: &E2eFixture,
+    config: &Path,
+    directory: &Path,
+    name: &str,
+    url: &str,
+    media: &str,
+    data: &[u8],
+    count: usize,
+) -> anyhow::Result<Uuid> {
+    let streamed = media != "application/octet-stream";
+    let digest = blake3::hash(data).to_hex().to_string();
+    let profile_path = directory.join("profile.yaml");
+    let dataset_path = directory.join("dataset.yaml");
+    let mut profile: Value =
+        serde_yaml::from_str(&profile_yaml(name, url, "fixture/response-resource:0.1.0"))?;
+    profile["defaults"]["request_timeout_secs"] = json!(60);
+    profile["agent"].as_object_mut().unwrap().remove("response");
+    profile["agent"]["config"] = json!({"request_format":"vigilo_case"});
+    if streamed {
+        profile["agent"]["config"]["response_media_type"] = json!(media);
+        profile["harness"]["http"]["max_response_bytes"] = json!(5_242_880);
+    }
+    let binding = &mut profile["case_groups"][0]["evaluators"][0];
+    binding["normalization"] = json!({"method":"binary","false_score":0.0,"true_score":1.0});
+    binding["config"] = json!(format!("{media}:{}:{digest}", data.len()));
+    fs::write(&profile_path, serde_yaml::to_string(&profile)?)?;
+    let dataset = dataset_yaml(count, CaseMode::Passing)
+        .replace("this is good and reliable", &format!("return {media}"));
+    fs::write(&dataset_path, dataset)?;
+    let created = run_vigilo_json(
+        &cluster.config,
+        PRIMARY_ALIAS,
+        "single-default",
+        [
+            "--config",
+            path_arg(config)?,
+            "run",
+            "create",
+            "--profile-file",
+            path_arg(&profile_path)?,
+            "--dataset-file",
+            path_arg(&dataset_path)?,
+        ],
+    )?;
+    let run = Uuid::parse_str(created["data"]["run_id"].as_str().unwrap())?;
+    Ok(run)
 }
 
 /// Model a failed upload of the same pack. The caller verifies each committed

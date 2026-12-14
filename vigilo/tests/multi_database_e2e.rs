@@ -2325,6 +2325,21 @@ fn run_vigilo_output<'a>(
     args: impl IntoIterator<Item = &'a str>,
 ) -> anyhow::Result<Output> {
     let args: Vec<_> = args.into_iter().collect();
+    Ok(runtime_command(
+        config,
+        default_execution_alias,
+        shard_assignment_policy,
+        &args,
+    )
+    .output()?)
+}
+
+fn runtime_command(
+    config: &IntegrationConfig,
+    default_execution_alias: &str,
+    shard_assignment_policy: &str,
+    args: &[&str],
+) -> Command {
     let mut command = vigilo_command(config, default_execution_alias, shard_assignment_policy);
     if let (Some(file), Some("setup" | "worker" | "coordinator")) =
         (&config.system_file, args.first().copied())
@@ -2342,7 +2357,8 @@ fn run_vigilo_output<'a>(
     if matches!(args.first().copied(), Some("worker" | "coordinator")) {
         command.env_remove("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG");
     }
-    Ok(command.args(args).output()?)
+    command.args(args);
+    command
 }
 
 fn vigilo_command(
