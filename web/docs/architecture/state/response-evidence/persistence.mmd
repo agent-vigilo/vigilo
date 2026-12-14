@@ -32,9 +32,15 @@ flowchart TD
     remove -->|Missing or deleted| retire[Retire the cleanup claim]
     remove -->|Interrupted| retry[Retry exact key after claim expiry]
     commit --> read[Explicit attempt-scoped read]
-    read --> integrity{Schema, hashes, ranges and budgets valid?}
+    read --> access{Caller, placement, attempt and host authorization valid?}
+    access -->|No| denied[Deny without storage access]
+    access -->|Yes| body{Original retained and nonempty?}
+    body -->|No| outcomeRead[Return absent, summary or empty body]
+    body -->|Yes| integrity{Provenance, original binding, range and budget valid?}
     integrity -->|No| unavailable[Report unavailable or invalid evidence]
-    integrity -->|Yes| restore[Restore immutable content without live handles]
+    integrity -->|Yes| verify{Original bytes verified at active location?}
+    verify -->|No| unavailable
+    verify -->|Yes| restore[Write original bytes in bounded blocks]
     commit --> deletion[Owner deletion removes SQL references only]
     commit --> completed[Completed run with active shard routes]
     completed --> inventory[Page dataset, plan and committed pack members]

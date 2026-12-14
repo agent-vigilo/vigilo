@@ -70,8 +70,9 @@ keep its run ID, logical shard, and execution ID together. This reference stays
 the same when its shard moves to another database.
 Ordinary metadata excludes case payloads, raw evaluator output, detailed errors,
 diagnostic evidence, worker and broker identity, leases, and direct artifact
-paths. Retained response bodies have a separate persistence contract.
-[Response evidence](../../../state/response-evidence/index.mdx) describes those records.
+paths. Cursor pages never fetch response objects. To
+[read one original response](../../../state/response-evidence/index.mdx#read-one-original-response),
+use a separate `ResponseClient` with the execution reference and attempt ID.
 
 ### Reader permissions
 

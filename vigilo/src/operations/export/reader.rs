@@ -68,7 +68,7 @@ impl ExportClient {
         functions: BTreeMap<String, Vec<String>>,
     ) -> Result<Self, Error> {
         Ok(Self {
-            client: UserClient::new_export(config, false, functions)?,
+            client: UserClient::new_export(config, super::Domain::Metadata, functions)?,
         })
     }
     /// Reads ordinary records under current caller authority. A cursor must match
@@ -144,7 +144,7 @@ impl SensitiveExportClient {
         functions: BTreeMap<String, Vec<String>>,
     ) -> Result<Self, Error> {
         Ok(Self {
-            client: UserClient::new_export(config, true, functions)?,
+            client: UserClient::new_export(config, super::Domain::Sensitive, functions)?,
         })
     }
     /// Reads content after host authorization. Current row policies apply on every
@@ -192,7 +192,7 @@ impl SensitiveExportClient {
     }
 }
 
-async fn close(client: &UserClient) {
+pub(super) async fn close(client: &UserClient) {
     client.control.close().await;
     for pool in client.execution.values() {
         pool.close().await;
@@ -204,10 +204,14 @@ async fn close(client: &UserClient) {
 /// no request or cursor can add a trusted function to this fixed credential domain.
 pub(super) async fn permissions(
     connection: &mut PgConnection,
-    sensitive: bool,
+    domain: super::Domain,
     functions: &[String],
 ) -> Result<(), sqlx::Error> {
-    let allowed = sql::readable_columns(sensitive);
+    let allowed = match domain {
+        super::Domain::Metadata => sql::readable_columns(false),
+        super::Domain::Sensitive => sql::readable_columns(true),
+        super::Domain::Response => super::response::columns(),
+    };
     let valid:bool=sqlx::query_scalar(r#"
 WITH reachable AS MATERIALIZED (
  SELECT oid FROM pg_roles WHERE pg_has_role(current_user,oid,'MEMBER')
@@ -361,19 +365,23 @@ pub(super) async fn hosted_routes(
                 && matches!(status.as_deref(), Some("active" | "draining")),
             "execution placement unavailable"
         );
-        let pool = if alias == client.control_alias {
-            &client.control
-        } else {
-            client
-                .execution
-                .get(&alias)
-                .ok_or(Error::InvalidConfiguration(
-                    "execution placement has no export credential binding",
-                ))?
-        };
-        resolved.push((shard, alias, pool.clone()));
+        let pool = execution_pool(client, &alias)?;
+        resolved.push((shard, alias, pool));
     }
     Ok(resolved)
+}
+
+pub(super) fn execution_pool(client: &UserClient, alias: &str) -> Result<PgPool, Error> {
+    if alias == client.control_alias {
+        return Ok(client.control.clone());
+    }
+    client
+        .execution
+        .get(alias)
+        .cloned()
+        .ok_or(Error::InvalidConfiguration(
+            "execution placement has no export credential binding",
+        ))
 }
 
 pub(super) async fn standalone(

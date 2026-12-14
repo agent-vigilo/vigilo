@@ -20,8 +20,7 @@ shares immutable evidence across evaluators. Mapping failure leaves raw evidence
 available to independent evaluators. Required mapped evidence fails explicitly;
 interpretation errors do not retry the agent. Non-success HTTP responses and partial
 bodies remain invocation failures, with diagnostics rather than scoreable bodies.
-Retained evidence is an internal persistence contract; a public replay command is
-not provided.
+Hosts can [read the original response](#read-one-original-response) for a specific attempt.
 
 ## Ownership and Writes
 
@@ -59,6 +58,48 @@ validates ownership, schema, binding and bounds before fetching a member.
 A single packed member uses an exact range. A grouped read can verify the
 whole pack once. Evaluators read from memory or a private file through
 invocation-scoped handles.
+
+## Read one original response
+
+Use `vigilo::operations::export::ResponseClient::read_response` when a caller
+opens an individual attempt. Pass the authenticated caller, the execution
+reference from the results page, the attempt ID, a byte limit from 1 byte
+to 16 MiB, an asynchronous writer and a cancellation token. The limit applies
+to the entire original. Callers cannot request offsets or select objects.
+
+| Outcome | Meaning |
+| --- | --- |
+| `Absent` | No original was captured for this attempt. |
+| `Summary` | The retention policy omitted the body. |
+| `Body` | The writer received the original bytes. The result includes the byte count, BLAKE3 digest and optional agent-supplied content type. A count of zero means a captured empty body. |
+
+Create a shared client with a dedicated read-only login and a trusted
+`Resolver`. Apply [reader permissions](../../flows/run/export/index.mdx#reader-permissions)
+and caller-scoped row policies on every database. Grant SELECT only on the
+columns below, according to each database's role.
+
+| Database | Table | Columns |
+| --- | --- | --- |
+| Control | `runs` | tenant_id, id, status, profile_hash |
+| Control | `run_plans` | tenant_id, run_id, storage_binding_hash, recovered_binding_hash, storage_version, status, execution_requested |
+| Control | `shard_placements` | tenant_id, run_id, run_shard, database_alias, write_epoch, route_version, status |
+| Control | `database_placements` | alias, role, status |
+| Execution | `local_shard_admissions` | tenant_id, run_id, run_shard, database_alias, write_epoch, state |
+| Execution | `executions` | tenant_id, run_id, run_shard, id, case_hash |
+| Execution | `execution_attempts` | tenant_id, run_id, run_shard, execution_id, id, response_evidence |
+
+The client checks placement, caller visibility and attempt ownership.
+Implement `response_binding` to authorize content access and return the
+active storage configuration. Supply short-lived read credentials through
+`response_storage_credentials`. Both hooks deny access by default.
+Only nonempty bodies require storage credentials.
+
+After a completed run moves, the original binding still identifies the
+object. The active binding determines where to read it. Vigilo verifies
+the original bytes before writing in blocks of at most 64 KiB. Packed
+reads exclude neighboring responses and decoded resources. Missing or
+corrupt objects fail the read. Discard any partial output after an error,
+timeout or cancellation. Treat the content type as untrusted.
 
 ## Content and Provenance
 

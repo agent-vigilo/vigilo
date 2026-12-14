@@ -62,7 +62,70 @@ impl Location {
     }
 }
 
+/// The original always precedes any decoded resources in its member.
+pub(crate) enum Original<'a> {
+    Absent,
+    Summary,
+    Body {
+        length: u64,
+        digest: &'a str,
+        content_type: Option<&'a str>,
+    },
+}
+
 impl RetainedResponse {
+    /// Inspect a sealed manifest before any blob read. Never use the member
+    /// digest or total payload length as a substitute for the original.
+    pub(crate) fn original(&self) -> anyhow::Result<Original<'_>> {
+        let meta = &self.metadata;
+        if matches!(meta.retention, PersistenceMode::Summary) {
+            return Ok(Original::Summary);
+        }
+        let Some(length) = meta.original_length else {
+            ensure!(
+                self.location().is_none() && meta.original_hash.is_none(),
+                "missing original response length"
+            );
+            return Ok(Original::Absent);
+        };
+        let digest = meta
+            .original_hash
+            .as_deref()
+            .context("missing original digest")?;
+        validate_digest(digest)?;
+        if let Some(loc) = self.location() {
+            ensure!(
+                length > 0 && length <= loc.length,
+                "invalid original response interval"
+            );
+            if loc.streamed {
+                ensure!(
+                    length <= crate::contracts::evaluator::stream::MAX_BYTES
+                        && length == loc.length
+                        && digest == loc.object.digest
+                        && digest == self.digest(),
+                    "invalid streamed response identity"
+                );
+            } else {
+                ensure!(
+                    length <= vigilo::invocation::wire::MAX_EVIDENCE_BYTES as u64
+                        && (length < loc.length || digest == self.digest()),
+                    "invalid buffered response length"
+                );
+            }
+        } else {
+            ensure!(
+                length == 0 && digest == hash(&[]),
+                "missing original object"
+            )
+        }
+        Ok(Original::Body {
+            length,
+            digest,
+            content_type: meta.content_type.as_deref(),
+        })
+    }
+
     pub(crate) fn capture_stream(
         provenance: Provenance,
         retention: PersistenceMode,

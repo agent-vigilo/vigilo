@@ -41,6 +41,8 @@ use super::postgres_probe;
 #[path = "hosted/resources.rs"]
 mod resources;
 pub(super) use resources::storage_client;
+#[path = "hosted/response.rs"]
+mod response;
 #[path = "hosted/roles.rs"]
 mod roles;
 
@@ -424,6 +426,7 @@ impl Fixture {
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM executions WHERE tenant_id=$1 AND run_id=$2 AND status='completed'").bind(owner).bind(run).fetch_one(&self.db.admin[1]).await?;
             assert_eq!(count, 101);
         }
+        Box::pin(self.check_response_reads(runs[0], owners[1])).await?;
         assert_eq!(self.agent.calls.load(Ordering::SeqCst), 202);
         assert_eq!(
             *policy.approved.lock().unwrap(),

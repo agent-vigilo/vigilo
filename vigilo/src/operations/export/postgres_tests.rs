@@ -1,4 +1,7 @@
 //! Real PostgreSQL projection, paging, privilege and query-budget contracts.
+#[path = "response_postgres_tests.rs"]
+mod response_reads;
+
 use sqlx::{
     ConnectOptions,
     PgPool,
@@ -148,7 +151,7 @@ ALTER POLICY {role} ON executions USING(tenant_id=NULLIF(current_setting('vigilo
         let mut list = trusted.clone();
         list.push(invalid.into());
         assert!(
-            reader::permissions(&mut connection, false, &list)
+            reader::permissions(&mut connection, Domain::Metadata, &list)
                 .await
                 .is_err(),
             "must reject {invalid}"
@@ -202,7 +205,7 @@ ALTER POLICY {role} ON executions USING(tenant_id=NULLIF(current_setting('vigilo
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE FUNCTION access.unsuitable(uuid) RETURNS {return_type} LANGUAGE sql {volatility} {security} {path} AS $$ SELECT {body} $$; REVOKE ALL ON FUNCTION access.unsuitable(uuid) FROM PUBLIC; GRANT EXECUTE ON FUNCTION access.unsuitable(uuid) TO {role}"))).execute(&pool).await.unwrap();
         let list = vec![trusted[0].clone(), "access.unsuitable(uuid)".into()];
         assert!(
-            reader::permissions(&mut connection, false, &list)
+            reader::permissions(&mut connection, Domain::Metadata, &list)
                 .await
                 .is_err()
         );
@@ -213,7 +216,7 @@ ALTER POLICY {role} ON executions USING(tenant_id=NULLIF(current_setting('vigilo
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE FUNCTION access.can_read_run(text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$ SELECT false $$; REVOKE ALL ON FUNCTION access.can_read_run(text) FROM PUBLIC; GRANT EXECUTE ON FUNCTION access.can_read_run(text) TO {role}"))).execute(&pool).await.unwrap();
     assert!(
-        reader::permissions(&mut connection, false, &trusted)
+        reader::permissions(&mut connection, Domain::Metadata, &trusted)
             .await
             .is_err(),
         "an unlisted overload must remain denied"
@@ -221,7 +224,7 @@ ALTER POLICY {role} ON executions USING(tenant_id=NULLIF(current_setting('vigilo
     let switch_role = format!("policy_switch_{}", Uuid::now_v7().simple());
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE ROLE {switch_role}; REVOKE EXECUTE ON FUNCTION access.can_read_run(text) FROM {role}; GRANT EXECUTE ON FUNCTION access.can_read_run(text) TO {switch_role}; GRANT {switch_role} TO {role} WITH INHERIT false"))).execute(&pool).await.unwrap();
     assert!(
-        reader::permissions(&mut connection, false, &trusted)
+        reader::permissions(&mut connection, Domain::Metadata, &trusted)
             .await
             .is_err(),
         "trust must not hide an unlisted function reachable through SET ROLE"
@@ -247,14 +250,14 @@ ALTER POLICY {role} ON executions USING(tenant_id=NULLIF(current_setting('vigilo
     .await
     .unwrap();
     assert!(
-        reader::permissions(&mut connection, false, &trusted)
+        reader::permissions(&mut connection, Domain::Metadata, &trusted)
             .await
             .is_err(),
         "trust must not grant execution rights"
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT EXECUTE ON FUNCTION access.can_read_run(uuid) TO {role}; GRANT CREATE ON SCHEMA access TO {role}"))).execute(&pool).await.unwrap();
     assert!(
-        reader::permissions(&mut connection, false, &trusted)
+        reader::permissions(&mut connection, Domain::Metadata, &trusted)
             .await
             .is_err(),
         "reader must not alter the helper namespace"
@@ -269,21 +272,21 @@ ALTER POLICY {role} ON executions USING(tenant_id=NULLIF(current_setting('vigilo
         "fixture must separate namespace ownership from its CREATE grant"
     );
     assert!(
-        reader::permissions(&mut connection, false, &trusted)
+        reader::permissions(&mut connection, Domain::Metadata, &trusted)
             .await
             .is_err(),
         "schema ownership must not bypass the trusted-code boundary after CREATE is revoked"
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER SCHEMA access OWNER TO {original_owner}; GRANT USAGE ON SCHEMA access TO {role}; ALTER FUNCTION access.can_read_run(uuid) OWNER TO {role}"))).execute(&pool).await.unwrap();
     assert!(
-        reader::permissions(&mut connection, false, &trusted)
+        reader::permissions(&mut connection, Domain::Metadata, &trusted)
             .await
             .is_err(),
         "reader must not replace trusted code"
     );
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER FUNCTION access.can_read_run(uuid) OWNER TO {original_owner}; GRANT EXECUTE ON FUNCTION access.can_read_run(uuid) TO {role}"))).execute(&pool).await.unwrap();
     assert!(
-        reader::permissions(&mut connection, false, &trusted)
+        reader::permissions(&mut connection, Domain::Metadata, &trusted)
             .await
             .is_ok()
     );
@@ -674,6 +677,9 @@ async fn bounded_pages_preserve_records_and_reject_oversized_content(pool: PgPoo
 }
 
 async fn restricted(pool: &PgPool, sensitive: bool) -> (UserConfig, String) {
+    restricted_projection(pool, sql::readable_columns(sensitive)).await
+}
+async fn restricted_projection(pool: &PgPool, allowed: serde_json::Value) -> (UserConfig, String) {
     let role = format!("export_{}", Uuid::now_v7().simple());
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}"
@@ -681,7 +687,7 @@ async fn restricted(pool: &PgPool, sensitive: bool) -> (UserConfig, String) {
     .execute(pool)
     .await
     .unwrap();
-    grant_reader(pool, &role, sensitive).await;
+    grant_reader(pool, &role, allowed).await;
     let options = pool
         .connect_options()
         .as_ref()
@@ -984,14 +990,14 @@ async fn restricted_exports_fence_columns_context_and_query_counts(pool: PgPool)
     }
 }
 
-async fn grant_reader(pool: &PgPool, role: &str, sensitive: bool) {
+async fn grant_reader(pool: &PgPool, role: &str, allowed: serde_json::Value) {
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT USAGE ON SCHEMA public TO {role}"
     )))
     .execute(pool)
     .await
     .unwrap();
-    let allowed = sql::readable_columns(sensitive);
+
     for (table, columns) in allowed.as_object().unwrap() {
         if table != "database_placements" {
             let key = if table == "runs" { "id" } else { "run_id" };
@@ -1428,7 +1434,7 @@ async fn hosted_export_uses_fixed_remote_binding_and_rechecks_placement(pool: Pg
         sqlx::query("UPDATE shard_placements SET database_alias='execution' WHERE run_id=$1").bind(run).execute(&pool).await.unwrap();
         sqlx::query("UPDATE local_shard_admissions SET database_alias='execution' WHERE run_id=$1").bind(run).execute(&remote).await.unwrap();
         let (mut config,name)=restricted(&pool,false).await;role=Some(name.clone());
-        grant_reader(&remote,&name,false).await;
+        grant_reader(&remote,&name,sql::readable_columns(false)).await;
         let missing=ExportClient::new(config.clone()).unwrap();clients.push(missing.clone());
         let context=UserContext::new(tenant,Uuid::now_v7()).unwrap();
         assert!(missing.page(context,run,ExportCollection::Executions,ExportLimits::default(),None).await.is_err());

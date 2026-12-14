@@ -32,6 +32,7 @@ use crate::{
         DatasetRequest,
         Request,
         Resolver,
+        ResponseRequest,
     },
 };
 
@@ -57,6 +58,20 @@ pub(crate) fn dataset_owner(
             permits,
             request: StorageRequest::Dataset(request),
         }))
+}
+
+/// Keep credential refresh scoped to the caller and the exact visible attempt.
+pub(crate) fn response_owner(
+    owner: OwnerConfig,
+    resolver: Arc<dyn Resolver>,
+    permits: Arc<tokio::sync::Semaphore>,
+    request: ResponseRequest,
+) -> Result<OwnerConfig> {
+    owner.with_credentials(SharedCredentialsProvider::new(StorageProvider {
+        resolver,
+        permits,
+        request: StorageRequest::Response(request),
+    }))
 }
 
 /// Runtime-wide host admission with request-local immutable identity.
@@ -88,6 +103,7 @@ struct StorageProvider {
 enum StorageRequest {
     Run(Request),
     Dataset(DatasetRequest),
+    Response(ResponseRequest),
 }
 impl From<Request> for StorageRequest {
     fn from(request: Request) -> Self {
@@ -117,6 +133,17 @@ impl ProvideCredentials for StorageProvider {
                     StorageRequest::Run(request) => {
                         let value = self.resolver.storage_credentials(request.clone()).await?;
                         Ok::<_, crate::operations::resources::Error>((
+                            value.request == *request,
+                            value.authentication,
+                            value.expires_at,
+                        ))
+                    }
+                    StorageRequest::Response(request) => {
+                        let value = self
+                            .resolver
+                            .response_storage_credentials(request.clone())
+                            .await?;
+                        Ok((
                             value.request == *request,
                             value.authentication,
                             value.expires_at,
