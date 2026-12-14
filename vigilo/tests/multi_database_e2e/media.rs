@@ -133,6 +133,22 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
             ],
         )?;
         let run = Uuid::parse_str(created["data"]["run_id"].as_str().unwrap())?;
+        if !streamed {
+            use vigilo::operations::{
+                Client,
+                Config,
+                placement::PlacementClient,
+            };
+            let operator = PlacementClient::new(
+                Client::new(Config::new(cluster.config.primary_url.clone()))?,
+                Default::default(),
+            )?;
+            let tenant: Uuid = sqlx::query_scalar("SELECT tenant_id FROM runs WHERE id=$1")
+                .bind(run)
+                .fetch_one(&cluster.primary)
+                .await?;
+            assert!(operator.run_storage_location(tenant, run).await.is_err());
+        }
         let started = std::time::Instant::now();
         let status = drive_run_to_status(
             &cluster,
@@ -162,6 +178,8 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
         );
         if !streamed {
             verify_operator_cleanup(&cluster, run, &attempts[0].0, &data.repeat(count)).await?;
+            // Keep the nested storage SDK futures off the test thread stack.
+            Box::pin(verify_storage_transfer(&cluster, run, &attempts[0].0)).await?;
         }
         let mut keys = std::collections::BTreeSet::new();
         for (metadata, score) in attempts {
@@ -243,5 +261,271 @@ async fn verify_operator_cleanup(
         .unwrap_err();
     assert_eq!(error.raw_response().unwrap().status().as_u16(), 404);
     assert_eq!(cleanup().await?, 0);
+    Ok(())
+}
+
+/// Exercise both database routing and physical storage changes using the same
+/// immutable pack. A two-member page splits the five-member pack twice.
+async fn verify_storage_transfer(
+    cluster: &E2eFixture,
+    run: Uuid,
+    metadata: &Value,
+) -> anyhow::Result<()> {
+    use tokio_util::sync::CancellationToken;
+    use vigilo::operations::{
+        Client,
+        Config,
+        placement::{
+            PlacementClient,
+            RunStorageAction::{
+                CopyFrom,
+                Restore,
+                Verify,
+            },
+            RunStorageObject,
+            RunStorageTransfer,
+        },
+    };
+    let open = || -> anyhow::Result<PlacementClient> {
+        Ok(PlacementClient::new(
+            Client::new(Config::new(cluster.config.primary_url.clone()))?,
+            [(
+                SHARD_DATABASE_URL_ENV.into(),
+                cluster.config.shard_url.clone(),
+            )]
+            .into(),
+        )?)
+    };
+    let operator = open()?;
+    let (tenant, shard) = sqlx::query_as::<_, (Uuid, i16)>(
+        "SELECT tenant_id,run_shard FROM execution_attempts WHERE run_id=$1 LIMIT 1",
+    )
+    .bind(run)
+    .fetch_one(&cluster.primary)
+    .await?;
+    let original = operator.run_storage_location(tenant, run).await?;
+    assert_eq!(original.version, 1);
+    assert_eq!(original.original_binding, original.active_binding);
+    assert!(
+        operator
+            .run_storage_location(Uuid::new_v4(), run)
+            .await
+            .is_err()
+    );
+    let source = fs::read_to_string(std::env::var("VIGILO_STORAGE_CONFIG")?)?;
+    let mut target: toml::Value = toml::from_str(&source)?;
+    let client = hosted::storage_client().await?;
+    let bucket = target["bucket"].as_str().unwrap().to_owned();
+    let prefix = format!("recovery-{run}");
+    let key = metadata["location"]["object"]["key"].as_str().unwrap();
+    let other_tenant = Uuid::new_v4();
+    let unrelated = key.replacen(&tenant.to_string(), &other_tenant.to_string(), 1);
+    assert_ne!(key, unrelated);
+    let original_pack = client
+        .get_object()
+        .bucket(&bucket)
+        .key(format!("{}/{}", target["prefix"].as_str().unwrap(), key))
+        .send()
+        .await?
+        .body
+        .collect()
+        .await?
+        .into_bytes();
+    client
+        .put_object()
+        .bucket(&bucket)
+        .key(format!(
+            "{}/{}",
+            target["prefix"].as_str().unwrap(),
+            unrelated
+        ))
+        .if_none_match("*")
+        .body(original_pack.to_vec().into())
+        .send()
+        .await?;
+    target["prefix"] = toml::Value::String(prefix.clone());
+    let archive = toml::to_string(&target)?;
+    let cancel = CancellationToken::new();
+    let request = |version, action, destination| RunStorageTransfer {
+        tenant_id: tenant,
+        run_id: run,
+        operation_id: Uuid::new_v4(),
+        expected_version: version,
+        action,
+        target_toml: destination,
+        page_size: 2,
+    };
+    let finish = async |req: &RunStorageTransfer<'_>| -> anyhow::Result<Vec<RunStorageObject>> {
+        let operator = open()?;
+        let mut objects = vec![];
+        for _ in 0..32 {
+            let page = Box::pin(operator.transfer_run_storage(req, &cancel)).await?;
+            objects.extend(page.objects);
+            if page.complete {
+                return Ok(objects);
+            }
+        }
+        anyhow::bail!("storage transfer failed to finish")
+    };
+    assert!(finish(&request(1, Verify, &archive)).await.is_err());
+    assert!(finish(&request(1, Restore, &source)).await.is_err());
+    let inventory = finish(&request(1, Verify, &source)).await?;
+    assert_eq!(inventory.iter().filter(|o| o.key == key).count(), 1);
+    let expected = sqlx::query_scalar::<_, String>(
+        "SELECT object_key FROM run_plan_objects WHERE run_id=$1 AND kind<>'probe'
+        UNION ALL SELECT object_key FROM dataset_upload_objects WHERE upload_id=(SELECT dataset_upload_id FROM run_plans WHERE run_id=$1) AND kind<>'probe'
+        UNION ALL SELECT DISTINCT response_evidence #>> '{location,object,key}' FROM execution_attempts WHERE run_id=$1",
+    )
+    .bind(run).fetch_all(&cluster.primary).await?;
+    assert_eq!(inventory.len(), expected.len());
+    assert!(
+        expected
+            .iter()
+            .all(|key| inventory.iter().any(|o| o.key == *key))
+    );
+    let stale = request(1, CopyFrom(&source), &archive);
+    assert!(
+        !operator
+            .transfer_run_storage(&stale, &cancel)
+            .await?
+            .complete
+    );
+    run_vigilo_ok(
+        &cluster.config,
+        PRIMARY_ALIAS,
+        "single-default",
+        [
+            "shard",
+            "move",
+            &run.to_string(),
+            &shard.to_string(),
+            "--alias",
+            SHARD_ALIAS,
+        ],
+    )?;
+    assert!(
+        operator
+            .transfer_run_storage(&stale, &cancel)
+            .await
+            .is_err()
+    );
+    assert_eq!(finish(&request(1, Verify, &source)).await?, inventory);
+    let bucket = bucket.as_str();
+    let archive_key = format!("{prefix}/{key}");
+    client
+        .put_object()
+        .bucket(bucket)
+        .key(&archive_key)
+        .if_none_match("*")
+        .body(
+            vec![
+                42;
+                metadata["location"]["object"]["byte_count"]
+                    .as_u64()
+                    .unwrap() as usize
+            ]
+            .into(),
+        )
+        .send()
+        .await?;
+    let movement = request(1, CopyFrom(&source), &archive);
+    let first = operator.transfer_run_storage(&movement, &cancel).await?;
+    assert!(!first.complete && !first.objects.is_empty());
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(matches!(
+        operator.transfer_run_storage(&movement, &cancelled).await,
+        Err(vigilo::operations::Error::Cancelled)
+    ));
+    let mut changed = request(1, Verify, &source);
+    changed.operation_id = movement.operation_id;
+    assert!(
+        operator
+            .transfer_run_storage(&changed, &cancel)
+            .await
+            .is_err()
+    );
+    let failure = finish(&movement).await.unwrap_err();
+    assert!(
+        format!("{failure:#}").contains("Conflict"),
+        "unexpected transfer failure {failure:#}"
+    );
+    assert_eq!(operator.run_storage_location(tenant, run).await?, original);
+    // Remove only the deliberately corrupt fixture so a fresh client can resume.
+    client
+        .delete_object()
+        .bucket(bucket)
+        .key(&archive_key)
+        .send()
+        .await?;
+    let remaining = finish(&movement).await?;
+    assert_eq!(remaining, inventory[inventory.len() - 1..]);
+    let active = operator.run_storage_location(tenant, run).await?;
+    assert_eq!(active.original_binding, original.original_binding);
+    assert_ne!(active.active_binding, original.active_binding);
+    assert_eq!(active.version, 2);
+    let archived = client
+        .get_object()
+        .bucket(bucket)
+        .key(&archive_key)
+        .send()
+        .await?
+        .body
+        .collect()
+        .await?
+        .into_bytes();
+    assert_eq!(archived, original_pack);
+    let absent = client
+        .head_object()
+        .bucket(bucket)
+        .key(format!("{prefix}/{unrelated}"))
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(absent.raw_response().unwrap().status().as_u16(), 404);
+    let mut foreign = request(2, Verify, &archive);
+    foreign.tenant_id = other_tenant;
+    assert!(finish(&foreign).await.is_err());
+    assert!(finish(&request(1, Verify, &source)).await.is_err());
+    assert!(
+        finish(&request(2, CopyFrom(&source), &source))
+            .await
+            .is_err()
+    );
+    assert_eq!(finish(&request(2, Verify, &archive)).await?, inventory);
+    // Recover into an empty third namespace using only the archived copy.
+    target["prefix"] = toml::Value::String(format!("restore-{run}"));
+    let restored_config = toml::to_string(&target)?;
+    assert!(
+        finish(&request(2, Restore, &restored_config))
+            .await
+            .is_err()
+    );
+    assert_eq!(operator.run_storage_location(tenant, run).await?, active);
+    assert_eq!(
+        finish(&request(2, CopyFrom(&archive), &restored_config)).await?,
+        inventory
+    );
+    assert_eq!(
+        finish(&request(3, Verify, &restored_config)).await?,
+        inventory
+    );
+    assert_eq!(finish(&request(3, Restore, &source)).await?, inventory);
+    assert!(
+        finish(&request(1, CopyFrom(&source), &archive))
+            .await
+            .is_err()
+    );
+    let restored = operator.run_storage_location(tenant, run).await?;
+    assert_eq!(restored.active_binding, original.original_binding);
+    assert_eq!(restored.version, 4);
+    let unchanged: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM execution_attempts WHERE run_id=$1 AND response_evidence=$2)",
+    )
+    .bind(run)
+    .bind(metadata)
+    .fetch_one(&cluster.shard)
+    .await?;
+    assert!(unchanged);
     Ok(())
 }

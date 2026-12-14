@@ -50,6 +50,7 @@ const MAX_MOVE_BATCHES: u16 = 64;
 const MOVE_STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
 mod rebalance;
+mod storage;
 pub use rebalance::{
     AppliedShardRebalanceItem,
     ApplyShardRebalanceRequest,
@@ -60,6 +61,13 @@ pub use rebalance::{
     ShardRebalancePlan,
     ShardRebalanceStatus,
     ShardRebalanceSummary,
+};
+pub use storage::{
+    RunStorageAction,
+    RunStorageLocation,
+    RunStorageObject,
+    RunStoragePage,
+    RunStorageTransfer,
 };
 
 /// Operator handle sharing the standalone client's control pool.

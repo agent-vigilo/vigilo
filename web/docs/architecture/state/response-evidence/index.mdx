@@ -104,15 +104,51 @@ can hold up to 16 MiB. Evaluators read at most 64 KiB per call. The last
 handle releases the file. Incomplete transfers cannot produce handles.
 
 The attempt owns its metadata. Deleting its run removes the database
-references. Vigilo does not delete retained objects. Preserve the metadata
-and binding inventory before moving or retiring a database. A database
-shard move carries the references and requires access to the same storage
-binding. Never delete objects by prefix or grant a client a pack URL for
-one response.
+references. Vigilo keeps retained objects. Never delete objects by prefix
+or grant a client a pack URL for one response.
 
 Operators retain the exact Vigilo binary or immutable container image identified
 by the packet. Workers hash the executable once per process using streaming I/O;
 deployment executables must remain immutable while the process is running.
+
+## Move or restore a completed run
+
+A database shard move carries the attempt metadata and leaves the blobs
+in place. To move the blobs, use the trusted operator API after the run
+completes. It covers the dataset publication, run plan and committed
+response objects. Back up the control and execution databases separately.
+Keep the evaluator registry and runtime artifacts needed for replay.
+
+1. Call `PlacementClient::run_storage_location` with the tenant and run IDs.
+   Save the active binding and version. Keep the original storage configuration
+   available for rollback.
+2. Create a `RunStorageTransfer` with those IDs, a fresh operation UUID,
+   the expected version, and a page size from 1 to 8. Supply trusted storage
+   TOML using the same logical alias and the physical endpoints. Transfers
+   bypass worker read replicas.
+3. Call `PlacementClient::transfer_run_storage` until `complete` is true.
+   Save each returned key, byte count and BLAKE3 digest for the inventory.
+   A page can be empty while a pack spans multiple pages.
+
+| Goal | `action` | `target_toml` |
+| --- | --- | --- |
+| Verify and export the current inventory | `Verify` | Active storage |
+| Copy and switch | `CopyFrom(active_toml)` | New storage |
+| Roll back or activate a restored archive | `Restore` | Retained or restored storage |
+
+Grant read access to both locations and conditional create access to the
+copy destination. Keep objects immutable throughout the transfer. Restore
+cold objects to readable storage before verification. Vigilo verifies each
+object and checks pack membership against the original attempt metadata.
+A conflicting object stops the move. The last page switches the physical
+location atomically. Source objects, embedded references and other runs
+stay unchanged.
+
+After an interruption, check the active version. If it is unchanged, repeat
+the request with the same operation ID to resume. If a shard moved, wait
+for active routes and start a new operation. If a page response was lost,
+run a fresh verification pass to export a complete inventory. A stale
+version cannot switch storage, even after a rollback.
 
 ## Recover abandoned uploads
 

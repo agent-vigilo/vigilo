@@ -36,3 +36,15 @@ flowchart TD
     integrity -->|No| unavailable[Report unavailable or invalid evidence]
     integrity -->|Yes| restore[Restore immutable content without live handles]
     commit --> deletion[Owner deletion removes SQL references only]
+    commit --> completed[Completed run with active shard routes]
+    completed --> inventory[Page dataset, plan and committed pack members]
+    inventory --> copy[Copy conditionally or verify existing archive]
+    copy --> verified{Bytes and membership verified?}
+    verified -->|No| halt[Leave active location unchanged]
+    verified -->|Yes| fence{Version, routes and checkpoint still current?}
+    fence -->|No| halt
+    fence -->|Yes| page{Last page?}
+    page -->|No| progress[Save checkpoint]
+    progress --> inventory
+    page -->|Yes| switchBinding[Commit verified location and keep source]
+    switchBinding -. Rollback verifies retained copy .-> inventory

@@ -341,6 +341,27 @@ impl OwnerConfig {
             .await?,
         ))
     }
+    /// Operator transfers use the pinned physical endpoint for both directions.
+    /// Worker read replicas must never receive a write or attest to a cutover.
+    pub(crate) async fn transfer_store(
+        &self,
+        limits: FormatLimits,
+        budget: Budget,
+        cancel: &CancellationToken,
+    ) -> Result<Box<dyn super::BlobStorage>> {
+        self.validate(&limits)?;
+        Ok(Box::new(
+            S3Storage::reader(
+                self.s3_write_config(String::new()),
+                limits,
+                RESOURCES.get_or_init(Resources::standard).clone(),
+                budget,
+                cancel,
+            )
+            .await?,
+        ))
+    }
+
     pub async fn open(
         &self,
         probe_key: String,

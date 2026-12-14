@@ -176,7 +176,7 @@ impl VerifiedFile {
     pub fn reference(&self) -> &ObjectRef {
         &self.reference
     }
-    pub async fn reader(&self) -> Result<impl AsyncRead + Unpin + Send + '_> {
+    pub async fn reader(&self) -> Result<tokio::fs::File> {
         tokio::fs::File::open(self.file.path())
             .await
             .map_err(StorageError::io)
