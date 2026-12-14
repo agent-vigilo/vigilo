@@ -122,14 +122,17 @@ output. Execution processing carries it through both successful and failed
 evaluation paths into the existing batched attempt update. No diagnostic query or
 transaction is added. TLS negotiation details follow the response through the same diagnostic path. See [invocation diagnostics](/docs/configuration/run-profile#agent-invocation-diagnostics).
 
-The evaluator ABI exposes declared evidence requirements. The host checks these
-before calling `evaluate`; unavailable required response evidence produces an
-evaluation error rather than a fabricated score. Mapping runs once per attempt; raw-only evaluators remain independent of mapping failure. Successful HTTP calls retain original decoded bytes in shared immutable memory.
-Each evaluator store owns a scoped resource table and read budgets; reads copy only
-the requested range into guest memory. Store destruction releases the table after
-success, errors, or traps. Resource reads on a store with no table return unavailable;
-foreign handles cannot authorize access. This path does not persist captured bytes
-or resource handles.
+The host checks the evidence each evaluator requires before calling `evaluate`.
+Missing evidence produces an evaluation error. Buffered mapping runs once per
+attempt. Raw-only evaluators can still score the original if mapping fails.
+
+An evaluator reads bounded ranges from a shared buffer or a private media
+file. Each invocation owns its handles and byte budget. The host releases
+the handles on return, error or trap.
+
+With full retention, the worker writes nonempty [response evidence](/docs/architecture/state/response-evidence/)
+to the run's storage. It verifies the object before committing the attempt's
+reference. Summary retention omits the bytes.
 
 ### Resource bindings
 

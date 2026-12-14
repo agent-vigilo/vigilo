@@ -1,22 +1,30 @@
 flowchart TD
-    capture[Capture complete successful agent body] --> mapping[Apply explicit mapping once per attempt]
+    capture[Capture complete successful agent body] --> mode{Declared raw media?}
+    mode -->|Yes| spool[Bounded private file and digest]
+    spool --> evaluator
+    spool --> packet
+    mode -->|No| mapping[Apply explicit mapping once per attempt]
     ready[Accepted evidence on the owning execution shard] --> resume[Load evidence under the current attempt claim]
     resume --> mapping
     mapping --> packet[Pack shared evidence and exact provenance]
     mapping --> evaluator[Check each evaluator requirements and bind scoped resources]
     evaluator --> outcome[Evaluate available evidence and release resources]
     packet --> pack[Bound and validate metadata and bytes]
-    outcome --> transaction
+    outcome --> retain
     pack --> owner{Run, execution and attempt match?}
     owner -->|No| reject[Reject without publishing evidence]
-    owner -->|Yes| transaction[Existing batched terminal transaction]
+    owner -->|Yes| retain{Full and nonempty?}
+    retain -->|Yes| put[Write immutable run object and verify bytes]
+    put -->|Verified| transaction[Batched terminal transaction]
+    put -->|Failure| reject
+    retain -->|No| transaction
     snapshot[Frozen case, profile and execution plan hashes plus response policy] --> guard
     transaction --> guard{Live ownership and frozen provenance match?}
     guard -->|No| reject
-    guard -->|Yes| update[Same attempt UPDATE stores metadata and byte payload]
+    guard -->|Yes| update[Same attempt UPDATE stores metadata and verified reference]
     update --> commit[Commit retained evidence and clear temporary scoring bytes]
     commit --> read[Explicit attempt-scoped read]
     read --> integrity{Schema, hashes, ranges and budgets valid?}
     integrity -->|No| unavailable[Report unavailable or invalid evidence]
     integrity -->|Yes| restore[Restore immutable content without live handles]
-    commit --> deletion[Owner deletion cascades to response evidence]
+    commit --> deletion[Owner deletion removes SQL references only]

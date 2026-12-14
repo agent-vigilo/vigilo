@@ -191,6 +191,7 @@ pub(super) struct Agent {
 struct AgentHttp {
     max_request_bytes: Option<u64>,
     max_response_bytes: Option<u64>,
+    max_streamed_response_bytes: Option<u64>,
     ca_file: Option<PathBuf>,
     server_certificate: Option<ServerCertificate>,
 }
@@ -371,7 +372,7 @@ impl SystemConfig {
             max_response_bytes: http
                 .max_response_bytes
                 .unwrap_or(defaults.max_response_bytes),
-            max_streamed_response_bytes: None,
+            max_streamed_response_bytes: http.max_streamed_response_bytes,
         }
     }
 
@@ -457,6 +458,10 @@ impl SystemConfig {
         default!(
             "agent_max_request_bytes",
             runtime.agent.http.max_request_bytes
+        );
+        default!(
+            "agent_max_streamed_response_bytes",
+            runtime.agent.http.max_streamed_response_bytes
         );
         default!(
             "agent_max_response_bytes",
@@ -651,6 +656,32 @@ mod tests {
                     assert!(message.contains(part), "{message}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn streamed_response_limit_requires_explicit_bounded_bytes() {
+        assert!(
+            load("")
+                .unwrap()
+                .agent_http_limits()
+                .max_streamed_response_bytes
+                .is_none()
+        );
+        for n in [1, 16_777_216] {
+            let cfg = load(&format!(
+                "[runtime.agent.http]\nmax_streamed_response_bytes={n}"
+            ))
+            .unwrap();
+            assert_eq!(cfg.agent_http_limits().max_streamed_response_bytes, Some(n));
+        }
+        for invalid in ["0", "16777217", "'16MiB'"] {
+            assert!(
+                load(&format!(
+                    "[runtime.agent.http]\nmax_streamed_response_bytes={invalid}"
+                ))
+                .is_err()
+            );
         }
     }
 

@@ -165,7 +165,11 @@ impl ProvideCredentials for StorageProvider {
 }
 // Erase the transport future per context construction, bounding worker task frames.
 type ExecutionResources<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<(Context, Arc<dyn BlobStorage>)>> + Send + 'a>,
+    Box<
+        dyn std::future::Future<Output = Result<(Context, Arc<dyn BlobStorage>, Box<OwnerConfig>)>>
+            + Send
+            + 'a,
+    >,
 >;
 
 /// Per-run bindings contain no database, queue or process context. Keeping them
@@ -323,12 +327,16 @@ impl Context {
                 let store = owner
                     .reader(limits.clone(), Budget::standard(), cancel)
                     .await?;
-                return Ok((context, Arc::from(store)));
+                return Ok((context, Arc::from(store), Box::new(owner)));
             }
             let store = self.0.storage.get(request.binding_hash(), limits).await?;
             let mut context = self.clone();
             context.4.request = Some(Arc::new(request));
-            Ok((context, store))
+            Ok((
+                context,
+                store,
+                Box::new(self.0.storage.owner().await?.clone()),
+            ))
         })
     }
 }

@@ -8,7 +8,7 @@ use vigilo::invocation::profile::HttpEndpoint;
 
 pub(crate) const DEFAULT_BODY_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_REQUEST_BYTES: u64 = 1024 * 1024 * 1024;
-/// All current completion modes must fit the original response evidence packet.
+/// Buffered responses must fit the original response evidence packet.
 pub(crate) const MAX_RESPONSE_BYTES: u64 = vigilo::invocation::wire::MAX_EVIDENCE_BYTES as u64;
 
 /// Worker ceilings, or effective limits after profile validation.
@@ -73,6 +73,53 @@ impl Limits {
         )
     }
 
+    /// Preparation validates the selected response path without assuming a
+    /// particular worker's request serialization budget.
+    pub(crate) fn check_response(
+        self,
+        profile: &crate::contracts::run::RunProfile,
+    ) -> anyhow::Result<()> {
+        if profile.agent.config.get("response_media_type").is_none() {
+            self.resolve_response(profile.harness.http())?;
+        } else {
+            self.stream_limit(profile)?;
+        }
+        Ok(())
+    }
+
+    fn stream_limit(self, profile: &crate::contracts::run::RunProfile) -> anyhow::Result<u64> {
+        self.validate_response()?;
+        super::validate_request_format(profile)?;
+        let cap = self.max_streamed_response_bytes.ok_or_else(|| {
+            anyhow::anyhow!("raw media requires runtime.agent.http.max_streamed_response_bytes")
+        })?;
+        resolve_override(
+            "max_response_bytes",
+            profile.harness.http().max_response_bytes,
+            cap,
+        )
+    }
+
+    pub(crate) fn resolve_profile(
+        self,
+        profile: &crate::contracts::run::RunProfile,
+    ) -> anyhow::Result<Self> {
+        let http = profile.harness.http();
+        if profile.agent.config.get("response_media_type").is_none() {
+            return self.resolve(http);
+        }
+        self.validate_request()?;
+        let limit = self.stream_limit(profile)?;
+        Ok(Self {
+            max_request_bytes: resolve_override(
+                "max_request_bytes",
+                http.max_request_bytes,
+                self.max_request_bytes,
+            )?,
+            max_response_bytes: self.max_response_bytes,
+            max_streamed_response_bytes: Some(limit),
+        })
+    }
     /// Reject invalid or excessive overrides before doing network I/O.
     pub(crate) fn resolve(self, profile: &HttpEndpoint) -> anyhow::Result<Self> {
         self.validate_request()?;
@@ -83,10 +130,7 @@ impl Limits {
                 self.max_request_bytes,
             )?,
             max_response_bytes: self.resolve_response(profile)?,
-            max_streamed_response_bytes: self
-                .max_streamed_response_bytes
-                .map(|cap| resolve_override("max_response_bytes", profile.max_response_bytes, cap))
-                .transpose()?,
+            max_streamed_response_bytes: None,
         })
     }
 }

@@ -280,7 +280,7 @@ async fn routed_response_query_matrix() -> anyhow::Result<()> {
             },
             "{name}"
         );
-        let (errors, retained, retained_bytes): (i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM evaluator_results WHERE run_id=$1 AND error_code IS NOT NULL),(SELECT count(*) FROM execution_attempts WHERE run_id=$1 AND response_evidence IS NOT NULL),(SELECT COALESCE(sum(octet_length(response_evidence_bytes)),0)::bigint FROM execution_attempts WHERE run_id=$1)").bind(run).fetch_one(&fixture.shard).await?;
+        let (errors, retained, retained_bytes): (i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM evaluator_results WHERE run_id=$1 AND error_code IS NOT NULL),(SELECT count(*) FROM execution_attempts WHERE run_id=$1 AND response_evidence IS NOT NULL),(SELECT COALESCE(sum((response_evidence #>> '{location,length}')::bigint),0)::bigint FROM execution_attempts WHERE run_id=$1)").bind(run).fetch_one(&fixture.shard).await?;
         assert_eq!(
             errors,
             if fuel || name == "mapping-failure" {

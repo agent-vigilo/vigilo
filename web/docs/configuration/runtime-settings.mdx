@@ -40,10 +40,11 @@ also accepts these process-local options:
 |---|---|---|---|
 | `--agent-max-request-bytes` | `VIGILO_AGENT_MAX_REQUEST_BYTES` | 4 MiB | 1 byte to 1 GiB |
 | `--agent-max-response-bytes` | `VIGILO_AGENT_MAX_RESPONSE_BYTES` | 4 MiB | 1 byte to 4 MiB |
+| `--agent-max-streamed-response-bytes` | `VIGILO_AGENT_MAX_STREAMED_RESPONSE_BYTES` | Disabled | 1 byte to 16 MiB |
 
 Use integer byte counts in `System.toml`. The same ranges apply to CLI flags
 and environment variables. Embedded workers accept requests up to 64 MiB
-and responses up to 4 MiB.
+and buffered responses up to 4 MiB.
 
 A profile can lower these limits with `harness.http.max_request_bytes` and
 `harness.http.max_response_bytes`. Omitted values inherit the worker limits.
@@ -51,7 +52,7 @@ Set consistent ceilings on the processes that prepare and execute runs.
 Workers recheck the profile against their own limits before calling the agent.
 
 The [response evidence contract](/docs/architecture/state/response-evidence#retention-and-limits)
-allows up to 4 MiB (4,194,304 bytes) of original response data. Native
+allows up to 4 MiB (4,194,304 bytes) of buffered response data. Native
 outcomes have a separate 8 MiB envelope limit. The decoded evidence still
 has to fit the effective response limit.
 
@@ -581,3 +582,38 @@ payload and can explicitly retry within their remaining allowances.
 
 The local `evaluator test` command has no worker attempt authority and cannot issue
 HTTP requests. Networking tests use the named evaluator HTTP service test tier.
+
+## Streamed media
+
+Enable the same ceiling during preparation and on every worker. For example,
+to accept up to 16 MiB, set this in `System.toml`.
+
+```toml
+[runtime.agent.http]
+max_streamed_response_bytes = 16777216
+```
+
+Declare the exact successful response type in the profile's `agent` section.
+
+```yaml
+config:
+  request_format: vigilo_case
+  response_media_type: image/png
+```
+
+Use `image/png` or `video/mp4` with an inline Direct Probe. The worker
+checks the response Content-Type and streams the decoded bytes. It does
+not infer the type or validate the media codec. Use an evaluator that
+reads the original body. Omit JSON mapping and executed-agent pointers.
+A profile can lower the media ceiling with `harness.http.max_response_bytes`.
+Error responses remain subject to the buffered limit.
+
+Reserve temporary disk space for capture and upload. A process can hold
+four decoded media files at once, up to 64 MiB at the maximum setting.
+The storage adapter also stages uploads on disk while it verifies them.
+Include that separate staging budget when sizing the worker volume.
+
+Full retention needs conditional creation and verified reads under the
+run's response namespace. Use the canonical storage endpoint or configure
+`response_endpoint_variable` in the run storage binding for an alternate
+route to the same namespace. Input-only read routes do not receive writes.

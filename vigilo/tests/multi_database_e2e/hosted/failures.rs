@@ -114,7 +114,7 @@ impl Fixture {
         self.calls_after(before, 101).await?;
         let retained=tokio::time::timeout(agent::REQUEST_WAIT,async {
             loop {
-                let retained:Vec<(Uuid,String)>=sqlx::query_as("SELECT execution_id,md5(response_evidence_bytes) FROM execution_attempts WHERE run_id=$1 AND response_evidence_bytes IS NOT NULL ORDER BY execution_id LIMIT 128").bind(run).fetch_all(&self.db.admin[1]).await?;
+                let retained:Vec<(Uuid,String)>=sqlx::query_as("SELECT execution_id,response_evidence->>'metadata_hash' FROM execution_attempts WHERE run_id=$1 AND response_evidence->'location' IS NOT NULL ORDER BY execution_id LIMIT 128").bind(run).fetch_all(&self.db.admin[1]).await?;
                 if !retained.is_empty() {return anyhow::Ok(retained);}
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -140,7 +140,7 @@ impl Fixture {
         .await
         .context("revocation did not settle across placements")??;
         for (execution, digest) in retained {
-            let found:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM execution_attempts WHERE run_id=$1 AND execution_id=$2 AND md5(response_evidence_bytes)=$3)").bind(run).bind(execution).bind(digest).fetch_one(&self.db.admin[1]).await?;
+            let found:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM execution_attempts WHERE run_id=$1 AND execution_id=$2 AND response_evidence->>'metadata_hash'=$3)").bind(run).bind(execution).bind(digest).fetch_one(&self.db.admin[1]).await?;
             assert!(found, "revocation lost persisted evidence");
         }
         let running: i64 = sqlx::query_scalar(

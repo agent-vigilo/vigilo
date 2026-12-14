@@ -40,6 +40,7 @@ use crate::{
 };
 
 struct SeededAttempt {
+    storage: crate::response_storage::Storage,
     run_id: Uuid,
     run_shard: i16,
     chunk_id: Uuid,
@@ -532,6 +533,15 @@ async fn seed_running_attempt(
     .unwrap();
 
     SeededAttempt {
+        storage: crate::response_storage::Storage::new(
+            crate::blob_storage::test_store().await,
+            chunk.tenant_id,
+            run_id,
+            run_shard,
+            "d".repeat(64),
+            "tests".into(),
+        )
+        .unwrap(),
         run_id,
         run_shard,
         chunk_id,
@@ -1189,12 +1199,15 @@ async fn evidence_for_seed(
     seed: &SeededAttempt,
     mode: crate::contracts::run::PersistenceMode,
 ) -> crate::contracts::response_retention::RetainedResponse {
-    let packet = crate::contracts::response_retention::tests::packet(
+    let mut packet = crate::contracts::response_retention::tests::packet(
         seed.run_id,
         seed.execution_id,
         seed.attempt_id,
         mode,
     );
+    if !packet.payload().is_empty() {
+        seed.storage.publish(&mut [&mut packet]).await.unwrap();
+    }
     let metadata = packet.metadata_json().unwrap();
     sqlx::query("UPDATE executions SET case_hash=$4 WHERE run_id=$1 AND run_shard=$2 AND id=$3")
         .bind(seed.run_id)
@@ -1204,7 +1217,7 @@ async fn evidence_for_seed(
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE run_snapshots SET profile_hash=$3, config_snapshot=$4 WHERE run_id=$1 AND run_shard=$2").bind(seed.run_id).bind(seed.run_shard).bind(metadata["provenance"]["profile_hash"].as_str().unwrap()).bind(json!({"execution_plan_hash":metadata["provenance"]["execution_plan_hash"],"response_policy":{"retention":metadata["retention"],"configuration_hash":metadata["configuration_hash"]}})).execute(pool).await.unwrap();
+    sqlx::query("UPDATE run_snapshots SET profile_hash=$3, config_snapshot=$4 WHERE run_id=$1 AND run_shard=$2").bind(seed.run_id).bind(seed.run_shard).bind(metadata["provenance"]["profile_hash"].as_str().unwrap()).bind(json!({"storage_binding_hash":"d".repeat(64),"run_plan":{"storage_alias":"tests"},"execution_plan_hash":metadata["provenance"]["execution_plan_hash"],"response_policy":{"retention":metadata["retention"],"configuration_hash":metadata["configuration_hash"]}})).execute(pool).await.unwrap();
     packet
 }
 
@@ -1366,8 +1379,8 @@ async fn attempt_transition_query_observations(pool: PgPool) {
             );
             let stored = crate::db::tables::execution_attempts::select_response_evidence(
                 &pool,
-                seed.run_id,
-                seed.run_shard,
+                &seed.storage,
+                seed.execution_id,
                 seed.attempt_id,
             )
             .await
@@ -1419,8 +1432,8 @@ async fn retained_response_rejects_stale_or_mismatched_evidence_and_cascades_on_
     assert!(
         crate::db::tables::execution_attempts::select_response_evidence(
             &pool,
-            seed.run_id,
-            seed.run_shard,
+            &seed.storage,
+            seed.execution_id,
             seed.attempt_id
         )
         .await
@@ -1464,8 +1477,13 @@ async fn retained_response_rejects_stale_or_mismatched_evidence_and_cascades_on_
         .is_err()
     );
     evidence_for_seed(&pool, &seed, crate::contracts::run::PersistenceMode::Full).await;
-    for field in ["retention", "configuration_hash"] {
-        sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot, ARRAY['response_policy',$3], '\"wrong\"'::jsonb) WHERE run_id=$1 AND run_shard=$2")
+    for field in [
+        "{storage_binding_hash}",
+        "{run_plan,storage_alias}",
+        "{response_policy,retention}",
+        "{response_policy,configuration_hash}",
+    ] {
+        sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot, $3::text[], '\"wrong\"'::jsonb) WHERE run_id=$1 AND run_shard=$2")
             .bind(seed.run_id).bind(seed.run_shard).bind(field).execute(&pool).await.unwrap();
         assert!(
             finalize_execution_terminal_transitions(
@@ -1508,14 +1526,29 @@ async fn retained_response_rejects_stale_or_mismatched_evidence_and_cascades_on_
     );
     let restored = crate::db::tables::execution_attempts::select_response_evidence(
         &pool,
-        seed.run_id,
-        seed.run_shard,
+        &seed.storage,
+        seed.execution_id,
         seed.attempt_id,
     )
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(restored.payload(), packet.payload());
+    assert_eq!(
+        restored.metadata_json().unwrap(),
+        packet.metadata_json().unwrap()
+    );
+    assert!(!restored.payload().is_empty());
+    assert!(
+        crate::db::tables::execution_attempts::select_response_evidence(
+            &pool,
+            &seed.storage,
+            Uuid::now_v7(),
+            seed.attempt_id
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
     sqlx::query("DELETE FROM runs WHERE id=$1")
         .bind(seed.run_id)
         .execute(&pool)
@@ -1524,8 +1557,8 @@ async fn retained_response_rejects_stale_or_mismatched_evidence_and_cascades_on_
     assert!(
         crate::db::tables::execution_attempts::select_response_evidence(
             &pool,
-            seed.run_id,
-            seed.run_shard,
+            &seed.storage,
+            seed.execution_id,
             seed.attempt_id
         )
         .await
@@ -1574,7 +1607,7 @@ async fn persisted_response_replays_through_wasm_without_agent_io(pool: PgPool) 
         input.actual.mapping = Some(std::sync::Arc::new(Ok(mapped)));
         evaluator.execute(&runtime, input).unwrap()
     };
-    let before = evaluate(packet.clone());
+    let before = evaluate(seed.storage.read(packet.clone()).await.unwrap());
     assert!(
         matches!(&before.outcome,EvaluatorOutcome::Completed(Measurement::Ordinal {value}) if value == "neutral")
     );
@@ -1593,8 +1626,8 @@ async fn persisted_response_replays_through_wasm_without_agent_io(pool: PgPool) 
     .unwrap();
     let restored = crate::db::tables::execution_attempts::select_response_evidence(
         &pool,
-        seed.run_id,
-        seed.run_shard,
+        &seed.storage,
+        seed.execution_id,
         seed.attempt_id,
     )
     .await

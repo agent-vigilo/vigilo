@@ -77,6 +77,33 @@ impl Transport for Fake {
             revision: s.revision.clone(),
         })
     }
+    async fn range(
+        &self,
+        object: &ObjectRef,
+        offset: u64,
+        length: u64,
+        _: Duration,
+    ) -> Result<Download> {
+        let mut state = self.0.lock().unwrap();
+        state
+            .calls
+            .push(format!("range:{}:{offset}:{length}", object.key));
+        let data = state
+            .objects
+            .get(&object.key)
+            .ok_or_else(|| StorageError::new(ErrorKind::Missing))?;
+        let bytes = data
+            .get(offset as usize..(offset + length) as usize)
+            .ok_or_else(|| StorageError::new(ErrorKind::Corrupt))?
+            .to_vec();
+        Ok(Download {
+            length,
+            revision: state.revision.clone(),
+            reader: Box::new(std::io::Cursor::new(
+                state.bad_download.clone().unwrap_or(bytes),
+            )),
+        })
+    }
     async fn delete_object(&self, key: &str) -> Result<()> {
         let mut s = self.0.lock().unwrap();
         s.calls.push(format!("delete:{key}"));
@@ -645,4 +672,39 @@ async fn owned_deletion_is_exact_idempotent_and_budgeted() {
         ErrorKind::Invalid
     );
     assert_eq!(calls, fake.0.lock().unwrap().calls.len());
+}
+
+pub(super) async fn test_store() -> Arc<dyn BlobStorage> {
+    Arc::new(store(Fake::default()).await)
+}
+
+#[tokio::test]
+async fn packed_member_reads_enforce_digest_length_and_bounds() {
+    let fake = Fake::default();
+    let store = store(fake.clone()).await;
+    let cancel = CancellationToken::new();
+    let object = ObjectRef::for_bytes(
+        "tests".into(),
+        "responses/pack".into(),
+        StorageFormat::ResponsePack,
+        b"prefixdata",
+        &FormatLimits::default(),
+    )
+    .unwrap();
+    let object = store
+        .create(&object, input(b"prefixdata"), Budget::standard(), &cancel)
+        .await
+        .unwrap();
+    let digest = blake3::hash(b"data").to_hex().to_string();
+    let read = |offset, n| store.member(&object, offset, n, &digest, Budget::standard(), &cancel);
+    assert_eq!(read(6, 4).await.unwrap(), b"data");
+    for (offset, n) in [(0, 0), (7, 4), (u64::MAX, 2)] {
+        assert_eq!(read(offset, n).await.unwrap_err().kind, ErrorKind::Invalid);
+    }
+    for data in [b"dat".to_vec(), b"wrong".to_vec(), b"DATA".to_vec()] {
+        fake.0.lock().unwrap().bad_download = Some(data);
+        assert_eq!(read(6, 4).await.unwrap_err().kind, ErrorKind::Corrupt);
+    }
+    cancel.cancel();
+    assert!(read(6, 4).await.is_err());
 }

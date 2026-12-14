@@ -356,6 +356,7 @@ async fn invoke_media(
     if let Some(media) = media {
         target.agent.config =
             serde_json::json!({"request_format":"vigilo_case", "response_media_type": media});
+        target.harness.http_mut().max_response_bytes = Some(limit);
     }
     let response = response.to_owned();
     let mut server = tokio::spawn(async move {
@@ -1525,6 +1526,37 @@ async fn streamed_response_above_inline_limit() {
             .as_str()
     );
     assert_eq!(body.read(4_194_304, 1).unwrap(), [42]);
+    drop(body);
+    // An interrupted transfer must never hand a partial file to an evaluator.
+    assert!(
+        invoke_media(
+            &response[..response.len() - 1],
+            size as u64,
+            Some("image/png")
+        )
+        .await
+        .is_err()
+    );
+    let encoded = gzip_bytes(&response[response.len() - size..]);
+    let mut compressed = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        encoded.len()
+    ).into_bytes();
+    compressed.extend_from_slice(&encoded);
+    let decoded = invoke_media(&compressed, size as u64, Some("image/png"))
+        .await
+        .unwrap()
+        .output
+        .streamed_body
+        .unwrap();
+    assert_eq!(decoded.len(), size as u64);
+    assert_eq!(decoded.read(4_194_304, 1).unwrap(), [42]);
+    drop(decoded);
+    assert!(
+        invoke_media(&compressed, size as u64 - 1, Some("image/png"))
+            .await
+            .is_err()
+    );
     assert!(
         invoke_media(&response, size as u64 - 1, Some("image/png"))
             .await

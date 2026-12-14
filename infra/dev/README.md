@@ -199,7 +199,9 @@ and [registry-storage.toml](./registry-storage.toml) describe the local Ceph
 gateway and also supply bindings to the embedded API integration harnesses. Export
 `DEV_S3_ACCESS_KEY_ID` and `DEV_S3_SECRET_ACCESS_KEY` from the selected env file
 for host commands. Containers use `VIGILO_S3_READ_ENDPOINT=http://ceph:3900`
-through the owner's `read_endpoint_variable`; the canonical endpoint still pins
+through the owner's `read_endpoint_variable`. Workers send response writes and
+verification reads to the same gateway via `VIGILO_S3_RESPONSE_ENDPOINT`.
+The canonical endpoint still pins
 the same namespace as the host. Every read verifies immutable object hashes.
 When changing the development bucket, prefix or published port, update the
 owner file to match. Coordinators and workers wait for healthy object storage.
@@ -250,6 +252,16 @@ Run the bounded S3 integration smoke suite:
 docker compose --env-file infra/dev/.env.single \
   -f infra/dev/docker-compose.single.yml \
   exec -T ceph python3.12 /opt/vigilo-ceph/test-s3.py
+```
+
+To check response isolation, run the following test in the disposable
+development gateway. It creates and removes two restricted users, a separate
+bucket and an example prefix policy. It leaves the development bucket unchanged.
+
+```bash
+docker compose --env-file infra/dev/.env.single \
+  -f infra/dev/docker-compose.single.yml \
+  exec -T ceph python3.12 /opt/vigilo-ceph/test-response-scope.py
 ```
 
 Run the Rust adapter acceptance suite from the host after starting Ceph:

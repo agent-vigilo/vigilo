@@ -82,20 +82,10 @@ pub(crate) async fn finalize_execution_terminal_transitions(
             transition
                 .response_evidence
                 .as_ref()
-                .map(|evidence| evidence.metadata_json())
+                .map(|evidence| evidence.settlement_metadata(tenant_id, run_shard))
                 .transpose()
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let response_bytes = transitions
-        .iter()
-        .map(|transition| {
-            transition
-                .response_evidence
-                .as_ref()
-                .map(|evidence| evidence.payload())
-        })
-        .collect::<Vec<_>>();
-
     let execution_ids = transitions
         .iter()
         .map(|transition| transition.execution_id)
@@ -212,9 +202,8 @@ pub(crate) async fn finalize_execution_terminal_transitions(
                 $17::int8[],
                 $18::jsonb[],
                 $19::jsonb[],
-                $20::bytea[],
-                $21::jsonb[]
-            ) AS t(execution_id, attempt_id, attempt_no, completed, error_message, requires_worker_lease, agent_failure, retryable, retry_not_before, jitter_ms, retry_delay_secs, agent_invocation, response_evidence, response_bytes, http_policy_revisions)
+                $20::jsonb[]
+            ) AS t(execution_id, attempt_id, attempt_no, completed, error_message, requires_worker_lease, agent_failure, retryable, retry_not_before, jitter_ms, retry_delay_secs, agent_invocation, response_evidence, http_policy_revisions)
         ),
         transition_count AS (
             SELECT COUNT(*) AS expected_count
@@ -263,7 +252,11 @@ pub(crate) async fn finalize_execution_terminal_transitions(
             JOIN run_guard
               ON run_guard.id = executions.run_id
              AND (transition_input.response_evidence IS NULL OR (
-                 transition_input.response_evidence #>> '{provenance,case_hash}' = executions.case_hash
+                 (NOT (transition_input.response_evidence ? 'location') OR (
+                    transition_input.response_evidence #>> '{location,binding}' = run_guard.config_snapshot->>'storage_binding_hash'
+                    AND transition_input.response_evidence #>> '{location,object,storage_alias}' = run_guard.config_snapshot #>> '{run_plan,storage_alias}'
+                 ))
+                 AND transition_input.response_evidence #>> '{provenance,case_hash}' = executions.case_hash
                  AND transition_input.response_evidence #>> '{provenance,profile_hash}' = run_guard.profile_hash
                  AND transition_input.response_evidence #>> '{provenance,execution_plan_hash}' = run_guard.config_snapshot->>'execution_plan_hash'
                  AND transition_input.response_evidence->>'retention' = run_guard.config_snapshot #>> '{response_policy,retention}'
@@ -346,7 +339,6 @@ pub(crate) async fn finalize_execution_terminal_transitions(
                     ELSE terminal_input.error_message
                 END,
                 response_evidence = COALESCE(terminal_input.response_evidence, execution_attempts.response_evidence),
-                response_evidence_bytes = COALESCE(terminal_input.response_bytes, execution_attempts.response_evidence_bytes),
                 invocation_evidence = NULL,
                 invocation_content_type = NULL,
                 outcome_summary = execution_attempts.outcome_summary
@@ -503,7 +495,6 @@ pub(crate) async fn finalize_execution_terminal_transitions(
     .bind(retry_delay_secs)
     .bind(agent_invocations)
     .bind(response_evidence)
-    .bind(response_bytes)
     .bind(transitions.iter().map(|t| serde_json::to_value(&t.http_policy_revisions)).collect::<Result<Vec<_>, _>>()?)
     .fetch_one(&mut *tx)
     .await?;

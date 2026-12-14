@@ -151,3 +151,45 @@ The expanded source BLAKE3 is
 `e8a4241cfab24cd2b2468e734a2874971553719ffc9819084d9d94274ba16f96`
 over `response_storage.rs`, `storage.rs`, `case_storage/ceph.rs` and
 `service.rs` under `xtask/src/perf`, in that order.
+
+## Worker capture and verification
+
+Five concurrent cases shared a single object for the four-byte binary
+fixture. Each PNG and MP4 received its own object. Across three runs the
+highest observed worker memory use rose by about 2.2 MiB over the small
+fixture. Temporary file use reached 28 MiB. Size the worker volume for
+both capture files and upload staging.
+
+| Body | Bytes each | Objects | Expected PUT + verification GET | Median batch time | Cases/s | Peak RSS (MiB) | Peak temporary bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Binary | 4 | 1 | 1 + 1 | 6.769 s | 0.74 | 131.0 | 20 |
+| PNG | 4,321,948 | 5 | 5 + 5 | 9.861 s | 0.51 | 133.3 | 10,686,917 |
+| MP4 | 4,196,429 | 5 | 5 + 5 | 6.353 s | 0.79 | 133.0 | 29,375,003 |
+
+Run the [media scenario](../../vigilo/tests/multi_database_e2e/media.rs)
+once for correctness, then repeat it three times.
+
+```bash
+bash scripts/testing/distributed-e2e.sh --exact media::raw_media_scores_and_retains_verified_objects
+```
+
+Each sample uses five cases in one chunk, a 5 MiB media ceiling, a debug
+worker and a release Wasm evaluator. The HTTP fixture generates each PNG
+on demand. The one-second MP4 uses a free space box to exercise byte
+transfer without expensive video generation. The evaluator checks the
+original bytes through bounded reads. The test requires passing scores,
+exact object counts and an independent read of every retained response.
+
+Batch time covers coordinator and worker commands through terminal status.
+It includes process startup and idle worker passes. The three times in
+milliseconds were 6514, 6769, 7330 for binary, 9861, 7929, 10818 for PNG
+and 8683, 6270, 6353 for MP4. The rate divides five by median batch time.
+The mock agent serves one request at a time. Fixture generation, concurrent
+machine activity and process startup limit comparisons between formats.
+
+The Linux observer sampled the worker's resident high-water mark and the
+logical sizes of open temporary files about every 10 ms, counting each
+inode once. Brief peaks may fall between samples. Request counts describe
+the successful storage path derived from verified object counts. They
+exclude retries, run inputs and test reads. The storage-only comparison
+above measures gateway traffic directly.

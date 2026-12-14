@@ -40,6 +40,7 @@ mod measurement;
 use super::postgres_probe;
 #[path = "hosted/resources.rs"]
 mod resources;
+pub(super) use resources::storage_client;
 #[path = "hosted/roles.rs"]
 mod roles;
 

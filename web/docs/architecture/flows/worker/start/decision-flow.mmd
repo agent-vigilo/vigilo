@@ -100,10 +100,14 @@ flowchart TD
     Permit --> Resources[Install scoped original-body resources]
     Resources --> Evidence{Declared evidence available?}
     Evidence -- Yes --> Execute
-    Evidence -- No: evaluation error --> Persist
+    Evidence -- No: evaluation error --> Retain
     Permit -. Permit acquisition fails .-> Release
 
-    Execute --> Persist
+    Execute --> Retain{Full retention with content?}
+    Retain -- No --> Persist
+    Retain -- Yes --> Publish[Write and verify immutable response objects]
+    Publish --> Persist
+    Publish -. Verification or upload fails .-> Release
     Execute -. Processing fails .-> Release
 
     Persist --> CheckDeferred{Waiting deferred cases without local retry work?}

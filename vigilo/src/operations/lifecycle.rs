@@ -233,7 +233,7 @@ impl RunClient {
             .map_err(|_| Error::InvalidInput("invalid run profile"))?;
         self.context
             .agent_http_limits()
-            .resolve_response(profile.harness.http())
+            .check_response(&profile)
             .map_err(|error| Error::AgentHttpLimit(error.to_string()))?;
         self.prepare_input(input, cancel)
             .await

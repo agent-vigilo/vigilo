@@ -55,6 +55,7 @@ pub(crate) enum OwnerConfig {
         /// Optional environment variable for a read route to the same namespace. The canonical
         /// endpoint remains the binding identity; every read verifies its hash.
         read_endpoint_variable: Option<String>,
+        response_endpoint_variable: Option<String>,
         #[serde(default)]
         allow_http: bool,
         #[serde(default)]
@@ -75,11 +76,14 @@ impl OwnerConfig {
         let Self::S3 {
             credential_variables,
             read_endpoint_variable,
+            response_endpoint_variable,
             tls_ca_file,
             ..
         } = self;
         ensure!(
-            credential_variables.is_none() && read_endpoint_variable.is_none(),
+            credential_variables.is_none()
+                && read_endpoint_variable.is_none()
+                && response_endpoint_variable.is_none(),
             "injected storage cannot use environment bindings"
         );
         ensure!(
@@ -206,6 +210,7 @@ impl OwnerConfig {
                 region,
                 endpoint,
                 read_endpoint_variable,
+                response_endpoint_variable,
                 allow_http,
                 ..
             } => {
@@ -233,7 +238,10 @@ impl OwnerConfig {
                             .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
                     "invalid storage region"
                 );
-                if let Some(variable) = read_endpoint_variable {
+                for variable in read_endpoint_variable
+                    .iter()
+                    .chain(response_endpoint_variable)
+                {
                     ensure!(
                         !variable.is_empty()
                             && variable.len() <= 128
@@ -250,6 +258,18 @@ impl OwnerConfig {
         }
         Ok(())
     }
+    /// Never send response bytes to a route authorized only for input reads.
+    pub(crate) fn response_route(mut self) -> Self {
+        let Self::S3 {
+            read_endpoint_variable,
+            read_endpoint_override,
+            response_endpoint_variable,
+            ..
+        } = &mut self;
+        *read_endpoint_override = None;
+        *read_endpoint_variable = response_endpoint_variable.take();
+        self
+    }
     /// Connects to an admitted namespace without issuing write probes.
     pub async fn reader(
         &self,
@@ -265,6 +285,7 @@ impl OwnerConfig {
             region,
             endpoint,
             read_endpoint_variable,
+            response_endpoint_variable: _,
             allow_http,
             path_style,
             credential_variables,
@@ -366,6 +387,7 @@ impl OwnerConfig {
                 region,
                 endpoint,
                 read_endpoint_variable: _,
+                response_endpoint_variable: _,
                 allow_http,
                 path_style,
                 credential_variables,

@@ -50,9 +50,7 @@ pub(super) fn checked_profile(
 ) -> anyhow::Result<Value> {
     let payload = profile_input(inline, file)?;
     let profile: RunProfile = serde_json::from_value(payload.clone())?;
-    context
-        .agent_http_limits()
-        .resolve_response(profile.harness.http())?;
+    context.agent_http_limits().check_response(&profile)?;
     Ok(payload)
 }
 

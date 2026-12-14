@@ -323,6 +323,15 @@ async fn add_running_case(pool: &PgPool, chunk: RunChunk, worker_id: Uuid) -> Se
             .unwrap();
     assert_eq!(allocated[0].attempt_no, 1);
     SeededAttempt {
+        storage: crate::response_storage::Storage::new(
+            crate::blob_storage::test_store().await,
+            chunk.tenant_id,
+            chunk.run_id,
+            chunk.run_shard,
+            "d".repeat(64),
+            "tests".into(),
+        )
+        .unwrap(),
         run_id: chunk.run_id,
         run_shard: chunk.run_shard,
         chunk_id: chunk.id,

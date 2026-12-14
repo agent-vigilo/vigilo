@@ -159,7 +159,6 @@ impl AgentRequestFormat {
 
 pub(crate) fn validate_request_format(run_profile: &RunProfile) -> anyhow::Result<()> {
     requested_agent(run_profile)?;
-    run_profile.harness.validate(true)?;
     if let Some(response) = &run_profile.agent.response
         && let vigilo::response::Interpretation::Json { mapping } = &response.interpretation
     {
@@ -173,20 +172,15 @@ pub(crate) fn validate_request_format(run_profile: &RunProfile) -> anyhow::Resul
         );
         anyhow::ensure!(
             format == AgentRequestFormat::VigiloCase
-                && matches!(
-                    &run_profile.harness,
-                    Harness::DirectProbe {
-                        require_executed_agent: false,
-                        executed_agent_pointer: None,
-                        ..
-                    }
-                )
                 && run_profile.agent.response.as_ref().is_none_or(|c| matches!(
                     c.interpretation,
                     vigilo::response::Interpretation::Raw {}
                 )),
             "raw media requires inline vigilo_case Direct Probe without JSON mapping or identity pointers"
         );
+        run_profile.harness.validate_streamed_media()?;
+    } else {
+        run_profile.harness.validate(true)?;
     }
     if let Harness::DirectProbe {
         require_executed_agent,
@@ -494,7 +488,7 @@ async fn invoke_inner(
     }
     let limits = services
         .limits
-        .resolve(http)
+        .resolve_profile(run_profile)
         .map_err(|err| Failure::terminal(Kind::Configuration, err))?;
     let max_retry_after = http
         .max_retry_after_secs
@@ -635,7 +629,7 @@ async fn invoke_inner(
     {
         let limit = limits
             .max_streamed_response_bytes
-            .unwrap_or(limits.max_response_bytes);
+            .ok_or_else(|| Failure::terminal(Kind::Configuration, "media capture is disabled"))?;
         let writer = tokio::time::timeout_at(
             deadline,
             crate::contracts::evaluator::stream::Writer::start(media, limit),

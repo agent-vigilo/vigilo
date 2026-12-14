@@ -110,7 +110,7 @@ flowchart TD
     EvaluatorLoader -->|"Reads exact evaluator Wasm by pinned id and hash from <br> <small>[SQL/TCP]</small>"| Database
 
     MessageHandler -->|"Loads cases with"| CaseSegmentLoader
-    Objects[("Object storage<br/>Immutable plans and dataset files")]:::component
+    Objects[("Object storage<br/>Immutable plans, dataset files and response objects")]:::component
     InputByteCache["<b>Immutable Input Byte Cache</b><br/>Command-owned; shared across shard contexts.<br/>8 MiB charged / 256 entries / files up to 1 MiB.<br/>Binding and full-reference isolation; validation on every use."]:::component
     CaseSegmentLoader -->|"Read complete case and plan files"| InputByteCache
     RunContextCache -->|"Read frozen configuration"| InputByteCache
@@ -126,10 +126,13 @@ flowchart TD
     AgentClient -->|"Direct Probe <br> <small>[HTTP]</small>"| TargetAgent
     AgentClient -->|"Submits case input and receives the outcome <br> <small>[HTTP]</small>"| Trial
     Trial -->|Drives the session with| TargetAgent
-    CapturedBody["<b>Original Response Bytes</b><br/>Immutable shared allocation; bounded content decoding."]:::component
+    CapturedBody["<b>Original Response Bytes</b><br/>Shared buffer or bounded media spool."]:::component
     ResponseResources["<b>Response Resource Table</b><br/>Evaluator-store ownership; scoped handles and read budgets."]:::component
     AgentClient -->|"Captures complete decoded bodies"| CapturedBody
     CapturedBody -->|"Shares bytes without copying"| ResponseResources
+    CapturedBody -->|"Full retention"| Publisher["Response storage"]
+    Publisher -->|"Write and verify scoped objects"| Objects
+    Publisher -->|"Verified member references"| TerminalTransitions
     EvaluatorExecutor -->|"Owns and drops per invocation"| ResponseResources
     EvaluatorExecutor -->|"Reads bounded ranges into guest memory"| ResponseResources
     ExecutionProcessor -->|"Acquires active-evaluation permits from"| WasmSemaphore

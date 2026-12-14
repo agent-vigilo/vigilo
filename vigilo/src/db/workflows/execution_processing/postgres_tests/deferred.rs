@@ -335,9 +335,11 @@ async fn completion_and_release_are_durable_and_scoring_reuses_the_attempt(pool:
                         .await;
                 let metadata = template.metadata_json().unwrap();
                 let provenance = serde_json::from_value(metadata["provenance"].clone()).unwrap();
-                let (_, retained) = super::super::response::prepare(output, &profile, provenance)
-                    .await
-                    .unwrap();
+                let (_, mut retained) =
+                    super::super::response::prepare(output, &profile, provenance)
+                        .await
+                        .unwrap();
+                seed.storage.publish(&mut [&mut retained]).await.unwrap();
                 let actual = retained.metadata_json().unwrap();
                 sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot, '{response_policy,configuration_hash}', $3) WHERE run_id=$1 AND run_shard=$2")
                     .bind(seed.run_id).bind(seed.run_shard).bind(&actual["configuration_hash"])
@@ -361,8 +363,8 @@ async fn completion_and_release_are_durable_and_scoring_reuses_the_attempt(pool:
                 assert_eq!(attempt, ("failed_evaluation".into(), true));
                 let retained = crate::db::tables::execution_attempts::select_response_evidence(
                     &pool,
-                    seed.run_id,
-                    seed.run_shard,
+                    &seed.storage,
+                    seed.execution_id,
                     seed.attempt_id,
                 )
                 .await

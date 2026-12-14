@@ -21,7 +21,7 @@ pub(super) async fn exec(
     let parsed = load_run_inputs(profile, profile_file, dataset, dataset_file)?;
     context
         .agent_http_limits()
-        .resolve_response(parsed.profile.harness.http())?;
+        .check_response(&parsed.profile)?;
     if matches!(
         parsed.profile.harness.completion(),
         vigilo::invocation::profile::Completion::Callback { .. }

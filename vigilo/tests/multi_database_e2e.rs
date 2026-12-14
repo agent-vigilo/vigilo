@@ -18,6 +18,8 @@ mod support;
 
 #[path = "multi_database_e2e/deferred.rs"]
 mod deferred;
+#[path = "multi_database_e2e/media.rs"]
+mod media;
 
 #[path = "multi_database_e2e/hosted.rs"]
 mod hosted;
@@ -370,7 +372,7 @@ async fn cross_shard_run_completes_and_exports_results() -> anyhow::Result<()> {
     assert_eq!(status["data"]["expected_execution_count"], 101);
     assert_eq!(status["data"]["terminal_execution_count"], 101);
     for (database, count) in [(&fixture.primary, 100_i64), (&fixture.shard, 1)] {
-        let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM execution_attempts WHERE run_id=$1 AND response_evidence IS NOT NULL AND octet_length(response_evidence_bytes)>0 AND response_evidence->'items' IS NOT NULL")
+        let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM execution_attempts WHERE run_id=$1 AND response_evidence IS NOT NULL AND (response_evidence #>> '{location,length}')::bigint>0 AND response_evidence->'items' IS NOT NULL")
             .bind(completed_run_id).fetch_one(database).await?;
         assert_eq!(retained, count);
     }
@@ -666,11 +668,15 @@ async fn mapping_failure_retains_original_and_fails_required_gate_without_retry(
     )
     .await?;
     assert_eq!(status["data"]["gate_status"], "fail");
-    let attempts: Vec<(i32, Value, Vec<u8>)> = sqlx::query_as("SELECT attempt_no, response_evidence, response_evidence_bytes FROM execution_attempts WHERE run_id=$1")
-        .bind(run).fetch_all(&fixture.primary).await?;
+    let attempts: Vec<(i32, Value)> = sqlx::query_as(
+        "SELECT attempt_no, response_evidence FROM execution_attempts WHERE run_id=$1",
+    )
+    .bind(run)
+    .fetch_all(&fixture.primary)
+    .await?;
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0].0, 1);
-    assert_eq!(attempts[0].2, b"{malformed");
+    assert_eq!(retained_bytes(&attempts[0].1).await?, b"{malformed");
     assert!(attempts[0].1["items"].is_null());
     assert!(attempts[0].1["mapping_error"].is_string());
     let errors: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluator_results WHERE run_id=$1 AND error_code='response_mapping_error'")
@@ -731,8 +737,8 @@ async fn inline_harnesses_score_only_evidence_from_the_requested_target() -> any
             status["data"]["gate_status"],
             if valid { "pass" } else { "fail" }
         );
-        let attempt: (String, Vec<u8>) = sqlx::query_as(
-            "SELECT status::text, response_evidence_bytes FROM execution_attempts WHERE run_id=$1",
+        let attempt: (String, Value) = sqlx::query_as(
+            "SELECT status::text, response_evidence FROM execution_attempts WHERE run_id=$1",
         )
         .bind(run)
         .fetch_one(&fixture.shard)
@@ -751,14 +757,14 @@ async fn inline_harnesses_score_only_evidence_from_the_requested_target() -> any
         if valid {
             assert_eq!(attempt.0, "completed");
             assert_eq!(
-                attempt.1,
+                retained_bytes(&attempt.1).await?,
                 br#"{"text":"good reliable response"}good reliable response"#
             );
             assert_eq!(scores, [Some(1.0)]);
             assert_eq!(count, 1);
         } else {
             assert_eq!(attempt.0, "failed_agent_call");
-            assert!(attempt.1.is_empty());
+            assert!(attempt.1.get("location").is_none());
             assert!(scores.iter().all(Option::is_none));
             assert_eq!(count, 0);
         }
@@ -1557,6 +1563,19 @@ fn read_agent_request(stream: &mut impl Read) -> anyhow::Result<String> {
 
 fn handle_agent_request(stream: &mut (impl Read + Write)) -> anyhow::Result<()> {
     let request = read_agent_request(stream)?;
+    if let Some(ty) = ["application/octet-stream", "image/png", "video/mp4"]
+        .into_iter()
+        .find(|ty| request.contains(&format!("return {ty}")))
+    {
+        let data = media::fixture(ty)?;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: {ty}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            data.len()
+        )?;
+        stream.write_all(&data)?;
+        return Ok(());
+    }
 
     let (status, body) = if request.contains("requested_agent") {
         use vigilo::invocation::wire::Submission;
@@ -1631,6 +1650,21 @@ async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
 }
 
 async fn seed_sentiment_evaluator(database_url: &str) -> anyhow::Result<()> {
+    seed_evaluator(
+        database_url,
+        "vigilo",
+        "sentiment-basic-en",
+        &sentiment_wasm_path()?,
+    )
+    .await
+}
+
+async fn seed_evaluator(
+    database_url: &str,
+    namespace: &str,
+    name: &str,
+    path: &Path,
+) -> anyhow::Result<()> {
     use vigilo::operations::{
         Client,
         Config,
@@ -1642,8 +1676,8 @@ async fn seed_sentiment_evaluator(database_url: &str) -> anyhow::Result<()> {
     let owner = fs::read_to_string(std::env::var("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")?)?;
     let client = Client::new(Config::new(database_url.to_owned()))?
         .with_evaluator_registry(RegistryBinding::new(&owner)?);
-    let publisher = client.evaluators("vigilo", Options::default())?;
-    let bytes = evaluator_package::archive("sentiment-basic-en", &sentiment_wasm_path()?, &[])?;
+    let publisher = client.evaluators(namespace, Options::default())?;
+    let bytes = evaluator_package::archive(name, path, &[])?;
     let prepared = publisher
         .prepare_package(
             bytes.as_slice(),
@@ -1651,7 +1685,7 @@ async fn seed_sentiment_evaluator(database_url: &str) -> anyhow::Result<()> {
         )
         .await?;
     let signing_pool = connect(database_url).await?;
-    let signer = publisher_fixture::Signer::register(&signing_pool, "vigilo").await?;
+    let signer = publisher_fixture::Signer::register(&signing_pool, namespace).await?;
     publisher.publish(signer.attach(prepared)?).await?;
     signing_pool.close().await;
     Ok(())
@@ -2652,4 +2686,36 @@ async fn published_outbox_event_count(
     .bind(event_type)
     .fetch_one(db)
     .await?)
+}
+
+/// Independently verify bytes on the signed storage path after worker settlement.
+async fn retained_bytes(metadata: &Value) -> anyhow::Result<Vec<u8>> {
+    let config: toml::Value = toml::from_str(&fs::read_to_string(std::env::var(
+        "VIGILO_STORAGE_CONFIG",
+    )?)?)?;
+    let loc = &metadata["location"];
+    let object = &loc["object"];
+    let offset = loc["offset"].as_u64().unwrap();
+    let length = loc["length"].as_u64().unwrap();
+    assert!((1..=20 * 1024 * 1024).contains(&length));
+    let result = hosted::storage_client()
+        .await?
+        .get_object()
+        .bucket(config["bucket"].as_str().unwrap())
+        .key(format!(
+            "{}/{}",
+            config["prefix"].as_str().unwrap(),
+            object["key"].as_str().unwrap()
+        ))
+        .range(format!("bytes={offset}-{}", offset + length - 1))
+        .send()
+        .await?;
+    assert_eq!(result.content_length(), Some(length as i64));
+    let bytes = result.body.collect().await?.into_bytes();
+    assert_eq!(bytes.len() as u64, length);
+    assert_eq!(
+        metadata["payload_hash"],
+        blake3::hash(&bytes).to_hex().as_str()
+    );
+    Ok(bytes.to_vec())
 }

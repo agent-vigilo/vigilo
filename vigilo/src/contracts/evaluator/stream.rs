@@ -25,8 +25,7 @@ use tokio::{
         SemaphorePermit,
     },
 };
-
-pub(crate) const MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) use vigilo::invocation::profile::MAX_STREAMED_RESPONSE_BYTES as MAX_BYTES;
 static FILES: Semaphore = Semaphore::const_new(4);
 
 #[derive(Clone)]

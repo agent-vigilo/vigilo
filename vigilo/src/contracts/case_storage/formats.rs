@@ -45,6 +45,8 @@ pub(crate) enum StorageFormat {
     GateCounts,
     #[serde(rename = "vigilo/evaluator-wasm/v1")]
     EvaluatorWasm,
+    #[serde(rename = "vigilo/response-pack/v1")]
+    ResponsePack,
 }
 
 impl StorageFormat {
@@ -54,6 +56,7 @@ impl StorageFormat {
             Self::DatasetSourceFields | Self::RunConfiguration => limits.source_bytes,
             Self::DatasetManifest | Self::RunPlanManifest => limits.root_bytes,
             Self::OrdinalIndex | Self::RunChunks | Self::GateCounts => limits.page_bytes,
+            Self::ResponsePack => 20 * 1024 * 1024,
             Self::EvaluatorWasm => 64 * 1024 * 1024,
         }
     }

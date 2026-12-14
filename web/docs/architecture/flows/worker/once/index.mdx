@@ -28,6 +28,9 @@ Pause drains the already allocated batch and blocks further batch admission.
 Revocation cancels supported in-flight work while lease-fenced persistence retains
 safely completed results. See [cancellation](/docs/architecture/flows/run/cancel/).
 
+With full retention, the worker verifies [response objects](/docs/architecture/state/response-evidence/)
+before it commits their references. Summary retention skips the upload.
+
 ## Execution Flow
 
 <Mermaid value={executionFlowDiagram} />

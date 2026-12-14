@@ -30,6 +30,7 @@ mod manifest;
 mod models;
 mod mq;
 mod outbox;
+mod response_storage;
 mod run_admission;
 mod run_planning;
 mod runtime;

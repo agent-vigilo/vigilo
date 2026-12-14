@@ -116,7 +116,7 @@ impl AgentDestinationPolicy for DestinationPolicy {
     }
 }
 
-pub(super) async fn storage_client() -> anyhow::Result<aws_sdk_s3::Client> {
+pub(crate) async fn storage_client() -> anyhow::Result<aws_sdk_s3::Client> {
     let endpoint = std::env::var("VIGILO_BLOB_TEST_ENDPOINT")
         .or_else(|_| std::env::var("DEV_S3_PORT").map(|p| format!("http://127.0.0.1:{p}")))?;
     Ok(aws_sdk_s3::Client::from_conf(

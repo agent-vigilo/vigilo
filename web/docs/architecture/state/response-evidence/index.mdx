@@ -10,9 +10,9 @@ import persistenceFlow from './persistence.mmd';
 # Response Evidence
 
 Response evidence belongs to one execution attempt and is shared by its evaluators.
-The attempt persistence boundary accepts a validated packet containing metadata and
-a binary payload. It writes both with the attempt's terminal transition, under the
-same shard fence, chunk lock, current-attempt check, and worker lease.
+A worker verifies the response object before it commits the reference with
+the terminal attempt transition. The shard fence, chunk lock, current attempt
+and worker lease guard that transition. No storage transfer holds a SQL lock.
 
 The worker maps a complete successful response once per attempt using the
 [configured interpretation](/docs/configuration/run-profile#mapping-engine), then
@@ -27,12 +27,17 @@ not provided.
 
 <Mermaid value={persistenceFlow} />
 
-`execution_attempts.response_evidence` holds versioned metadata;
-`response_evidence_bytes` holds original response bytes and decoded content.
-The packet schema identity is `1.0.0`, independent of the application version;
-unsupported identities fail closed. Metadata and payload each carry a BLAKE3
-integrity checksum. Both columns are null when no packet exists. A summary packet has metadata and an empty
-byte payload, making deliberate omission distinguishable from absent evidence.
+`execution_attempts.response_evidence` holds versioned metadata, provenance
+and the verified object location for a nonempty retained response. The
+location records the storage binding, object identity, offset and length.
+BLAKE3 digests cover the metadata, member and complete object. A missing
+packet, summary retention and an empty response have distinct representations.
+
+A pack contains up to 100 buffered responses and 4 MiB. Larger packets and
+explicitly streamed media occupy individual objects. A pack belongs to one
+tenant, run, shard and pinned storage binding. Retain the same access policy
+for every member. Restrict worker credentials to the authorized namespace.
+A byte range limits the transfer size and provides no access control.
 
 The execution shard stores evidence used to resume deferred scoring separately
 from the retained response packet. A replacement worker loads it under a new
@@ -48,9 +53,11 @@ creation and attempt writes, without additional database calls.
 An expired lease, replaced attempt, wrong worker or inconsistent provenance cannot
 write evidence. A committed terminal packet cannot be replaced by a late worker.
 
-Ordinary status and result queries omit these columns. A dedicated read selects one
-attempt's packet and validates its owner, schema, hashes and ranges. Resource reads
-during evaluation remain in memory; they do not query these columns.
+Ordinary status and result queries omit response bodies. An internal read
+validates ownership, schema, binding and bounds before fetching a member.
+A single packed member uses an exact range. A grouped read can verify the
+whole pack once. Evaluators read from memory or a private file through
+invocation-scoped handles.
 
 ## Content and Provenance
 
@@ -85,21 +92,22 @@ mapping configuration from the packet. The raw-output and evaluator-evidence fla
 control evaluator results and diagnostics; they do not silently discard a full
 response packet. See [persistence settings](/docs/configuration/run-profile#persistence).
 
-Worker configuration rejects response ceilings above 4 MiB. A profile can
-lower the ceiling. Workers check the effective limit before calling the agent.
-Packets allow at most 4 MiB of original bytes, 20 MiB of total binary payload,
-2 MiB of serialized metadata, 4096 mapped items, 8192 content parts, 63 distinct
-decoded resources and 16 MiB of logical mapped content. Repeated references count
-against logical content limits, preventing amplification during reconstruction.
-The database also enforces paired metadata/payload presence and storage size limits.
-Larger payloads increase storage, WAL and transfer costs even when statement counts
-stay constant.
+Buffered responses allow 4 MiB of original bytes, 20 MiB of total binary
+payload, 2 MiB of serialized metadata, 4096 mapped items, 8192 content parts,
+63 distinct decoded resources and 16 MiB of logical mapped content.
+Repeated references count against logical limits.
 
-The attempt owns the packet's lifetime. Deleting the attempt, its execution or its
-run removes the packet through existing cascades. There is no independent resource
-row or orphaned response object to collect. Removing a required external artifact
-makes replay unavailable; surviving provenance still identifies the required digest.
-No automatic runtime-artifact archive or retention duration is provided.
+[Explicit raw media](/docs/configuration/runtime-settings#streamed-media)
+uses private files with up to four active captures per process. Each body
+can hold up to 16 MiB. Evaluators read at most 64 KiB per call. The last
+handle releases the file. Incomplete transfers cannot produce handles.
+
+The attempt owns its metadata. Deleting its run removes the database
+references. Vigilo does not delete retained objects. Preserve the metadata
+and binding inventory before moving or retiring a database. A database
+shard move carries the references and requires access to the same storage
+binding. A failed settlement can leave an unpublished object. Never delete
+objects by prefix or grant a client a pack URL for one response.
 
 Operators retain the exact Vigilo binary or immutable container image identified
 by the packet. Workers hash the executable once per process using streaming I/O;

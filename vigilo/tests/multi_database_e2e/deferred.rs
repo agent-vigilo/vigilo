@@ -537,13 +537,13 @@ async fn polling_harnesses_release_mixed_chunks_and_score_the_same_attempts() ->
         )
         .await?;
         assert_eq!(result["data"]["gate_status"], "pass");
-        let persisted:Vec<(Uuid,Vec<u8>,f64)>=sqlx::query_as("SELECT a.id,a.response_evidence_bytes,g.aggregate_score FROM execution_attempts a JOIN execution_aggregates g ON g.attempt_id=a.id AND g.run_id=a.run_id AND g.run_shard=a.run_shard WHERE a.run_id=$1 ORDER BY a.id")
+        let persisted:Vec<(Uuid,Value,f64)>=sqlx::query_as("SELECT a.id,a.response_evidence,g.aggregate_score FROM execution_attempts a JOIN execution_aggregates g ON g.attempt_id=a.id AND g.run_id=a.run_id AND g.run_shard=a.run_shard WHERE a.run_id=$1 ORDER BY a.id")
             .bind(run).fetch_all(&fixture.shard).await?;
         assert_eq!(persisted.len(), 2);
         for ((id, bytes, score), expected) in persisted.into_iter().zip(original) {
             assert_eq!(id, expected);
             assert_eq!(
-                bytes,
+                retained_bytes(&bytes).await?,
                 br#"{"text":"good reliable response"}good reliable response"#
             );
             assert_eq!(score, 1.0);
