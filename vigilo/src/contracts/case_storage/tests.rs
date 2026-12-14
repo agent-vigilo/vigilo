@@ -286,6 +286,8 @@ fn segment_limits_count_header_lf_and_utf8_and_split_without_consuming() {
     limits.segment.max_bytes = first.len();
     let encoded = serde_json::to_vec(&records[0]).unwrap().len();
     CaseSegmentBuilder::check_single(dataset_id, 0, encoded, &limits).unwrap();
+    CaseSegmentBuilder::check_single(dataset_id, 1000, encoded + 3, &limits).unwrap();
+    assert!(CaseSegmentBuilder::check_single(dataset_id, 1000, encoded + 4, &limits).is_err());
     assert!(CaseSegmentBuilder::check_single(dataset_id, 0, encoded + 1, &limits).is_err());
     let before = identity::CASE_HASH_COUNT.get();
     let mut builder = CaseSegmentBuilder::new(dataset_id, 0, &limits).unwrap();
@@ -398,7 +400,22 @@ fn segment_writer_failure_is_atomic_and_header_width_is_accounted() {
         &FormatLimits::default(),
     )
     .unwrap();
-    assert_eq!(reader.header().ordinal_end, 10);
+    assert_eq!(reader.header().ordinal_start, 0);
+    assert_eq!(reader.header().ordinal_end, 1);
+    let reference = reference(StorageFormat::CaseSegment, &encoded);
+    let limits = FormatLimits::default();
+    let proof = reference.verify(&encoded, &limits).unwrap();
+    assert!(
+        decode_case_segment(&proof)
+            .unwrap()
+            .validate_at(&limits, manifest().dataset_id, 9, 11)
+            .is_err()
+    );
+    let mut mapped = decode_case_segment(&proof)
+        .unwrap()
+        .validate_at(&limits, manifest().dataset_id, 9, 10)
+        .unwrap();
+    assert_eq!(mapped.next().unwrap().unwrap().case_ordinal, 9);
     reader.validate_remaining().unwrap();
 }
 

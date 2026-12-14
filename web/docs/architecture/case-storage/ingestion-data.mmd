@@ -4,6 +4,8 @@ erDiagram
     dataset_uploads ||--o| dataset_catalog : publishes
     dataset_uploads {
         uuid id PK
+        uuid base_upload_id
+        timestamptz finalized_at
         text status
         text storage_alias
         text binding_hash
@@ -25,6 +27,8 @@ erDiagram
         smallint level
         integer range_start
         integer range_end
+        uuid first_case_id
+        uuid end_case_id
         jsonb reference
         boolean acknowledged
         boolean cleaned

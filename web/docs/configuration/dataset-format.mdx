@@ -72,6 +72,10 @@ same file, symlinks and globs are rejected. The limits are 4,096 files,
 - Supplied IDs must be valid, nonzero UUIDs. A null value fails validation.
   Case IDs must be unique across the whole dataset.
 
+Keep the dataset UUID when editing a file so Vigilo can
+[reuse unchanged pages](../architecture/case-storage/ingestion.mdx#how-edits-reuse-pages).
+Earlier runs still see their original cases.
+
 Vigilo leaves your files untouched. [Download a publication](../architecture/case-storage/ingestion.mdx#download-for-editing)
 to get a single editable JSONL file with all IDs filled in. Keep a case’s ID
 when revising its input and omit the ID on a new row.

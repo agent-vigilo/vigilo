@@ -41,6 +41,7 @@ use crate::{
 
 mod checkpoints;
 pub(crate) mod input;
+mod pages;
 pub(crate) mod reader;
 pub(crate) mod sources;
 use input::Prepared;
@@ -59,6 +60,8 @@ fn object(
         range_start: start,
         range_end: end,
         reference: sqlx::types::Json(reference),
+        first_case_id: None,
+        end_case_id: None,
         acknowledged: false,
     }
 }
@@ -224,7 +227,8 @@ pub(crate) async fn ingest<'a>(
     let mut segment_offset = 0_u64;
     let mut groups = checkpoints::Uploader::new(db, store, upload, lease, prepared, cancel);
     let mut builder = CaseSegmentBuilder::new(prepared.identity.dataset_id, 0, limits)?;
-    let mut boundaries = prepared.fields.files.iter().peekable();
+    let mut layout = pages::Layout::new(db, upload, prepared).await?;
+    let mut target = layout.next_end(0, cancel).await?;
     loop {
         ensure!(!cancel.is_cancelled(), "dataset upload cancelled");
         let mut line = Vec::new();
@@ -240,19 +244,12 @@ pub(crate) async fn ingest<'a>(
             break;
         }
         let record: CaseRecord = serde_json::from_slice(&line)?;
-        let boundary = boundaries.next_if(|file| file.end == end).is_some();
-        if boundary || !builder.try_push(&record)? {
-            let bytes = builder.finish()?;
-            let segment = reference(
-                upload,
-                "segment",
-                0,
-                start,
-                end,
-                StorageFormat::CaseSegment,
-                &bytes,
-            )?;
-            groups.push(segment, segment_offset, bytes).await?;
+        if end == target || !builder.try_push(&record)? {
+            let tail = layout.is_tail(end);
+            groups
+                .page(builder, start, end, tail, segment_offset)
+                .await?;
+            target = layout.next_end(end, cancel).await?;
             segment_offset = offset;
             start = end;
             builder = CaseSegmentBuilder::new(prepared.identity.dataset_id, start, limits)?;
@@ -269,17 +266,13 @@ pub(crate) async fn ingest<'a>(
             .checked_add(1)
             .context("case count overflow")?;
     }
-    let bytes = builder.finish()?;
-    let segment = reference(
-        upload,
-        "segment",
-        0,
-        start,
-        end,
-        StorageFormat::CaseSegment,
-        &bytes,
-    )?;
-    groups.push(segment, segment_offset, bytes).await?;
+    ensure!(
+        end == prepared.identity.case_count,
+        "incomplete prepared dataset"
+    );
+    groups
+        .page(builder, start, end, true, segment_offset)
+        .await?;
     groups.flush().await?;
     ledger::finalizing(db, lease).await?;
     // Re-read actual remote membership, not just ledger counters or the local
@@ -302,13 +295,12 @@ pub(crate) async fn ingest<'a>(
             let bytes = read_bytes(store, &segment.reference, budget, cancel).await?;
             let proof = segment.reference.verify(&bytes, limits)?;
             let decoded = decode_case_segment(&proof)?;
-            let reader = decoded.validate(limits)?;
-            ensure!(
-                reader.header().dataset_id == prepared.identity.dataset_id
-                    && reader.header().ordinal_start == next
-                    && Some(reader.header().ordinal_end) == segment.range_end,
-                "segment header disagrees with acknowledged membership"
-            );
+            let reader = decoded.validate_at(
+                limits,
+                prepared.identity.dataset_id,
+                next,
+                segment.range_end.context("missing segment range")?,
+            )?;
             identity.push_segment(reader)?;
             after = segment.range_start.context("missing segment range")?;
             next = segment.range_end.context("missing segment range")?;

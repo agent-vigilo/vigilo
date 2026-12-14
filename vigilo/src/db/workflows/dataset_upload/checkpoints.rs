@@ -76,6 +76,8 @@ fn same_object(old: &Object, expected: &Object) -> bool {
         && old.level == expected.level
         && old.range_start == expected.range_start
         && old.range_end == expected.range_end
+        && old.first_case_id == expected.first_case_id
+        && old.end_case_id == expected.end_case_id
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,9 +207,9 @@ pub(crate) async fn acknowledge<'a>(
 
 const REGISTER: &str = r#"
 WITH claimed AS (
-    INSERT INTO dataset_upload_objects(tenant_id,upload_id,object_key,kind,level,range_start,range_end,reference)
-    SELECT $3,$1,r.object_key,r.kind,r.level,r.range_start,r.range_end,r.reference
-    FROM jsonb_to_recordset($2) AS r(object_key text,kind text,level smallint,range_start integer,range_end integer,reference jsonb)
+    INSERT INTO dataset_upload_objects(tenant_id,upload_id,object_key,kind,level,range_start,range_end,reference,first_case_id,end_case_id)
+    SELECT $3,$1,r.object_key,r.kind,r.level,r.range_start,r.range_end,r.reference,r.first_case_id,r.end_case_id
+    FROM jsonb_to_recordset($2) AS r(object_key text,kind text,level smallint,range_start integer,range_end integer,reference jsonb,first_case_id uuid,end_case_id uuid)
     ON CONFLICT DO NOTHING RETURNING object_key
 ), counted AS (
     UPDATE dataset_segments AS segment SET claim_count=claim_count+1

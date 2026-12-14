@@ -4,9 +4,10 @@ flowchart TD
     input["Shared dataset operations: JSON, YAML or versioned JSONL"] --> prepare["Read ordered sources and resolve missing IDs<br/>spool records and check duplicates across files"]
     prepare --> reuse{"Explicit dataset ID and matching<br/>publication and file selection?"}
     reuse -->|"Yes"| ready["Return compact dataset reference"]
-    reuse -->|"No"| claim["Register or verify upload and pinned IDs<br/>claim live generation"]
+    reuse -->|"No"| claim["Pin base publication and limits or verify retry<br/>claim live generation"]
     claim --> credentials["Resolve pinned signing authority<br/>operator configuration or injected upload request"]
-    credentials --> group["Bound segment group<br/>retain headers and source offsets"]
+    credentials --> edges["Match base page edges in bounded ID batches<br/>pack local ordinals within each file"]
+    edges --> group["Bound segment group<br/>retain headers and source offsets"]
     group --> plan["Register exact claims and look up verified keys<br/>live generation and shared deadline"]
     plan --> acknowledged{"Segment already verified?"}
     acknowledged -->|"No"| put["Conditional upload or verify exact replay"]
@@ -17,7 +18,7 @@ flowchart TD
     ack --> remaining{"Registered files remain?"}
     remaining -->|"Yes"| plan
     remaining -->|"No"| next{"More bounded groups?"}
-    next -->|"Yes"| group
+    next -->|"Yes"| edges
     next -->|"No"| verify["Re-read and validate every stored file<br/>renew by elapsed time<br/>build bounded indexes and manifest"]
     verify --> fence{"Generation still authoritative?"}
     fence -->|"Yes"| publish["Atomically publish catalog and finalized state"]

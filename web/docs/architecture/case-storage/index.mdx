@@ -244,8 +244,10 @@ Reads use three explicit steps:
 fixed reference snapshot. It proves byte integrity, not valid JSON or valid
 membership. Diagnostics expose reference context and byte count without payloads.
 Metadata callers explicitly validate the decoded document. Segment decoding returns
-`DecodedCaseSegment`; its validation checks the header and admits a
-`CaseSegmentReader`, which parses and validates records one at a time. Successful
+`DecodedCaseSegment`. Its `validate_at` method checks the dataset ID and
+page length against the pinned index entry. The resulting `CaseSegmentReader`
+checks each page-local position and yields the corresponding global ordinal.
+The same page can occupy a different range in another publication. Successful
 exhaustion establishes full-file validity before initial publication.
 `CaseSegmentReader::validate_remaining` completes this check after a partial read,
 including validation of the unread suffix and final record count. This helper

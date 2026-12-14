@@ -302,13 +302,12 @@ impl RunReader {
             .await?
         {
             let verified = entry.object.verify(&bytes, &self.limits)?;
-            let reader = decode_case_segment(&verified)?.validate(&self.limits)?;
-            ensure!(
-                reader.header().dataset_id == self.dataset.dataset_id
-                    && reader.header().ordinal_start == entry.range_start
-                    && reader.header().ordinal_end == entry.range_end,
-                "case segment/index mismatch"
-            );
+            let reader = decode_case_segment(&verified)?.validate_at(
+                &self.limits,
+                self.dataset.dataset_id,
+                entry.range_start,
+                entry.range_end,
+            )?;
             for record in reader {
                 let record = record?;
                 if record.case_ordinal < chunk.ordinal_start
@@ -415,13 +414,12 @@ impl PreparedCases<'_> {
             return Ok(None);
         };
         let verified = entry.object.verify(&bytes, &reader.limits)?;
-        let records = decode_case_segment(&verified)?.validate(&reader.limits)?;
-        ensure!(
-            records.header().dataset_id == reader.dataset.dataset_id
-                && records.header().ordinal_start == entry.range_start
-                && records.header().ordinal_end == entry.range_end,
-            "case segment/index mismatch"
-        );
+        let records = decode_case_segment(&verified)?.validate_at(
+            &reader.limits,
+            reader.dataset.dataset_id,
+            entry.range_start,
+            entry.range_end,
+        )?;
         let mut cases = Vec::new();
         for record in records {
             let record = record?;

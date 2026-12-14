@@ -169,6 +169,8 @@ fn chunk(f: &Fixture, start: i32, end: i32) -> Object {
         range_start: Some(start),
         range_end: Some(end),
         reference: Json(reference),
+        first_case_id: None,
+        end_case_id: None,
         acknowledged: false,
     }
 }

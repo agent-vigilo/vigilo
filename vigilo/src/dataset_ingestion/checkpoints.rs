@@ -14,6 +14,7 @@ use anyhow::{
 };
 use tokio::{
     io::{
+        AsyncBufReadExt,
         AsyncReadExt,
         AsyncSeekExt,
     },
@@ -93,6 +94,39 @@ impl<'a> Uploader<'a> {
             payload_bytes: 0,
             metadata_bytes: 2,
         }
+    }
+
+    /// Attach verified edge IDs to the immutable claim. The next publication
+    /// can grow a file tail without cutting at its former last case.
+    pub(super) async fn page(
+        &mut self,
+        builder: super::CaseSegmentBuilder,
+        start: i32,
+        end: i32,
+        tail: bool,
+        offset: u64,
+    ) -> Result<()> {
+        let (first, last) = builder.edges();
+        let bytes = builder.finish()?;
+        let mut object = super::reference(
+            self.upload,
+            "segment",
+            0,
+            start,
+            end,
+            super::StorageFormat::CaseSegment,
+            &bytes,
+        )?;
+        let head = start == 0
+            || self
+                .prepared
+                .fields
+                .files
+                .binary_search_by_key(&start, |file| file.end)
+                .is_ok();
+        object.first_case_id = if head { None } else { first };
+        object.end_case_id = if tail { None } else { last };
+        self.push(object, offset, bytes).await
     }
 
     /// Retain only a small canonical header and source offset; drop the encoded
@@ -194,18 +228,37 @@ impl<'a> Uploader<'a> {
     async fn rebuild(&self, file: &Pending) -> Result<Vec<u8>> {
         let mut input = tokio::fs::File::open(self.prepared.records.path()).await?;
         input.seek(std::io::SeekFrom::Start(file.offset)).await?;
-        let body_bytes = file
-            .object
-            .reference
-            .byte_count
-            .checked_sub(file.header.len() as u64)
-            .context("segment header exceeds file")?;
+        let mut input = tokio::io::BufReader::new(input);
         let mut bytes = Vec::with_capacity(usize::try_from(file.object.reference.byte_count)?);
         bytes.extend_from_slice(&file.header);
-        // Prepared records already have exactly the canonical JSONL encoding
-        // validated by the segment builder. Copy its bounded span, then prove the
-        // reconstructed object still matches before admitting remote I/O.
-        input.take(body_bytes).read_to_end(&mut bytes).await?;
+        let start = file.object.range_start.context("missing segment start")?;
+        let end = file.object.range_end.context("missing segment end")?;
+        // Scratch ordinals are global. Only missing pages need a second
+        // encoding, and the registered digest proves the exact local bytes.
+        let mut line = Vec::new();
+        for position in start..end {
+            line.clear();
+            (&mut input)
+                .take(self.upload.limits.segment.max_bytes as u64 + 1)
+                .read_until(b'\n', &mut line)
+                .await?;
+            ensure!(
+                line.last() == Some(&b'\n') && line.len() <= self.upload.limits.segment.max_bytes,
+                "invalid segment spool line"
+            );
+            let mut record: serde_json::Value = serde_json::from_slice(&line)?;
+            ensure!(
+                record["case_ordinal"] == position,
+                "segment spool ordinal changed"
+            );
+            record["case_ordinal"] = (position - start).into();
+            serde_json::to_writer(&mut bytes, &record)?;
+            bytes.push(b'\n');
+            ensure!(
+                bytes.len() as u64 <= file.object.reference.byte_count,
+                "segment grew during reconstruction"
+            );
+        }
         file.object.reference.verify(&bytes, &self.upload.limits)?;
         Ok(bytes)
     }

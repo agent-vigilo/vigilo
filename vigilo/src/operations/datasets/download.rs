@@ -78,13 +78,12 @@ impl DatasetClient {
             .await?;
             while let Some((entry, bytes)) = cursor.next(&source).await? {
                 let proof = entry.object.verify(&bytes, limits)?;
-                let mut reader = decode_case_segment(&proof)?.validate(limits)?;
-                ensure!(
-                    reader.header().dataset_id == manifest.dataset_id
-                        && reader.header().ordinal_start == entry.range_start
-                        && reader.header().ordinal_end == entry.range_end,
-                    "segment/index membership mismatch"
-                );
+                let mut reader = decode_case_segment(&proof)?.validate_at(
+                    limits,
+                    manifest.dataset_id,
+                    entry.range_start,
+                    entry.range_end,
+                )?;
                 while let Some((record, id)) = identity.next_record(&mut reader)? {
                     ensure!(!cancel.is_cancelled(), "dataset download cancelled");
                     let mut case = record.source;

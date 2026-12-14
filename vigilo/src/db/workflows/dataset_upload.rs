@@ -43,6 +43,8 @@ pub(crate) struct Upload {
     pub status: String,
     pub storage_alias: String,
     pub binding_hash: String,
+    #[serde(skip)]
+    pub base_upload_id: Option<Uuid>,
     pub identity: Json<DatasetIdentity>,
     pub limits: Json<FormatLimits>,
     pub case_cursor: i32,
@@ -96,6 +98,12 @@ pub(crate) struct Object {
     pub range_start: Option<i32>,
     pub range_end: Option<i32>,
     pub reference: Json<ObjectRef>,
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_case_id: Option<Uuid>,
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_case_id: Option<Uuid>,
     pub acknowledged: bool,
 }
 #[derive(Clone, Debug, sqlx::FromRow, Serialize)]
@@ -687,4 +695,58 @@ pub(crate) async fn catalog_for(db: Access<'_>, id: Uuid) -> Result<Option<Catal
     let row = catalog(&mut *c, id).await?;
     c.finish().await?;
     Ok(row)
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct PageEdges {
+    pub first_case_id: Option<Uuid>,
+    pub end_case_id: Option<Uuid>,
+    pub range_start: Option<i32>,
+    pub range_end: Option<i32>,
+}
+
+/// Match a bounded batch of authored UUIDs against the registration-time
+/// publication. The two indexes permit lookup even when whole files move.
+/// A missing or inaccessible base must not silently change a retry's layout.
+pub(crate) async fn page_edges(
+    db: Access<'_>,
+    upload: &Upload,
+    ids: &[Uuid],
+) -> Result<Vec<PageEdges>> {
+    db.verify(upload)?;
+    ensure!(
+        !ids.is_empty() && ids.len() <= 4096,
+        "invalid page lookup batch"
+    );
+    let base = upload.base_upload_id.context("missing base publication")?;
+    bounded(async {
+        let mut c = db.connection().await?;
+        let rows = sqlx::query_as(
+            "SELECT o.first_case_id,o.end_case_id,o.range_start,o.range_end
+           FROM dataset_uploads b LEFT JOIN dataset_upload_objects o
+             ON o.upload_id=b.id AND o.tenant_id=b.tenant_id AND o.kind='segment'
+             AND o.acknowledged AND NOT o.cleaned
+             AND (o.first_case_id=ANY($6) OR o.end_case_id=ANY($6))
+           WHERE b.id=$1 AND b.tenant_id=$2 AND b.binding_hash=$3
+             AND b.identity->>'dataset_id'=$4 AND b.limits=$5
+             AND b.status='finalized' AND b.storage_alias=$7
+           LIMIT 8193",
+        )
+        .bind(base)
+        .bind(upload.tenant_id)
+        .bind(&upload.binding_hash)
+        .bind(upload.identity.dataset_id.to_string())
+        .bind(&upload.limits)
+        .bind(ids)
+        .bind(&upload.storage_alias)
+        .fetch_all(&mut *c)
+        .await?;
+        ensure!(
+            !rows.is_empty() && rows.len() <= 2 * ids.len(),
+            "invalid or inaccessible base publication"
+        );
+        c.finish().await?;
+        Ok(rows)
+    })
+    .await
 }

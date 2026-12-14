@@ -113,11 +113,37 @@ and retained bytes. For the latency check, select unfiltered `Revision`
 pages for `copy-on-write` in the 50,000-case browsing report and sort
 `index_ns` before taking the nearest rank.
 
-This is a layout decision. The [current segment contract](../../web/docs/architecture/case-storage/formats.mdx)
-and [worker reader](../../vigilo/src/case_reader.rs) use publication
-ordinals. Page-relative numbering requires coordinated writer, index and
-reader changes. The fixtures model one change at a time, keep compact
-metadata in memory and exclude media transfers. The
+The fixtures model one change at a time, keep compact metadata in memory
+and exclude media transfers. The
 [publication benchmark](2026-12-12-case-publication.md) re-encodes every
-copy-on-write page and loads a complete SQL index. Localized object
-writes do not imply incremental client CPU or index updates.
+copy-on-write page and loads a complete SQL index.
+
+## Implementation check · 2026-12-14
+
+The [publication regression](../../vigilo/src/db/workflows/dataset_upload/postgres_tests/sharing.rs)
+uses the production ingestion pipeline, a fresh PostgreSQL database and an
+in-memory storage transport that records each segment PUT. It publishes
+1,000 cases with distinct IDs, 1,024 prompt bytes each and a 100-case page
+limit, then inserts one case at zero-based position 450. The unchanged
+pages must retain both their object keys and digests. Run with a disposable
+test database configured as described in [CONTRIBUTING](../../CONTRIBUTING.md).
+
+```sh
+cargo test -p vigilo --locked --lib middle_edits_reuse_shifted_pages -- --ignored --nocapture
+```
+
+| Layout | Page PUTs for insertion | Encoded case bytes written |
+| --- | ---: | ---: |
+| Global segment ordinals at `99e9e5b` | 7 | 738,916 |
+| Page-local ordinals and retained boundaries | 2 | 124,154 |
+
+The original fifth page splits into two pages. Nine pages retain their
+bytes, including five whose global ranges move. The
+[segment contract](../../web/docs/architecture/case-storage/formats.mdx)
+keeps global order in the index. The [worker reader](../../vigilo/src/case_reader.rs)
+maps local positions into that order before checking chunk membership.
+
+These counts cover case objects only. The client still scans the full
+source, builds the publication index and verifies every stored page.
+Metadata writes, verification reads, storage latency and CPU are outside
+this comparison.

@@ -92,11 +92,30 @@ Version and attempt metadata use the dataset's `versions/<version-id>/publicatio
 prefix. A finalized manifest points to its ordered segment index. Runs retain a
 reference to the finalized dataset publication.
 
-Ingestion registers claims and looks up verified segment keys in bounded groups.
-Appending cases preserves completed segments and may change the last segment.
-Inserting cases can shift ordinal boundaries and require new downstream segments.
-All versions still validate the complete source and verify stored membership
-before publication.
+### How edits reuse pages
+
+Keep the same `dataset_id` when publishing edits. On registration, Vigilo pins
+the most recently finalized publication visible to the caller for that dataset,
+tenant, storage alias, binding and segmentation policy. With no matching base,
+Vigilo packs consecutive cases up to the configured count and byte limits.
+A retry uses the base recorded at registration, even if another upload finishes.
+
+Each segment stores one ordered page from one source file. The first and last
+case IDs help Vigilo find existing page boundaries in batches of up to 4,096
+IDs. A partial tail can grow on append. A middle edit can split a page locally
+without shifting the contents of every later page.
+
+For example, inserting a case into the fifth full page of a 1,000-case dataset
+can replace that page with two pages of 50 and 51 cases. The sixth page keeps
+its original bytes. Its global starting position moves from 500 to 501 in the
+new publication index. Execution still uses chunks of up to 100 consecutive
+cases across file and page boundaries.
+
+Vigilo reuses a page only when its complete encoded digest matches a verified
+object under the same owner. It registers the new claim before use and reads
+every page back to verify membership before publishing. Earlier runs keep
+their pinned indexes and pages. Cleanup of a failed upload releases only its
+own claims.
 
 ## Library Operations
 

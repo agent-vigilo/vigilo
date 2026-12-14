@@ -103,6 +103,8 @@ pub(crate) async fn connect(
             b"probe-a",
             &plan.limits,
         )?),
+        first_case_id: None,
+        end_case_id: None,
         acknowledged: false,
     };
     let budget = Budget::standard();
@@ -173,13 +175,12 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
     };
     while let Some((entry, bytes)) = cursor.next(&source).await? {
         let proof = entry.object.verify(&bytes, session.limits)?;
-        let mut reader = decode_case_segment(&proof)?.validate(session.limits)?;
-        ensure!(
-            reader.header().dataset_id == manifest.dataset_id
-                && reader.header().ordinal_start == entry.range_start
-                && reader.header().ordinal_end == entry.range_end,
-            "segment/index membership mismatch"
-        );
+        let mut reader = decode_case_segment(&proof)?.validate_at(
+            session.limits,
+            manifest.dataset_id,
+            entry.range_start,
+            entry.range_end,
+        )?;
         while let Some((record, _)) = identity.next_record(&mut reader)? {
             ensure!(!session.cancel.is_cancelled(), "run planning cancelled");
 

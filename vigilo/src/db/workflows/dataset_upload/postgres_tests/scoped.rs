@@ -91,6 +91,7 @@ async fn scoped_replay_publication_and_abort_keep_authority_and_query_budgets(db
         assert!(reusable(access::Access::scoped(&user,b),"cases",&"2".repeat(64),&prepared.identity,&limits).await.unwrap().is_none());
         let other = begin(access::Access::scoped(&user,b),Uuid::now_v7(),"cases",&"2".repeat(64),&prepared.identity,&limits).await.unwrap();
         assert_ne!(other.id,row.id);
+        assert!(other.base_upload_id.is_none(),"another caller supplied the page layout");
         let (result,queries)=record_queries(abort(access::Access::scoped(&user,b),other.id)).await;
         result.unwrap();
         assert_eq!(queries.len(),2,"context plus update; BEGIN/COMMIT excluded: {queries:?}");

@@ -68,13 +68,20 @@ impl Write for CappedWriter {
 
 /// Limits serialized bytes before allocating a recursively sorted JSON value.
 pub(super) fn compact<T: Serialize>(value: &T, limit: usize) -> Result<Vec<u8>> {
+    compact_at(value, limit, None)
+}
+
+fn compact_at<T: Serialize>(value: &T, limit: usize, local: Option<i32>) -> Result<Vec<u8>> {
     let mut writer = CappedWriter {
         bytes: Vec::new(),
         limit,
     };
     serde_json::to_writer(&mut writer, value)
         .context("encoded object exceeds byte limit or cannot be serialized")?;
-    let parsed = strict_json(&writer.bytes)?;
+    let mut parsed = strict_json(&writer.bytes)?;
+    if let Some(ordinal) = local {
+        parsed["case_ordinal"] = Value::from(ordinal);
+    }
     let bytes = serde_json::to_vec(&canonical_json(&parsed))?;
     ensure!(bytes.len() <= limit, "canonical object exceeds byte limit");
     Ok(bytes)
@@ -214,6 +221,8 @@ pub(crate) struct CaseSegmentBuilder {
     end: i32,
     limits: FormatLimits,
     records: Vec<u8>,
+    first: Option<Uuid>,
+    last: Option<Uuid>,
     ids: BTreeSet<Uuid>,
 }
 
@@ -230,6 +239,8 @@ impl CaseSegmentBuilder {
             end: ordinal_start,
             limits: limits.clone(),
             records: Vec::new(),
+            first: None,
+            last: None,
             ids: BTreeSet::new(),
         })
     }
@@ -242,7 +253,11 @@ impl CaseSegmentBuilder {
         bytes: usize,
         limits: &FormatLimits,
     ) -> Result<()> {
-        let available = limits.segment.max_bytes.saturating_sub(bytes);
+        // The spool contains the global ordinal. A single-case page always
+        // encodes zero, even when the global position has more digits.
+        ensure!((0..i32::MAX).contains(&ordinal), "invalid case ordinal");
+        let local_bytes = bytes.saturating_sub(ordinal.checked_ilog10().unwrap_or(0) as usize);
+        let available = limits.segment.max_bytes.saturating_sub(local_bytes);
         if available < 256 {
             let builder = Self::new(dataset, ordinal, limits)?;
             let header = compact(&builder.header(ordinal + 1), limits.segment.max_bytes)?;
@@ -258,8 +273,8 @@ impl CaseSegmentBuilder {
         CaseSegmentHeader {
             schema: StorageFormat::CaseSegment,
             dataset_id: self.dataset_id,
-            ordinal_start: self.start,
-            ordinal_end: end,
+            ordinal_start: 0,
+            ordinal_end: end - self.start,
         }
     }
 
@@ -277,7 +292,11 @@ impl CaseSegmentBuilder {
         if self.ids.len() == self.limits.segment.max_cases {
             return Ok(false);
         }
-        let encoded = compact(record, self.limits.segment.max_bytes)?;
+        let encoded = compact_at(
+            record,
+            self.limits.segment.max_bytes,
+            Some(self.end - self.start),
+        )?;
         let header = compact(&self.header(end), self.limits.segment.max_bytes)?;
         let new_bytes = header
             .len()
@@ -299,9 +318,16 @@ impl CaseSegmentBuilder {
         ensure!(!self.ids.contains(&case.id), "duplicate case ID in segment");
         self.records.extend_from_slice(&encoded);
         self.records.push(b'\n');
+        self.first.get_or_insert(case.id);
+        self.last = Some(case.id);
         self.ids.insert(case.id);
         self.end = end;
         Ok(true)
+    }
+
+    /// Page boundaries are hints for grouping the next publication.
+    pub(crate) fn edges(&self) -> (Option<Uuid>, Option<Uuid>) {
+        (self.first, self.last)
     }
 
     pub(crate) fn finish(self) -> Result<Vec<u8>> {
@@ -358,6 +384,27 @@ pub(crate) fn decode_case_segment<'a>(
 }
 
 impl<'a> DecodedCaseSegment<'a> {
+    /// Verify the local page against a pinned global range. Expose only global
+    /// ordinals to membership, planning, export and worker consumers.
+    pub(crate) fn validate_at(
+        self,
+        limits: &FormatLimits,
+        dataset: Uuid,
+        start: i32,
+        end: i32,
+    ) -> Result<CaseSegmentReader<'a>> {
+        range(start, end)?;
+        let mut reader = self.validate(limits)?;
+        ensure!(
+            reader.header.dataset_id == dataset && reader.header.ordinal_end == end - start,
+            "segment/index membership mismatch"
+        );
+        reader.header.ordinal_start = start;
+        reader.header.ordinal_end = end;
+        reader.ordinal = start;
+        Ok(reader)
+    }
+
     /// Validates header policy before yielding a reader that parses and validates
     /// one case at a time. Full-file validation requires successful exhaustion or
     /// validate_remaining() before initial publication.
@@ -370,6 +417,10 @@ impl<'a> DecodedCaseSegment<'a> {
         ensure!(
             self.header.schema == StorageFormat::CaseSegment,
             "invalid segment schema"
+        );
+        ensure!(
+            self.header.ordinal_start == 0,
+            "page must start at local ordinal zero"
         );
         range(self.header.ordinal_start, self.header.ordinal_end)?;
         ensure!(
@@ -418,11 +469,12 @@ impl CaseSegmentReader<'_> {
                 self.ordinal < self.header.ordinal_end,
                 "too many segment records"
             );
-            let record: CaseRecord = parse(line)?;
+            let mut record: CaseRecord = parse(line)?;
             ensure!(
-                record.case_ordinal == self.ordinal,
+                record.case_ordinal == self.ordinal - self.header.ordinal_start,
                 "segment ordinal gap or overlap"
             );
+            record.case_ordinal = self.ordinal;
             let case = record.validate()?;
             ensure!(self.ids.insert(case.id), "duplicate case ID in segment");
             self.ordinal += 1;

@@ -484,8 +484,8 @@ impl IndexPage {
         ensure!(
             header.schema == StorageFormat::CaseSegment
                 && header.dataset_id == dataset_id
-                && header.ordinal_start == entry.range_start
-                && header.ordinal_end == entry.range_end,
+                && header.ordinal_start == 0
+                && header.ordinal_end == entry.range_end - entry.range_start,
             "segment/index membership mismatch"
         );
         Ok(())
