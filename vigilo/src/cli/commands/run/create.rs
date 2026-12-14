@@ -43,7 +43,7 @@ pub(super) async fn exec(
         owner.validate(&limits)?;
         let db = context.dbr().await?.control().await?;
         let input = DatasetInput::new(dataset, dataset_file)?;
-        let prepared = prepare(input.path, input.format, limits, &cancel).await?;
+        let mut prepared = prepare(input.path, input.format, limits, &cancel).await?;
         let binding = owner.binding_hash()?;
         let upload_id = identity_upload_id(id)?;
         let existing = crate::db::workflows::run_plan::load(db, id).await?;
@@ -53,24 +53,25 @@ pub(super) async fn exec(
                 .context("run dataset is not finalized")?
         } else if let Some(row) = dataset_upload::catalog(db, upload_id).await? {
             row
-        } else if let Some(row) = dataset_upload::reusable(
-            db,
-            owner.alias(),
-            &binding,
-            &prepared.identity,
-            &prepared.limits,
-        )
-        .await?
-        {
-            row
-        } else {
-            let upload = dataset_upload::begin(
+        } else if prepared.fields.generated_id.is_none()
+            && let Some(row) = dataset_upload::reusable(
                 db,
-                upload_id,
                 owner.alias(),
                 &binding,
                 &prepared.identity,
                 &prepared.limits,
+            )
+            .await?
+        {
+            row
+        } else {
+            let upload = dataset_upload::begin_prepared(
+                db,
+                upload_id,
+                owner.alias(),
+                &binding,
+                &mut prepared,
+                &cancel,
             )
             .await?;
             let lease = dataset_upload::claim(db, upload_id, false).await?;
@@ -87,6 +88,7 @@ pub(super) async fn exec(
             catalog
         };
         let upload = dataset_upload::load(db, catalog.id).await?;
+        prepared.reconcile(&upload.identity, &cancel).await?;
         anyhow::ensure!(
             upload.identity.0 == prepared.identity,
             "dataset changed while resuming run"

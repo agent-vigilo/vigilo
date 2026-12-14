@@ -46,10 +46,9 @@ use crate::{
     },
 };
 mod accumulator;
-mod dataset;
+
 mod files;
 use accumulator::Accumulator;
-use dataset::DatasetCursor;
 use files::Writer;
 
 /// One caller's authority and admitted storage policy. Budgets are minted before
@@ -64,16 +63,10 @@ pub(crate) struct Session<'a> {
     pub last_renewed: tokio::sync::Mutex<tokio::time::Instant>,
 }
 impl Session<'_> {
-    async fn read(&self, reference: &ObjectRef) -> Result<Vec<u8>> {
-        ensure!(!self.cancel.is_cancelled(), "run planning cancelled");
-        let budget = Budget::standard();
-        self.keep_alive().await?;
-        read_bytes(self.store, reference, budget, self.cancel).await
-    }
     /// Read-only traversal does not acquire write authority per case segment.
     /// Renew periodically, well inside the 300-second lease; all writes still
     /// perform their own durable authority check before remote mutation.
-    async fn keep_alive(&self) -> Result<()> {
+    pub(crate) async fn keep_alive(&self) -> Result<()> {
         let mut last = self.last_renewed.lock().await;
         if last.elapsed() >= std::time::Duration::from_secs(30) {
             ledger::renew(self.db, self.lease).await?;
@@ -159,24 +152,14 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
             && dataset.storage_alias == upload.storage_alias,
         "run dataset or owner changed"
     );
-    let bytes = session.read(dataset).await?;
-    let manifest: DatasetManifest = decode(&dataset.verify(&bytes, session.limits)?)?;
-    manifest.validate(session.limits)?;
-    ensure!(
-        manifest.dataset_id == upload.identity.dataset_id
-            && manifest.dataset_version == upload.identity.dataset_version
-            && manifest.dataset_version_id == upload.identity.dataset_version_id
-            && manifest.dataset_hash == upload.identity.dataset_hash
-            && manifest.case_count == upload.identity.case_count
-            && manifest.segment_limits == session.limits.segment,
-        "catalog and dataset manifest disagree"
-    );
-    let bytes = session.read(&manifest.source_fields).await?;
-    let fields: DatasetSourceFields =
-        decode(&manifest.source_fields.verify(&bytes, session.limits)?)?;
-    fields.validate(session.limits)?;
+    let source = crate::dataset_ingestion::reader::Reader {
+        upload,
+        store: session.store,
+        cancel: session.cancel,
+        planning: Some(session),
+    };
+    let (manifest, fields, mut cursor) = source.open(dataset).await?;
     let mut identity = DatasetIdentityBuilder::new(&fields, session.limits)?;
-    let mut cursor = DatasetCursor::new(&manifest);
     let mut accumulator = Accumulator::new(
         plan.run_id,
         manifest.dataset_version_id,
@@ -188,19 +171,18 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
         chunks: Vec::new(),
         estimated_bytes: 256,
     };
-    while let Some((entry, bytes)) = cursor.next(session).await? {
+    while let Some((entry, bytes)) = cursor.next(&source).await? {
         let proof = entry.object.verify(&bytes, session.limits)?;
-        let reader = decode_case_segment(&proof)?.validate(session.limits)?;
+        let mut reader = decode_case_segment(&proof)?.validate(session.limits)?;
         ensure!(
             reader.header().dataset_id == manifest.dataset_id
                 && reader.header().ordinal_start == entry.range_start
                 && reader.header().ordinal_end == entry.range_end,
             "segment/index membership mismatch"
         );
-        for record in reader {
+        while let Some((record, _)) = identity.next_record(&mut reader)? {
             ensure!(!session.cancel.is_cancelled(), "run planning cancelled");
-            let record = record?;
-            identity.push(&record)?;
+
             if let Some(chunk) = accumulator.push(&record)? {
                 push_chunk(&mut writer, &mut page, chunk).await?;
             }

@@ -148,6 +148,8 @@ pub(crate) async fn reusable<'a>(
             .bind(binding)
             .bind(&identity.dataset_hash)
             .bind(Json(limits))
+            .bind(identity.dataset_version_id)
+            .bind(Json(identity))
             .fetch_optional(&mut *c)
             .await?;
         c.finish().await?;
@@ -165,7 +167,46 @@ pub(crate) async fn begin<'a>(
     identity: &DatasetIdentity,
     limits: &FormatLimits,
 ) -> Result<Upload> {
+    register(db.into(), id, alias, binding, identity, limits, false).await
+}
+
+/// Resolve the winning UUID after concurrent registration. A stale or
+/// changed source must fail before a lease or any storage access.
+pub(crate) async fn begin_prepared<'a>(
+    db: impl Into<Access<'a>> + Send,
+    id: Uuid,
+    alias: &str,
+    binding: &str,
+    prepared: &mut crate::dataset_ingestion::input::Prepared,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Upload> {
     let db = db.into();
+    if prepared.fields.generated_id.is_none() {
+        return begin(db, id, alias, binding, &prepared.identity, &prepared.limits).await;
+    }
+    let row = register(
+        db,
+        id,
+        alias,
+        binding,
+        &prepared.identity,
+        &prepared.limits,
+        true,
+    )
+    .await?;
+    prepared.reconcile(&row.identity, cancel).await?;
+    Ok(row)
+}
+
+async fn register(
+    db: Access<'_>,
+    id: Uuid,
+    alias: &str,
+    binding: &str,
+    identity: &DatasetIdentity,
+    limits: &FormatLimits,
+    generated: bool,
+) -> Result<Upload> {
     limits.validate()?;
     crate::contracts::case_storage::validate_digest(&identity.dataset_hash)?;
     ensure!(
@@ -191,7 +232,10 @@ pub(crate) async fn begin<'a>(
         ensure!(
             row.storage_alias == alias
                 && row.binding_hash == binding
-                && row.identity.0 == *identity
+                && (row.identity.0 == *identity
+                    || (generated
+                        && row.identity.dataset_hash == identity.dataset_hash
+                        && row.identity.files_hash == identity.files_hash))
                 && row.limits.0 == *limits,
             "upload replay changed identity, segmentation, or storage owner"
         );

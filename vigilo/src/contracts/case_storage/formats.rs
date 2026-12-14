@@ -257,13 +257,66 @@ fn shard(value: i16) -> Result<()> {
     Ok(())
 }
 
+/// Logical slash-separated paths only. No path is an authorization grant.
+pub(crate) fn validate_source_path(path: &str) -> Result<()> {
+    ensure!(
+        path.len() <= 240
+            && !path
+                .chars()
+                .any(|c| c.is_control() || ":\\*?[]".contains(c))
+            && path
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | "..") && !part.ends_with([' ', '.'])),
+        "invalid relative case file path"
+    );
+    Ok(())
+}
+
 /// Original top-level dataset fields except cases, plus whether cases was present.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DatasetSourceFields {
     pub(crate) schema: StorageFormat,
     pub(crate) cases_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) generated_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) files: Vec<SourceFile>,
     pub(crate) fields: Value,
+}
+
+/// Cumulative exclusive ends preserve file boundaries independently of segments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceFile {
+    pub path: String,
+    pub end: i32,
+}
+
+impl DatasetSourceFields {
+    pub(crate) fn resolved(&self) -> Result<super::super::run::RunDataset> {
+        let mut value = self.fields.clone();
+        if let Some(id) = self.generated_id {
+            ensure!(
+                value.is_object() && value.get("dataset_id").is_none() && id.get_version_num() == 7,
+                "invalid generated dataset ID"
+            );
+            value["dataset_id"] = serde_json::json!(id);
+        }
+        let dataset: super::super::run::RunDataset = serde_json::from_value(value)?;
+        ensure!(!dataset.dataset_id.is_nil(), "nil dataset ID");
+        Ok(dataset)
+    }
+    pub(crate) fn files_hash(&self) -> Result<Option<String>> {
+        if self.files.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(
+            blake3::hash(&serde_json::to_vec(&self.files)?)
+                .to_hex()
+                .to_string(),
+        ))
+    }
 }
 
 impl StorageDocument for DatasetSourceFields {
@@ -274,7 +327,18 @@ impl StorageDocument for DatasetSourceFields {
             self.fields.is_object() && self.fields.get("cases").is_none(),
             "source fields must be an object without cases"
         );
-        let _: super::super::run::RunDataset = serde_json::from_value(self.fields.clone())?;
+        self.resolved()?;
+        ensure!(self.files.len() <= 4096, "too many source files");
+        let mut end = 0;
+        let mut names = BTreeSet::new();
+        for file in &self.files {
+            ensure!(
+                file.end > end && names.insert(&file.path),
+                "invalid file ranges"
+            );
+            validate_source_path(&file.path)?;
+            end = file.end;
+        }
         Ok(())
     }
 }
@@ -534,6 +598,8 @@ pub(crate) struct CaseSegmentHeader {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CaseRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) generated_id: Option<Uuid>,
     pub(crate) case_ordinal: i32,
     pub(crate) case_hash: String,
     pub(crate) source: Value,
@@ -542,7 +608,28 @@ pub(crate) struct CaseRecord {
 impl CaseRecord {
     /// Check the same source fields when creating a record or verifying stored bytes.
     pub(super) fn parse_source(source: &Value) -> Result<super::super::run::DatasetCase> {
-        let case: super::super::run::DatasetCase = serde_json::from_value(source.clone())?;
+        ensure!(
+            source.is_object() && source.get("assets").is_none(),
+            "expected a case object without unsupported asset declarations"
+        );
+        let mut value = source.clone();
+        if source.get("id").is_none() {
+            let task = source
+                .get("task_type")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow::anyhow!("missing task_type"))?;
+            let input = source
+                .get("input")
+                .ok_or_else(|| anyhow::anyhow!("missing input"))?;
+            value["id"] = serde_json::json!(super::identity::generated_id(
+                task,
+                input,
+                source.get("context"),
+                &serde_json::json!([])
+            )?);
+        }
+        let case: super::super::run::DatasetCase = serde_json::from_value(value)?;
+        ensure!(!case.id.is_nil(), "nil case ID");
         ensure!(!case.task_type.trim().is_empty(), "case task_type is empty");
         Ok(case)
     }
@@ -552,6 +639,10 @@ impl CaseRecord {
         ensure!(self.case_ordinal >= 0, "negative case ordinal");
         validate_digest(&self.case_hash)?;
         let case = Self::parse_source(&self.source)?;
+        ensure!(
+            self.generated_id == self.source.get("id").is_none().then_some(case.id),
+            "resolved case ID mismatch"
+        );
         ensure!(
             super::identity::case_hash(&case)? == self.case_hash,
             "normalized case hash mismatch"

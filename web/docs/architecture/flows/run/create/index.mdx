@@ -20,7 +20,7 @@ import decisionFlowDiagram from './decision-flow.mmd';
 `vigilo run create` validates profile and dataset inputs and records a durable
 `creating` run before work can become visible to workers.
 
-Inline and file YAML/JSON inputs are admitted through bounded dataset ingestion;
+Bounded ingestion resolves missing IDs and reads the dataset in order. A YAML or JSON dataset file can list [local case files](/docs/configuration/dataset-format#organize-cases-by-topic).
 `--dataset-upload-id` reuses a finalized catalog entry. Both paths publish the
 same verified immutable configuration and run plan. Case payloads and ordered
 membership remain in blob storage.

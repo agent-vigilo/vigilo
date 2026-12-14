@@ -46,6 +46,8 @@ rustls-native-certs = "0.8.4"
 serde = { version = "1.0.228", features = ["derive"] }
 sqlx = { version = "0.9.1", features = ["chrono", "macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "uuid"] }
 tempfile = "3.23.0"
+cap-std = "3.4.6"
+cap-fs-ext = "3.4.6"
 thiserror = "2.0.18"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.18", features = ["io"] }

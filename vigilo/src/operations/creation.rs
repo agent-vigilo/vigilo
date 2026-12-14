@@ -132,6 +132,10 @@ pub(crate) async fn prepare(
         frozen_plan,
     } = inputs;
     let upload_id = upload.id;
+    anyhow::ensure!(
+        payload.get("cases").is_none(),
+        "select cases in the dataset, not the profile"
+    );
     let profile: RunProfile = serde_json::from_value(payload.clone())?;
     let router = context.dbr().await?;
     use vigilo::invocation::profile::Completion;
@@ -186,7 +190,7 @@ pub(crate) async fn prepare(
         .unwrap_or_else(|| identity.dataset_version_id.to_string());
     let profile_version_id = format!("{}/{}", profile.profile_id, profile.profile_version);
     let mut snapshot = json!({
-        "dataset_ref":identity.0,"dataset_manifest":catalog.manifest.0,
+        "dataset_ref":super::datasets::DatasetIdentity::from(&identity.0),"dataset_manifest":catalog.manifest.0,
         "dataset_version_id":identity.dataset_version_id,"dataset_hash":identity.dataset_hash,
         "profile_version_id":profile_version_id,"profile_hash":profile_hash,
         "aggregation_policy_hash":policy,"execution_plan_hash":execution.hash()?,
@@ -328,6 +332,7 @@ pub(crate) async fn prepare(
         error_message: None,
         plan_status: "ready".into(),
         run_plan: PlanReference(reference),
+        dataset_id: identity.dataset_id,
         dataset_version_id: identity.dataset_version_id,
         profile_version_id: draft.profile_version_id,
         profile_hash: draft.profile_hash,

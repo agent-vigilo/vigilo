@@ -63,6 +63,34 @@ impl Resolver for Host {
             )
         })
     }
+    fn dataset_storage_credentials(
+        &self,
+        request: DatasetRequest,
+    ) -> Resolution<'_, StorageCredentials<DatasetRequest>> {
+        Box::pin(async move {
+            let caller = request.caller();
+            if caller.actor_id() != caller.tenant_id()
+                || self.deny.load(Ordering::SeqCst)
+                || request.purpose() != DatasetStoragePurpose::Upload
+            {
+                return Err(Error::Denied);
+            }
+            request.validate_storage_binding(
+                self.owners.get(&caller.tenant_id()).ok_or(Error::Denied)?,
+            )?;
+            Ok(StorageCredentials {
+                request,
+                authentication: StorageAuthentication::S3 {
+                    access_key: std::env::var("DEV_S3_ACCESS_KEY_ID")
+                        .map_err(|_| Error::Unavailable)?,
+                    secret_key: std::env::var("DEV_S3_SECRET_ACCESS_KEY")
+                        .map_err(|_| Error::Unavailable)?,
+                    session_token: None,
+                },
+                expires_at: SystemTime::now() + Duration::from_secs(600),
+            })
+        })
+    }
     fn response_storage_credentials(
         &self,
         request: ResponseRequest,

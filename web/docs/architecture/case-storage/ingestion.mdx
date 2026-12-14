@@ -33,8 +33,8 @@ Supply `--upload-id <uuid>` to choose an upload identity before starting. Otherw
 the command creates one and includes it in failures after upload registration.
 If the process exits before registration, repeat
 `upload` with the same chosen ID; there is no registered upload to resume yet.
-Success returns `data.id` and `data.manifest`, the compact catalog identity and
-verified manifest reference. Status exposes `case_cursor`, the number of
+Success returns the upload ID in `data.id`, the resolved `data.dataset_id`,
+`data.dataset_version_id` and the verified `data.manifest` reference. Status exposes `case_cursor`, the number of
 contiguous acknowledged cases, `segment_count`, the acknowledged segment count, and
 the total under `identity.case_count`. Lease and expiry timestamps show when work
 can be reclaimed; `cleanup_after` shows the quarantine deadline and `cleaned_at`
@@ -61,10 +61,25 @@ same immutable key before acknowledgement. Finalization reads and validates all
 stored membership again, including acknowledged segments. Missing or corrupt
 files cannot produce a catalog reference.
 
-An upload without an explicit ID reuses a finalized catalog entry when its source
-hash, owner binding and admitted limits match. A finalized ID returns its existing
-reference. Concurrent independent upload IDs may produce separate immutable
-catalog entries. Publication requires no dataset-wide lock.
+A fresh upload with an explicit dataset UUID and no upload ID can reuse a
+finalized publication with matching source hash, version UUID, ordered file
+paths and boundaries, storage binding and limits. Omitting the dataset UUID
+starts a new dataset. Retrying the same upload ID uses the registered dataset
+UUID and verifies the original input. Renaming a file requires a new upload
+even when the ordered cases and logical version stay the same.
+
+## Download for Editing
+
+```bash
+vigilo dataset download <upload-id> --storage-config storage.toml --output-file edit.jsonl
+vigilo dataset upload --input-file edit.jsonl --input-format jsonl --storage-config storage.toml
+```
+
+Download verifies a finalized publication and writes a single versioned JSONL
+file in case order. It fills in missing dataset and case UUIDs. The command
+publishes the output only after verification and refuses to overwrite a file.
+Uploading the unedited download preserves the dataset version UUID. Making
+omitted IDs explicit changes the authored source hash.
 
 ## Object Keys and Segment Reuse
 
@@ -94,6 +109,14 @@ reference and an explicit reuse flag. The operations install no signal handlers,
 logging subscribers or interface formatting. Callers own request deadlines and
 cancel the supplied token when input or remote work should stop.
 
+For a document with `cases.files`, pass a caller-authorized `CaseFiles`
+provider to `PreparedDataset::prepare_with_files` and `resume_with_files`.
+Reader operations never look up local paths on their own. The provider must
+confine reads to the authorized root, reject aliases and bound blocking I/O.
+
+`DatasetClient::download` streams verified rows to an async writer under the
+export purpose. Discard partial output if the operation fails or is cancelled.
+
 `Client::dataset_status` returns compact progress and an optional published
 reference; `abort_dataset_upload` revokes staging work. `DatasetClient::cleanup`
 reconciles a bounded page of exact owned objects. Expiry remains an authorized
@@ -113,7 +136,7 @@ provide storage credentials through this path.
 
 Hosted signing uses `Resolver::dataset_storage_credentials`. Its read-only request
 contains the verified caller, dataset ID, dataset version ID, upload ID, pinned
-binding hash and upload/cleanup purpose. The resolver uses the dataset ID for
+binding hash and upload, export or cleanup purpose. The resolver uses the dataset ID for
 shared segment access and the version and upload IDs for publication metadata.
 It returns matching, unexpired
 signing material. `validate_storage_binding` compares the host’s expected nonsecret
@@ -133,7 +156,9 @@ reads its regular input file directly and needs no additional raw-input copy.
 
 `--input-format json` and `yaml` accept the [dataset document](/docs/configuration/dataset-format)
 with an 8 MiB document limit. YAML also bounds expanded values and nesting so
-aliases cannot evade admission. Large inputs use the versioned JSONL format:
+aliases cannot evade admission. For large inputs, list ordered case files
+in the document or use the self-contained JSONL format below. Only the
+self-contained format has an upload header.
 
 ```jsonl
 {"schema":"vigilo/dataset-upload/v1","fields":{"dataset_id":"018f1111-1111-7111-8111-111111111111","dataset_version":"1.0.0"}}
@@ -145,7 +170,7 @@ The first line contains original top-level fields except `cases`. Every followin
 line is one original case object, in submitted order. Every line ends with LF;
 blank lines, duplicate JSON keys, unknown upload schemas, and malformed suffixes
 fail validation. An equivalent JSON/YAML document and JSONL upload preserve the
-same source hash, case hashes, and dataset-version UUID. Dataset version labels
+same source hash and case hashes. The version UUID also matches when the dataset ID is the same. Dataset version labels
 are bounded to 1,024 UTF-8 bytes.
 
 Input is a regular file, bounded to 8 GiB. The header is bounded by the source-field

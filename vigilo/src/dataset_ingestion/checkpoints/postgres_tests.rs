@@ -10,6 +10,7 @@ async fn verification_reads_renew_by_time_and_expired_authority_is_not_resurrect
         dataset_version: None,
         dataset_version_id: uuid::Uuid::now_v7(),
         dataset_hash: "1".repeat(64),
+        files_hash: None,
         case_count: 1,
     };
     let row = ledger::begin(

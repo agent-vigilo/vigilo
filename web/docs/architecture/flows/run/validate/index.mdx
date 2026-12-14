@@ -41,7 +41,8 @@ failure or cancellation.
 
 ## Reading the result
 
-A successful validation returns `data.valid` and `data.dataset_id`.
+A successful validation returns `data.valid` and the supplied `data.dataset_id`.
+An omitted ID appears as null. Validation does not register a dataset.
 Check `meta.dataset_cases` and `meta.profile_case_groups` against the inputs
 identified in `meta.sources`. Under `meta.executability`, compare the expected
 execution and evaluator invocation counts. A case can trigger several evaluators.

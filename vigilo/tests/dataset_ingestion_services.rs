@@ -134,6 +134,7 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
     let id = Uuid::now_v7();
     let abandoned = Uuid::now_v7();
     let revision = Uuid::now_v7();
+    let files = std::array::from_fn(|_| Uuid::now_v7());
     let client = aws_sdk_s3::Client::from_conf(
         aws_sdk_s3::config::Builder::new()
             .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
@@ -156,6 +157,14 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
             .build(),
     );
     let result:Result<()> = async {
+        editable_files(root.path(),&config,files).await?;
+        // Remove only the last segment of the independently generated test
+        // dataset. Failure after partial traversal must leave no output.
+        let missing:String=sqlx::query_scalar("SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND kind='segment' ORDER BY range_start DESC LIMIT 1").bind(files[1]).fetch_one(&db).await?;
+        client.delete_object().bucket(env("VIGILO_BLOB_TEST_BUCKET")?).key(format!("{prefix}/{missing}")).send().await?;
+        let partial=root.path().join("partial.jsonl");
+        let failed=output(&["dataset".into(),"download".into(),files[1].to_string(),"--storage-config".into(),config.display().to_string(),"--output-file".into(),partial.display().to_string()]).await?;
+        ensure!(!failed.status.success() && !partial.exists(),"missing segment exposed partial download");
         let mut child=command().args(args("upload",Some(id),&source,&config)).spawn()?;kill_after_progress(&db,id,&mut child).await?;
         // The process is confirmed dead. Advance only its test lease rather than
         // waiting five minutes or weakening production lease/cancellation rules.
@@ -217,7 +226,7 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
     }.await;
     // Fixture authority is separate from application cleanup. Remove only these
     // invocation IDs' recorded keys, including deliberately published versions.
-    for upload in [id, abandoned, revision] {
+    for upload in [id, abandoned, revision].into_iter().chain(files) {
         let mut after = String::new();
         loop {
             let keys:Vec<String>=sqlx::query_scalar("SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND object_key>$2 ORDER BY object_key LIMIT 128").bind(upload).bind(&after).fetch_all(&db).await?;
@@ -251,4 +260,109 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
             .await?;
     }
     result
+}
+
+async fn editable_files(
+    root: &Path,
+    config: &Path,
+    [first, second, copy, edit]: [Uuid; 4],
+) -> Result<()> {
+    let path = root.join("manifest.json");
+    let manifest = json!({"cases":{"files":["last","first"]},"description":"round trip"});
+    tokio::fs::write(&path, manifest.to_string()).await?;
+    for name in ["first", "last"] {
+        tokio::fs::write(
+            root.join(name),
+            format!(
+                "{}\n",
+                json!({"task_type":"test","input":name,"custom":true})
+            ),
+        )
+        .await?;
+    }
+    let request = |op: &str, id| {
+        let mut values = args(op, Some(id), &path, config);
+        *values.iter_mut().find(|s| s.as_str() == "jsonl").unwrap() = "json".into();
+        values
+    };
+    let original = success(&request("upload", first)).await?;
+    let id = &original["data"]["dataset_id"];
+    ensure!(
+        Uuid::parse_str(id.as_str().context("missing dataset UUID")?)?.get_version_num() == 7,
+        "expected UUIDv7"
+    );
+    ensure!(
+        success(&request("resume", first)).await?["data"] == original["data"],
+        "resume changed publication"
+    );
+    ensure!(
+        success(&request("upload", second)).await?["data"]["dataset_id"] != *id,
+        "fresh implicit upload reused dataset"
+    );
+    tokio::fs::rename(root.join("last"), root.join("renamed")).await?;
+    tokio::fs::write(&path, manifest.to_string().replace("last", "renamed")).await?;
+    ensure!(
+        !output(&request("resume", first)).await?.status.success(),
+        "renamed source accepted"
+    );
+    let dest = root.join("download.jsonl");
+    let download = vec![
+        "dataset".into(),
+        "download".into(),
+        first.to_string(),
+        "--storage-config".into(),
+        config.display().to_string(),
+        "--output-file".into(),
+        dest.display().to_string(),
+    ];
+    success(&download).await?;
+    ensure!(
+        !output(&download).await?.status.success(),
+        "existing download overwritten"
+    );
+    let text = tokio::fs::read_to_string(&dest).await?;
+    let rows = text
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    ensure!(
+        rows.len() == 3
+            && rows[0]["fields"]["dataset_id"] == *id
+            && rows[1]["input"] == "last"
+            && rows[2]["input"] == "first"
+            && rows[2]["custom"] == true,
+        "download order or fields changed"
+    );
+    for row in &rows[1..] {
+        ensure!(
+            Uuid::parse_str(row["id"].as_str().context("missing case UUID")?)?.get_version_num()
+                == 8,
+            "expected UUIDv8"
+        );
+    }
+    let uploaded = success(&args("upload", Some(copy), &dest, config)).await?;
+    ensure!(
+        uploaded["data"]["dataset_version_id"] == original["data"]["dataset_version_id"],
+        "round trip changed membership"
+    );
+    let updated = text.replace("\"input\":\"last\"", "\"input\":\"edited\"");
+    tokio::fs::write(&dest, updated).await?;
+    let changed = success(&args("upload", Some(edit), &dest, config)).await?;
+    ensure!(
+        changed["data"]["dataset_id"] == *id
+            && changed["data"]["dataset_version_id"] != original["data"]["dataset_version_id"],
+        "edit lost dataset lineage"
+    );
+    let mut again = download;
+    again[2] = edit.to_string();
+    let edited = root.join("edited.jsonl");
+    *again.last_mut().unwrap() = edited.display().to_string();
+    success(&again).await?;
+    let result = tokio::fs::read_to_string(edited).await?;
+    let case: Value = serde_json::from_str(result.lines().nth(1).context("missing edited row")?)?;
+    ensure!(
+        case["id"] == rows[1]["id"] && case["input"] == "edited",
+        "edited case ID changed"
+    );
+    Ok(())
 }

@@ -83,7 +83,7 @@ async fn validate(
     } else {
         dataset_source
     };
-    let (coverage, identity) = input::inspect(
+    let (coverage, inspection) = input::inspect(
         input.path,
         input.format,
         cancel,
@@ -101,12 +101,12 @@ async fn validate(
         } => result?,
     };
     Ok(json!({
-        "data": {"valid":true,"dataset_id":identity.dataset_id},
+        "data": {"valid":true,"dataset_id":inspection.supplied_id},
         "meta": {
             "profile_case_groups": coverage.profile.case_groups.len(),
-            "dataset_cases": identity.case_count,
+            "dataset_cases": inspection.identity.case_count,
             "executability": {
-                "expected_execution_count": identity.case_count,
+                "expected_execution_count": inspection.identity.case_count,
                 "expected_evaluator_execution_count": coverage.invocations,
                 "unique_evaluator_ref_count": evaluators.len(),
                 "runnable_evaluator_ref_count": evaluators.len(),
@@ -185,7 +185,7 @@ mod tests {
                 Coverage::observe,
             )
         };
-        let (coverage, identity) = inspect().await?;
+        let (coverage, inspection) = inspect().await?;
         let prepared = input::prepare(
             path.clone(),
             InputFormat::Jsonl,
@@ -193,7 +193,7 @@ mod tests {
             &cancel,
         )
         .await?;
-        assert_eq!(prepared.identity, identity);
+        assert_eq!(prepared.identity, inspection.identity);
         drop(prepared);
         assert_eq!(coverage.invocations, count);
         let size = file.as_file().metadata()?.len();
@@ -242,7 +242,7 @@ mod tests {
         )
         .await;
         assert!(result.unwrap_err().to_string().contains("cancelled"));
-        let (_, identity) = input::inspect(
+        let (_, inspection) = input::inspect(
             file.path,
             file.format,
             &CancellationToken::new(),
@@ -250,7 +250,7 @@ mod tests {
             |_, _| Ok(()),
         )
         .await?;
-        assert_eq!(identity.case_count, 3);
+        assert_eq!(inspection.identity.case_count, 3);
         Ok(())
     }
 

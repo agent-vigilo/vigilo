@@ -1,10 +1,10 @@
 flowchart TD
     cli["CLI: regular file, signals and formatting"] --> input
     host["Host: admitted reader, fixed storage and caller"] --> input
-    input["Shared dataset operations: JSON, YAML or versioned JSONL"] --> prepare["Bound input and spool canonical records<br/>verify identities and duplicate UUIDs"]
-    prepare --> reuse{"Matching finalized catalog?"}
+    input["Shared dataset operations: JSON, YAML or versioned JSONL"] --> prepare["Read ordered sources and resolve missing IDs<br/>spool records and check duplicates across files"]
+    prepare --> reuse{"Explicit dataset ID and matching<br/>publication and file selection?"}
     reuse -->|"Yes"| ready["Return compact dataset reference"]
-    reuse -->|"No"| claim["Register upload and claim live generation"]
+    reuse -->|"No"| claim["Register or verify upload and pinned IDs<br/>claim live generation"]
     claim --> credentials["Resolve pinned signing authority<br/>operator configuration or injected upload request"]
     credentials --> group["Bound segment group<br/>retain headers and source offsets"]
     group --> plan["Register exact claims and look up verified keys<br/>live generation and shared deadline"]
@@ -25,3 +25,5 @@ flowchart TD
     fence -->|"No"| stop["Stop publication<br/>retain owned files for recovery or cleanup"]
     put -->|"Crash or failure"| resume["Operator or scheduler resumes<br/>same input and upload identity"]
     resume --> prepare
+    ready --> export["Authorize download and verify ordered membership"]
+    export --> output["Publish one JSONL file with resolved IDs"]

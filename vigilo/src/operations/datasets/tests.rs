@@ -305,3 +305,38 @@ async fn public_dataset_futures_leave_stack_headroom_for_storage_polling() {
         );
     }
 }
+
+#[tokio::test]
+async fn file_selection_requires_the_callers_provider() {
+    struct Files;
+    impl CaseFiles for Files {
+        fn open(&self, path: &str) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+            assert_eq!(path, "test.jsonl");
+            Ok(Box::new(
+                "{\"task_type\":\"test\",\"input\":0}\n".as_bytes(),
+            ))
+        }
+    }
+    let spec = "cases: {files: [test.jsonl]}";
+    let token = CancellationToken::new();
+    assert!(
+        PreparedDataset::prepare(
+            spec.as_bytes(),
+            InputFormat::Yaml,
+            Segmentation::default(),
+            &token
+        )
+        .await
+        .is_err()
+    );
+    let prepared = PreparedDataset::prepare_with_files(
+        spec.as_bytes(),
+        InputFormat::Yaml,
+        Segmentation::default(),
+        Some(Arc::new(Files)),
+        &token,
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared.identity().case_count, 1);
+}

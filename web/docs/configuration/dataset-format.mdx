@@ -30,11 +30,51 @@ vigilo run validate --profile-file example/profile.yaml --dataset-file example/d
 The [validation summary](../architecture/flows/run/validate/index.mdx#reading-the-result)
 shows the expected case and evaluator counts before you create a run.
 
-## Top-Level Fields
+## Organize cases by topic
 
-- `dataset_id` (UUID, required)
-- `dataset_version` (string, optional)
-- `cases` (nonempty array with a unique UUID for each case in a YAML or JSON document)
+Use an inline `cases` array for a small dataset. To keep related cases together
+in separate files, list them in a dataset document. The profile controls how
+those cases are evaluated. It cannot select files.
+
+```yaml title="dataset.yaml"
+dataset_version: "spring"
+cases:
+  files:
+    - cases/refunds.jsonl
+    - cases/returns.jsonl
+```
+
+Each file contains one JSON object per line, without a header. End every line,
+including the last, with a newline.
+
+```jsonl title="cases/refunds.jsonl"
+{"task_type":"classification","input":{"message":"Refund my order"},"expected":{"label":"refund"}}
+```
+
+```jsonl title="cases/returns.jsonl"
+{"task_type":"classification","input":{"message":"Where do I send this back?"},"expected":{"label":"return"}}
+```
+
+Vigilo reads files in the listed order and cases in line order. Paths use
+forward slashes and start in the dataset document’s directory. List each
+nonempty regular file once. Absolute paths, parent traversal, links to the
+same file, symlinks and globs are rejected. The limits are 4,096 files,
+240 UTF-8 bytes per path and 8 GiB of combined input.
+
+## Keep IDs stable across edits
+
+- Omit `dataset_id` to start a new dataset. Each fresh upload or run creation
+  assigns a UUIDv7. Keep that UUID in subsequent versions to continue the same
+  dataset. The optional `dataset_version` string labels a publication.
+- Omit a case’s `id` to derive a UUIDv8 from its task type, input and context.
+  Reordering cases or editing an expected answer leaves this ID unchanged.
+  Cases with identical identifying fields need distinct explicit UUIDs.
+- Supplied IDs must be valid, nonzero UUIDs. A null value fails validation.
+  Case IDs must be unique across the whole dataset.
+
+Vigilo leaves your files untouched. [Download a publication](../architecture/case-storage/ingestion.mdx#download-for-editing)
+to get a single editable JSONL file with all IDs filled in. Keep a case’s ID
+when revising its input and omit the ID on a new row.
 
 ## `cases[]`
 
@@ -59,7 +99,7 @@ cases:
 
 Fields:
 
-- `id` (UUID, required)
+- `id` (UUID, optional)
 - <GlossaryTerm term="task-type">`task_type`</GlossaryTerm> (string, required)
 - <GlossaryTerm term="case-group">`case_group`</GlossaryTerm> (string,
   optional): explicit run-profile case-group ID to use for this case.

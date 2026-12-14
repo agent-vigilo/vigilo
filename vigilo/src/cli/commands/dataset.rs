@@ -63,6 +63,14 @@ enum Operation {
         #[command(flatten)]
         source: Source,
     },
+    /// Write a verified, editable JSONL dataset with resolved UUIDs
+    Download {
+        upload_id: Uuid,
+        #[arg(long)]
+        storage_config: PathBuf,
+        #[arg(long)]
+        output_file: PathBuf,
+    },
     /// Inspect compact upload progress and its finalized catalog reference
     Status { upload_id: Uuid },
     /// Revoke upload authority; finalized datasets cannot be aborted
@@ -100,6 +108,24 @@ async fn exec(operation: Operation, context: Context, cancel: &CancellationToken
         Operation::Status { upload_id } => {
             let (row, catalog) = workflow::inspect(db.into(), upload_id).await?;
             output.write_value(&json!({"data":row,"catalog":catalog}))?;
+        }
+        Operation::Download {
+            upload_id,
+            storage_config,
+            output_file,
+        } => {
+            let owner = context.run_storage_owner(Some(&storage_config)).await?;
+            let client = DatasetClient::operator(db.clone(), owner);
+            let parent = output_file
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new("."));
+            let temp = tempfile::NamedTempFile::new_in(parent)?;
+            let mut writer = tokio::io::BufWriter::new(tokio::fs::File::from_std(temp.reopen()?));
+            let identity = client.download(upload_id, &mut writer, cancel).await?;
+            drop(writer);
+            temp.persist_noclobber(output_file)?;
+            output.write_value(&json!({"data":identity}))?;
         }
         Operation::Abort { upload_id } => {
             ledger::abort(db, upload_id).await?;
@@ -167,11 +193,7 @@ fn write_publication(
     output: &crate::context::output::Buffer,
     result: &crate::operations::datasets::workflow::Published,
 ) -> Result<()> {
-    let value = if result.reused {
-        json!({"data":result.catalog,"meta":{"reused":true}})
-    } else {
-        json!({"data":result.catalog,"meta":{"case_count":result.identity.case_count,"reused":false}})
-    };
+    let value = json!({"data":{"id":result.catalog.id,"manifest":result.catalog.manifest,"dataset_id":result.identity.dataset_id,"dataset_version_id":result.identity.dataset_version_id},"meta":{"case_count":result.identity.case_count,"reused":result.reused}});
     output.write_value(&value)?;
     Ok(())
 }

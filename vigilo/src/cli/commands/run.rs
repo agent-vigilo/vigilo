@@ -130,7 +130,9 @@ impl DatasetInput {
             (None, Some(path)) => (path, None),
             _ => anyhow::bail!("exactly one of --dataset or --dataset-file must be provided"),
         };
-        let format = if path.extension().is_some_and(|ext| ext == "jsonl") {
+        let format = if temp.is_some() {
+            InputFormat::Inline
+        } else if path.extension().is_some_and(|ext| ext == "jsonl") {
             InputFormat::Jsonl
         } else {
             InputFormat::Yaml

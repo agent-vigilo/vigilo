@@ -41,6 +41,8 @@ use crate::{
 
 mod checkpoints;
 pub(crate) mod input;
+pub(crate) mod reader;
+pub(crate) mod sources;
 use input::Prepared;
 
 fn object(
@@ -222,6 +224,7 @@ pub(crate) async fn ingest<'a>(
     let mut segment_offset = 0_u64;
     let mut groups = checkpoints::Uploader::new(db, store, upload, lease, prepared, cancel);
     let mut builder = CaseSegmentBuilder::new(prepared.identity.dataset_id, 0, limits)?;
+    let mut boundaries = prepared.fields.files.iter().peekable();
     loop {
         ensure!(!cancel.is_cancelled(), "dataset upload cancelled");
         let mut line = Vec::new();
@@ -237,7 +240,8 @@ pub(crate) async fn ingest<'a>(
             break;
         }
         let record: CaseRecord = serde_json::from_slice(&line)?;
-        if !builder.try_push(&record)? {
+        let boundary = boundaries.next_if(|file| file.end == end).is_some();
+        if boundary || !builder.try_push(&record)? {
             let bytes = builder.finish()?;
             let segment = reference(
                 upload,

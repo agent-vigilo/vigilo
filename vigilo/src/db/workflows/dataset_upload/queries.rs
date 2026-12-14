@@ -23,6 +23,9 @@ pub(super) const FIND_REUSABLE: &str = r#"
     AND binding_hash=$2
     AND dataset_hash=$3
     AND limits=$4
+    AND dataset_version_id=$5
+    AND EXISTS (SELECT 1 FROM dataset_uploads u WHERE u.tenant_id=dataset_catalog.tenant_id
+        AND u.id=dataset_catalog.id AND u.status='finalized' AND u.identity=$6)
     ORDER BY created_at,
     id
     LIMIT 1

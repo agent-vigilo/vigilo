@@ -37,6 +37,10 @@ pub(super) fn profile_input(
         _ => anyhow::bail!("exactly one profile source is required"),
     };
     let value = canonical_json(&input::yaml(&bytes)?);
+    anyhow::ensure!(
+        value.get("cases").is_none(),
+        "select cases in the dataset, not the profile"
+    );
     ensure!(
         serde_json::to_vec(&value)?.len() as u64 <= DOCUMENT_CAP,
         "profile exceeds encoded 8 MiB limit"
@@ -193,6 +197,7 @@ mod tests {
     #[test]
     fn bounded_profile_source_rejects_missing_conflicting_and_oversized_inputs() {
         assert!(profile_input(None, None).is_err());
+        assert!(profile_input(Some("cases: []".into()), None).is_err());
         assert!(profile_input(Some("{}".into()), Some("missing".into())).is_err());
         assert!(profile_input(Some(" ".repeat(8 * 1024 * 1024 + 1)), None).is_err());
         assert!(profile_input(Some("not: [valid".into()), None).is_err());

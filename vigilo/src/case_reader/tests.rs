@@ -124,7 +124,7 @@ impl Fixture {
         let records=(0..count as u128).map(|n|{
             let source=json!({"id":Uuid::from_u128(n+10),"task_type":"classification","input":{"text":format!("case {n}{}", "x".repeat(padding))},"expected":null,"context":null,"tags":["zeta","release","alpha","release"],"metadata":{"position":n}});
             let typed=serde_json::from_value(source.clone()).unwrap();
-            CaseRecord{case_ordinal:n as i32,case_hash:identity::case_hash(&typed).unwrap(),source}
+            CaseRecord{generated_id:None,case_ordinal:n as i32,case_hash:identity::case_hash(&typed).unwrap(),source}
         }).collect::<Vec<_>>();
         let mut entries = Vec::new();
         for records in records.chunks(segment_cases) {
@@ -171,6 +171,8 @@ impl Fixture {
             &DatasetSourceFields {
                 schema: StorageFormat::DatasetSourceFields,
                 cases_present: true,
+                generated_id: None,
+                files: vec![],
                 fields: json!({"dataset_id":dataset_id}),
             },
         );

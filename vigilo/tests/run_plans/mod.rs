@@ -20,7 +20,7 @@ use super::*;
 async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -> Result<()> {
     let db = sqlx::PgPool::connect(&env("DATABASE_URL")?).await?;
     let root = tempfile::tempdir()?;
-    let source = root.path().join("dataset.jsonl");
+    let source = root.path().join("dataset.json");
     let config = root.path().join("storage.toml");
     let profile_file = root.path().join("profile.json");
     let prefix = format!("plan-acceptance/{}", Uuid::now_v7());
@@ -71,21 +71,24 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
     let commit_failed = Uuid::now_v7();
     let restaged = Uuid::now_v7();
     let dataset = Uuid::now_v7();
-    let count = 1200;
-    let mut file = tokio::fs::File::create(&source).await?;
-    file.write_all(format!("{}\n",json!({"schema":"vigilo/dataset-upload/v1","fields":{"dataset_id":dataset,"dataset_version":"plan-fixture"}})).as_bytes()).await?;
-    for _ in 0..count {
-        file.write_all(
-            format!(
-                "{}\n",
-                json!({"id":Uuid::now_v7(),"task_type":"classification","input":{"text":"hello"}})
+    // Split inside a worker chunk. Replaying the files must preserve the
+    // global positions and the original plan after process termination.
+    tokio::fs::write(&source,json!({"dataset_id":dataset,"dataset_version":"plan-fixture","cases":{"files":["a.jsonl","b.jsonl"]}}).to_string()).await?;
+    for (name, range) in [("a.jsonl", 0..503), ("b.jsonl", 503..1200)] {
+        let mut file =
+            tokio::io::BufWriter::new(tokio::fs::File::create(root.path().join(name)).await?);
+        for i in range {
+            file.write_all(
+                format!(
+                    "{}\n",
+                    json!({"task_type":"classification","input":{"text":"hello","item":i}})
+                )
+                .as_bytes(),
             )
-            .as_bytes(),
-        )
-        .await?;
+            .await?;
+        }
+        file.flush().await?;
     }
-    file.flush().await?;
-    drop(file);
     let plan_args = |id: Uuid| {
         vec![
             "run".into(),
@@ -137,7 +140,9 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
     );
     let result:Result<()>=async{
         ensure!(!output(&plan_args(rejected)).await?.status.success(),"unfinished dataset accepted");
-        success(&args("upload",Some(upload),&source,&config)).await?;
+        let mut upload_args=args("upload",Some(upload),&source,&config);
+        *upload_args.iter_mut().find(|s|s.as_str()=="jsonl").unwrap()="json".into();
+        success(&upload_args).await?;
         publication_success_survives_later_write_failure(&db, &plan_args(committed), committed).await?;
         let mut execute_args=plan_args(committed);
         ensure!(execute_args.pop().as_deref()==Some("--prepare-only"), "fixture must remove only the hold flag");

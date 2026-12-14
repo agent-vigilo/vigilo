@@ -5,7 +5,7 @@ sequenceDiagram
     participant Objects as Storage adapter
     participant Local as Execution PostgreSQL
     Caller->>Creator: Profile and dataset source or finalized upload ID
-    opt Inline or file dataset
+    opt Inline cases, ordered local files or versioned JSONL
         Creator->>Objects: Bounded resumable ingestion and verified catalog publication
     end
     Note over Creator,Control: Reuse finalized dataset and frozen plan inputs<br/>Recheck plan existence when no frozen inputs are available

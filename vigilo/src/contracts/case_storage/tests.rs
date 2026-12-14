@@ -586,6 +586,8 @@ fn incremental_identity_preserves_unknown_fields_nulls_and_sorted_top_level_posi
         let source = DatasetSourceFields {
             schema: StorageFormat::DatasetSourceFields,
             cases_present: true,
+            generated_id: None,
+            files: vec![],
             fields: fields.clone(),
         };
         let mut full = fields;
@@ -1270,4 +1272,78 @@ fn streaming_validation_rejects_bad_records_and_incomplete_suffixes() {
         .unwrap();
     reader.next().unwrap().unwrap();
     assert!(reader.validate_remaining().is_err());
+}
+
+#[test]
+fn generated_case_uuid_vectors() {
+    for (input, context, expected) in [
+        (
+            json!({"message":"Hello"}),
+            Value::Null,
+            "970d6049-6d22-8926-88d1-22a3385f0ba0",
+        ),
+        (
+            json!({"message":"Hello"}),
+            json!({}),
+            "7bbd28b3-dc79-800f-a5ec-0fdfdcd27c96",
+        ),
+        (
+            json!({"z":["café",true],"a":2}),
+            Value::Null,
+            "4a1f318c-1374-8ee8-bf55-005bc1cc129a",
+        ),
+    ] {
+        let mut source = json!({"input":input,"task_type":"classification","context":context});
+        for field in ["expected", "tags", "metadata", "case_group"] {
+            source[field] = match field {
+                "tags" => json!(["x"]),
+                "metadata" => json!({"x":1}),
+                _ => json!("changed"),
+            };
+            assert_eq!(
+                CaseRecord::parse_source(&source).unwrap().id.to_string(),
+                expected
+            );
+        }
+    }
+}
+
+/// Freeze the future media inputs independently of asset upload support.
+#[test]
+fn binding_uuid_vectors() {
+    let items = json!([
+        ["input", "base", "2".repeat(64)],
+        ["input", "source", "1".repeat(64)],
+        ["context", "mask", "3".repeat(64)]
+    ]);
+    assert_eq!(
+        identity::generated_id("image_edit", &json!({"prompt":"Rotate"}), None, &items)
+            .unwrap()
+            .to_string(),
+        "3792df3c-db1e-8b9f-9f6a-18bd5a7a90ad"
+    );
+    let id = "018f1111-1111-7111-8111-111111111101";
+    for (a, b, expected) in [
+        ("1", "2", "3043e2f1-4436-819c-813f-68ba867603ae"),
+        ("2", "1", "4577eff0-d7d7-852d-9a78-ecd04112b64b"),
+    ] {
+        let mut bindings = blake3::Hasher::new();
+        bindings.update(b"vigilo/asset-bindings/v1\0");
+        bindings.update(
+            &serde_json::to_vec(&json!([
+                [id, "input", "source", "image/png", 200, a.repeat(64)],
+                [id, "expected", "reference", "image/png", 200, b.repeat(64)]
+            ]))
+            .unwrap(),
+        );
+        let mut version = blake3::Hasher::new();
+        version
+            .update(b"vigilo/dataset-version/assets/v1\0")
+            .update(&[0xaa; 32])
+            .update(bindings.finalize().as_bytes());
+        assert_eq!(
+            identity::uuid_from_digest(version.finalize()).to_string(),
+            expected
+        );
+    }
 }

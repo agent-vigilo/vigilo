@@ -267,6 +267,8 @@ impl ResponseBinding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DatasetStoragePurpose {
+    /// Read a finalized dataset under its original binding.
+    Export,
     Upload,
     Cleanup,
 }

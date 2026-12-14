@@ -15,8 +15,8 @@ sequenceDiagram
     activate Vigilo
 
     Vigilo->>Vigilo: Check profile limits and standalone completion
-    loop Each bounded case
-        Vigilo->>Vigilo: Check record size, route case and update gate coverage
+    loop Each bounded case in dataset order
+        Vigilo->>Vigilo: Resolve case ID, check record size, route case and update gate coverage
     end
     Vigilo->>Vigilo: Check sorted IDs and release temporary files
     alt Invalid input or uncovered gate
@@ -25,7 +25,7 @@ sequenceDiagram
         Vigilo->>ControlDB: Resolve distinct evaluator references and HTTP policies in batches
         ControlDB-->>Vigilo: Registry metadata and policy rules
         alt All evaluators runnable
-            Vigilo-->>User: Dataset ID, sources, readiness and counts
+            Vigilo-->>User: Supplied dataset ID, sources, readiness and counts
         else Invalid evaluator or policy
             Vigilo-->>User: Bounded validation error
         end

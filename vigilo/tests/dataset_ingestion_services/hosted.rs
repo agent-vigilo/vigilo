@@ -158,6 +158,13 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
             status.persisted_case_count == 0 && status.reference.is_none(),
             "failed upload published progress"
         );
+        ensure!(
+            datasets
+                .download(upload, &mut Vec::new(), &cancel)
+                .await
+                .is_err(),
+            "unfinished download succeeded"
+        );
         host.deny.store(false, Ordering::SeqCst);
         let published = datasets
             .resume(upload, source.as_slice(), InputFormat::Json, &cancel)
@@ -210,10 +217,25 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
             host.calls.load(Ordering::SeqCst) == calls,
             "rejected replay reached credentials"
         );
+        ensure!(
+            moved
+                .download(upload, &mut Vec::new(), &cancel)
+                .await
+                .is_err(),
+            "wrong download binding"
+        );
         for wrong in [
             other,
             operations::UserContext::new(caller.tenant_id(), other.actor_id()).unwrap(),
         ] {
+            ensure!(
+                service
+                    .user(wrong)
+                    .download(upload, &mut Vec::new(), &cancel)
+                    .await
+                    .is_err(),
+                "unauthorized download"
+            );
             ensure!(
                 client.dataset_status(wrong, upload).await.is_err(),
                 "foreign status escaped policy"
@@ -234,6 +256,36 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
         ensure!(
             host.calls.load(Ordering::SeqCst) == calls,
             "foreign work reached credential provider"
+        );
+        let mut bytes = Vec::new();
+        let identity = datasets.download(upload, &mut bytes, &cancel).await?;
+        ensure!(
+            host.purposes
+                .lock()
+                .unwrap()
+                .contains(&resources::DatasetStoragePurpose::Export),
+            "missing export scope"
+        );
+        let copy = PreparedDataset::prepare(
+            bytes.as_slice(),
+            InputFormat::Jsonl,
+            Segmentation::default(),
+            &cancel,
+        )
+        .await?;
+        ensure!(
+            identity == published.reference.dataset && copy.identity() == identity,
+            "download identity mismatch"
+        );
+        drop(copy);
+        let (mut output, input) = tokio::io::duplex(1);
+        drop(input);
+        ensure!(
+            datasets
+                .download(upload, &mut output, &cancel)
+                .await
+                .is_err(),
+            "failed writer accepted"
         );
         let status = serde_json::to_value(client.dataset_status(caller, upload).await?)?;
         for field in ["lease_owner", "binding_hash", "manifest", "object_key"] {

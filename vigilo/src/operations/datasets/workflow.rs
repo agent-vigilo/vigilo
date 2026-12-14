@@ -102,7 +102,7 @@ pub(super) async fn abort(db: Access<'_>, id: Uuid) -> Result<Aborted, Error> {
 pub(crate) async fn upload(
     client: &DatasetClient,
     db: Access<'_>,
-    prepared: PreparedDataset,
+    mut prepared: PreparedDataset,
     upload_id: Option<Uuid>,
     cancel: &CancellationToken,
 ) -> Result<Published> {
@@ -113,8 +113,9 @@ pub(crate) async fn upload(
     );
     client.owner.validate(&prepared.inner.limits)?;
     let binding = client.owner.binding_hash()?;
-    let identity = DatasetIdentity::from(&prepared.inner.identity);
+
     if upload_id.is_none()
+        && prepared.inner.fields.generated_id.is_none()
         && let Some(catalog) = ledger::reusable(
             db,
             client.owner.alias(),
@@ -126,19 +127,19 @@ pub(crate) async fn upload(
     {
         return Ok(Published {
             catalog,
-            identity,
+            identity: DatasetIdentity::from(&prepared.inner.identity),
             reused: true,
         });
     }
     let id = upload_id.unwrap_or_else(Uuid::now_v7);
     let result = async {
-        let row = ledger::begin(
+        let row = ledger::begin_prepared(
             db,
             id,
             client.owner.alias(),
             &binding,
-            &prepared.inner.identity,
-            &prepared.inner.limits,
+            &mut prepared.inner,
+            cancel,
         )
         .await?;
         if row.status == "finalized" {
@@ -164,7 +165,7 @@ pub(crate) async fn upload(
     })?;
     Ok(Published {
         catalog: result,
-        identity,
+        identity: DatasetIdentity::from(&prepared.inner.identity),
         reused: false,
     })
 }
