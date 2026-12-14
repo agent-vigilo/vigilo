@@ -181,8 +181,8 @@ impl DatasetIdentityBuilder {
     }
 
     /// Construct and fold a fresh record together so a caller cannot supply an
-    /// unchecked digest. The ID is returned for the external uniqueness check.
-    pub(crate) fn push_source(&mut self, source: Value) -> Result<(CaseRecord, Uuid)> {
+    /// unchecked digest. Reuse the typed case for validation and ID sorting.
+    pub(crate) fn push_source(&mut self, source: Value) -> Result<(CaseRecord, DatasetCase)> {
         let case = CaseRecord::parse_source(&source)?;
         let record = CaseRecord {
             case_ordinal: self.ordinal,
@@ -191,7 +191,7 @@ impl DatasetIdentityBuilder {
         };
         super::codec::compact(&record, self.record_bytes)?;
         self.append(&record, case.id)?;
-        Ok((record, case.id))
+        Ok((record, case))
     }
 
     /// Recheck stored content through the segment reader. Consume the entire

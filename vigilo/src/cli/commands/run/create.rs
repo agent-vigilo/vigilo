@@ -11,10 +11,7 @@ use crate::{
     contracts::case_storage::FormatLimits,
     dataset_ingestion::{
         self,
-        input::{
-            InputFormat,
-            prepare,
-        },
+        input::prepare,
     },
     db::workflows::dataset_upload,
 };
@@ -45,25 +42,8 @@ pub(super) async fn exec(
         let limits = FormatLimits::default();
         owner.validate(&limits)?;
         let db = context.dbr().await?.control().await?;
-        let inline = match dataset {
-            Some(raw) => {
-                anyhow::ensure!(raw.len() <= 8 * 1024 * 1024, "dataset exceeds 8 MiB");
-                use std::io::Write;
-                let mut file = tempfile::NamedTempFile::new()?;
-                file.write_all(raw.as_bytes())?;
-                Some(file)
-            }
-            None => None,
-        };
-        let path = dataset_file
-            .or_else(|| inline.as_ref().map(|f| f.path().to_owned()))
-            .context("dataset input is required")?;
-        let format = if path.extension().is_some_and(|ext| ext == "jsonl") {
-            InputFormat::Jsonl
-        } else {
-            InputFormat::Yaml
-        };
-        let prepared = prepare(path, format, limits, &cancel).await?;
+        let input = DatasetInput::new(dataset, dataset_file)?;
+        let prepared = prepare(input.path, input.format, limits, &cancel).await?;
         let binding = owner.binding_hash()?;
         let upload_id = identity_upload_id(id)?;
         let existing = crate::db::workflows::run_plan::load(db, id).await?;

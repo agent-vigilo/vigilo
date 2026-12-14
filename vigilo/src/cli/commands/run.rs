@@ -6,7 +6,6 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
     path::PathBuf,
 };
 
@@ -45,6 +44,8 @@ use crate::contracts::case_storage::identity::{
     normalized_case_payload,
 };
 #[cfg(test)]
+use crate::contracts::run::RunDataset;
+#[cfg(test)]
 use crate::models::{
     case_blob::CaseBlobDraft,
     dataset_version_case::DatasetVersionCaseDraft,
@@ -60,16 +61,12 @@ use crate::{
             canonical_json,
             uuid_from_json,
         },
-        run::{
-            RunDataset,
-            RunProfile,
-        },
+        run::RunProfile,
     },
     db::{
         tables::runs,
         workflows::{
             run_export as run_export_workflow,
-            run_profile_validation,
             run_results::{
                 self as run_results_workflow,
                 RunResultsSummary,
@@ -108,41 +105,42 @@ const MAX_WATCH_TIMEOUT_SECONDS: u64 = 604_800;
 const EXPORT_EXECUTION_BATCH_SIZE: i64 = 250;
 const MAX_EXPORT_BATCH_SIZE: i64 = 10_000;
 
-/// Parsed and typed run inputs loaded from CLI sources.
-///
-/// Keeps canonical payloads for hashing/snapshot fields plus typed contracts
-/// for validation and planning, avoiding repeated parse work.
-struct ParsedRunInputs {
-    profile_payload: Value,
-    dataset_payload: Value,
-    profile: RunProfile,
-    dataset: RunDataset,
+/// A file or a private copy of a bounded inline document. Both validation
+/// and creation use the same explicit JSONL extension and document parser.
+struct DatasetInput {
+    path: PathBuf,
+    format: crate::dataset_ingestion::input::InputFormat,
+    _inline: Option<tempfile::NamedTempFile>,
 }
+impl DatasetInput {
+    fn new(inline: Option<String>, file: Option<PathBuf>) -> anyhow::Result<Self> {
+        use std::io::Write;
 
-/// Reads a YAML/JSON payload from either inline text or a file path.
-///
-/// Exactly one source must be provided.
-fn read_inline_or_file(
-    inline: Option<String>,
-    file: Option<PathBuf>,
-    field: &str,
-) -> anyhow::Result<String> {
-    match (inline, file) {
-        (Some(raw), None) => Ok(raw),
-        (None, Some(path)) => fs::read_to_string(path)
-            .map_err(|err| anyhow::anyhow!("failed to read {} file: {}", field, err)),
-        _ => anyhow::bail!(
-            "exactly one of --{} or --{}-file must be provided",
-            field,
-            field
-        ),
+        use crate::dataset_ingestion::input::{
+            DOCUMENT_CAP,
+            InputFormat,
+        };
+        let (path, temp) = match (inline, file) {
+            (Some(raw), None) => {
+                anyhow::ensure!(raw.len() as u64 <= DOCUMENT_CAP, "dataset exceeds 8 MiB");
+                let mut tmp = tempfile::NamedTempFile::new()?;
+                tmp.write_all(raw.as_bytes())?;
+                (tmp.path().to_owned(), Some(tmp))
+            }
+            (None, Some(path)) => (path, None),
+            _ => anyhow::bail!("exactly one of --dataset or --dataset-file must be provided"),
+        };
+        let format = if path.extension().is_some_and(|ext| ext == "jsonl") {
+            InputFormat::Jsonl
+        } else {
+            InputFormat::Yaml
+        };
+        Ok(Self {
+            path,
+            format,
+            _inline: temp,
+        })
     }
-}
-
-/// Parses YAML or JSON text into a generic JSON value.
-fn parse_structured_payload(raw: &str, field: &str) -> anyhow::Result<Value> {
-    serde_yaml::from_str::<Value>(raw)
-        .map_err(|err| anyhow::anyhow!("invalid {} payload (yaml/json expected): {}", field, err))
 }
 
 /// Builds case blob and dataset membership drafts from a parsed run dataset.
@@ -233,32 +231,6 @@ fn build_chunks(total_cases: usize, chunk_size: usize) -> Vec<RunChunkDraft> {
     }
 
     chunks
-}
-
-/// Loads and validates profile/dataset input sources into typed contracts.
-fn load_run_inputs(
-    profile: Option<String>,
-    profile_file: Option<PathBuf>,
-    dataset: Option<String>,
-    dataset_file: Option<PathBuf>,
-) -> anyhow::Result<ParsedRunInputs> {
-    let profile_raw = read_inline_or_file(profile, profile_file, "profile")?;
-    let dataset_raw = read_inline_or_file(dataset, dataset_file, "dataset")?;
-
-    let profile_payload = parse_structured_payload(&profile_raw, "profile")?;
-    let dataset_payload = parse_structured_payload(&dataset_raw, "dataset")?;
-
-    let profile: RunProfile = serde_yaml::from_str(&profile_raw)
-        .map_err(|err| anyhow::anyhow!("invalid profile schema: {}", err))?;
-    let dataset: RunDataset = serde_yaml::from_str(&dataset_raw)
-        .map_err(|err| anyhow::anyhow!("invalid dataset schema: {}", err))?;
-
-    Ok(ParsedRunInputs {
-        profile_payload,
-        dataset_payload,
-        profile,
-        dataset,
-    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -475,7 +447,7 @@ pub(crate) enum SubCommand {
         )]
         dataset: Option<String>,
 
-        /// Path to dataset YAML/JSON file
+        /// Path to a YAML, JSON or versioned .jsonl dataset file
         #[arg(
             long,
             value_name = "FILE",
@@ -532,7 +504,7 @@ pub(crate) enum SubCommand {
         )]
         dataset: Option<String>,
 
-        /// Path to dataset YAML/JSON file
+        /// Path to a YAML, JSON or versioned .jsonl dataset file
         #[arg(
             long,
             value_name = "FILE",
@@ -744,8 +716,6 @@ mod tests {
         export,
         is_terminal_run_status,
         parse_run_id,
-        parse_structured_payload,
-        read_inline_or_file,
         results,
         run_gate_failure_reason,
         run_status_workflow,
@@ -778,21 +748,6 @@ mod tests {
             run::Run,
         },
     };
-
-    #[test]
-    fn read_inline_or_file_prefers_inline() {
-        let raw = read_inline_or_file(Some("k: v".to_string()), None, "profile").unwrap();
-        assert_eq!(raw, "k: v");
-    }
-
-    #[test]
-    fn parse_structured_payload_accepts_yaml_and_json() {
-        let yaml = parse_structured_payload("a: 1", "profile").unwrap();
-        assert_eq!(yaml.get("a").and_then(|v| v.as_i64()), Some(1));
-
-        let json = parse_structured_payload("{\"a\":1}", "dataset").unwrap();
-        assert_eq!(json.get("a").and_then(|v| v.as_i64()), Some(1));
-    }
 
     #[test]
     fn canonical_json_sorts_object_keys_recursively() {

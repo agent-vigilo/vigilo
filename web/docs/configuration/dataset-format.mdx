@@ -2,7 +2,7 @@
 sidebar_position: 2
 sidebar_label: Dataset Format
 title: Dataset Format
-description: Reference for dataset YAML/JSON consumed by `vigilo run validate`.
+description: YAML, JSON and versioned JSONL inputs for validation and run creation.
 keywords:
   - Agent Vigilo dataset format
   - AI evaluation dataset
@@ -17,48 +17,36 @@ A <GlossaryTerm term="dataset">dataset</GlossaryTerm> provides the set of
 <GlossaryTerm term="case">test cases</GlossaryTerm> evaluated by a
 <GlossaryTerm term="run-profile">run profile</GlossaryTerm>.
 
-Use this dataset with:
-
-```bash
-vigilo run validate --profile-file <profile.yaml> --dataset-file <dataset.yaml>
-```
-
 ## File Format
 
-The CLI accepts YAML or JSON.
+Use a YAML or JSON document up to 8 MiB. For larger datasets, use a
+`.jsonl` file with the [versioned header and one case per line](/docs/architecture/case-storage/ingestion#input-formats).
+Both `run validate` and `run create` select this format by the file extension.
 
-Recommended filename:
-
-- `dataset.yaml`
-
-Top-level shape:
-
-```yaml
-dataset_id: 018f1111-1111-7111-8111-111111111111
-dataset_version: 1.0.0
-cases: []
+```bash
+vigilo run validate --profile-file example/profile.yaml --dataset-file example/dataset.yaml
 ```
 
-Dataset uploads accept this document through `vigilo dataset upload` with an
-explicit size cap, or use the versioned JSONL representation for large inputs.
-See [Dataset Ingestion](/docs/architecture/case-storage/ingestion#input-formats)
-for framing, limits, identity preservation, and resume behavior.
+The [validation summary](../architecture/flows/run/validate/index.mdx#reading-the-result)
+shows the expected case and evaluator counts before you create a run.
 
 ## Top-Level Fields
 
 - `dataset_id` (UUID, required)
 - `dataset_version` (string, optional)
-- `cases` (array, optional; empty array if omitted)
+- `cases` (nonempty array with a unique UUID for each case in a YAML or JSON document)
 
 ## `cases[]`
 
 Each case should map to a task type expected by at least one profile case group.
 
 ```yaml
+dataset_id: 018f1111-1111-7111-8111-111111111111
+dataset_version: 1.0.0
 cases:
   - id: 018f1111-1111-7111-8111-111111111101
     task_type: classification
-    case_group: classification
+    case_group: sentiment_classification
     input:
       user_message: "I love this product."
     expected:

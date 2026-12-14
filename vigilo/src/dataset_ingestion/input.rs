@@ -49,14 +49,17 @@ use crate::contracts::{
         },
         *,
     },
-    run::RunDataset,
+    run::{
+        DatasetCase,
+        RunDataset,
+    },
 };
 
 static PREPARATION: std::sync::OnceLock<Arc<Semaphore>> = std::sync::OnceLock::new();
 const MIB: u64 = 1024 * 1024;
 const SPOOL_CAP: u64 = 8 * 1024 * MIB;
 const SOURCE_CAP: u64 = 8 * 1024 * MIB;
-const DOCUMENT_CAP: u64 = 8 * MIB;
+pub(crate) const DOCUMENT_CAP: u64 = 8 * MIB;
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub(crate) enum InputFormat {
@@ -197,6 +200,56 @@ fn prepare_sync(
     limits: FormatLimits,
     cancel: &CancellationToken,
 ) -> Result<Material> {
+    let records = tempfile::NamedTempFile::new()?;
+    let (fields, identity) = scan(path, format, &limits, cancel, records.reopen()?, |_| Ok(()))?;
+    Ok((records, fields, identity, limits))
+}
+
+/// Inspect the same typed cases as ingestion under its preparation permit.
+/// Only the external ID sort needs scratch files. Charge canonical records
+/// against the upload quota without retaining a second dataset on disk.
+pub(crate) async fn inspect<T: Send + 'static>(
+    path: std::path::PathBuf,
+    format: InputFormat,
+    cancel: &CancellationToken,
+    mut state: T,
+    visit: fn(&mut T, &DatasetCase) -> Result<()>,
+) -> Result<(T, DatasetIdentity)> {
+    let reservation = reserve(cancel).await?;
+    let token = cancel.child_token();
+    let _guard = token.clone().drop_guard();
+    tokio::task::spawn_blocking(move || {
+        let _permit = reservation;
+        let (_, identity) = scan(
+            &path,
+            format,
+            &FormatLimits::default(),
+            &token,
+            std::io::sink(),
+            |case| visit(&mut state, case),
+        )?;
+        Ok((state, identity))
+    })
+    .await?
+}
+
+/// Bound reads even if the file grows after opening. One extra byte
+/// distinguishes an exactly full document from a truncated prefix.
+pub(crate) fn document(reader: impl Read, kind: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(DOCUMENT_CAP + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= DOCUMENT_CAP, "{kind} exceeds 8 MiB");
+    Ok(bytes)
+}
+
+fn scan(
+    path: &Path,
+    format: InputFormat,
+    limits: &FormatLimits,
+    cancel: &CancellationToken,
+    output: impl Write,
+    mut visit: impl FnMut(&DatasetCase) -> Result<()>,
+) -> Result<(DatasetSourceFields, DatasetIdentity)> {
     cancelled(cancel)?;
     let file = File::open(path).context("opening dataset input")?;
     ensure!(
@@ -211,9 +264,11 @@ fn prepare_sync(
     let mut header_bytes = 0;
     let (fields, mut conventional) = match format {
         InputFormat::Jsonl => {
-            let line = line(&mut reader, limits.source_bytes)?;
+            let line = line(&mut reader, limits.source_bytes).context("JSONL header at line 1")?;
             header_bytes = line.len() as u64;
-            let h: Header = serde_json::from_value(strict_json(&line)?)?;
+            let h: Header =
+                serde_json::from_value(strict_json(&line).context("JSONL header at line 1")?)
+                    .context("JSONL header at line 1")?;
             ensure!(
                 h.schema == "vigilo/dataset-upload/v1",
                 "unknown dataset upload schema"
@@ -221,14 +276,7 @@ fn prepare_sync(
             (h.fields, None)
         }
         InputFormat::Json | InputFormat::Yaml => {
-            let mut bytes = Vec::new();
-            (&mut reader)
-                .take(DOCUMENT_CAP + 1)
-                .read_to_end(&mut bytes)?;
-            ensure!(
-                bytes.len() as u64 <= DOCUMENT_CAP,
-                "JSON/YAML dataset exceeds 8 MiB; use the versioned JSONL upload format"
-            );
+            let bytes = document(&mut reader, "JSON/YAML dataset")?;
             let mut value = match format {
                 InputFormat::Json => strict_json(&bytes)?,
                 _ => yaml(&bytes)?,
@@ -251,7 +299,7 @@ fn prepare_sync(
         cases_present: true,
         fields,
     };
-    encode(&fields, &limits)?;
+    encode(&fields, limits)?;
     let dataset: RunDataset = serde_json::from_value(fields.fields.clone())?;
     ensure!(
         dataset
@@ -260,22 +308,26 @@ fn prepare_sync(
             .is_none_or(|v| v.len() <= 1024),
         "dataset version exceeds 1024 bytes"
     );
-    let mut identity = DatasetIdentityBuilder::new(&fields, &limits)?;
-    let records = tempfile::NamedTempFile::new()?;
-    let mut output = BufWriter::new(records.reopen()?);
+    let mut identity = DatasetIdentityBuilder::new(&fields, limits)?;
+    let mut output = BufWriter::new(output);
+    let mut number = 1_u64;
     let ids = tempfile::tempdir()?;
     let mut idfile = BufWriter::new(File::create(ids.path().join("ids"))?);
     let mut quota = Quota { used: 0 };
     let mut source_bytes = header_bytes;
     loop {
         cancelled(cancel)?;
+        let location = || match format {
+            InputFormat::Jsonl => format!("JSONL line {}", number + 1),
+            _ => format!("dataset case {number}"),
+        };
         let source = if let Some(cases) = conventional.as_mut() {
             match cases.next() {
                 Some(v) => v,
                 None => break,
             }
         } else {
-            let raw = line(&mut reader, limits.segment.max_bytes)?;
+            let raw = line(&mut reader, limits.segment.max_bytes).with_context(location)?;
             if raw.is_empty() {
                 break;
             }
@@ -283,16 +335,23 @@ fn prepare_sync(
                 .checked_add(raw.len() as u64)
                 .context("source byte overflow")?;
             ensure!(source_bytes <= SOURCE_CAP, "dataset source exceeds 8 GiB");
-            strict_json(&raw)?
+            strict_json(&raw).with_context(location)?
         };
-        let (record, id) = identity.push_source(source)?;
-        // The segment builder also checks envelope/header fit later. Bound each
-        // canonical record here before committing bytes to the validation spool.
+        let (record, case) = identity.push_source(source).with_context(location)?;
+        let id = case.id;
+        visit(&case).with_context(location)?;
+        drop(case);
         let encoded = serde_json::to_vec(&canonical_json(&serde_json::to_value(&record)?))?;
-        ensure!(
-            encoded.len() < limits.segment.max_bytes,
-            "case record exceeds segment byte limit"
-        );
+        // Include the segment header and both LF delimiters for a case
+        // that would need an entire segment to itself.
+        CaseSegmentBuilder::check_single(
+            dataset.dataset_id,
+            record.case_ordinal,
+            encoded.len(),
+            limits,
+        )
+        .with_context(location)?;
+        number += 1;
         quota.add(encoded.len() + 1 + 16)?;
         output.write_all(&encoded)?;
         output.write_all(b"\n")?;
@@ -305,7 +364,6 @@ fn prepare_sync(
     let (dataset_hash, dataset_version_id, case_count) = identity.finish()?;
     unique_ids(ids.path(), case_count as usize, &mut quota, cancel)?;
     Ok((
-        records,
         fields,
         DatasetIdentity {
             dataset_id: dataset.dataset_id,
@@ -314,7 +372,6 @@ fn prepare_sync(
             dataset_hash,
             case_count,
         },
-        limits,
     ))
 }
 
@@ -363,7 +420,9 @@ fn unique_ids(
             break;
         }
         chunk.sort_unstable();
-        ensure!(!chunk.windows(2).any(|w| w[0] == w[1]), "duplicate case ID");
+        if let Some(pair) = chunk.windows(2).find(|w| w[0] == w[1]) {
+            anyhow::bail!("duplicate case ID {}", uuid::Uuid::from_bytes(pair[0]));
+        }
         let mut file = BufWriter::new(File::create(dir.join(format!("0-{runs}")))?);
         for id in chunk {
             quota.add(16)?;
@@ -402,7 +461,11 @@ fn unique_ids(
                     cancelled(cancel)?;
                 }
                 steps += 1;
-                ensure!(previous != Some(id), "duplicate case ID");
+                ensure!(
+                    previous != Some(id),
+                    "duplicate case ID {}",
+                    uuid::Uuid::from_bytes(id)
+                );
                 previous = Some(id);
                 quota.add(16)?;
                 output.write_all(&id)?;
@@ -596,7 +659,7 @@ mod tests {
         .unwrap();
         input["cases"][1]["task_type"] = json!("  ");
         let error = prepare_text(&jsonl(input), InputFormat::Jsonl).unwrap_err();
-        assert!(error.to_string().contains("case task_type is empty"));
+        assert!(format!("{error:#}").contains("case task_type is empty"));
     }
 
     #[test]
@@ -632,6 +695,20 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn document_stops_after_the_first_excess_byte_and_rejects_deep_input() {
+        let exact = std::io::repeat(b' ').take(DOCUMENT_CAP);
+        assert_eq!(
+            document(exact, "profile").unwrap().len() as u64,
+            DOCUMENT_CAP
+        );
+        let mut oversized = std::io::repeat(b' ').take(DOCUMENT_CAP + 100);
+        assert!(document(&mut oversized, "dataset").is_err());
+        assert_eq!(oversized.limit(), 99);
+        let deep = format!("{}0{}", "[".repeat(129), "]".repeat(129));
+        assert!(strict_json(deep.as_bytes()).is_err());
+        assert!(yaml(deep.as_bytes()).is_err());
     }
     #[test]
     fn bounded_line_and_yaml_expansion_are_fail_closed() {

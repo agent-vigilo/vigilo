@@ -20,23 +20,25 @@ use crate::{
 
 /// A bounded profile source; input configuration cannot become a dataset-sized
 /// allocation merely because a wrong file was supplied to plan preparation.
-fn profile_input(inline: Option<String>, file: Option<PathBuf>) -> anyhow::Result<Value> {
-    use std::io::Read;
-    let raw = match (inline, file) {
-        (Some(raw), None) => raw,
-        (None, Some(path)) => {
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)?
-                .take(8 * 1024 * 1024 + 1)
-                .read_to_end(&mut bytes)?;
-            String::from_utf8(bytes)?
+pub(super) fn profile_input(
+    inline: Option<String>,
+    file: Option<PathBuf>,
+) -> anyhow::Result<Value> {
+    use crate::dataset_ingestion::input::{
+        self,
+        DOCUMENT_CAP,
+    };
+    let bytes = match (inline, file) {
+        (Some(raw), None) => {
+            ensure!(raw.len() as u64 <= DOCUMENT_CAP, "profile exceeds 8 MiB");
+            raw.into_bytes()
         }
+        (None, Some(path)) => input::document(std::fs::File::open(path)?, "profile")?,
         _ => anyhow::bail!("exactly one profile source is required"),
     };
-    ensure!(raw.len() <= 8 * 1024 * 1024, "profile exceeds 8 MiB");
-    let value = canonical_json(&crate::dataset_ingestion::input::yaml(raw.as_bytes())?);
+    let value = canonical_json(&input::yaml(&bytes)?);
     ensure!(
-        serde_json::to_vec(&value)?.len() <= 8 * 1024 * 1024,
+        serde_json::to_vec(&value)?.len() as u64 <= DOCUMENT_CAP,
         "profile exceeds encoded 8 MiB limit"
     );
     Ok(value)

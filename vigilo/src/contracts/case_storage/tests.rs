@@ -284,6 +284,9 @@ fn segment_limits_count_header_lf_and_utf8_and_split_without_consuming() {
     assert!(first.ends_with(b"\n") && second.ends_with(b"\n"));
     let mut limits = FormatLimits::default();
     limits.segment.max_bytes = first.len();
+    let encoded = serde_json::to_vec(&records[0]).unwrap().len();
+    CaseSegmentBuilder::check_single(dataset_id, 0, encoded, &limits).unwrap();
+    assert!(CaseSegmentBuilder::check_single(dataset_id, 0, encoded + 1, &limits).is_err());
     let before = identity::CASE_HASH_COUNT.get();
     let mut builder = CaseSegmentBuilder::new(dataset_id, 0, &limits).unwrap();
     assert!(builder.try_push(&records[0]).unwrap());

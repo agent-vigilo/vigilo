@@ -9,6 +9,8 @@ use vigilo::evaluator_http::{
     Rule,
 };
 
+pub(crate) const MAX_EVALUATORS: usize = 256;
+
 /// Refresh current policy under ownership already verified by worker admission.
 /// The short transaction clears actor context and never spans external I/O.
 /// Cache hits bypass this function; a miss reads one bounded batch, not one row
@@ -19,7 +21,10 @@ pub(crate) async fn load_for_run(
     run_id: Uuid,
     ids: &[Uuid],
 ) -> anyhow::Result<BTreeMap<Uuid, Vec<Rule>>> {
-    anyhow::ensure!(ids.len() <= 256, "HTTP policy batch exceeds 256 evaluators");
+    anyhow::ensure!(
+        ids.len() <= MAX_EVALUATORS,
+        "HTTP policy batch exceeds 256 evaluators"
+    );
     if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -35,7 +40,10 @@ pub(crate) async fn load<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
     db: E,
     ids: &[Uuid],
 ) -> anyhow::Result<BTreeMap<Uuid, Vec<Rule>>> {
-    anyhow::ensure!(ids.len() <= 256, "HTTP policy batch exceeds 256 evaluators");
+    anyhow::ensure!(
+        ids.len() <= MAX_EVALUATORS,
+        "HTTP policy batch exceeds 256 evaluators"
+    );
     if ids.is_empty() {
         return Ok(BTreeMap::new());
     }

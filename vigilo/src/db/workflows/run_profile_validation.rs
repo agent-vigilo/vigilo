@@ -23,7 +23,6 @@ use crate::{
         normalization,
         run::{
             DatasetCase,
-            RunDataset,
             RunProfile,
         },
     },
@@ -31,115 +30,62 @@ use crate::{
     models::evaluator::EvaluatorState,
 };
 
-/// Counts produced by a successful profile executability check.
-#[derive(Debug, Clone, serde::Serialize)]
-pub(crate) struct ProfileExecutabilitySummary {
-    pub(crate) expected_execution_count: usize,
-    pub(crate) expected_evaluator_execution_count: usize,
-    pub(crate) unique_evaluator_ref_count: usize,
-    pub(crate) runnable_evaluator_ref_count: usize,
+/// Validate coverage incrementally with the same routing and gate predicates
+/// as run planning. Only the profile, totals and one flag per gate survive.
+pub(crate) struct Coverage {
+    pub profile: RunProfile,
+    pub invocations: u64,
+    covered: Vec<bool>,
 }
 
-/// Validates that a profile can execute every dataset case with runnable evaluators.
-///
-/// The function reports all discovered profile/dataset issues in one error so
-/// callers can fix invalid refs, missing evaluators, and unmatched cases
-/// together.
-///
-/// Query behavior:
-/// - Parse and de-duplicate evaluator refs from all case groups.
-/// - Fetch evaluator runtime metadata for those identities once.
-/// - Validate that every matched case has at least one runnable published
-///   evaluator before run creation writes durable work.
-///
-/// The rest of the checks are in-memory profile/dataset validation so callers
-/// get a complete list of issues without partial database writes.
-pub(crate) async fn validate_profile_executability(
-    db: &PgPool,
-    profile: &RunProfile,
-    dataset: &RunDataset,
-) -> anyhow::Result<ProfileExecutabilitySummary> {
-    let (runnable_by_ref, _, mut issues) = resolve_profile(db, profile).await?;
-
-    let mut expected_evaluator_execution_count = 0usize;
-
-    for case in &dataset.cases {
-        let matching_groups = matching_groups_for_case(profile, case);
-
-        if matching_groups.is_empty() {
-            issues.push(format!(
-                "case '{}' did not match any case_group (task_type='{}')",
-                case.id, case.task_type
-            ));
-            continue;
-        }
-
-        let runnable_for_case = matching_groups
-            .iter()
-            .flat_map(|group| group.evaluators.iter())
-            .filter(|binding| {
-                runnable_by_ref
-                    .get(&binding.evaluator_ref)
-                    .copied()
-                    .unwrap_or(false)
-            })
-            .count();
-
-        if runnable_for_case == 0 {
-            let group_ids = matching_groups
-                .iter()
-                .map(|group| group.id.clone())
-                .collect::<Vec<_>>()
-                .join(",");
-            issues.push(format!(
-                "case '{}' matched case_groups [{}] but none had runnable published evaluators",
-                case.id, group_ids
-            ));
-            continue;
-        }
-
-        expected_evaluator_execution_count += runnable_for_case;
+impl Coverage {
+    pub fn new(profile: RunProfile) -> anyhow::Result<Self> {
+        let gates = &profile.scorecard.gates;
+        anyhow::ensure!(
+            gates.len() <= 64,
+            "scorecard.gates must contain at most 64 entries"
+        );
+        anyhow::ensure!(
+            gates.iter().all(|gate| gate.id.len() <= 1024),
+            "gate IDs must contain at most 1024 bytes"
+        );
+        Ok(Self {
+            covered: vec![false; gates.len()],
+            profile,
+            invocations: 0,
+        })
     }
-
-    for gate in &profile.scorecard.gates {
-        let matching_case_count = dataset
-            .cases
-            .iter()
-            .filter(|case| case_matches_gate(profile, case, gate))
-            .count();
-        if matching_case_count == 0 {
-            issues.push(format!(
+    pub fn observe(&mut self, case: &DatasetCase) -> anyhow::Result<()> {
+        let count = validate_resolved_case(&self.profile, case)?;
+        self.invocations = self
+            .invocations
+            .checked_add(u64::try_from(count)?)
+            .ok_or_else(|| anyhow::anyhow!("evaluator count overflow"))?;
+        for (seen, gate) in self.covered.iter_mut().zip(&self.profile.scorecard.gates) {
+            if !*seen && case_matches_gate(&self.profile, case, gate) {
+                *seen = true;
+            }
+        }
+        Ok(())
+    }
+    pub fn check_gates(&self) -> anyhow::Result<()> {
+        for (seen, gate) in self.covered.iter().zip(&self.profile.scorecard.gates) {
+            anyhow::ensure!(
+                *seen,
                 "scorecard gate '{}' does not match any dataset cases",
                 gate.id
-            ));
+            );
         }
+        Ok(())
     }
-
-    if !issues.is_empty() {
-        anyhow::bail!(
-            "profile executability validation failed:\n- {}",
-            issues.join("\n- ")
-        );
-    }
-
-    let runnable_evaluator_ref_count = runnable_by_ref.values().filter(|is_ok| **is_ok).count();
-
-    Ok(ProfileExecutabilitySummary {
-        expected_execution_count: dataset.cases.len(),
-        expected_evaluator_execution_count,
-        unique_evaluator_ref_count: runnable_by_ref.len(),
-        runnable_evaluator_ref_count,
-    })
 }
 
-/// Resolves evaluator identities once, independently of dataset size. Case routing
-/// and gate coverage are checked during the subsequent bounded dataset pass.
+/// Resolve evaluator identities and policy ceilings independently of dataset size.
 pub(crate) async fn resolve_evaluators(
     db: &PgPool,
     profile: &RunProfile,
 ) -> anyhow::Result<Vec<ResolvedEvaluator>> {
-    let (_, resolved, issues) = resolve_profile(db, profile).await?;
-    let resolved = require_resolved(resolved, issues)?;
+    let resolved = resolve_profile(db, profile).await?;
     let ids = resolved.iter().map(|e| e.evaluator_id).collect::<Vec<_>>();
     freeze_http_ceiling(
         resolved,
@@ -151,25 +97,27 @@ pub(crate) async fn resolve_evaluators_with(
     db: &mut sqlx::PgConnection,
     profile: &RunProfile,
 ) -> anyhow::Result<Vec<ResolvedEvaluator>> {
-    let (_, resolved, issues) = resolve_profile(&mut *db, profile).await?;
-    let resolved = require_resolved(resolved, issues)?;
+    let resolved = resolve_profile(&mut *db, profile).await?;
     let ids = resolved.iter().map(|e| e.evaluator_id).collect::<Vec<_>>();
     freeze_http_ceiling(
         resolved,
         crate::db::tables::evaluator_http_policies::load(db, &ids).await?,
     )
 }
-fn require_resolved(
-    resolved: Vec<ResolvedEvaluator>,
-    issues: Vec<String>,
-) -> anyhow::Result<Vec<ResolvedEvaluator>> {
-    anyhow::ensure!(
-        issues.is_empty(),
-        "profile executability validation failed:\n- {}",
-        issues.join("\n- ")
-    );
-    Ok(resolved)
+/// Keep malformed profiles from amplifying a long group ID across every
+/// invalid binding in a diagnostic. Bound retained strings as well as count.
+#[derive(Default)]
+struct Issues(Vec<String>);
+impl Issues {
+    const MAX: usize = 16;
+    fn push(&mut self, issue: String) {
+        if self.0.len() < Self::MAX {
+            self.0
+                .push(issue[..issue.floor_char_boundary(1024)].to_owned());
+        }
+    }
 }
+
 /// Both credential paths freeze exactly the same validated capability ceiling.
 fn freeze_http_ceiling(
     mut resolved: Vec<ResolvedEvaluator>,
@@ -186,18 +134,23 @@ fn freeze_http_ceiling(
 async fn resolve_profile<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
     db: E,
     profile: &RunProfile,
-) -> anyhow::Result<(HashMap<String, bool>, Vec<ResolvedEvaluator>, Vec<String>)> {
-    let mut runnable_by_ref: HashMap<String, bool> = HashMap::new();
+) -> anyhow::Result<Vec<ResolvedEvaluator>> {
+    let mut seen = HashSet::new();
     let mut resolved_evaluators = Vec::new();
-    let mut parsed_refs: Vec<(String, String, EvaluatorIdentity)> = Vec::new();
-    let mut issues = collect_static_profile_config_issues(profile);
+    let mut parsed_refs: Vec<(&str, String, EvaluatorIdentity)> = Vec::new();
+    let mut issues = Issues(collect_static_profile_config_issues(profile));
 
     for group in &profile.case_groups {
         for binding in &group.evaluators {
-            if runnable_by_ref.contains_key(&binding.evaluator_ref) {
+            if !seen.insert(&binding.evaluator_ref) {
                 continue;
             }
 
+            // The policy snapshot must fit in a single 256-evaluator batch.
+            anyhow::ensure!(
+                seen.len() <= crate::db::tables::evaluator_http_policies::MAX_EVALUATORS,
+                "HTTP policy batch exceeds 256 evaluators"
+            );
             let identity = match parse_fully_qualified_evaluator(&binding.evaluator_ref) {
                 Ok(identity) => identity,
                 Err(err) => {
@@ -205,13 +158,11 @@ async fn resolve_profile<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
                         "case_group '{}' uses invalid evaluator ref '{}': {}",
                         group.id, binding.evaluator_ref, err
                     ));
-                    runnable_by_ref.insert(binding.evaluator_ref.clone(), false);
                     continue;
                 }
             };
 
-            runnable_by_ref.insert(binding.evaluator_ref.clone(), false);
-            parsed_refs.push((group.id.clone(), binding.evaluator_ref.clone(), identity));
+            parsed_refs.push((&group.id, binding.evaluator_ref.clone(), identity));
         }
     }
 
@@ -290,7 +241,6 @@ async fn resolve_profile<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
             continue;
         }
 
-        runnable_by_ref.insert(evaluator_ref.clone(), true);
         resolved_evaluators.push(ResolvedEvaluator {
             http_rules: vec![],
             evaluator_ref,
@@ -304,7 +254,12 @@ async fn resolve_profile<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
         });
     }
 
-    Ok((runnable_by_ref, resolved_evaluators, issues))
+    anyhow::ensure!(
+        issues.0.is_empty(),
+        "profile executability validation failed:\n- {}",
+        issues.0.join("\n- ")
+    );
+    Ok(resolved_evaluators)
 }
 
 /// Checks one case against the already resolved profile, without database I/O.
@@ -354,7 +309,7 @@ pub(crate) fn case_matches_gate(
 }
 
 fn collect_static_profile_config_issues(profile: &RunProfile) -> Vec<String> {
-    let mut issues = Vec::new();
+    let mut issues = Issues::default();
 
     if profile.scorecard.gates.len() > 64 {
         issues.push("scorecard.gates must contain at most 64 entries".to_string());
@@ -550,6 +505,9 @@ fn collect_static_profile_config_issues(profile: &RunProfile) -> Vec<String> {
     for group in &profile.case_groups {
         let mut binding_ids = HashSet::new();
         for binding in &group.evaluators {
+            if issues.0.len() >= Issues::MAX {
+                return issues.0;
+            }
             if binding.id.trim().is_empty()
                 || !binding
                     .id
@@ -622,7 +580,7 @@ fn collect_static_profile_config_issues(profile: &RunProfile) -> Vec<String> {
         }
     }
 
-    issues
+    issues.0
 }
 
 /// Returns the case groups that should evaluate one dataset case.

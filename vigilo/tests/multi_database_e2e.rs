@@ -1135,6 +1135,76 @@ async fn exhausted_shard_preserves_healthy_results_and_finalizes_partial_report(
     Ok(())
 }
 
+/// The document cap must stop parsing before schema checks. A larger
+/// versioned JSONL source should still yield a compact, content-free result.
+fn check_validation_files(config: &IntegrationConfig, profile: &str) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir()?;
+    let validate = |file: &Path| {
+        run_vigilo_output(
+            config,
+            PRIMARY_ALIAS,
+            "single-default",
+            [
+                "run",
+                "validate",
+                "--profile",
+                profile,
+                "--dataset-file",
+                file.to_str().unwrap(),
+            ],
+        )
+    };
+    let document = dir.path().join("oversized.yaml");
+    let mut file = fs::File::create(&document)?;
+    file.write_all(b"cases: []")?;
+    file.set_len(8 * 1024 * 1024 + 1)?;
+    drop(file);
+    let failure = validate(&document)?;
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("exceeds 8 MiB"));
+
+    let path = dir.path().join("cases.jsonl");
+    let mut file = std::io::BufWriter::new(fs::File::create(&path)?);
+    let id = Uuid::now_v7();
+    writeln!(
+        file,
+        "{}",
+        serde_json::json!({"schema":"vigilo/dataset-upload/v1","fields":{"dataset_id":id}})
+    )?;
+    let input = "PRIVATE_CANARY".repeat(600);
+    for index in 1..=1024 {
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"id":Uuid::from_u128(index),"task_type":"classification","input":{"user_message":input}})
+        )?;
+    }
+    file.flush()?;
+    drop(file);
+    assert!(fs::metadata(&path)?.len() > 8 * 1024 * 1024);
+    let output = validate(&path)?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.len() < 1024);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("PRIVATE_CANARY"));
+    let summary: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(summary["data"]["dataset_id"], id.to_string());
+    assert_eq!(summary["meta"]["dataset_cases"], 1024);
+    assert_eq!(
+        summary["meta"]["executability"]["expected_evaluator_execution_count"],
+        1024
+    );
+    assert_eq!(
+        summary["meta"]["executability"]["unique_evaluator_ref_count"],
+        1
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn unpublished_evaluator_is_rejected() -> anyhow::Result<()> {
     let Some(fixture) = E2eFixture::setup().await? else {
@@ -1156,7 +1226,15 @@ async fn unpublished_evaluator_is_rejected() -> anyhow::Result<()> {
             &dataset,
         ],
     )?;
-    assert_eq!(validated["data"]["profile"]["profile_id"], "e2e_validate");
+    assert_eq!(validated["data"]["valid"], true);
+    assert!(validated["data"].get("profile").is_none());
+    assert!(validated["data"].get("dataset").is_none());
+    assert_eq!(validated["meta"]["sources"]["profile"], "inline");
+    assert_eq!(
+        validated["meta"]["executability"]["runnable_evaluator_ref_count"],
+        1
+    );
+    check_validation_files(&fixture.config, &valid_profile)?;
     assert_eq!(validated["meta"]["dataset_cases"], 1);
     assert_eq!(
         validated["meta"]["executability"]["expected_evaluator_execution_count"],
@@ -1182,10 +1260,14 @@ async fn unpublished_evaluator_is_rejected() -> anyhow::Result<()> {
     assert!(diagnostic.contains("unpublished evaluator"), "{diagnostic}");
     assert!(diagnostic.contains("vigilo/missing:0.0.0"), "{diagnostic}");
     for database in [&fixture.primary, &fixture.shard] {
-        let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM runs")
-            .fetch_one(database)
-            .await?;
-        assert_eq!(runs, 0, "validation must not persist runs");
+        let writes: (i64,i64,i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM dataset_uploads), (SELECT count(*) FROM dataset_catalog)"
+        ).fetch_one(database).await?;
+        assert_eq!(
+            writes,
+            (0, 0, 0),
+            "validation must not persist runs or datasets"
+        );
     }
 
     let invalid = create_run_output(

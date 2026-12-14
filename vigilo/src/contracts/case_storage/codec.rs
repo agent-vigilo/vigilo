@@ -234,6 +234,26 @@ impl CaseSegmentBuilder {
         })
     }
 
+    /// Check framing during source admission without re-encoding every header.
+    /// Two i32 ordinals and the fixed schema and UUID fit within 256 bytes.
+    pub(crate) fn check_single(
+        dataset: Uuid,
+        ordinal: i32,
+        bytes: usize,
+        limits: &FormatLimits,
+    ) -> Result<()> {
+        let available = limits.segment.max_bytes.saturating_sub(bytes);
+        if available < 256 {
+            let builder = Self::new(dataset, ordinal, limits)?;
+            let header = compact(&builder.header(ordinal + 1), limits.segment.max_bytes)?;
+            ensure!(
+                header.len() + 2 <= available,
+                "single case plus header exceeds segment byte limit"
+            );
+        }
+        Ok(())
+    }
+
     fn header(&self, end: i32) -> CaseSegmentHeader {
         CaseSegmentHeader {
             schema: StorageFormat::CaseSegment,
