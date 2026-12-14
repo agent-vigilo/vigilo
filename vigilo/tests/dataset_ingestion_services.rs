@@ -166,6 +166,7 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
         let partial=root.path().join("partial.jsonl");
         let failed=output(&["dataset".into(),"download".into(),files[1].to_string(),"--storage-config".into(),config.display().to_string(),"--output-file".into(),partial.display().to_string()]).await?;
         ensure!(!failed.status.success() && !partial.exists(),"missing segment exposed partial download");
+        check_source_downloads(root.path(), &config, files[1]).await?;
         let mut child=command().args(args("upload",Some(id),&source,&config)).spawn()?;kill_after_progress(&db,id,&mut child).await?;
         // The process is confirmed dead. Advance only its test lease rather than
         // waiting five minutes or weakening production lease/cancellation rules.
@@ -264,6 +265,60 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
     result
 }
 
+// Only the final source's segment is missing. Metadata and the other
+// source must remain readable without consulting the original filesystem.
+async fn check_source_downloads(root: &Path, config: &Path, id: Uuid) -> Result<()> {
+    let page = success(&[
+        "dataset".into(),
+        "sources".into(),
+        id.to_string(),
+        "--storage-config".into(),
+        config.display().to_string(),
+    ])
+    .await?;
+    ensure!(
+        page["data"]["items"]
+            .as_array()
+            .is_some_and(|v| v.len() == 2),
+        "source listing required case data"
+    );
+    let dest = root.join("selected.jsonl");
+    let download = |name: &str| {
+        [
+            "dataset".into(),
+            "download".into(),
+            id.to_string(),
+            "--storage-config".into(),
+            config.display().to_string(),
+            "--output-file".into(),
+            dest.display().to_string(),
+            "--source".into(),
+            name.to_string(),
+        ]
+    };
+    for name in ["first", "renamed", "../last"] {
+        ensure!(
+            !output(&download(name)).await?.status.success() && !dest.exists(),
+            "invalid source published output"
+        );
+    }
+    success(&download("last")).await?;
+    let case: Value = serde_json::from_slice(&tokio::fs::read(&dest).await?)?;
+    ensure!(
+        case["input"] == "last"
+            && case["custom"] == true
+            && Uuid::parse_str(case["id"].as_str().context("missing resolved ID")?)?
+                .get_version_num()
+                == 8,
+        "source export changed row"
+    );
+    ensure!(
+        !output(&download("last")).await?.status.success(),
+        "source overwritten"
+    );
+    Ok(())
+}
+
 async fn editable_files(
     root: &Path,
     config: &Path,
@@ -306,6 +361,39 @@ async fn editable_files(
     ensure!(
         !output(&request("resume", first)).await?.status.success(),
         "renamed source accepted"
+    );
+    let mut list = vec![
+        "dataset".into(),
+        "sources".into(),
+        first.to_string(),
+        "--storage-config".into(),
+        config.display().to_string(),
+        "--page-size".into(),
+        "1".into(),
+    ];
+    let page = success(&list).await?;
+    ensure!(
+        page["data"]["items"]
+            == json!([{"path":"last","range_start":0,"range_end":1,"case_count":1}]),
+        "first source summary changed"
+    );
+    list.extend([
+        "--cursor".into(),
+        page["data"]["next"]
+            .as_str()
+            .context("missing continuation")?
+            .into(),
+    ]);
+    let page = success(&list).await?;
+    ensure!(
+        page["data"]
+            == json!({"items":[{"path":"first","range_start":1,"range_end":2,"case_count":1}],"next":null}),
+        "second source summary changed"
+    );
+    list[2] = second.to_string();
+    ensure!(
+        !output(&list).await?.status.success(),
+        "cursor crossed publications"
     );
     let dest = root.join("download.jsonl");
     let download = vec![
@@ -404,6 +492,23 @@ async fn shifted_pages(
         .find(|arg| arg.as_str() == "jsonl")
         .context("missing format")? = "json".into();
     success(&upload).await?;
+    let selected = root.path().join("shifted.jsonl");
+    success(&[
+        "dataset".into(),
+        "download".into(),
+        inserted.to_string(),
+        "--storage-config".into(),
+        config.display().to_string(),
+        "--output-file".into(),
+        selected.display().to_string(),
+        "--source".into(),
+        "second.jsonl".into(),
+    ])
+    .await?;
+    ensure!(
+        tokio::fs::read_to_string(selected).await? == cases[600..].join("\n") + "\n",
+        "export changed shifted rows"
+    );
     let counts:(i64,i64,i64)=sqlx::query_as(
         "SELECT count(*) FILTER(WHERE prior.object_key IS NULL),
                 count(*) FILTER(WHERE prior.range_start=current_page.range_start),

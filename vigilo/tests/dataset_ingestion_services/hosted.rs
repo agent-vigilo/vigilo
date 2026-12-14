@@ -236,6 +236,21 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
                     .is_err(),
                 "unauthorized download"
             );
+            let foreign = service.user(wrong);
+            ensure!(
+                foreign
+                    .list_sources(upload, Default::default(), &cancel)
+                    .await
+                    .is_err(),
+                "foreign source listing"
+            );
+            ensure!(
+                foreign
+                    .download_source(upload, "cases.jsonl", &mut Vec::new(), &cancel)
+                    .await
+                    .is_err(),
+                "foreign source download"
+            );
             ensure!(
                 client.dataset_status(wrong, upload).await.is_err(),
                 "foreign status escaped policy"
@@ -258,6 +273,22 @@ async fn hosted_upload_resume_reuse_and_cleanup_use_verified_dataset_credentials
             "foreign work reached credential provider"
         );
         let mut bytes = Vec::new();
+        let page = datasets
+            .list_sources(upload, Default::default(), &cancel)
+            .await?;
+        ensure!(
+            page.items.is_empty() && page.next.is_none(),
+            "inline cases gained a path"
+        );
+        ensure!(
+            matches!(
+                datasets
+                    .download_source(upload, "cases.jsonl", &mut bytes, &cancel)
+                    .await,
+                Err(operations::Error::InvalidInput(_))
+            ) && bytes.is_empty(),
+            "inline cases exported as a file"
+        );
         let identity = datasets.download(upload, &mut bytes, &cancel).await?;
         ensure!(
             host.purposes

@@ -6,6 +6,12 @@
 //! leases, exact object records and quarantine preserve resume and cleanup after
 //! cancellation or a dropped future. No interface formatting or signals install.
 mod download;
+mod sources;
+pub use sources::{
+    ListSourcesRequest,
+    SourcePage,
+    SourceSummary,
+};
 pub(crate) mod workflow;
 use std::sync::Arc;
 

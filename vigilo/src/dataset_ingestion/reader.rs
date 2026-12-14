@@ -91,6 +91,7 @@ pub(crate) struct DatasetCursor {
     root: Option<IndexDescriptor>,
     stack: Vec<(IndexPage, usize, u64)>,
     resident_bytes: u64,
+    start: i32,
     next: i32,
     end: i32,
 }
@@ -100,9 +101,22 @@ impl DatasetCursor {
             root: Some(manifest.segments.clone()),
             stack: Vec::new(),
             resident_bytes: 0,
+            start: 0,
             next: 0,
             end: manifest.case_count,
         }
+    }
+    /// Restrict a fresh traversal to a nonempty file. The verified index
+    /// must cover it exactly with whole segments, including both edges.
+    pub(crate) fn into_file(mut self, start: i32, end: i32) -> Result<Self> {
+        ensure!(
+            self.root.is_some() && 0 <= start && start < end && end <= self.end,
+            "invalid file range"
+        );
+        self.start = start;
+        self.next = start;
+        self.end = end;
+        Ok(self)
     }
     pub(crate) async fn next(
         &mut self,
@@ -135,6 +149,15 @@ impl DatasetCursor {
             }
             let entry = page.entries[*index].clone();
             *index += 1;
+            if entry.range_end <= self.start || entry.range_start >= self.end {
+                continue;
+            }
+            if page.level == 0 {
+                ensure!(
+                    entry.range_start == self.next && entry.range_end <= self.end,
+                    "dataset segment crosses requested range"
+                );
+            }
             if page.level > 0 {
                 ensure!(
                     self.resident_bytes + entry.object.byte_count <= 4 * 1024 * 1024,
@@ -157,10 +180,6 @@ impl DatasetCursor {
                 self.resident_bytes += entry.object.byte_count;
                 self.stack.push((child, 0, entry.object.byte_count));
             } else {
-                ensure!(
-                    entry.range_start == self.next,
-                    "dataset traversal has a gap or overlap"
-                );
                 self.next = entry.range_end;
                 return Ok(Some((entry, bytes)));
             }

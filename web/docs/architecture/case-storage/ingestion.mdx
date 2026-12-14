@@ -81,6 +81,29 @@ publishes the output only after verification and refuses to overwrite a file.
 Uploading the unedited download preserves the dataset version UUID. Making
 omitted IDs explicit changes the authored source hash.
 
+### Edit one case file
+
+For a dataset published with [`cases.files`](../../configuration/dataset-format.mdx),
+list the original paths and choose one to edit.
+
+```bash
+vigilo dataset sources "$UPLOAD_ID" --storage-config storage.toml --page-size 10
+vigilo dataset download "$UPLOAD_ID" --storage-config storage.toml \
+  --source cases/refunds.jsonl --output-file refunds-edit.jsonl
+```
+
+`data.items` lists paths in authored order, with a case count and a zero-based
+range from `range_start` up to, excluding, `range_end`. The default page size
+is 50 files (1–100). Pass a non-null `data.next` as `--cursor` for the same
+caller and upload. Inline datasets return an empty list.
+
+Use the exact published path, even if you renamed the local file. Vigilo
+verifies the manifest and file boundaries, then reads only the index branches
+and case pages covering that file. The output contains one case per line with
+resolved UUIDs and no dataset header. Review the edits, replace that file in
+your source tree and upload the full manifest with its dataset UUID. The
+download command reports the identity of the original publication.
+
 ## Object Keys and Segment Reuse
 
 Segment keys have the form
@@ -133,8 +156,11 @@ provider to `PreparedDataset::prepare_with_files` and `resume_with_files`.
 Reader operations never look up local paths on their own. The provider must
 confine reads to the authorized root, reject aliases and bound blocking I/O.
 
-`DatasetClient::download` streams verified rows to an async writer under the
-export purpose. Discard partial output if the operation fails or is cancelled.
+`DatasetClient::list_sources` accepts a `ListSourcesRequest` and returns a
+`SourcePage` without reading case bodies. `DatasetClient::download_source`
+streams one file to an async writer. `DatasetClient::download` streams the
+whole dataset. Each operation checks caller access and uses the export
+purpose. Discard partial output on failure or cancellation.
 
 `Client::dataset_status` returns compact progress and an optional published
 reference; `abort_dataset_upload` revokes staging work. `DatasetClient::cleanup`

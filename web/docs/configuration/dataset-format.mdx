@@ -77,8 +77,9 @@ Keep the dataset UUID when editing a file so Vigilo can
 Earlier runs still see their original cases.
 
 Vigilo leaves your files untouched. [Download a publication](../architecture/case-storage/ingestion.mdx#download-for-editing)
-to get a single editable JSONL file with all IDs filled in. Keep a case’s ID
-when revising its input and omit the ID on a new row.
+as one editable JSONL dataset, or export a single file from `cases.files`
+with `--source cases/refunds.jsonl`. Both include resolved case IDs. Keep a
+case’s ID when revising its input and omit the ID on a new row.
 
 ## `cases[]`
 

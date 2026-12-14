@@ -26,5 +26,9 @@ flowchart TD
     fence -->|"No"| stop["Stop publication<br/>retain owned files for recovery or cleanup"]
     put -->|"Crash or failure"| resume["Operator or scheduler resumes<br/>same input and upload identity"]
     resume --> prepare
-    ready --> export["Authorize download and verify ordered membership"]
-    export --> output["Publish one JSONL file with resolved IDs"]
+    ready --> export["Authorize caller and verify manifest and source fields"]
+    export -->|"List sources"| summaries["Page pinned paths, ranges and counts"]
+    export -->|"Exact path"| selected["Verify covering index branches and case pages"]
+    selected --> rows["Write headerless JSONL with resolved case IDs"]
+    export -->|"Whole dataset"| allCases["Verify ordered membership across all pages"]
+    allCases --> output["Write versioned JSONL with resolved IDs"]

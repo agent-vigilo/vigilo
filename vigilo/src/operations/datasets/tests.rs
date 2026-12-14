@@ -184,6 +184,23 @@ async fn invalid_limits_ids_and_precancelled_commands_do_no_service_io() {
     let service = root.datasets(OWNER).unwrap();
     let cancel = CancellationToken::new();
     cancel.cancel();
+    let id = Uuid::from_u128(1);
+    assert!(matches!(
+        service.list_sources(id, Default::default(), &cancel).await,
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        service
+            .download_source(id, "a", &mut Vec::new(), &cancel)
+            .await,
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        service
+            .download_source(id, "../a", &mut Vec::new(), &CancellationToken::new())
+            .await,
+        Err(Error::InvalidInput(_))
+    ));
     assert!(matches!(
         service
             .resume(

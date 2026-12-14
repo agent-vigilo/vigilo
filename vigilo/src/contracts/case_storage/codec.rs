@@ -452,7 +452,7 @@ impl Iterator for CaseSegmentReader<'_> {
 
 impl CaseSegmentReader<'_> {
     /// Return the UUID checked for uniqueness alongside its validated record.
-    pub(super) fn next_with_id(&mut self) -> Option<Result<(CaseRecord, Uuid)>> {
+    pub(crate) fn next_with_id(&mut self) -> Option<Result<(CaseRecord, Uuid)>> {
         if self.terminal {
             return None;
         }
