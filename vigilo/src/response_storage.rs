@@ -37,6 +37,11 @@ use crate::{
     },
 };
 
+mod uploads;
+pub(crate) use uploads::sweep;
+
+use crate::models::run_chunk::RunChunk;
+
 pub(crate) const PACK_BYTES: usize = 4 * 1024 * 1024;
 const MEMBERS: usize = 100;
 
@@ -83,7 +88,25 @@ impl Storage {
 
     /// A conditional PUT and full verification GET cover every member.
     /// No database transaction spans the transfer.
-    pub(crate) async fn publish(&self, mut packets: &mut [&mut RetainedResponse]) -> Result<()> {
+    pub(crate) async fn publish(
+        &self,
+        db: &sqlx::PgPool,
+        chunk: &RunChunk,
+        packets: &mut [&mut RetainedResponse],
+    ) -> Result<()> {
+        ensure!(
+            self.scope() == (chunk.tenant_id, chunk.run_id, chunk.run_shard),
+            "response upload ownership mismatch"
+        );
+        self.publish_with(uploads::Authority::Chunk(db, chunk), packets)
+            .await
+    }
+
+    async fn publish_with(
+        &self,
+        authority: uploads::Authority<'_>,
+        mut packets: &mut [&mut RetainedResponse],
+    ) -> Result<()> {
         for p in packets.iter() {
             ensure!(
                 p.owner().run_id == self.run
@@ -93,7 +116,6 @@ impl Storage {
             );
         }
         while !packets.is_empty() {
-            let first = packets[0].owner().attempt_id;
             let (count, size, digest, input): (usize, u64, String, Reader) =
                 if let Some(body) = packets[0].stream() {
                     let stream = futures_util::stream::try_unfold(
@@ -150,6 +172,10 @@ impl Storage {
                         )
                     }
                 };
+            // Start the I/O clock before registration. A stalled caller cannot
+            // receive a fresh transfer window after its reservation expires.
+            let budget = Budget::standard();
+            let upload_id = authority.reserve(&self.binding, &digest, size).await?;
             let reference = ObjectRef {
                 storage_alias: self.alias.clone(),
                 key: objects::key(
@@ -157,7 +183,7 @@ impl Storage {
                     self.run,
                     self.shard,
                     &self.binding,
-                    first,
+                    upload_id,
                     &digest,
                 ),
                 schema: StorageFormat::ResponsePack,
@@ -168,12 +194,7 @@ impl Storage {
             };
             let object = self
                 .store
-                .create(
-                    &reference,
-                    input,
-                    Budget::standard(),
-                    &CancellationToken::new(),
-                )
+                .create(&reference, input, budget, &CancellationToken::new())
                 .await?;
             let mut expected = reference;
             expected.revision.clone_from(&object.revision);
@@ -189,7 +210,7 @@ impl Storage {
                     length,
                     streamed: packet.stream().is_some(),
                     binding: self.binding.clone(),
-                    first_attempt: first,
+                    upload_id,
                 })?;
                 offset += length;
             }
@@ -339,8 +360,36 @@ mod tests {
         let mut b = make();
         let original = a.payload().to_vec();
         assert!(a.settlement_metadata(tenant, 1).is_err());
-        storage.publish(&mut [&mut a, &mut b]).await?;
+        storage
+            .publish_with(uploads::Authority::Fixture, &mut [&mut a, &mut b])
+            .await?;
         let first = a.location().unwrap();
+        // Losing a PUT acknowledgement must not let cleanup of an abandoned
+        // publication delete a later retry of the same immutable bytes.
+        let mut retry_a = packet(
+            run,
+            a.owner().execution_id,
+            a.owner().attempt_id,
+            PersistenceMode::Full,
+        );
+        let mut retry_b = packet(
+            run,
+            b.owner().execution_id,
+            b.owner().attempt_id,
+            PersistenceMode::Full,
+        );
+        storage
+            .publish_with(
+                uploads::Authority::Fixture,
+                &mut [&mut retry_a, &mut retry_b],
+            )
+            .await?;
+        let retry = &retry_a.location().unwrap().object;
+        assert_eq!(retry.digest, first.object.digest);
+        assert_ne!(
+            retry.key, first.object.key,
+            "retry reused an abandoned object key"
+        );
         let second = b.location().unwrap();
         assert_eq!(first.object, second.object);
         let scan = storage.read_batch(vec![b.clone(), a.clone()]).await?;
@@ -356,7 +405,12 @@ mod tests {
         ] {
             assert!(other.read(b.clone()).await.is_err());
         }
-        assert!(storage.publish(&mut [&mut a]).await.is_err());
+        assert!(
+            storage
+                .publish_with(uploads::Authority::Fixture, &mut [&mut a])
+                .await
+                .is_err()
+        );
         let mut data = b.settlement_metadata(tenant, 1)?;
         let owner = b.owner();
         assert!(
@@ -403,7 +457,9 @@ mod tests {
                 None,
             )?;
             assert!(summary.stream().is_none() && summary.location().is_none());
-            storage.publish(&mut [&mut evidence]).await?;
+            storage
+                .publish_with(uploads::Authority::Fixture, &mut [&mut evidence])
+                .await?;
             assert!(evidence.stream().is_none());
             let owner = evidence.owner();
             let restored = storage

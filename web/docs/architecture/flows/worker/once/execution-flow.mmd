@@ -119,13 +119,15 @@ sequenceDiagram
                 end
                 WASM-->>Vigilo: Evaluation outputs, release store resource handles
                 opt Full retention with content
+                    Vigilo->>ExecutionDB: Reserve each upload under the active chunk claim and placement epoch
+                    ExecutionDB-->>Vigilo: Fresh upload ID per object
                     Vigilo->>Objects: Write an immutable pack or individual media object
                     Objects-->>Vigilo: Read back the object for length and digest verification
                     break Upload or verification fails
                         Vigilo->>Vigilo: Stop processing without committing a reference
                     end
                 end
-                Vigilo->>ExecutionDB: Commit batched results, diagnostics and verified references under the lease
+                Vigilo->>ExecutionDB: Consume reservations and commit results, diagnostics and references under the lease
                 Vigilo->>ExecutionDB: Read chunk execution retry state
                 ExecutionDB-->>Vigilo: Terminal or retry-waiting chunk state
                 alt Cases waiting for deferred completion

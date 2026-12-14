@@ -48,8 +48,9 @@ The same batched statement that completes or fails attempts stores the packet.
 It verifies the owning run, execution and attempt, plus the case hash, profile hash,
 execution-plan hash, retention mode and mapping hash against frozen state.
 The compact execution snapshot stores the retention mode and mapping hash; the full
-profile remains in blob storage. These fields travel through existing snapshot
-creation and attempt writes, without additional database calls.
+profile remains in blob storage. Each nonempty object requires a short
+reservation transaction before upload. The terminal transaction consumes
+the reservation and publishes all member references together.
 An expired lease, replaced attempt, wrong worker or inconsistent provenance cannot
 write evidence. A committed terminal packet cannot be replaced by a late worker.
 
@@ -106,9 +107,35 @@ The attempt owns its metadata. Deleting its run removes the database
 references. Vigilo does not delete retained objects. Preserve the metadata
 and binding inventory before moving or retiring a database. A database
 shard move carries the references and requires access to the same storage
-binding. A failed settlement can leave an unpublished object. Never delete
-objects by prefix or grant a client a pack URL for one response.
+binding. Never delete objects by prefix or grant a client a pack URL for
+one response.
 
 Operators retain the exact Vigilo binary or immutable container image identified
 by the packet. Workers hash the executable once per process using streaming I/O;
 deployment executables must remain immutable while the process is running.
+
+## Recover abandoned uploads
+
+An interrupted upload or failed settlement can leave an unpublished object.
+The execution database issues a fresh upload ID for every publication,
+including retries with identical bytes. Each reservation stays on the
+database that issued it. A successful settlement removes it even if the
+worker loses the commit acknowledgement.
+
+Run `PlacementClient::cleanup_response_uploads` periodically for each
+physical execution placement, tenant and run storage binding. Supply
+the placement alias, tenant UUID, trusted storage TOML, a page size from
+1 to 100 and a cancellation token. Use the original namespace with
+separate cleanup credentials. Workers need conditional writes and reads.
+Reserve object deletion for the operator. The operator database role
+needs visibility into reservations and chunk leases for the selected tenant.
+
+A pass checks one page in age order. It skips active leases and gives
+uploads four minutes before inspection, twice the transfer deadline.
+Claiming an abandoned reservation permanently blocks publication.
+The operator deletes only the exact reserved key. Missing objects count
+as cleaned. After an interruption another pass can retry the claim after
+four minutes. A zero count can mean the page contained live writers.
+
+Drain pending reservations on the original database before retiring a
+placement. Committed objects never enter this cleanup queue.

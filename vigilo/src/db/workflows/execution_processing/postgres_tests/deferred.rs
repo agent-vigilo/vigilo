@@ -330,16 +330,23 @@ async fn completion_and_release_are_durable_and_scoring_reuses_the_attempt(pool:
                 b"original evidence"
             );
             if pass == 1 {
-                let template =
-                    evidence_for_seed(&pool, &seed, crate::contracts::run::PersistenceMode::Full)
-                        .await;
+                let template = crate::contracts::response_retention::tests::packet(
+                    seed.run_id,
+                    seed.execution_id,
+                    seed.attempt_id,
+                    crate::contracts::run::PersistenceMode::Full,
+                );
+                bind_evidence_snapshot(&pool, &seed, &template).await;
                 let metadata = template.metadata_json().unwrap();
                 let provenance = serde_json::from_value(metadata["provenance"].clone()).unwrap();
                 let (_, mut retained) =
                     super::super::response::prepare(output, &profile, provenance)
                         .await
                         .unwrap();
-                seed.storage.publish(&mut [&mut retained]).await.unwrap();
+                seed.storage
+                    .publish(&pool, &chunk, &mut [&mut retained])
+                    .await
+                    .unwrap();
                 let actual = retained.metadata_json().unwrap();
                 sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot, '{response_policy,configuration_hash}', $3) WHERE run_id=$1 AND run_shard=$2")
                     .bind(seed.run_id).bind(seed.run_shard).bind(&actual["configuration_hash"])

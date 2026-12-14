@@ -1709,7 +1709,7 @@ pub(crate) async fn process_case_batch_execution(
                             .storage
                             .as_ref()
                             .ok_or_else(|| anyhow::anyhow!("missing response store"))?
-                            .publish(&mut [packet])
+                            .publish(db, chunk, &mut [packet])
                             .await?;
                     }
                     processed.terminal_transition.http_policy_revisions = evaluation_plan
@@ -1748,7 +1748,7 @@ pub(crate) async fn process_case_batch_execution(
                 .filter_map(|p| p.terminal_transition.response_evidence.as_mut())
                 .filter(|p| p.location().is_none() && !p.payload().is_empty())
                 .collect::<Vec<_>>();
-            storage.publish(&mut packets).await?;
+            storage.publish(db, chunk, &mut packets).await?;
             first_pending = processed.len();
             pending_bytes = 0;
         }

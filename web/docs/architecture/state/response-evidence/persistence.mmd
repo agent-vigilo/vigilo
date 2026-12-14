@@ -14,7 +14,8 @@ flowchart TD
     pack --> owner{Run, execution and attempt match?}
     owner -->|No| reject[Reject without publishing evidence]
     owner -->|Yes| retain{Full and nonempty?}
-    retain -->|Yes| put[Write immutable run object and verify bytes]
+    retain -->|Yes| reserve[Reserve one unique ID per object on the execution placement]
+    reserve --> put[Write immutable run object and verify bytes]
     put -->|Verified| transaction[Batched terminal transaction]
     put -->|Failure| reject
     retain -->|No| transaction
@@ -22,7 +23,14 @@ flowchart TD
     transaction --> guard{Live ownership and frozen provenance match?}
     guard -->|No| reject
     guard -->|Yes| update[Same attempt UPDATE stores metadata and verified reference]
-    update --> commit[Commit retained evidence and clear temporary scoring bytes]
+    update --> commit[Consume the reservation and commit evidence atomically]
+    reserve -. Unsettled .-> due{Grace period over and writer lease gone?}
+    due -->|No| wait[Keep reservation for a later pass]
+    due -->|Yes| claim{Operator wins cleanup claim?}
+    claim -->|No| stop[Leave object untouched]
+    claim -->|Yes| remove[Block publication and remove only this object]
+    remove -->|Missing or deleted| retire[Retire the cleanup claim]
+    remove -->|Interrupted| retry[Retry exact key after claim expiry]
     commit --> read[Explicit attempt-scoped read]
     read --> integrity{Schema, hashes, ranges and budgets valid?}
     integrity -->|No| unavailable[Report unavailable or invalid evidence]

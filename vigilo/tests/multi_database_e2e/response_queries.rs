@@ -51,7 +51,8 @@ pub(super) async fn counters(pool: &PgPool) -> anyhow::Result<BTreeMap<String, i
     Ok(sqlx::query_as::<_, (String, i64)>(
         r#"
         /* response-query-observer */
-        SELECT CASE WHEN ltrim(query) ~* '^select' THEN 'read'
+        SELECT CASE WHEN ltrim(query) ~* '^insert into response_uploads[[:space:]]' THEN 'response_upload'
+                    WHEN ltrim(query) ~* '^select' THEN 'read'
                     WHEN ltrim(query) ~* '^(insert|update|delete)' THEN 'dml'
                     WHEN ltrim(query) ~* '^with' THEN 'mixed'
                     WHEN ltrim(query) ~* '^(begin|commit|rollback)' THEN 'transaction'
@@ -212,13 +213,36 @@ async fn routed_response_query_matrix() -> anyhow::Result<()> {
                 // is scheduling-dependent and must not hide added workflow queries.
                 let control_connections = control_protocol.connections.unwrap() as i64;
                 let execution_connections = execution_protocol.connections.unwrap() as i64;
-                assert_eq!(
-                    control,
+                let expected_control = if mapped {
+                    BTreeMap::from([
+                        ("read".into(), 2 + 2 * control_connections),
+                        ("other".into(), 4),
+                        ("transaction".into(), 2),
+                    ])
+                } else {
                     BTreeMap::from([("read".into(), 4 + 2 * control_connections)])
+                };
+                assert_eq!(
+                    control, expected_control,
+                    "{name}: control statement budget"
                 );
                 let first_retry = name == "retry" && previous_attempts == 0;
                 let failure = matches!(mode, CaseMode::AgentFailure);
-                let (reads, dml, mixed, transactions, other, exchanges) = if first_retry {
+                // The preserved raw fixture predates scoped transactions.
+                // For the current profile, measure reservation work separately
+                // from evaluation, including when eight bindings share one pack.
+                let uploads = i64::from(mapped && !failure);
+                let (reads, dml, mixed, transactions, other, exchanges) = if mapped {
+                    if first_retry {
+                        (9, 5, 5, 16, 28, 67)
+                    } else if failure {
+                        (12, 5, 7, 16, 29, 77)
+                    } else if fuel || name == "mapping-failure" {
+                        (13, 7, 8, 18, 33, 90)
+                    } else {
+                        (13, 7, 9, 18, 33, 92)
+                    }
+                } else if first_retry {
                     (7, 5, 4, 6, 0, 51)
                 } else if failure {
                     (10, 5, 6, 8, 1, 64)
@@ -228,11 +252,12 @@ async fn routed_response_query_matrix() -> anyhow::Result<()> {
                     (11, 7, 8, 10, 1, 79)
                 };
                 let expected: BTreeMap<String, i64> = [
-                    ("read", reads + 2 * execution_connections),
+                    ("read", reads + 2 * execution_connections + uploads),
+                    ("response_upload", uploads),
                     ("dml", dml),
                     ("mixed", mixed),
-                    ("transaction", transactions),
-                    ("other", other),
+                    ("transaction", transactions + 2 * uploads),
+                    ("other", other + 4 * uploads),
                 ]
                 .into_iter()
                 .filter(|(_, count)| *count > 0)
@@ -241,13 +266,35 @@ async fn routed_response_query_matrix() -> anyhow::Result<()> {
                 assert_eq!(execution, expected, "{name}: execution statement budget");
                 assert_eq!(
                     control_protocol.query_sync_exchanges,
-                    11 + 5 * control_connections as u64
+                    (if mapped { 10 } else { 11 }) + 5 * control_connections as u64
                 );
-                assert_eq!(
-                    execution_protocol.query_sync_exchanges,
-                    exchanges + 5 * execution_connections as u64,
-                    "{name}: execution exchange budget"
-                );
+                let expected_exchanges =
+                    exchanges + 5 * execution_connections as u64 + 6 * uploads as u64;
+                if mapped {
+                    // Routing a repeated statement to the other pooled connection
+                    // can add one prepare exchange, never another execution.
+                    let base = if first_retry {
+                        40
+                    } else if failure {
+                        45
+                    } else if fuel || name == "mapping-failure" {
+                        52
+                    } else {
+                        53
+                    };
+                    assert_eq!(control_protocol.workload_executions(), 5);
+                    assert_eq!(
+                        execution_protocol.workload_executions(),
+                        base + 4 * uploads as u64
+                    );
+                    assert!(
+                        (expected_exchanges..=expected_exchanges + 1)
+                            .contains(&execution_protocol.query_sync_exchanges),
+                        "{name}: execution exchange budget {expected_exchanges}, observed {execution_protocol:?}"
+                    );
+                } else {
+                    assert_eq!(execution_protocol.query_sync_exchanges, expected_exchanges);
+                }
             } else if !capture {
                 assert!(
                     control.is_empty() && execution.is_empty(),

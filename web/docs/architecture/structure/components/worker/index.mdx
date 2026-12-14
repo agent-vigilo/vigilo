@@ -131,8 +131,9 @@ file. Each invocation owns its handles and byte budget. The host releases
 the handles on return, error or trap.
 
 With full retention, the worker writes nonempty [response evidence](/docs/architecture/state/response-evidence/)
-to the run's storage. It verifies the object before committing the attempt's
-reference. Summary retention omits the bytes.
+to the run's storage. It reserves each upload in PostgreSQL and verifies
+the object. Settlement consumes the reservation and commits the reference
+in one transaction. Summary retention omits the bytes.
 
 ### Resource bindings
 

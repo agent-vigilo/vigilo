@@ -33,7 +33,7 @@ for that worker.
 
 Both worker modes use the same [chunk processing and settlement rules](../index.mdx#processing-a-chunk).
 
-With full retention, the worker verifies [response objects](/docs/architecture/state/response-evidence/)
+With full retention, the worker reserves and verifies [response objects](/docs/architecture/state/response-evidence/)
 before it commits their references. Summary retention skips the upload.
 
 ## Execution Flow

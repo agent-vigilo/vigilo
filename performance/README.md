@@ -1063,8 +1063,14 @@ VIGILO_E2E_MULTI_DATABASE=1 VIGILO_RESPONSE_QUERY_MATRIX=1 \
 It asserts statement categories and Query/Sync budgets for success, multiple
 bindings and decoded content, evaluator failure, agent failure, mapping failure,
 and a two-attempt retry. Empty broker passes are reported separately. Each runtime
-connection adds two timeout-configuration reads and five Query/Sync exchanges;
-raw counters and connection counts are retained rather than silently normalized.
+connection adds two timeout-configuration reads and five Query/Sync exchanges.
+
+The mapped fixture counts upload reservations separately. The successful
+single-object case adds one short transaction on the execution database,
+four workload executions and six Query/Sync exchanges. Eight evaluator
+bindings share that reservation. Failed agent calls reserve no objects.
+The fixture checks exact execution counts and allows one extra prepare
+exchange when a statement runs on a different pooled connection.
 The matrix holds the current greenfield schema constant. An explicit
 `VIGILO_RESPONSE_QUERY_BINARY` and `VIGILO_E2E_SENTIMENT_WASM_PATH` select immutable
 artifacts. `VIGILO_RESPONSE_QUERY_PROFILE=raw` selects the preserved baseline

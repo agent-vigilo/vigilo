@@ -153,6 +153,16 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
         .fetch_all(&cluster.primary)
         .await?;
         assert_eq!(attempts.len(), count);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM response_uploads WHERE run_id=$1")
+                .bind(run)
+                .fetch_one(&cluster.primary)
+                .await?,
+            0
+        );
+        if !streamed {
+            verify_operator_cleanup(&cluster, run, &attempts[0].0, &data.repeat(count)).await?;
+        }
         let mut keys = std::collections::BTreeSet::new();
         for (metadata, score) in attempts {
             assert_eq!(metadata["original_hash"], digest);
@@ -175,5 +185,63 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
             duration.as_millis()
         );
     }
+    Ok(())
+}
+
+/// Model a failed upload of the same pack. The caller verifies each committed
+/// member again after the maintenance operation has removed the abandoned copy.
+async fn verify_operator_cleanup(
+    cluster: &E2eFixture,
+    run: Uuid,
+    metadata: &Value,
+    bytes: &[u8],
+) -> anyhow::Result<()> {
+    use vigilo::operations::{
+        Client,
+        Config,
+        placement::PlacementClient,
+    };
+    let config = fs::read_to_string(std::env::var("VIGILO_STORAGE_CONFIG")?)?;
+    let storage: toml::Value = toml::from_str(&config)?;
+    let bucket = storage["bucket"].as_str().unwrap();
+    let prefix = storage["prefix"].as_str().unwrap();
+    let loc = &metadata["location"];
+    let binding = loc["binding"].as_str().unwrap();
+    let digest = blake3::hash(bytes).to_hex().to_string();
+    assert_eq!(loc["object"]["digest"], digest);
+    let (tenant,shard,id)=sqlx::query_as::<_,(Uuid,i16,Uuid)>(
+        "INSERT INTO response_uploads
+           (tenant_id,run_id,run_shard,chunk_id,lease_token,write_epoch,binding,digest,byte_count,eligible_at)
+         SELECT tenant_id,run_id,run_shard,id,gen_random_uuid(),1,$2,$3,$4,now()-interval '1 second'
+         FROM run_chunks WHERE run_id=$1 LIMIT 1 RETURNING tenant_id,run_shard,upload_id"
+    ).bind(run).bind(binding).bind(&digest).bind(bytes.len() as i64).fetch_one(&cluster.primary).await?;
+    let key = format!(
+        "{prefix}/tenants/{tenant}/runs/{run}/shards/{shard}/responses/{binding}/{id}/{digest}"
+    );
+    let client = hosted::storage_client().await?;
+    client
+        .put_object()
+        .bucket(bucket)
+        .key(&key)
+        .if_none_match("*")
+        .body(bytes.to_vec().into())
+        .send()
+        .await?;
+    let operator = PlacementClient::new(
+        Client::new(Config::new(cluster.config.primary_url.clone()))?,
+        Default::default(),
+    )?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let cleanup = || operator.cleanup_response_uploads(PRIMARY_ALIAS, tenant, &config, 10, &cancel);
+    assert_eq!(cleanup().await?, 1);
+    let error = client
+        .head_object()
+        .bucket(bucket)
+        .key(&key)
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(error.raw_response().unwrap().status().as_u16(), 404);
+    assert_eq!(cleanup().await?, 0);
     Ok(())
 }

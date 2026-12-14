@@ -184,7 +184,7 @@ pub(crate) async fn finalize_execution_terminal_transitions(
         !chunks.is_empty() && chunks.iter().all(|(_, live)| *live),
         "terminal transitions lost chunk settlement authority"
     );
-    let applied = sqlx::query_scalar::<_, i64>(
+    let (applied, consumed) = sqlx::query_as::<_, (i64, i64)>(
         r#"
         WITH transition_input AS (
             SELECT *
@@ -221,6 +221,7 @@ pub(crate) async fn finalize_execution_terminal_transitions(
                 transition_input.*,
                 executions.run_id,
                 executions.run_shard,
+                executions.chunk_id,
                 COALESCE(execution_attempts.invocation_status = 'timed_out', false) AS invocation_timed_out
             FROM transition_input
             JOIN executions
@@ -375,6 +376,24 @@ pub(crate) async fn finalize_execution_terminal_transitions(
                     AND terminal_input.attempt_no < $10::int
                 ) AS retry_scheduled
         ),
+        -- Each object is consumed once, including when several attempts
+        -- reference the same pack. A concurrent cleanup claim wins or loses
+        -- on this row. A missing reservation aborts the entire transaction.
+        published AS (
+            DELETE FROM response_uploads u
+            USING terminal_input t, attempt_update a, run_chunks c, local_shard_admissions s
+            WHERE u.upload_id=(t.response_evidence #>> '{location,upload_id}')::uuid
+              AND u.cleanup_token IS NULL AND u.run_id=$7 AND u.run_shard=$8
+              AND u.binding=t.response_evidence #>> '{location,binding}'
+              AND u.digest=t.response_evidence #>> '{location,object,digest}'
+              AND u.byte_count=(t.response_evidence #>> '{location,object,byte_count}')::bigint
+              AND a.attempt_id=t.attempt_id
+              AND c.run_id=$7 AND c.run_shard=$8 AND c.id=u.chunk_id AND c.tenant_id=u.tenant_id
+              AND c.lease_token=u.lease_token AND c.id=t.chunk_id
+              AND s.run_id=$7 AND s.run_shard=$8 AND s.tenant_id=u.tenant_id
+              AND s.write_epoch=u.write_epoch AND s.state IN ('open','draining')
+            RETURNING u.upload_id
+        ),
         failed_aggregate_upsert AS (
             INSERT INTO execution_aggregates (
                 execution_id,
@@ -473,7 +492,8 @@ pub(crate) async fn finalize_execution_terminal_transitions(
                 attempt_update.overall_status
         )
         SELECT
-            (SELECT COUNT(*)::bigint FROM execution_update)
+            (SELECT COUNT(*)::bigint FROM execution_update),
+            (SELECT COUNT(*)::bigint FROM published)
         "#,
     )
     .bind(execution_ids)
@@ -499,6 +519,21 @@ pub(crate) async fn finalize_execution_terminal_transitions(
     .fetch_one(&mut *tx)
     .await?;
 
+    let uploads = transitions
+        .iter()
+        .filter_map(|t| {
+            t.response_evidence
+                .as_ref()?
+                .location()
+                .map(|loc| loc.upload_id)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    anyhow::ensure!(
+        (applied == 0 && consumed == 0)
+            || (usize::try_from(applied)? == transitions.len()
+                && usize::try_from(consumed)? == uploads.len()),
+        "terminal transitions lost response upload authority"
+    );
     // Preserve the existing stale-attempt retirement even when the batch loses
     // authority. The SQL authority guard prevents execution completion in that case.
     tx.commit().await?;

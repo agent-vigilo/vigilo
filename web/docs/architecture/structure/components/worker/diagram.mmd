@@ -131,6 +131,7 @@ flowchart TD
     AgentClient -->|"Captures complete decoded bodies"| CapturedBody
     CapturedBody -->|"Shares bytes without copying"| ResponseResources
     CapturedBody -->|"Full retention"| Publisher["Response storage"]
+    Publisher -->|"Reserve each upload under its chunk lease"| Database
     Publisher -->|"Write and verify scoped objects"| Objects
     Publisher -->|"Verified member references"| TerminalTransitions
     EvaluatorExecutor -->|"Owns and drops per invocation"| ResponseResources

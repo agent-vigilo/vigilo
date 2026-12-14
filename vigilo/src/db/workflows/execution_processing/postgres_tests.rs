@@ -1206,8 +1206,20 @@ async fn evidence_for_seed(
         mode,
     );
     if !packet.payload().is_empty() {
-        seed.storage.publish(&mut [&mut packet]).await.unwrap();
+        seed.storage
+            .publish(pool, &seed.chunk, &mut [&mut packet])
+            .await
+            .unwrap();
     }
+    bind_evidence_snapshot(pool, seed, &packet).await;
+    packet
+}
+
+async fn bind_evidence_snapshot(
+    pool: &PgPool,
+    seed: &SeededAttempt,
+    packet: &crate::contracts::response_retention::RetainedResponse,
+) {
     let metadata = packet.metadata_json().unwrap();
     sqlx::query("UPDATE executions SET case_hash=$4 WHERE run_id=$1 AND run_shard=$2 AND id=$3")
         .bind(seed.run_id)
@@ -1218,7 +1230,6 @@ async fn evidence_for_seed(
         .await
         .unwrap();
     sqlx::query("UPDATE run_snapshots SET profile_hash=$3, config_snapshot=$4 WHERE run_id=$1 AND run_shard=$2").bind(seed.run_id).bind(seed.run_shard).bind(metadata["provenance"]["profile_hash"].as_str().unwrap()).bind(json!({"storage_binding_hash":"d".repeat(64),"run_plan":{"storage_alias":"tests"},"execution_plan_hash":metadata["provenance"]["execution_plan_hash"],"response_policy":{"retention":metadata["retention"],"configuration_hash":metadata["configuration_hash"]}})).execute(pool).await.unwrap();
-    packet
 }
 
 fn terminal(seed: &SeededAttempt) -> ExecutionTerminalTransition {
@@ -1648,3 +1659,224 @@ mod worker_scope;
 
 #[path = "postgres_tests/deferred.rs"]
 mod deferred;
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn response_upload_cleanup_is_exact_after_rollback_and_commit(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    use crate::{
+        contracts::run::PersistenceMode,
+        response_storage::{
+            Storage,
+            sweep,
+        },
+    };
+    let mut seed = seed_running_attempt(&pool, 120, 120).await;
+    let store = crate::blob_storage::test_store().await;
+    let tenant = seed.chunk.tenant_id;
+    let binding = "d".repeat(64);
+    seed.storage = Storage::new(
+        store.clone(),
+        tenant,
+        seed.run_id,
+        seed.run_shard,
+        binding.clone(),
+        "tests".into(),
+    )?;
+    let abandoned = evidence_for_seed(&pool, &seed, PersistenceMode::Full).await;
+    let committed = evidence_for_seed(&pool, &seed, PersistenceMode::Full).await;
+    assert_ne!(
+        abandoned.location().unwrap().object.key,
+        committed.location().unwrap().object.key
+    );
+    let mut transition = terminal(&seed);
+    transition.response_evidence = Some(committed.clone());
+    let settle = || {
+        finalize_execution_terminal_transitions(
+            &pool,
+            tenant,
+            seed.run_id,
+            seed.run_shard,
+            seed.worker_id,
+            1,
+            std::slice::from_ref(&transition),
+        )
+    };
+    // A commit-time error must restore both the reservation and the attempt.
+    sqlx::raw_sql("CREATE FUNCTION abort_upload() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'abort upload'; END $$;
+        CREATE CONSTRAINT TRIGGER abort_upload AFTER DELETE ON response_uploads DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION abort_upload()").execute(&pool).await?;
+    assert!(
+        settle()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("abort upload")
+    );
+    sqlx::raw_sql("DROP TRIGGER abort_upload ON response_uploads")
+        .execute(&pool)
+        .await?;
+    let count =
+        || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM response_uploads").fetch_one(&pool);
+    assert_eq!(count().await?, 2);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let cleanup = |owner| sweep(&pool, owner, &binding, "tests", store.as_ref(), 1, &cancel);
+    let age = || {
+        sqlx::query("UPDATE response_uploads SET eligible_at=now()-interval '1 minute'")
+            .execute(&pool)
+    };
+    age().await?;
+    assert_eq!(cleanup(tenant).await?, 0);
+    settle().await?;
+    // The worker can lose the acknowledgement. A known committed key
+    // cannot be reintroduced through either insert or update.
+    let id = committed.location().unwrap().upload_id;
+    assert!(sqlx::query("INSERT INTO response_uploads SELECT $1,tenant_id,run_id,run_shard,chunk_id,lease_token,write_epoch,binding,digest,byte_count,eligible_at,NULL FROM response_uploads")
+        .bind(id).execute(&pool).await.unwrap_err().to_string().contains("issued by the database"));
+    assert!(
+        sqlx::query("UPDATE response_uploads SET upload_id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert_eq!(count().await?, 1);
+    sqlx::query("UPDATE run_chunks SET lease_token=gen_random_uuid() WHERE id=$1")
+        .bind(seed.chunk.id)
+        .execute(&pool)
+        .await?;
+    age().await?;
+    assert_eq!(cleanup(Uuid::now_v7()).await?, 0);
+    assert_eq!(
+        sweep(
+            &pool,
+            tenant,
+            &"b".repeat(64),
+            "tests",
+            store.as_ref(),
+            1,
+            &cancel
+        )
+        .await?,
+        0
+    );
+    let stopped = tokio_util::sync::CancellationToken::new();
+    stopped.cancel();
+    assert!(
+        sweep(
+            &pool,
+            tenant,
+            &binding,
+            "tests",
+            store.as_ref(),
+            1,
+            &stopped
+        )
+        .await
+        .is_err()
+    );
+    assert!(seed.storage.read(abandoned.clone()).await.is_ok());
+    let (left, right) = tokio::join!(cleanup(tenant), cleanup(tenant));
+    assert_eq!(left? + right?, 1);
+    assert!(seed.storage.read(abandoned).await.is_err());
+    assert!(seed.storage.read(committed).await.is_ok());
+    assert_eq!(count().await?, 0);
+    assert_eq!(cleanup(tenant).await?, 0);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn response_upload_cleanup_fences_late_settlement_and_resumes(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    use crate::{
+        contracts::run::PersistenceMode,
+        response_storage::{
+            Storage,
+            sweep,
+        },
+    };
+    let mut seed = seed_running_attempt(&pool, 120, 120).await;
+    let tenant = seed.chunk.tenant_id;
+    let binding = "d".repeat(64);
+    let store = crate::blob_storage::test_store().await;
+    seed.storage = Storage::new(
+        store.clone(),
+        tenant,
+        seed.run_id,
+        seed.run_shard,
+        binding.clone(),
+        "tests".into(),
+    )?;
+    let retained = evidence_for_seed(&pool, &seed, PersistenceMode::Full).await;
+    let mut transition = terminal(&seed);
+    transition.response_evidence = Some(retained.clone());
+    // Model cancellation after claiming cleanup but before the delete.
+    sqlx::query("UPDATE response_uploads SET cleanup_token=gen_random_uuid()")
+        .execute(&pool)
+        .await?;
+    assert!(
+        finalize_execution_terminal_transitions(
+            &pool,
+            tenant,
+            seed.run_id,
+            seed.run_shard,
+            seed.worker_id,
+            1,
+            &[transition]
+        )
+        .await
+        .is_err()
+    );
+    assert!(sqlx::query_scalar::<_,bool>("SELECT status='running' AND response_evidence IS NULL FROM execution_attempts WHERE id=$1")
+        .bind(seed.attempt_id).fetch_one(&pool).await?);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let cleanup = || sweep(&pool, tenant, &binding, "tests", store.as_ref(), 1, &cancel);
+    assert_eq!(cleanup().await?, 0);
+    assert!(
+        sqlx::query("UPDATE response_uploads SET cleanup_token=NULL")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    // Deletion succeeded, but acknowledgement was lost.
+    store
+        .remove_owned(
+            &retained.location().unwrap().object,
+            crate::blob_storage::Budget::standard(),
+            &cancel,
+        )
+        .await?;
+    sqlx::query("UPDATE response_uploads SET eligible_at=now()-interval '1 minute'")
+        .execute(&pool)
+        .await?;
+    assert_eq!(cleanup().await?, 1);
+    assert_eq!(cleanup().await?, 0);
+    let mut pending = crate::contracts::response_retention::tests::packet(
+        seed.run_id,
+        seed.execution_id,
+        seed.attempt_id,
+        PersistenceMode::Full,
+    );
+    for field in ["write_epoch", "lease_token", "expiry"] {
+        let mut chunk = seed.chunk.clone();
+        match field {
+            "write_epoch" => chunk.write_epoch += 1,
+            "lease_token" => chunk.lease_token = Some(Uuid::now_v7()),
+            _ => {
+                sqlx::query("UPDATE run_chunks SET leased_until=now()-interval '1 minute'")
+                    .execute(&pool)
+                    .await?;
+            }
+        }
+        assert!(
+            seed.storage
+                .publish(&pool, &chunk, &mut [&mut pending])
+                .await
+                .is_err()
+        );
+        assert!(pending.location().is_none());
+    }
+    Ok(())
+}

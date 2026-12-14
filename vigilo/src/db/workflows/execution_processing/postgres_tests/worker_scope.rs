@@ -59,6 +59,7 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
         "run_chunks",
         "executions",
         "execution_attempts",
+        "response_uploads",
         "evaluator_results",
         "evaluator_diagnostics",
         "execution_aggregates",
@@ -66,6 +67,12 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
     ] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND run_id=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='' AND COALESCE(current_setting('vigilo.run_batch',true),'')=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};"))).execute(&pool).await.unwrap();
     }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT DELETE ON response_uploads TO {role}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     let restricted=sqlx::postgres::PgPoolOptions::new().max_connections(1)
         .after_connect(|c,_|Box::pin(async move {sqlx::query("SELECT set_config('vigilo.tenant_id','',false),set_config('vigilo.run_id','',false),set_config('vigilo.actor_id','',false),set_config('vigilo.run_batch','',false)").execute(c).await?;Ok(())}))
         .connect_with(pool.connect_options().as_ref().clone().username(&role).password("fixture")).await.unwrap();

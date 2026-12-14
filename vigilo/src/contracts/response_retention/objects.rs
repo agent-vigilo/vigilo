@@ -20,7 +20,7 @@ pub(crate) struct Location {
     pub length: u64,
     pub streamed: bool,
     pub binding: String,
-    pub first_attempt: Uuid,
+    pub upload_id: Uuid,
 }
 
 pub(crate) fn key(
@@ -28,10 +28,10 @@ pub(crate) fn key(
     run: Uuid,
     shard: i16,
     binding: &str,
-    attempt: Uuid,
+    upload: Uuid,
     digest: &str,
 ) -> String {
-    format!("tenants/{tenant}/runs/{run}/shards/{shard}/responses/{binding}/{attempt}/{digest}")
+    format!("tenants/{tenant}/runs/{run}/shards/{shard}/responses/{binding}/{upload}/{digest}")
 }
 
 impl Location {
@@ -46,7 +46,7 @@ impl Location {
                         run,
                         shard,
                         &self.binding,
-                        self.first_attempt,
+                        self.upload_id,
                         &self.object.digest
                     )
                 && self.length > 0
