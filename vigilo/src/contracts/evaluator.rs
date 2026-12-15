@@ -3,6 +3,9 @@
 //! These types represent the canonical payload exchanged between a WASM evaluator and
 //! the host runtime before persistence/aggregation mapping.
 
+#[path = "evaluator/stream.rs"]
+pub(crate) mod stream;
+
 #[path = "evaluator/test_input.rs"]
 pub(crate) mod test_input;
 
@@ -82,6 +85,8 @@ pub(crate) struct AgentOutput {
     /// Persistence explicitly owns durable evidence; live resources never enter JSON.
     #[serde(skip)]
     pub(crate) captured_body: Option<vigilo::response::CapturedBody>,
+    #[serde(skip)]
+    pub(crate) streamed_body: Option<stream::StreamedBody>,
     /// Atomic interpretation shared across evaluators; failures leave original bytes available.
     #[serde(skip)]
     pub(crate) mapping: Option<

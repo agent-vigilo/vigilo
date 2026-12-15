@@ -9,11 +9,12 @@ config:
 flowchart TD
     Start([vigilo run validate])
 
-    Sources{Profile and dataset sources valid?}
-    Parse{Profile and dataset schemas valid?}
+    Sources{Exactly one source per input?}
+    Parse{Bounded profile valid?}
     Completion{Standalone completion supported?}
-    Executable{Groups, gates and evaluators valid for dataset?}
-    Payload[Build validation payload]
+    Executable{Sizes, unique IDs, routes and gates valid?}
+    Ready{Evaluator versions and policies valid?}
+    Payload[Build concise summary]
 
     Success([Success response])
 
@@ -33,12 +34,14 @@ flowchart TD
     Completion -- Inline or polling --> Executable
 
     Executable -- No --> ExecutabilityFail
-    Executable -- Yes --> Payload
+    Executable -- Yes --> Ready
+    Ready -- Yes --> Payload
+    Ready -- No --> ExecutabilityFail
 
     Payload --> Success
     Payload -. Write fails .-> OutputFail
 
     class Start command
     class Success success
-    class Sources,Parse,Completion,Executable,Payload system
+    class Sources,Parse,Completion,Executable,Ready,Payload system
     class SourceFail,ParseFail,ExecutabilityFail,OutputFail error

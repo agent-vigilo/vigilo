@@ -184,6 +184,23 @@ async fn invalid_limits_ids_and_precancelled_commands_do_no_service_io() {
     let service = root.datasets(OWNER).unwrap();
     let cancel = CancellationToken::new();
     cancel.cancel();
+    let id = Uuid::from_u128(1);
+    assert!(matches!(
+        service.list_sources(id, Default::default(), &cancel).await,
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        service
+            .download_source(id, "a", &mut Vec::new(), &cancel)
+            .await,
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        service
+            .download_source(id, "../a", &mut Vec::new(), &CancellationToken::new())
+            .await,
+        Err(Error::InvalidInput(_))
+    ));
     assert!(matches!(
         service
             .resume(
@@ -304,4 +321,39 @@ async fn public_dataset_futures_leave_stack_headroom_for_storage_polling() {
             "public dataset future grew to {size} bytes"
         );
     }
+}
+
+#[tokio::test]
+async fn file_selection_requires_the_callers_provider() {
+    struct Files;
+    impl CaseFiles for Files {
+        fn open(&self, path: &str) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+            assert_eq!(path, "test.jsonl");
+            Ok(Box::new(
+                "{\"task_type\":\"test\",\"input\":0}\n".as_bytes(),
+            ))
+        }
+    }
+    let spec = "cases: {files: [test.jsonl]}";
+    let token = CancellationToken::new();
+    assert!(
+        PreparedDataset::prepare(
+            spec.as_bytes(),
+            InputFormat::Yaml,
+            Segmentation::default(),
+            &token
+        )
+        .await
+        .is_err()
+    );
+    let prepared = PreparedDataset::prepare_with_files(
+        spec.as_bytes(),
+        InputFormat::Yaml,
+        Segmentation::default(),
+        Some(Arc::new(Files)),
+        &token,
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared.identity().case_count, 1);
 }

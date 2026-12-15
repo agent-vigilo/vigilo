@@ -161,17 +161,7 @@ impl Bindings {
         storage_toml: &str,
         evaluator_http_json: &str,
     ) -> Result<Self, Error> {
-        if storage_toml.len() > 64 * 1024 {
-            return Err(Error::Invalid);
-        }
-        let owner: OwnerConfig = toml::from_str(storage_toml).map_err(|_| Error::Invalid)?;
-        owner
-            .validate(&Default::default())
-            .map_err(|_| Error::Invalid)?;
-        owner.validate_injected().map_err(|_| Error::Invalid)?;
-        if owner.binding_hash().map_err(|_| Error::Invalid)? != request.binding_hash {
-            return Err(Error::Invalid);
-        }
+        let owner = injected_owner(storage_toml, request.binding_hash())?;
         Ok(Self {
             request: request.clone(),
             owner,
@@ -233,10 +223,52 @@ pub enum StorageAuthentication {
     },
 }
 
+/// A visible execution attempt and its current physical binding. The host
+/// must authorize original content independently of metadata access.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseRequest {
+    pub(super) caller: UserContext,
+    pub(super) execution: super::export::ExecutionRef,
+    pub(super) attempt_id: Uuid,
+    pub(super) binding_hash: String,
+}
+impl ResponseRequest {
+    pub fn caller(&self) -> UserContext {
+        self.caller
+    }
+    pub fn execution(&self) -> super::export::ExecutionRef {
+        self.execution
+    }
+    pub fn attempt_id(&self) -> Uuid {
+        self.attempt_id
+    }
+    pub fn binding_hash(&self) -> &str {
+        &self.binding_hash
+    }
+}
+
+/// Explicit authorization for this request and its nonsecret storage TOML.
+/// No object key, member position or credential comes from the caller.
+pub struct ResponseBinding {
+    pub(super) request: ResponseRequest,
+    pub(super) owner: OwnerConfig,
+}
+impl ResponseBinding {
+    pub fn new(request: &ResponseRequest, storage_toml: &str) -> Result<Self, Error> {
+        let owner = injected_owner(storage_toml, request.binding_hash())?;
+        Ok(Self {
+            request: request.clone(),
+            owner,
+        })
+    }
+}
+
 /// Storage activity authenticated against an upload's current ledger authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DatasetStoragePurpose {
+    /// Read a finalized dataset under its original binding.
+    Export,
     Upload,
     Cleanup,
 }
@@ -292,17 +324,7 @@ impl DatasetRequest {
     /// Check the host's expected nonsecret owner configuration using core's
     /// canonical binding identity. This performs no I/O or credential lookup.
     pub fn validate_storage_binding(&self, storage_toml: &str) -> Result<(), Error> {
-        if storage_toml.len() > 64 * 1024 {
-            return Err(Error::Invalid);
-        }
-        let owner: OwnerConfig = toml::from_str(storage_toml).map_err(|_| Error::Invalid)?;
-        owner
-            .validate(&Default::default())
-            .map_err(|_| Error::Invalid)?;
-        owner.validate_injected().map_err(|_| Error::Invalid)?;
-        if owner.binding_hash().map_err(|_| Error::Invalid)? != self.binding_hash {
-            return Err(Error::Invalid);
-        }
+        injected_owner(storage_toml, self.binding_hash())?;
         Ok(())
     }
 }
@@ -343,6 +365,17 @@ pub trait Resolver: Send + Sync {
     fn storage_credentials(&self, _request: Request) -> Resolution<'_, StorageCredentials> {
         Box::pin(async { Err(Error::Denied) })
     }
+    /// Authorize one original response, including empty and omitted outcomes.
+    fn response_binding(&self, _request: ResponseRequest) -> Resolution<'_, ResponseBinding> {
+        Box::pin(async { Err(Error::Denied) })
+    }
+    /// Supply read-only signing material only for a nonempty authorized body.
+    fn response_storage_credentials(
+        &self,
+        _request: ResponseRequest,
+    ) -> Resolution<'_, StorageCredentials<ResponseRequest>> {
+        Box::pin(async { Err(Error::Denied) })
+    }
     /// Supply upload/cleanup signing material after verifying the exact caller,
     /// upload and pinned namespace. Default denial never selects ambient credentials.
     fn dataset_storage_credentials(
@@ -351,4 +384,19 @@ pub trait Resolver: Send + Sync {
     ) -> Resolution<'_, StorageCredentials<DatasetRequest>> {
         Box::pin(async { Err(Error::Denied) })
     }
+}
+
+fn injected_owner(storage_toml: &str, binding: &str) -> Result<OwnerConfig, Error> {
+    if storage_toml.len() > 64 * 1024 {
+        return Err(Error::Invalid);
+    }
+    let owner: OwnerConfig = toml::from_str(storage_toml).map_err(|_| Error::Invalid)?;
+    owner
+        .validate(&Default::default())
+        .map_err(|_| Error::Invalid)?;
+    owner.validate_injected().map_err(|_| Error::Invalid)?;
+    if owner.binding_hash().map_err(|_| Error::Invalid)? != binding {
+        return Err(Error::Invalid);
+    }
+    Ok(owner)
 }

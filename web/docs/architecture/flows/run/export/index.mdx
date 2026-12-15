@@ -70,8 +70,9 @@ keep its run ID, logical shard, and execution ID together. This reference stays
 the same when its shard moves to another database.
 Ordinary metadata excludes case payloads, raw evaluator output, detailed errors,
 diagnostic evidence, worker and broker identity, leases, and direct artifact
-paths. Retained response bodies have a separate persistence contract.
-[Response evidence](../../../state/response-evidence/index.mdx) describes those records.
+paths. Cursor pages never fetch response objects. To
+[read one original response](../../../state/response-evidence/index.mdx#read-one-original-response),
+use a separate `ResponseClient` with the execution reference and attempt ID.
 
 ### Reader permissions
 
@@ -183,10 +184,26 @@ belongs to a different execution returns `AttemptNotFound`.
 
 ### List evaluator results for one attempt
 
-Call `ExportClient::list_evaluator_results(caller, reference, attempt_id,
-limits, cursor)` for visible evaluator outcomes and scores, ordered by result
-ID. Pass `None` for the first page and the returned `EvaluatorResultCursor` to
-continue with the same caller, execution reference, and attempt ID.
+Use `ExportClient::list_evaluator_results` to read outcomes and scores in
+result ID order. Pass the exact evaluator identifier to see every matching
+binding for that version, or `None` to include all evaluators.
+
+```rust
+let evaluator = Some("vigilo/sentiment-basic-en:0.1.0");
+let page = client.list_evaluator_results(
+    caller, reference, attempt_id, evaluator, limits, None,
+).await?;
+```
+
+The worker records `evaluator_ref` from the pinned run plan. Reader roles
+need access to `evaluator_results.evaluator_ref`. Filtering happens on the
+execution database before pagination, without a registry lookup. A malformed
+identifier returns `InvalidInput`. A valid identifier with no visible matches
+returns an empty page.
+
+To continue, pass `page.next.as_ref()` when `next` is present. Keep the same
+caller, execution reference, attempt ID and evaluator filter. Start a new
+page sequence when adding, removing or changing the filter.
 
 Each page applies row and byte limits and checks access to the run, execution,
 attempt, and returned results. A visible attempt can return an empty page.

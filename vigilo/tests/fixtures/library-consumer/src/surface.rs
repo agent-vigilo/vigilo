@@ -207,6 +207,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
         caller,
         reference,
         id,
+        Some("vigilo/sentiment-basic-en:0.1.0"),
         Default::default(),
         None,
     ));
@@ -277,6 +278,18 @@ fn dataset_operations(client: &datasets::DatasetClient, cancel: &CancellationTok
         datasets::InputFormat::Json,
         cancel,
     ));
+    operation::<datasets::SourcePage>(client.list_sources(
+        id,
+        datasets::ListSourcesRequest::default(),
+        cancel,
+    ));
+    operation::<datasets::DatasetIdentity>(client.download_source(
+        id,
+        "cases.jsonl",
+        &mut Vec::new(),
+        cancel,
+    ));
+    operation::<datasets::DatasetIdentity>(client.download(id, &mut Vec::new(), cancel));
     operation::<datasets::Cleanup>(client.cleanup(id, 100, cancel));
 }
 fn prepared_dataset(

@@ -8,6 +8,7 @@ CREATE TABLE evaluator_results (
 
     binding_id TEXT NOT NULL CHECK (btrim(binding_id) <> ''),
     evaluator_id UUID NOT NULL,
+    evaluator_ref TEXT NOT NULL CHECK (btrim(evaluator_ref) <> ''),
     evaluator_version TEXT NOT NULL,
     evaluator_profile_id TEXT NOT NULL,
     evaluator_profile_version TEXT NOT NULL,
@@ -106,6 +107,9 @@ CREATE INDEX idx_evaluator_results_run_evaluator_id
 
 CREATE INDEX idx_evaluator_results_run_attempt
     ON evaluator_results(run_id, run_shard, attempt_id);
+
+COMMENT ON COLUMN evaluator_results.evaluator_ref IS
+    'Canonical evaluator identifier from the pinned run plan, independent of registry availability.';
 
 COMMENT ON TABLE evaluator_results IS
     'One immutable invocation result per profile binding and execution attempt. Host-owned policy produces judgment and normalized_score.';

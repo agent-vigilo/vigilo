@@ -19,6 +19,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Host {
+    pub response_signing: std::sync::atomic::AtomicUsize,
     pub owners: BTreeMap<Uuid, String>,
     pub origin: String,
     pub calls: Mutex<Vec<Request>>,
@@ -48,6 +49,66 @@ impl Resolver for Host {
             }
             calls.push(request.clone());
             Bindings::new(&request, owner, "[]")
+        })
+    }
+    fn response_binding(&self, request: ResponseRequest) -> Resolution<'_, ResponseBinding> {
+        Box::pin(async move {
+            let caller = request.caller();
+            if caller.actor_id() != caller.tenant_id() || self.deny.load(Ordering::SeqCst) {
+                return Err(Error::Denied);
+            }
+            ResponseBinding::new(
+                &request,
+                self.owners.get(&caller.tenant_id()).ok_or(Error::Denied)?,
+            )
+        })
+    }
+    fn dataset_storage_credentials(
+        &self,
+        request: DatasetRequest,
+    ) -> Resolution<'_, StorageCredentials<DatasetRequest>> {
+        Box::pin(async move {
+            let caller = request.caller();
+            if caller.actor_id() != caller.tenant_id()
+                || self.deny.load(Ordering::SeqCst)
+                || request.purpose() != DatasetStoragePurpose::Upload
+            {
+                return Err(Error::Denied);
+            }
+            request.validate_storage_binding(
+                self.owners.get(&caller.tenant_id()).ok_or(Error::Denied)?,
+            )?;
+            Ok(StorageCredentials {
+                request,
+                authentication: StorageAuthentication::S3 {
+                    access_key: std::env::var("DEV_S3_ACCESS_KEY_ID")
+                        .map_err(|_| Error::Unavailable)?,
+                    secret_key: std::env::var("DEV_S3_SECRET_ACCESS_KEY")
+                        .map_err(|_| Error::Unavailable)?,
+                    session_token: None,
+                },
+                expires_at: SystemTime::now() + Duration::from_secs(600),
+            })
+        })
+    }
+    fn response_storage_credentials(
+        &self,
+        request: ResponseRequest,
+    ) -> Resolution<'_, StorageCredentials<ResponseRequest>> {
+        Box::pin(async move {
+            self.response_signing.fetch_add(1, Ordering::SeqCst);
+            self.response_binding(request.clone()).await?;
+            Ok(StorageCredentials {
+                request,
+                authentication: StorageAuthentication::S3 {
+                    access_key: std::env::var("DEV_S3_ACCESS_KEY_ID")
+                        .map_err(|_| Error::Unavailable)?,
+                    secret_key: std::env::var("DEV_S3_SECRET_ACCESS_KEY")
+                        .map_err(|_| Error::Unavailable)?,
+                    session_token: None,
+                },
+                expires_at: SystemTime::now() + Duration::from_secs(600),
+            })
         })
     }
     fn storage_credentials(&self, request: Request) -> Resolution<'_, StorageCredentials> {
@@ -116,7 +177,7 @@ impl AgentDestinationPolicy for DestinationPolicy {
     }
 }
 
-pub(super) async fn storage_client() -> anyhow::Result<aws_sdk_s3::Client> {
+pub(crate) async fn storage_client() -> anyhow::Result<aws_sdk_s3::Client> {
     let endpoint = std::env::var("VIGILO_BLOB_TEST_ENDPOINT")
         .or_else(|_| std::env::var("DEV_S3_PORT").map(|p| format!("http://127.0.0.1:{p}")))?;
     Ok(aws_sdk_s3::Client::from_conf(

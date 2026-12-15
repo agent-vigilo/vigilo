@@ -55,11 +55,9 @@ fn durable_round_trip_preserves_binary_text_order_and_shared_decoding() {
         packet.payload.len(),
         packet.metadata.original_length.unwrap() as usize + 7
     );
-    let stored = RetainedResponse::from_storage(
-        packet.metadata_json().unwrap(),
-        packet.payload.as_ref().clone(),
-    )
-    .unwrap();
+    let stored =
+        RetainedResponse::from_storage(packet.metadata_json().unwrap(), packet.payload.to_vec())
+            .unwrap();
     let mapped = stored.reconstruct().unwrap();
     assert_eq!(mapped.original.content_type(), Some("application/json"));
     let OutputItem::Message { content, .. } = &mapped.items.unwrap()[0] else {
@@ -111,22 +109,22 @@ fn corrupt_payload_configuration_versions_and_ranges_fail_closed() {
     let mut changed_metadata = packet.metadata_json().unwrap();
     changed_metadata["items"][0]["content"][0]["media_type"] = json!("application/json");
     assert!(
-        RetainedResponse::from_storage(changed_metadata, packet.payload.as_ref().clone()).is_err(),
+        RetainedResponse::from_storage(changed_metadata, packet.payload.to_vec()).is_err(),
         "metadata changes must not silently alter retained interpretation"
     );
-    let mut payload = packet.payload.as_ref().clone();
+    let mut payload = packet.payload.to_vec();
     payload[0] ^= 1;
     assert!(RetainedResponse::from_storage(packet.metadata_json().unwrap(), payload).is_err());
     let mut metadata = packet.metadata_json().unwrap();
     metadata["schema_version"] = json!("2.0.0");
-    assert!(RetainedResponse::from_storage(metadata, packet.payload.as_ref().clone()).is_err());
+    assert!(RetainedResponse::from_storage(metadata, packet.payload.to_vec()).is_err());
     let mut metadata = packet.metadata_json().unwrap();
     metadata["configuration_hash"] = json!(hash(b"wrong"));
-    assert!(RetainedResponse::from_storage(metadata, packet.payload.as_ref().clone()).is_err());
+    assert!(RetainedResponse::from_storage(metadata, packet.payload.to_vec()).is_err());
     let mut metadata = packet.metadata_json().unwrap();
     metadata["items"][0]["content"][1]["source"]["range"]["offset"] = json!(u64::MAX);
     let metadata = resign(metadata);
-    assert!(RetainedResponse::from_storage(metadata, packet.payload.as_ref().clone()).is_err());
+    assert!(RetainedResponse::from_storage(metadata, packet.payload.to_vec()).is_err());
     assert!(
         packet
             .validate_owner(
@@ -298,7 +296,7 @@ fn retained_references_cannot_amplify_reconstruction_beyond_budget() {
     let mut metadata = packet.metadata_json().unwrap();
     metadata["items"] = json!([{"type":"message","id":null,"role":null,"content":(0..5).map(|_| json!({"media_type":"application/octet-stream","source":{"representation":"original_range","offset":0,"byte_length":4*1024*1024}})).collect::<Vec<_>>()}]);
     let metadata = resign(metadata);
-    assert!(RetainedResponse::from_storage(metadata, packet.payload.as_ref().clone()).is_err());
+    assert!(RetainedResponse::from_storage(metadata, packet.payload.to_vec()).is_err());
 }
 
 fn resign(value: serde_json::Value) -> serde_json::Value {

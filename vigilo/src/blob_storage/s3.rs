@@ -365,6 +365,42 @@ impl Transport for S3Transport {
             reader: Box::new(result.body.into_async_read()),
         })
     }
+    async fn range(
+        &self,
+        object: &ObjectRef,
+        offset: u64,
+        length: u64,
+        no_progress: Duration,
+    ) -> Result<Download> {
+        let end = offset
+            .checked_add(length)
+            .filter(|n| *n <= object.byte_count && length > 0)
+            .ok_or_else(|| StorageError::new(ErrorKind::Invalid))?
+            - 1;
+        let result = self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(self.key(&object.key)?)
+            .range(format!("bytes={offset}-{end}"))
+            .set_version_id(object.revision.clone())
+            .customize()
+            .config_override(Self::request_config(no_progress))
+            .send()
+            .await
+            .map_err(classify)?;
+        let expected = format!("bytes {offset}-{end}/{}", object.byte_count);
+        if result.content_range() != Some(expected.as_str())
+            || result.content_length() != Some(length as i64)
+        {
+            return Err(StorageError::new(ErrorKind::Corrupt));
+        }
+        Ok(Download {
+            length,
+            revision: result.version_id,
+            reader: Box::new(result.body.into_async_read()),
+        })
+    }
     async fn delete_object(&self, key: &str) -> Result<()> {
         self.client
             .delete_object()

@@ -230,7 +230,7 @@ async fn bindings_are_exact_for_preparation_and_accepted_work_without_fallback()
         .unwrap();
     assert!(prepared.accepted_resources().is_none());
     assert_eq!(owner.binding_hash().unwrap(), preparation.binding_hash());
-    let (bound, _) = context
+    let (bound, _, _) = context
         .execution_resources(
             accepted.clone(),
             &FormatLimits::default(),

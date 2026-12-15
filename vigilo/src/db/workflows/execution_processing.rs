@@ -272,6 +272,7 @@ fn persisted_evaluator_manifest(
 pub(crate) struct RunEvaluatorCatalogEntry {
     pub(crate) http_policy: vigilo::evaluator_http::Snapshot,
     pub(crate) evaluator_id: Uuid,
+    pub(crate) evaluator_ref: String,
     pub(crate) evaluator_version: String,
     pub(crate) content_hash: String,
     pub(crate) abi: EvaluatorAbiIdentity,
@@ -368,6 +369,10 @@ pub(crate) fn build_pinned_evaluator_catalog(
                 evaluator.http_rules,
             )?,
             evaluator_id: evaluator.evaluator_id,
+            evaluator_ref: format!(
+                "{}/{}:{}",
+                identity.namespace, identity.name, identity.version
+            ),
             evaluator_version: identity.version,
             content_hash: evaluator.content_hash,
             abi: evaluator.abi,
@@ -1094,6 +1099,7 @@ async fn evaluate_case_execution(
                             attempt_id,
                             binding_id: binding.id.clone(),
                             evaluator_id: evaluator_entry.evaluator_id,
+                            evaluator_ref: evaluator_entry.evaluator_ref.clone(),
                             evaluator_version: evaluator_entry.evaluator_version.clone(),
                             evaluator_profile_id: profile_id.clone(),
                             evaluator_profile_version: profile_version.clone(),
@@ -1572,7 +1578,11 @@ pub(crate) async fn process_case_batch_execution(
     let parallelism = CASE_EXECUTION_PARALLELISM.min(cases.len().max(1));
     let mut processed = Vec::with_capacity(cases.len());
     let mut completed = Vec::new();
-    let window = if run_profile.harness.is_inline() {
+    // Hold at most one window of decoded packets plus a partial pack, even
+    // for profiles where decoded resources dwarf the original response.
+    let mut first_pending = 0;
+    let mut pending_bytes = 0;
+    let window = if run_profile.harness.is_inline() && response_identity.storage.is_none() {
         cases.len()
     } else {
         parallelism
@@ -1697,6 +1707,17 @@ pub(crate) async fn process_case_batch_execution(
                 if allocation.should_process
                     && let Some(processed) = &mut outcome.processed
                 {
+                    // Release scarce media spools before admitting another case.
+                    if let Some(packet) = processed.terminal_transition.response_evidence.as_mut()
+                        && packet.stream().is_some()
+                    {
+                        response_identity
+                            .storage
+                            .as_ref()
+                            .ok_or_else(|| anyhow::anyhow!("missing response store"))?
+                            .publish(db, chunk, &mut [packet])
+                            .await?;
+                    }
                     processed.terminal_transition.http_policy_revisions = evaluation_plan
                         .evaluator_bindings
                         .iter()
@@ -1718,10 +1739,25 @@ pub(crate) async fn process_case_batch_execution(
                 completed.push(persistence);
             }
             if let Some(outcome) = outcome.processed {
+                if let Some(packet) = &outcome.terminal_transition.response_evidence {
+                    pending_bytes += packet.payload().len();
+                }
                 processed.push(outcome);
             }
         }
 
+        if let Some(storage) = &response_identity.storage
+            && (pending_bytes >= crate::response_storage::PACK_BYTES || range.end == cases.len())
+        {
+            let mut packets = processed[first_pending..]
+                .iter_mut()
+                .filter_map(|p| p.terminal_transition.response_evidence.as_mut())
+                .filter(|p| p.location().is_none() && !p.payload().is_empty())
+                .collect::<Vec<_>>();
+            storage.publish(db, chunk, &mut packets).await?;
+            first_pending = processed.len();
+            pending_bytes = 0;
+        }
         for allocation in &mut allocations[range] {
             allocation.deferred_output = None;
         }
@@ -2007,6 +2043,7 @@ mod tests {
         RunEvaluatorCatalogEntry {
             http_policy: vigilo::evaluator_http::Snapshot::new(Uuid::nil(), vec![]).unwrap(),
             evaluator_id: Uuid::nil(),
+            evaluator_ref: "test/score:1.0.0".to_string(),
             evaluator_version: "1.0.0".to_string(),
             content_hash: "artifact-hash".to_string(),
             abi: crate::evaluator_abi::current_identity(),

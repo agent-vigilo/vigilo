@@ -24,6 +24,7 @@ pub(super) struct Databases {
     pub urls: Vec<String>,
     pub names: Vec<String>,
     pub roles: [String; 4],
+    pub response_reader: String,
     pub operator: String,
     pub submitter: String,
 }
@@ -42,6 +43,7 @@ impl Databases {
                 format!("hosted_{id}_control"),
                 format!("hosted_{id}_execution"),
             ],
+            response_reader: format!("response_{id}"),
             operator: format!("op_{id}"),
             submitter: format!("submit_{id}"),
             roles: [
@@ -233,7 +235,11 @@ impl Databases {
             .await?;
         }
         for base in &self.bases {
-            for role in self.roles.iter().chain([&self.operator, &self.submitter]) {
+            for role in
+                self.roles
+                    .iter()
+                    .chain([&self.operator, &self.submitter, &self.response_reader])
+            {
                 sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP ROLE IF EXISTS {role}")))
                     .execute(base)
                     .await?;

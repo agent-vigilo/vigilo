@@ -159,13 +159,29 @@ impl AgentRequestFormat {
 
 pub(crate) fn validate_request_format(run_profile: &RunProfile) -> anyhow::Result<()> {
     requested_agent(run_profile)?;
-    run_profile.harness.validate(true)?;
     if let Some(response) = &run_profile.agent.response
         && let vigilo::response::Interpretation::Json { mapping } = &response.interpretation
     {
         mapping.validate().map_err(anyhow::Error::msg)?;
     }
     let format = AgentRequestFormat::from_profile(run_profile)?;
+    if let Some(media) = run_profile.agent.config.get("response_media_type") {
+        anyhow::ensure!(
+            matches!(media.as_str(), Some("image/png" | "video/mp4")),
+            "unsupported agent.config.response_media_type"
+        );
+        anyhow::ensure!(
+            format == AgentRequestFormat::VigiloCase
+                && run_profile.agent.response.as_ref().is_none_or(|c| matches!(
+                    c.interpretation,
+                    vigilo::response::Interpretation::Raw {}
+                )),
+            "raw media requires inline vigilo_case Direct Probe without JSON mapping or identity pointers"
+        );
+        run_profile.harness.validate_streamed_media()?;
+    } else {
+        run_profile.harness.validate(true)?;
+    }
     if let Harness::DirectProbe {
         require_executed_agent,
         executed_agent_pointer,
@@ -390,6 +406,7 @@ fn response_body_excerpt(body: &str) -> String {
 /// Preserve complete response bytes without guessing a provider envelope.
 pub(crate) fn captured_output(body: vigilo::response::CapturedBody) -> AgentOutput {
     AgentOutput {
+        streamed_body: None,
         captured_body: Some(body),
         mapping: None,
         text: None,
@@ -471,7 +488,7 @@ async fn invoke_inner(
     }
     let limits = services
         .limits
-        .resolve(http)
+        .resolve_profile(run_profile)
         .map_err(|err| Failure::terminal(Kind::Configuration, err))?;
     let max_retry_after = http
         .max_retry_after_secs
@@ -604,6 +621,26 @@ async fn invoke_inner(
     let request = request
         .body(transport::Body::from(bytes::Bytes::from(request_body)))
         .map_err(|_| Failure::terminal(Kind::Configuration, "invalid agent HTTP request"))?;
+    let writer = if let Some(media) = run_profile
+        .agent
+        .config
+        .get("response_media_type")
+        .and_then(Value::as_str)
+    {
+        let limit = limits
+            .max_streamed_response_bytes
+            .ok_or_else(|| Failure::terminal(Kind::Configuration, "media capture is disabled"))?;
+        let writer = tokio::time::timeout_at(
+            deadline,
+            crate::contracts::evaluator::stream::Writer::start(media, limit),
+        )
+        .await
+        .map_err(|_| Failure::timeout("media spool admission timed out"))?
+        .map_err(|_| Failure::terminal(Kind::Transport, "media spool unavailable"))?;
+        Some((writer, limit))
+    } else {
+        None
+    };
     observation.start_http();
     let response = client.execute(request, deadline).await?;
     let status = response.status();
@@ -623,6 +660,15 @@ async fn invoke_inner(
             max_retry_after,
         )
     });
+    if status.is_success()
+        && let Some((writer, limit)) = writer
+    {
+        let body = capture::stream(response, limit, deadline, writer).await?;
+        observation.finish_http();
+        let mut output: AgentOutput = serde_json::from_value(json!({}))?;
+        output.streamed_body = Some(body);
+        return Ok(output);
+    }
     let capture_limit = if format == AgentRequestFormat::Native && status.is_success() {
         wire::MAX_OUTCOME_BYTES as u64
     } else {

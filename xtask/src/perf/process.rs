@@ -516,7 +516,7 @@ impl ProcessGroup {
 
 /// Samples only the executed child's high-water mark, never its inherited harness heap.
 #[cfg(target_os = "linux")]
-fn linux_peak_rss_bytes(process_id: u32) -> Option<u64> {
+pub(super) fn linux_peak_rss_bytes(process_id: u32) -> Option<u64> {
     linux_exec_completed(process_id)?;
     let status = std::fs::read_to_string(format!("/proc/{process_id}/status")).ok()?;
     status.lines().find_map(|line| {
@@ -582,7 +582,7 @@ fn rusage_peak_rss_bytes(_usage: &libc::rusage) -> Option<u64> {
 }
 
 #[cfg(unix)]
-fn timeval_ns(value: libc::timeval) -> i128 {
+pub(super) fn timeval_ns(value: libc::timeval) -> i128 {
     i128::from(value.tv_sec)
         .saturating_mul(1_000_000_000)
         .saturating_add(i128::from(value.tv_usec).saturating_mul(1_000))

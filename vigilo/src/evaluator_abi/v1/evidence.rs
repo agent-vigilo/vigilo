@@ -58,7 +58,9 @@ pub(super) fn validate(
             }
         }
     }
-    if (requirements.original_body && output.captured_body.is_none())
+    if (requirements.original_body
+        && output.captured_body.is_none()
+        && output.streamed_body.is_none())
         || (needs_mapping && (items.is_none() || output.captured_body.is_none()))
         || requirements
             .content_media_types
@@ -81,10 +83,14 @@ pub(super) fn bind(
     host: &mut EvaluatorHost,
     output: &AgentOutput,
 ) -> anyhow::Result<Option<w::ResponseEvidence>> {
-    let Some(body) = &output.captured_body else {
-        return Ok(None);
+    let original = match (&output.captured_body, &output.streamed_body) {
+        (Some(body), None) => host.install_response_body(body.clone())?,
+        (None, Some(body)) if output.mapping.is_none() => {
+            host.install_response_body(body.clone())?
+        }
+        (None, None) => return Ok(None),
+        _ => anyhow::bail!("ambiguous response evidence"),
     };
-    let original = host.install_response_body(body.clone())?;
     let mut evidence = w::ResponseEvidence {
         schema_version: "1.0.0".into(),
         body: w::BodyMetadata {

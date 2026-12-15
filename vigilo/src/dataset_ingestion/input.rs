@@ -40,30 +40,33 @@ use tokio::sync::{
 };
 use tokio_util::sync::CancellationToken;
 
+use super::sources::{
+    CaseFiles,
+    Root,
+    Rows,
+};
 use crate::contracts::{
     case_storage::{
         identity::{
             DatasetIdentity,
             DatasetIdentityBuilder,
             canonical_json,
-            case_hash,
         },
         *,
     },
-    run::{
-        DatasetCase,
-        RunDataset,
-    },
+    run::DatasetCase,
 };
 
 static PREPARATION: std::sync::OnceLock<Arc<Semaphore>> = std::sync::OnceLock::new();
 const MIB: u64 = 1024 * 1024;
 const SPOOL_CAP: u64 = 8 * 1024 * MIB;
-const SOURCE_CAP: u64 = 8 * 1024 * MIB;
-const DOCUMENT_CAP: u64 = 8 * MIB;
+pub(crate) const SOURCE_CAP: u64 = 8 * 1024 * MIB;
+pub(crate) const DOCUMENT_CAP: u64 = 8 * MIB;
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub(crate) enum InputFormat {
+    #[value(skip)]
+    Inline,
     Json,
     Yaml,
     Jsonl,
@@ -77,11 +80,64 @@ struct Header {
 
 pub(crate) struct Prepared {
     pub records: tempfile::NamedTempFile,
+    pub(super) ids: tempfile::TempDir,
     pub fields: DatasetSourceFields,
     pub identity: DatasetIdentity,
     pub limits: FormatLimits,
     _reservation: OwnedSemaphorePermit,
 }
+impl Prepared {
+    /// Recompute ordered membership only when a retry omitted the dataset
+    /// UUID and the authorized registration already chose one. No source
+    /// is reopened and no database connection is held during the pass.
+    pub(crate) async fn reconcile(
+        &mut self,
+        stored: &DatasetIdentity,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        if self.identity == *stored {
+            return Ok(());
+        }
+        ensure!(
+            self.fields.generated_id.is_some()
+                && self.identity.dataset_hash == stored.dataset_hash
+                && self.identity.files_hash == stored.files_hash,
+            "dataset changed while resuming run"
+        );
+        let mut fields = self.fields.clone();
+        fields.generated_id = Some(stored.dataset_id);
+        let limits = self.limits.clone();
+        let file = self.records.reopen()?;
+        let token = cancel.child_token();
+        let _guard = token.clone().drop_guard();
+        let (fields, hash, version, count) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut reader = BufReader::new(file);
+            let mut builder = DatasetIdentityBuilder::new(&fields, &limits)?;
+            loop {
+                cancelled(&token)?;
+                let bytes = line(&mut reader, limits.segment.max_bytes)?;
+                if bytes.is_empty() {
+                    break;
+                }
+                builder.push(&serde_json::from_slice(&bytes)?)?;
+            }
+            let (hash, version, count) = builder.finish()?;
+            Ok((fields, hash, version, count))
+        })
+        .await??;
+        ensure!(
+            version == stored.dataset_version_id
+                && hash == stored.dataset_hash
+                && count == stored.case_count
+                && stored.dataset_version == self.identity.dataset_version,
+            "dataset membership changed during retry"
+        );
+        self.fields = fields;
+        self.identity = stored.clone();
+        Ok(())
+    }
+}
+
 /// Preparation is explicitly admitted once per process, including files retained
 /// during upload. Cancellation also interrupts the blocking parser/sorter.
 pub(crate) async fn prepare(
@@ -92,7 +148,16 @@ pub(crate) async fn prepare(
 ) -> Result<Prepared> {
     limits.validate()?;
     let reservation = reserve(cancel).await?;
-    prepared(path, format, limits, cancel, reservation, None).await
+    prepared(
+        path,
+        format,
+        limits,
+        cancel,
+        reservation,
+        None,
+        Root::Manifest,
+    )
+    .await
 }
 
 async fn reserve(cancel: &CancellationToken) -> Result<OwnedSemaphorePermit> {
@@ -108,6 +173,7 @@ async fn reserve(cancel: &CancellationToken) -> Result<OwnedSemaphorePermit> {
 /// the same parser/sorter as file inputs. No caller path is accepted or opened.
 pub(crate) async fn prepare_reader<R: tokio::io::AsyncRead + Unpin + Send>(
     reader: R,
+    files: Option<Arc<dyn CaseFiles>>,
     format: InputFormat,
     limits: FormatLimits,
     cancel: &CancellationToken,
@@ -140,6 +206,7 @@ pub(crate) async fn prepare_reader<R: tokio::io::AsyncRead + Unpin + Send>(
         cancel,
         reservation,
         Some(source),
+        Root::Reader(files),
     )
     .await
 }
@@ -151,16 +218,18 @@ async fn prepared(
     cancel: &CancellationToken,
     reservation: OwnedSemaphorePermit,
     source: Option<tempfile::NamedTempFile>,
+    root: Root,
 ) -> Result<Prepared> {
     let token = cancel.child_token();
     let _cancel_on_drop = token.clone().drop_guard();
     let (output, reservation) = tokio::task::spawn_blocking(move || {
         let _source = source;
-        prepare_sync(&path, format, limits, &token).map(|o| (o, reservation))
+        prepare_sync(&path, format, limits, &token, root).map(|o| (o, reservation))
     })
     .await??;
     Ok(Prepared {
         records: output.0,
+        ids: output.4,
         fields: output.1,
         identity: output.2,
         limits: output.3,
@@ -194,13 +263,86 @@ type Material = (
     DatasetSourceFields,
     DatasetIdentity,
     FormatLimits,
+    tempfile::TempDir,
 );
 fn prepare_sync(
     path: &Path,
     format: InputFormat,
     limits: FormatLimits,
     cancel: &CancellationToken,
+    root: Root,
 ) -> Result<Material> {
+    let records = tempfile::NamedTempFile::new()?;
+    let (fields, identity, ids) = scan(
+        path,
+        format,
+        &limits,
+        cancel,
+        records.reopen()?,
+        |_| Ok(()),
+        root,
+    )?;
+    Ok((records, fields, identity, limits, ids))
+}
+
+/// Inspect the same typed cases as ingestion under its preparation permit.
+/// Only the external ID sort needs scratch files. Charge canonical records
+/// against the upload quota without retaining a second dataset on disk.
+#[derive(Debug)]
+pub(crate) struct Inspection {
+    pub identity: DatasetIdentity,
+    pub supplied_id: Option<uuid::Uuid>,
+}
+pub(crate) async fn inspect<T: Send + 'static>(
+    path: std::path::PathBuf,
+    format: InputFormat,
+    cancel: &CancellationToken,
+    mut state: T,
+    visit: fn(&mut T, &DatasetCase) -> Result<()>,
+) -> Result<(T, Inspection)> {
+    let reservation = reserve(cancel).await?;
+    let token = cancel.child_token();
+    let _guard = token.clone().drop_guard();
+    tokio::task::spawn_blocking(move || {
+        let _permit = reservation;
+        let (fields, identity, _ids) = scan(
+            &path,
+            format,
+            &FormatLimits::default(),
+            &token,
+            std::io::sink(),
+            |case| visit(&mut state, case),
+            Root::Manifest,
+        )?;
+        Ok((
+            state,
+            Inspection {
+                supplied_id: fields.generated_id.is_none().then_some(identity.dataset_id),
+                identity,
+            },
+        ))
+    })
+    .await?
+}
+
+/// Bound reads even if the file grows after opening. One extra byte
+/// distinguishes an exactly full document from a truncated prefix.
+pub(crate) fn document(reader: impl Read, kind: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(DOCUMENT_CAP + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= DOCUMENT_CAP, "{kind} exceeds 8 MiB");
+    Ok(bytes)
+}
+
+fn scan(
+    path: &Path,
+    format: InputFormat,
+    limits: &FormatLimits,
+    cancel: &CancellationToken,
+    output: impl Write,
+    mut visit: impl FnMut(&DatasetCase) -> Result<()>,
+    root: Root,
+) -> Result<(DatasetSourceFields, DatasetIdentity, tempfile::TempDir)> {
     cancelled(cancel)?;
     let file = File::open(path).context("opening dataset input")?;
     ensure!(
@@ -212,27 +354,24 @@ fn prepare_sync(
         "dataset source exceeds 8 GiB"
     );
     let mut reader = BufReader::new(file);
-    let mut header_bytes = 0;
+    let header_bytes;
+    let mut rows = None;
     let (fields, mut conventional) = match format {
         InputFormat::Jsonl => {
-            let line = line(&mut reader, limits.source_bytes)?;
+            let line = line(&mut reader, limits.source_bytes).context("JSONL header at line 1")?;
             header_bytes = line.len() as u64;
-            let h: Header = serde_json::from_value(strict_json(&line)?)?;
+            let h: Header =
+                serde_json::from_value(strict_json(&line).context("JSONL header at line 1")?)
+                    .context("JSONL header at line 1")?;
             ensure!(
                 h.schema == "vigilo/dataset-upload/v1",
                 "unknown dataset upload schema"
             );
             (h.fields, None)
         }
-        InputFormat::Json | InputFormat::Yaml => {
-            let mut bytes = Vec::new();
-            (&mut reader)
-                .take(DOCUMENT_CAP + 1)
-                .read_to_end(&mut bytes)?;
-            ensure!(
-                bytes.len() as u64 <= DOCUMENT_CAP,
-                "JSON/YAML dataset exceeds 8 MiB; use the versioned JSONL upload format"
-            );
+        InputFormat::Json | InputFormat::Yaml | InputFormat::Inline => {
+            let bytes = document(&mut reader, "JSON/YAML dataset")?;
+            header_bytes = bytes.len() as u64;
             let mut value = match format {
                 InputFormat::Json => strict_json(&bytes)?,
                 _ => yaml(&bytes)?,
@@ -243,20 +382,29 @@ fn prepare_sync(
             let cases = object
                 .remove("cases")
                 .context("dataset cases are missing")?;
-            let cases = match cases {
-                Value::Array(cases) => cases,
-                _ => anyhow::bail!("dataset cases must be an array"),
-            };
-            (value, Some(cases.into_iter()))
+            match cases {
+                Value::Array(cases) => (value, Some(cases.into_iter())),
+                Value::Object(_) => {
+                    ensure!(
+                        !matches!(format, InputFormat::Inline),
+                        "cases.files requires a dataset file"
+                    );
+                    rows = Some(Rows::new(cases, root, path)?);
+                    (value, None)
+                }
+                _ => anyhow::bail!("dataset cases must be an array or files selection"),
+            }
         }
     };
-    let fields = DatasetSourceFields {
+    let mut fields = DatasetSourceFields {
         schema: StorageFormat::DatasetSourceFields,
         cases_present: true,
+        generated_id: fields.get("dataset_id").is_none().then(uuid::Uuid::now_v7),
+        files: Vec::new(),
         fields,
     };
-    encode(&fields, &limits)?;
-    let dataset: RunDataset = serde_json::from_value(fields.fields.clone())?;
+    encode(&fields, limits)?;
+    let dataset = fields.resolved()?;
     ensure!(
         dataset
             .dataset_version
@@ -264,23 +412,31 @@ fn prepare_sync(
             .is_none_or(|v| v.len() <= 1024),
         "dataset version exceeds 1024 bytes"
     );
-    let mut identity = DatasetIdentityBuilder::new(&fields, &limits)?;
-    let records = tempfile::NamedTempFile::new()?;
-    let mut output = BufWriter::new(records.reopen()?);
+    let mut identity = DatasetIdentityBuilder::new(&fields, limits)?;
+    let mut output = BufWriter::new(output);
+    let mut number = 1_u64;
     let ids = tempfile::tempdir()?;
     let mut idfile = BufWriter::new(File::create(ids.path().join("ids"))?);
     let mut quota = Quota { used: 0 };
-    let mut count = 0_i32;
     let mut source_bytes = header_bytes;
     loop {
         cancelled(cancel)?;
-        let source = if let Some(cases) = conventional.as_mut() {
+        let location = || match format {
+            InputFormat::Jsonl => format!("JSONL line {}", number + 1),
+            _ => format!("dataset case {number}"),
+        };
+        let source = if let Some(files) = rows.as_mut() {
+            let Some(source) = files.next(limits.segment.max_bytes, &mut source_bytes)? else {
+                break;
+            };
+            source
+        } else if let Some(cases) = conventional.as_mut() {
             match cases.next() {
                 Some(v) => v,
                 None => break,
             }
         } else {
-            let raw = line(&mut reader, limits.segment.max_bytes)?;
+            let raw = line(&mut reader, limits.segment.max_bytes).with_context(location)?;
             if raw.is_empty() {
                 break;
             }
@@ -288,45 +444,62 @@ fn prepare_sync(
                 .checked_add(raw.len() as u64)
                 .context("source byte overflow")?;
             ensure!(source_bytes <= SOURCE_CAP, "dataset source exceeds 8 GiB");
-            strict_json(&raw)?
+            strict_json(&raw).with_context(location)?
         };
-        let case: DatasetCase = serde_json::from_value(source.clone())?;
-        let record = CaseRecord {
-            case_ordinal: count,
-            case_hash: case_hash(&case)?,
-            source,
+        let location = || match &rows {
+            Some(files) => format!("{}:{}", files.ranges.last().unwrap().path, files.line),
+            None => location(),
         };
-        identity.push(&record)?;
-        // The segment builder also checks envelope/header fit later. Bound each
-        // canonical record here before committing bytes to the validation spool.
+        let (record, case) = identity.push_source(source).with_context(location)?;
+        let id = case.id;
+        visit(&case).with_context(location)?;
+        drop(case);
         let encoded = serde_json::to_vec(&canonical_json(&serde_json::to_value(&record)?))?;
-        ensure!(
-            encoded.len() < limits.segment.max_bytes,
-            "case record exceeds segment byte limit"
-        );
-        quota.add(encoded.len() + 1 + 16)?;
+        // Include the segment header and both LF delimiters for a case
+        // that would need an entire segment to itself.
+        CaseSegmentBuilder::check_single(
+            dataset.dataset_id,
+            record.case_ordinal,
+            encoded.len(),
+            limits,
+        )
+        .with_context(location)?;
+        number += 1;
+        quota.add(encoded.len() + 1 + 20)?;
         output.write_all(&encoded)?;
         output.write_all(b"\n")?;
-        idfile.write_all(case.id.as_bytes())?;
-        count = count.checked_add(1).context("case count exceeds i32")?;
+        idfile.write_all(id.as_bytes())?;
+        idfile.write_all(&record.case_ordinal.to_be_bytes())?;
     }
     output.flush()?;
     idfile.flush()?;
     drop(output);
     drop(idfile);
-    unique_ids(ids.path(), count as usize, &mut quota, cancel)?;
     let (dataset_hash, dataset_version_id, case_count) = identity.finish()?;
+    if let Some(files) = rows {
+        fields.files = files.ranges;
+        encode(&fields, limits)?;
+    }
+    let files_hash = fields.files_hash()?;
+    unique_ids(
+        ids.path(),
+        case_count as usize,
+        &mut quota,
+        cancel,
+        &fields.files,
+        matches!(format, InputFormat::Jsonl),
+    )?;
     Ok((
-        records,
         fields,
         DatasetIdentity {
             dataset_id: dataset.dataset_id,
             dataset_version: dataset.dataset_version,
             dataset_version_id,
             dataset_hash,
+            files_hash,
             case_count,
         },
-        limits,
+        ids,
     ))
 }
 
@@ -344,8 +517,8 @@ pub(super) fn line(reader: &mut impl BufRead, cap: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_id(reader: &mut impl Read) -> Result<Option<[u8; 16]>> {
-    let mut id = [0_u8; 16];
+fn read_id(reader: &mut impl Read) -> Result<Option<[u8; 20]>> {
+    let mut id = [0_u8; 20];
     let n = reader.read(&mut id[..1])?;
     if n == 0 {
         return Ok(None);
@@ -358,14 +531,38 @@ fn unique_ids(
     count: usize,
     quota: &mut Quota,
     cancel: &CancellationToken,
+    files: &[SourceFile],
+    jsonl: bool,
 ) -> Result<()> {
+    let location = |key: &[u8; 20]| {
+        let ordinal = i32::from_be_bytes(key[16..].try_into().unwrap());
+        let index = files.partition_point(|f| f.end <= ordinal);
+        if let Some(file) = files.get(index) {
+            let start = if index == 0 { 0 } else { files[index - 1].end };
+            format!("{}:{}", file.path, ordinal - start + 1)
+        } else if jsonl {
+            format!("JSONL line {}", i64::from(ordinal) + 2)
+        } else {
+            format!("case {}", ordinal + 1)
+        }
+    };
+    let distinct = |a: &[u8; 20], b: &[u8; 20]| -> Result<()> {
+        ensure!(
+            a[..16] != b[..16],
+            "duplicate case ID {} at {}, first seen at {}",
+            uuid::Uuid::from_slice(&a[..16])?,
+            location(b),
+            location(a)
+        );
+        Ok(())
+    };
     let source = dir.join("ids");
     let mut input = BufReader::new(File::open(&source)?);
     let mut runs = 0;
     loop {
         cancelled(cancel)?;
-        let mut chunk = Vec::with_capacity(65536);
-        while chunk.len() < 65536 {
+        let mut chunk = Vec::with_capacity(1_048_576 / 20);
+        while chunk.len() < 1_048_576 / 20 {
             match read_id(&mut input)? {
                 Some(id) => chunk.push(id),
                 None => break,
@@ -375,18 +572,24 @@ fn unique_ids(
             break;
         }
         chunk.sort_unstable();
-        ensure!(!chunk.windows(2).any(|w| w[0] == w[1]), "duplicate case ID");
+        for pair in chunk.windows(2) {
+            distinct(&pair[0], &pair[1])?;
+        }
         let mut file = BufWriter::new(File::create(dir.join(format!("0-{runs}")))?);
         for id in chunk {
-            quota.add(16)?;
+            quota.add(20)?;
             file.write_all(&id)?;
         }
         file.flush()?;
         runs += 1;
     }
     drop(input);
-    std::fs::remove_file(source)?;
-    quota.used -= count as u64 * 16;
+    // Keep the ordered ID stream for bounded base-page lookups. Charge it
+    // against the same scratch quota until the preparation is dropped.
+    ensure!(
+        std::fs::metadata(source)?.len() == count as u64 * 20,
+        "case ID spool mismatch"
+    );
     let mut level = 0;
     while runs > 1 {
         let mut next = 0;
@@ -414,9 +617,11 @@ fn unique_ids(
                     cancelled(cancel)?;
                 }
                 steps += 1;
-                ensure!(previous != Some(id), "duplicate case ID");
+                if let Some(prev) = previous {
+                    distinct(&prev, &id)?;
+                }
                 previous = Some(id);
-                quota.add(16)?;
+                quota.add(20)?;
                 output.write_all(&id)?;
                 if let Some(id) = read_id(&mut readers[index])? {
                     heap.push(std::cmp::Reverse((id, index)));
@@ -433,6 +638,9 @@ fn unique_ids(
         }
         runs = next;
         level += 1;
+    }
+    if runs > 0 {
+        std::fs::remove_file(dir.join(format!("{level}-0")))?;
     }
     Ok(())
 }
@@ -534,7 +742,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    fn prepare_text(bytes: &[u8], format: InputFormat) -> Result<Material> {
+    pub(super) fn prepare_text(bytes: &[u8], format: InputFormat) -> Result<Material> {
         let mut f = tempfile::NamedTempFile::new()?;
         f.write_all(bytes)?;
         prepare_sync(
@@ -542,6 +750,7 @@ mod tests {
             format,
             FormatLimits::default(),
             &CancellationToken::new(),
+            Root::Reader(None),
         )
     }
     fn jsonl(mut value: Value) -> Vec<u8> {
@@ -570,7 +779,7 @@ mod tests {
             (yaml.as_slice(), InputFormat::Yaml),
             (streaming.as_slice(), InputFormat::Jsonl),
         ] {
-            let (_, _, identity, _) = prepare_text(bytes, format).unwrap();
+            let (_, _, identity, _, _) = prepare_text(bytes, format).unwrap();
             assert_eq!(
                 identity.dataset_hash,
                 expected["dataset_hash"].as_str().unwrap()
@@ -582,6 +791,35 @@ mod tests {
             assert_eq!(identity.case_count, 3);
         }
     }
+
+    #[test]
+    fn preparation_hashes_each_case_once_and_spools_exact_records() {
+        use crate::contracts::case_storage::identity::CASE_HASH_COUNT;
+
+        let json = include_bytes!("../cli/commands/run/fixtures/dataset-identity.json");
+        let expected = include_bytes!("../../fixtures/examples/case-storage/cases.jsonl");
+        let (_, records) =
+            expected.split_at(expected.iter().position(|b| *b == b'\n').unwrap() + 1);
+        let before = CASE_HASH_COUNT.get();
+        let (file, _, identity, _, _) = prepare_text(json, InputFormat::Json).unwrap();
+        assert_eq!(std::fs::read(file.path()).unwrap(), records);
+        assert_eq!(CASE_HASH_COUNT.get() - before, identity.case_count as usize);
+        let path = file.path().to_owned();
+        drop(file);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn preparation_rejects_blank_task_type_before_spooling() {
+        let mut input: Value = serde_json::from_slice(include_bytes!(
+            "../cli/commands/run/fixtures/dataset-identity.json"
+        ))
+        .unwrap();
+        input["cases"][1]["task_type"] = json!("  ");
+        let error = prepare_text(&jsonl(input), InputFormat::Jsonl).unwrap_err();
+        assert!(format!("{error:#}").contains("case task_type is empty"));
+    }
+
     #[test]
     fn invalid_suffix_duplicate_ids_and_fields_fail_before_upload() {
         let value: Value = serde_json::from_slice(include_bytes!(
@@ -617,6 +855,20 @@ mod tests {
         );
     }
     #[test]
+    fn document_stops_after_the_first_excess_byte_and_rejects_deep_input() {
+        let exact = std::io::repeat(b' ').take(DOCUMENT_CAP);
+        assert_eq!(
+            document(exact, "profile").unwrap().len() as u64,
+            DOCUMENT_CAP
+        );
+        let mut oversized = std::io::repeat(b' ').take(DOCUMENT_CAP + 100);
+        assert!(document(&mut oversized, "dataset").is_err());
+        assert_eq!(oversized.limit(), 99);
+        let deep = format!("{}0{}", "[".repeat(129), "]".repeat(129));
+        assert!(strict_json(deep.as_bytes()).is_err());
+        assert!(yaml(deep.as_bytes()).is_err());
+    }
+    #[test]
     fn bounded_line_and_yaml_expansion_are_fail_closed() {
         for input in [b"123456789\n".as_slice(), b"123", b"\n"] {
             assert!(line(&mut std::io::Cursor::new(input), 8).is_err());
@@ -644,6 +896,7 @@ mod tests {
             for i in 0..count {
                 let n = if duplicate && i == count - 1 { 0 } else { i };
                 file.write_all(&(n as u128).to_be_bytes()).unwrap();
+                file.write_all(&(i as i32).to_be_bytes()).unwrap();
             }
             file.flush().unwrap();
             drop(file);
@@ -651,9 +904,11 @@ mod tests {
                 dir.path(),
                 count,
                 &mut Quota {
-                    used: count as u64 * 16,
+                    used: count as u64 * 20,
                 },
                 &CancellationToken::new(),
+                &[],
+                false,
             );
             assert_eq!(result.is_err(), duplicate);
         }
@@ -694,5 +949,160 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use std::fs;
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn local(path: &Path) -> Result<Material> {
+        prepare_sync(
+            path,
+            InputFormat::Yaml,
+            FormatLimits::default(),
+            &CancellationToken::new(),
+            Root::Manifest,
+        )
+    }
+    #[test]
+    fn ordered_files_pin_boundaries_without_changing_authored_data() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("manifest.yaml");
+        let files = |names: &str| {
+            fs::write(
+                &path,
+                format!(
+                    "dataset_id: 018f1111-1111-7111-8111-111111111111\ncases:\n  files: [{names}]\n"
+                ),
+            )
+        };
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        let row = |i| format!("{}\r\n", json!({"task_type":"test","input":i,"extra":true}));
+        fs::write(&a, row(1))?;
+        fs::write(&b, row(2) + &row(3))?;
+        files("b, a")?;
+        let (records, fields, first, _, _) = local(&path)?;
+        assert_eq!(
+            fields
+                .files
+                .iter()
+                .map(|f| (&*f.path, f.end))
+                .collect::<Vec<_>>(),
+            [("b", 2), ("a", 3)]
+        );
+        let data = fs::read_to_string(records.path())?;
+        let rows = data
+            .lines()
+            .map(serde_json::from_str::<CaseRecord>)
+            .collect::<Result<Vec<_>, _>>()?;
+        for (r, i) in rows.iter().zip([2, 3, 1]) {
+            assert_eq!(r.source["input"], i);
+            assert!(r.source.get("id").is_none());
+            assert_eq!(r.validate()?.id.get_version_num(), 8);
+        }
+        assert_eq!(fs::read_to_string(&a)?, row(1));
+        files("a,b")?;
+        assert_ne!(local(&path)?.2.dataset_version_id, first.dataset_version_id);
+        fs::rename(&a, dir.path().join("c"))?;
+        assert!(local(&path).is_err());
+        files("b,c")?;
+        let renamed = local(&path)?.2;
+        assert_eq!(renamed.dataset_version_id, first.dataset_version_id);
+        assert_eq!(renamed.dataset_hash, first.dataset_hash);
+        assert_ne!(renamed.files_hash, first.files_hash);
+        fs::write(&b, row(2) + &row(1))?;
+        let err = format!("{:#}", local(&path).unwrap_err());
+        assert!(err.contains("b:2") && err.contains("c:1"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn file_sources_reject_invalid_framing_aliases_and_implicit_authority() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("manifest");
+        let a = dir.path().join("a");
+        let spec = "cases: {files: [a]}";
+        fs::write(&path, spec)?;
+        for invalid in [
+            "",
+            "\n",
+            "{}",
+            "{}\n",
+            "[]\n",
+            "{\"task_type\":\"x\",\"input\":{\"a\":0,\"a\":1}}\n",
+            "{\"task_type\":\"x\",\"input\":0}\ninvalid\n",
+        ] {
+            fs::write(&a, invalid)?;
+            assert!(local(&path).is_err());
+        }
+        fs::write(&a, "{\"task_type\":\"x\",\"input\":0}\n")?;
+        assert!(
+            prepare_sync(
+                &path,
+                InputFormat::Yaml,
+                FormatLimits::default(),
+                &CancellationToken::new(),
+                Root::Reader(None)
+            )
+            .is_err()
+        );
+        assert!(local(&path).is_ok());
+        fs::hard_link(&a, dir.path().join("alias"))?;
+        for names in ["[]", "[a,a]", "[a,alias]", "[../a]", "[/a]", "[a,missing]"] {
+            fs::write(&path, format!("cases: {{files: {names}}}"))?;
+            assert!(local(&path).is_err());
+        }
+        for spec in [
+            "cases: {files: [a], bundled: []}",
+            "cases: {files: [a], sources: []}",
+        ] {
+            fs::write(&path, spec)?;
+            assert!(local(&path).is_err());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&a, dir.path().join("sym"))?;
+            fs::write(&path, "cases: {files: [sym]}")?;
+            assert!(local(&path).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_omission_requests_uuids_and_supplied_case_ids_skip_derivation() -> Result<()> {
+        use crate::contracts::case_storage::identity::GENERATED_COUNT;
+        let row = json!({"task_type":"test","input":1});
+        let mut value = json!({"cases":[row]});
+        let parse =
+            |v: &Value| super::tests::prepare_text(&serde_json::to_vec(v)?, InputFormat::Json);
+        GENERATED_COUNT.set(0);
+        let (records, fields, first, _, _) = parse(&value)?;
+        assert_eq!(GENERATED_COUNT.get(), 1);
+        assert_eq!(fields.generated_id, Some(first.dataset_id));
+        assert_eq!(first.dataset_id.get_version_num(), 7);
+        assert_ne!(parse(&value)?.2.dataset_id, first.dataset_id);
+        let record: CaseRecord = serde_json::from_reader(records.reopen()?)?;
+        value["dataset_id"] = json!(first.dataset_id);
+        value["cases"][0]["id"] = json!(record.generated_id);
+        GENERATED_COUNT.set(0);
+        let resolved = parse(&value)?.2;
+        assert_eq!(GENERATED_COUNT.get(), 0);
+        assert_eq!(first.dataset_version_id, resolved.dataset_version_id);
+        assert_ne!(first.dataset_hash, resolved.dataset_hash);
+        for id in [Value::Null, json!("bad"), json!(uuid::Uuid::nil())] {
+            let mut bad = value.clone();
+            bad["dataset_id"] = id.clone();
+            assert!(parse(&bad).is_err());
+            let mut bad = value.clone();
+            bad["cases"][0]["id"] = id;
+            assert!(parse(&bad).is_err());
+        }
+        Ok(())
     }
 }

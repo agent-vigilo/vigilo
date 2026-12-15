@@ -84,17 +84,17 @@ impl UserClient {
 
     pub(super) fn new_export(
         config: UserConfig,
-        sensitive: bool,
+        domain: super::export::Domain,
         functions: BTreeMap<String, Vec<String>>,
     ) -> Result<Self, Error> {
-        Self::configured(config, Some(sensitive), functions)
+        Self::configured(config, Some(domain), functions)
     }
 
     /// Copies export trust per fixed alias into connection guards. Ordinary
     /// status/summary construction supplies no export trust and keeps its guards.
     fn configured(
         config: UserConfig,
-        export: Option<bool>,
+        export: Option<super::export::Domain>,
         functions: BTreeMap<String, Vec<String>>,
     ) -> Result<Self, Error> {
         // Reuse the standalone configuration validation without opening its pools.
@@ -145,8 +145,8 @@ impl UserClient {
                     let functions = functions.clone();
                     Box::pin(async move {
                         scope::validate_connection(connection, &role).await?;
-                        if let Some(sensitive) = export {
-                            super::export::validate_connection(connection, sensitive, &functions)
+                        if let Some(domain) = export {
+                            super::export::validate_connection(connection, domain, &functions)
                                 .await?;
                         }
                         Ok(())

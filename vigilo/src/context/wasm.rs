@@ -119,9 +119,10 @@ impl EvaluatorHost {
     /// Install immutable bytes in this store only. No handle survives store drop.
     pub(crate) fn install_response_body(
         &mut self,
-        body: vigilo::response::CapturedBody,
+        body: impl Into<resources::Source>,
     ) -> anyhow::Result<vigilo::response::BodyMetadata> {
-        let byte_length = body.bytes().len() as u64;
+        let body = body.into();
+        let byte_length = body.len();
         let content_type = body.content_type().map(str::to_owned);
         let mut table = resources::Resources::new(self.resource_max_bytes, self.resource_timeout)
             .map_err(|error| {

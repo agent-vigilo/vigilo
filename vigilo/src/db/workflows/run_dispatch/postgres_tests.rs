@@ -21,13 +21,23 @@ fn dispatched_shards(windows: &[DispatchedRun]) -> BTreeSet<i16> {
 }
 
 async fn seed_pending_run(pool: &PgPool, shard_chunk_counts: &[(i16, i32)]) -> Uuid {
+    let count = shard_chunk_counts
+        .iter()
+        .map(|(_, count)| *count as usize)
+        .sum();
+    seed_chunk_ranges(pool, shard_chunk_counts, &vec![1; count]).await
+}
+
+pub(in crate::db::workflows) async fn seed_chunk_ranges(
+    pool: &PgPool,
+    shard_chunk_counts: &[(i16, i32)],
+    widths: &[i32],
+) -> Uuid {
     let dataset_id = Uuid::now_v7();
     let dataset_version_id = Uuid::now_v7();
     let run_id = Uuid::now_v7();
-    let expected_execution_count = shard_chunk_counts
-        .iter()
-        .map(|(_, count)| *count)
-        .sum::<i32>();
+    let expected_execution_count: i32 = widths.iter().sum();
+    let mut widths = widths.iter().copied();
 
     sqlx::query(
         r#"
@@ -123,6 +133,7 @@ async fn seed_pending_run(pool: &PgPool, shard_chunk_counts: &[(i16, i32)]) -> U
         .unwrap();
 
         for _ in 0..*chunk_count {
+            let width = widths.next().unwrap();
             sqlx::query(
                 r#"
                     INSERT INTO run_chunks (
@@ -152,15 +163,16 @@ async fn seed_pending_run(pool: &PgPool, shard_chunk_counts: &[(i16, i32)]) -> U
             .bind(run_shard)
             .bind(dataset_version_id)
             .bind(ordinal)
-            .bind(ordinal + 1)
+            .bind(ordinal + width)
             .execute(pool)
             .await
             .unwrap();
 
-            ordinal += 1;
+            ordinal += width;
         }
     }
 
+    assert!(widths.next().is_none());
     run_id
 }
 
@@ -356,7 +368,7 @@ async fn run_status(pool: &PgPool, run_id: Uuid) -> String {
     .unwrap()
 }
 
-async fn chunk_ready_event_count(pool: &PgPool, run_id: Uuid) -> i64 {
+pub(in crate::db::workflows) async fn chunk_ready_event_count(pool: &PgPool, run_id: Uuid) -> i64 {
     sqlx::query_scalar::<_, i64>(
         r#"
             SELECT COUNT(*)::bigint
@@ -636,7 +648,7 @@ async fn concurrent_pending_run_start_emits_one_started_event(pool: PgPool) {
     assert_eq!(chunk_ready_event_count(&pool, run_id).await, 2);
 }
 
-async fn dispatch_pool(pool: &PgPool, connections: u32) -> PgPool {
+pub(in crate::db::workflows) async fn dispatch_pool(pool: &PgPool, connections: u32) -> PgPool {
     PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(Duration::from_secs(1))
@@ -645,7 +657,10 @@ async fn dispatch_pool(pool: &PgPool, connections: u32) -> PgPool {
         .unwrap()
 }
 
-fn fixed_dispatch_router(pool: &PgPool, connections: u32) -> database::DatabaseRouter {
+pub(in crate::db::workflows) fn fixed_dispatch_router(
+    pool: &PgPool,
+    connections: u32,
+) -> database::DatabaseRouter {
     database::DatabaseRouter::from_fixed_pools(
         database::Config::new(
             String::new(),
@@ -665,7 +680,7 @@ fn fixed_dispatch_router(pool: &PgPool, connections: u32) -> database::DatabaseR
     .unwrap()
 }
 
-async fn dispatch_colocated_claim(
+pub(in crate::db::workflows) async fn dispatch_colocated_claim(
     router: &database::DatabaseRouter,
     mut claim: ClaimedDispatchRoute,
     prepared: Option<&tokio::sync::Barrier>,

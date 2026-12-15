@@ -44,6 +44,7 @@ async fn fixture(db: &PgPool) -> (Upload, Lease) {
         dataset_version: None,
         dataset_version_id: Uuid::now_v7(),
         dataset_hash: "1".repeat(64),
+        files_hash: None,
         case_count: 3,
     };
     let row = begin(
@@ -646,4 +647,52 @@ async fn lease_expiring_while_waiting_for_row_lock_cannot_be_resurrected(db: PgP
             .contains("authority expired during lock acquisition"),
         "{error:#}"
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn concurrent_generated_ids_converge_before_claim_and_replay(db: PgPool) -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    std::fs::write(
+        file.path(),
+        r#"{"cases":[{"task_type":"classification","input":1}]}"#,
+    )?;
+    let cancel = CancellationToken::new();
+    let limits = FormatLimits::default();
+    let load_source = || {
+        prepare(
+            file.path().to_owned(),
+            InputFormat::Json,
+            limits.clone(),
+            &cancel,
+        )
+    };
+    let id = Uuid::now_v7();
+    let binding = "2".repeat(64);
+    let first = load_source().await?.identity;
+    let second = load_source().await?.identity;
+    assert_ne!(first.dataset_id, second.dataset_id);
+    let (a, b) = tokio::try_join!(
+        register((&db).into(), id, "cases", &binding, &first, &limits, true),
+        register((&db).into(), id, "cases", &binding, &second, &limits, true)
+    )?;
+    assert_eq!(a.identity, b.identity);
+    assert!(a.identity.0 == first || a.identity.0 == second);
+    let mut retry = load_source().await?;
+    begin_prepared(&db, id, "cases", &binding, &mut retry, &cancel).await?;
+    assert_eq!(retry.identity, a.identity.0);
+    assert_eq!(retry.fields.generated_id, Some(a.identity.dataset_id));
+    drop(retry);
+    std::fs::write(
+        file.path(),
+        r#"{"cases":[{"task_type":"classification","input":2}]}"#,
+    )?;
+    let mut changed = load_source().await?;
+    assert!(
+        begin_prepared(&db, id, "cases", &binding, &mut changed, &cancel)
+            .await
+            .is_err()
+    );
+    assert_eq!(load(&db, id).await?.identity, a.identity);
+    Ok(())
 }

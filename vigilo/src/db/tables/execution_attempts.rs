@@ -288,22 +288,35 @@ pub(crate) async fn delete_execution_attempt_by_id(
     Ok(result.rows_affected())
 }
 
-/// Loads one retained response explicitly. Status/results queries intentionally
-/// omit these bytes. Decoding verifies bounds and integrity before exposing data.
+/// Read evidence for an authorized execution and its exact attempt. Finish
+/// the metadata lookup before opening a response object.
 pub(crate) async fn select_response_evidence(
     db: &PgPool,
-    run_id: Uuid,
-    run_shard: i16,
+    storage: &crate::response_storage::Storage,
+    execution_id: Uuid,
     attempt_id: Uuid,
 ) -> anyhow::Result<Option<crate::contracts::response_retention::RetainedResponse>> {
-    let row = sqlx::query_as::<_, (Uuid, serde_json::Value, Vec<u8>)>(
-        "SELECT execution_id, response_evidence, response_evidence_bytes FROM execution_attempts WHERE run_id=$1 AND run_shard=$2 AND id=$3 AND response_evidence IS NOT NULL",
-    ).bind(run_id).bind(run_shard).bind(attempt_id).fetch_optional(db).await?;
-    row.map(|(execution_id, metadata, bytes)| {
-        let packet =
-            crate::contracts::response_retention::RetainedResponse::from_storage(metadata, bytes)?;
-        packet.validate_owner(run_id, execution_id, attempt_id)?;
-        Ok(packet)
-    })
-    .transpose()
+    let (tenant, run, shard) = storage.scope();
+    let metadata = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT response_evidence FROM execution_attempts
+         WHERE tenant_id=$1 AND run_id=$2 AND run_shard=$3
+           AND execution_id=$4 AND id=$5 AND response_evidence IS NOT NULL",
+    )
+    .bind(tenant)
+    .bind(run)
+    .bind(shard)
+    .bind(execution_id)
+    .bind(attempt_id)
+    .fetch_optional(db)
+    .await?;
+    let Some(metadata) = metadata else {
+        return Ok(None);
+    };
+    let manifest = crate::contracts::response_retention::RetainedResponse::manifest(
+        metadata,
+        run,
+        execution_id,
+        attempt_id,
+    )?;
+    Ok(Some(storage.read(manifest).await?))
 }

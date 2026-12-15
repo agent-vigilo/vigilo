@@ -62,10 +62,10 @@ docker compose --env-file infra/dev/.env.single \
   up setup
 ```
 
-Compose passes `--skip-evaluators` to its database setup jobs. To run the
-example, install the signed official collection with `vigilo setup` using
-the host database and storage bindings. The [quickstart](../../web/docs/guides/getting-started.mdx)
-includes the shell environment and exact commands.
+Compose passes `--skip-evaluators` to its database setup jobs. The
+[quickstart](../../web/docs/guides/getting-started.mdx#docker-compose-quickstart)
+shows how to install the signed official collection and test the bundled
+evaluator from inside Compose.
 
 Start the full single-database runtime:
 
@@ -75,12 +75,25 @@ docker compose --env-file infra/dev/.env.single \
   up -d
 ```
 
-Host-side commands use published ports:
+Host-side commands use published ports and the credentials in `.env.single`.
+Load the environment before running Vigilo from your host. In Bash:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:password@localhost:5432/agent_vigilo
-export MESSAGING_URL=amqp://guest:guest@localhost:5672
+set -a
+. infra/dev/.env.single
+set +a
 export VIGILO_SYSTEM_CONFIG="$PWD/System.toml"
+```
+
+In PowerShell:
+
+```powershell
+Get-Content infra/dev/.env.single | ForEach-Object {
+  if ($_ -match '^([A-Z_][A-Z0-9_]*)=(.*)$') {
+    Set-Item -Path "Env:$($Matches[1])" -Value $Matches[2]
+  }
+}
+$env:VIGILO_SYSTEM_CONFIG = (Resolve-Path System.toml).Path
 ```
 
 ## Local Evaluator Bootstrap
@@ -186,7 +199,9 @@ and [registry-storage.toml](./registry-storage.toml) describe the local Ceph
 gateway and also supply bindings to the embedded API integration harnesses. Export
 `DEV_S3_ACCESS_KEY_ID` and `DEV_S3_SECRET_ACCESS_KEY` from the selected env file
 for host commands. Containers use `VIGILO_S3_READ_ENDPOINT=http://ceph:3900`
-through the owner's `read_endpoint_variable`; the canonical endpoint still pins
+through the owner's `read_endpoint_variable`. Workers send response writes and
+verification reads to the same gateway via `VIGILO_S3_RESPONSE_ENDPOINT`.
+The canonical endpoint still pins
 the same namespace as the host. Every read verifies immutable object hashes.
 When changing the development bucket, prefix or published port, update the
 owner file to match. Coordinators and workers wait for healthy object storage.
@@ -207,6 +222,10 @@ allow approximately 4 GiB for the complete development service. The single-node,
 single-copy layout provides no storage redundancy and is not a production
 configuration. Ceph may report development-layout health warnings; Compose
 readiness uses the signed S3 bucket check.
+
+Development and performance stacks share the [Ceph configuration](ceph/ceph.conf).
+The gateway uses `tcp_nodelay=1` to avoid delays when sending small response
+bodies. Restart the Ceph service to pick up changes to this file.
 
 - Host endpoint: `http://localhost:3900` (override `DEV_S3_PORT` if occupied).
 - Container endpoint: `http://ceph:3900` on the Compose network.
@@ -233,6 +252,16 @@ Run the bounded S3 integration smoke suite:
 docker compose --env-file infra/dev/.env.single \
   -f infra/dev/docker-compose.single.yml \
   exec -T ceph python3.12 /opt/vigilo-ceph/test-s3.py
+```
+
+To check response isolation, run the following test in the disposable
+development gateway. It creates and removes two restricted users, a separate
+bucket and an example prefix policy. It leaves the development bucket unchanged.
+
+```bash
+docker compose --env-file infra/dev/.env.single \
+  -f infra/dev/docker-compose.single.yml \
+  exec -T ceph python3.12 /opt/vigilo-ceph/test-response-scope.py
 ```
 
 Run the Rust adapter acceptance suite from the host after starting Ceph:

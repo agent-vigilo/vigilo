@@ -2061,21 +2061,32 @@ mod tests {
     #[ignore = "requires a PostgreSQL DATABASE_URL for sqlx router tests"]
     async fn configured_statement_timeout_cancels_slow_query_and_keeps_pool_usable(pool: PgPool) {
         let database_url = isolated_database_url(&pool).await;
+        // Check the configured limit directly. The same limit applies to
+        // the recovery probe while other fixtures create and drop databases.
+        let timeout = DatabaseOperationTimeoutConfig::new(Duration::from_secs(2)).unwrap();
         let database_router = DatabaseRouter::new(
             Config::new(
                 database_url,
                 1,
-                Duration::from_secs(1),
+                Duration::from_secs(5),
                 CircuitBreakerConfig::default(),
                 PlacementConfig::default_single_database(),
             )
-            .with_operation_timeout(Some(
-                DatabaseOperationTimeoutConfig::new(Duration::from_millis(125)).unwrap(),
-            )),
+            .with_operation_timeout(Some(timeout)),
         );
         let db = database_router.control().await.unwrap();
+        let configured_ms = sqlx::query_scalar::<_, i64>(
+            "SELECT setting::bigint FROM pg_settings WHERE name='statement_timeout'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(
+            configured_ms,
+            timeout.statement_timeout().as_millis() as i64
+        );
 
-        let error = sqlx::query("SELECT pg_sleep(1)")
+        let error = sqlx::query("SELECT pg_sleep(10)")
             .execute(db)
             .await
             .unwrap_err();

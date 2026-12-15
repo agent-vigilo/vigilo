@@ -1,22 +1,56 @@
 flowchart TD
-    capture[Capture complete successful agent body] --> mapping[Apply explicit mapping once per attempt]
+    capture[Capture complete successful agent body] --> mode{Declared raw media?}
+    mode -->|Yes| spool[Bounded private file and digest]
+    spool --> evaluator
+    spool --> packet
+    mode -->|No| mapping[Apply explicit mapping once per attempt]
     ready[Accepted evidence on the owning execution shard] --> resume[Load evidence under the current attempt claim]
     resume --> mapping
     mapping --> packet[Pack shared evidence and exact provenance]
     mapping --> evaluator[Check each evaluator requirements and bind scoped resources]
     evaluator --> outcome[Evaluate available evidence and release resources]
     packet --> pack[Bound and validate metadata and bytes]
-    outcome --> transaction
+    outcome --> retain
     pack --> owner{Run, execution and attempt match?}
     owner -->|No| reject[Reject without publishing evidence]
-    owner -->|Yes| transaction[Existing batched terminal transaction]
+    owner -->|Yes| retain{Full and nonempty?}
+    retain -->|Yes| reserve[Reserve one unique ID per object on the execution placement]
+    reserve --> put[Write immutable run object and verify bytes]
+    put -->|Verified| transaction[Batched terminal transaction]
+    put -->|Failure| reject
+    retain -->|No| transaction
     snapshot[Frozen case, profile and execution plan hashes plus response policy] --> guard
     transaction --> guard{Live ownership and frozen provenance match?}
     guard -->|No| reject
-    guard -->|Yes| update[Same attempt UPDATE stores metadata and byte payload]
-    update --> commit[Commit retained evidence and clear temporary scoring bytes]
+    guard -->|Yes| update[Same attempt UPDATE stores metadata and verified reference]
+    update --> commit[Consume the reservation and commit evidence atomically]
+    reserve -. Unsettled .-> due{Grace period over and writer lease gone?}
+    due -->|No| wait[Keep reservation for a later pass]
+    due -->|Yes| claim{Operator wins cleanup claim?}
+    claim -->|No| stop[Leave object untouched]
+    claim -->|Yes| remove[Block publication and remove only this object]
+    remove -->|Missing or deleted| retire[Retire the cleanup claim]
+    remove -->|Interrupted| retry[Retry exact key after claim expiry]
     commit --> read[Explicit attempt-scoped read]
-    read --> integrity{Schema, hashes, ranges and budgets valid?}
+    read --> access{Caller, placement, attempt and host authorization valid?}
+    access -->|No| denied[Deny without storage access]
+    access -->|Yes| body{Original retained and nonempty?}
+    body -->|No| outcomeRead[Return absent, summary or empty body]
+    body -->|Yes| integrity{Provenance, original binding, range and budget valid?}
     integrity -->|No| unavailable[Report unavailable or invalid evidence]
-    integrity -->|Yes| restore[Restore immutable content without live handles]
-    commit --> deletion[Owner deletion cascades to response evidence]
+    integrity -->|Yes| verify{Original bytes verified at active location?}
+    verify -->|No| unavailable
+    verify -->|Yes| restore[Write original bytes in bounded blocks]
+    commit --> deletion[Owner deletion removes SQL references only]
+    commit --> completed[Completed run with active shard routes]
+    completed --> inventory[Page dataset, plan and committed pack members]
+    inventory --> copy[Copy conditionally or verify existing archive]
+    copy --> verified{Bytes and membership verified?}
+    verified -->|No| halt[Leave active location unchanged]
+    verified -->|Yes| fence{Version, routes and checkpoint still current?}
+    fence -->|No| halt
+    fence -->|Yes| page{Last page?}
+    page -->|No| progress[Save checkpoint]
+    progress --> inventory
+    page -->|Yes| switchBinding[Commit verified location and keep source]
+    switchBinding -. Rollback verifies retained copy .-> inventory

@@ -399,6 +399,28 @@ async fn signed_storage_contract() -> anyhow::Result<()> {
         let mut actual = Vec::new();
         file.reader().await?.read_to_end(&mut actual).await?;
         anyhow::ensure!(actual == data, "restart changed bytes");
+        // Exercise a signed, nonzero-offset member read and verify its own digest.
+        let mut pack = r.clone();
+        pack.schema = StorageFormat::ResponsePack;
+        let expected = &data[17..1041];
+        let digest = blake3::hash(expected).to_hex().to_string();
+        let member = reopened
+            .member(&pack, 17, 1024, &digest, Budget::standard(), &cancel)
+            .await?;
+        anyhow::ensure!(member == expected, "incorrect range contents");
+        expect_kind(
+            reopened
+                .member(
+                    &pack,
+                    17,
+                    1024,
+                    &"0".repeat(64),
+                    Budget::standard(),
+                    &cancel,
+                )
+                .await,
+            ErrorKind::Corrupt,
+        )?;
         let mut wrong = r.clone();
         wrong.digest = "0".repeat(64);
         expect_kind(

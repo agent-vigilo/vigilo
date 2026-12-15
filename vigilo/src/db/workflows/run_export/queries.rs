@@ -78,7 +78,7 @@ pub(super) async fn select_evaluator_results(
         r#"
         SELECT
             er.id, er.run_id, er.run_shard, er.execution_id, er.attempt_id,
-            er.binding_id, er.evaluator_id, er.evaluator_version,
+            er.binding_id, er.evaluator_id, er.evaluator_ref, er.evaluator_version,
             er.evaluator_profile_id, er.evaluator_profile_version,
             er.evaluator_interface_version, er.evaluator_runtime_version,
             er.dimension, er.outcome::text as outcome,

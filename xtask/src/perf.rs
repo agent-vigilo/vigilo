@@ -36,6 +36,7 @@
 mod artifact;
 mod build;
 mod calibration;
+mod case_storage;
 mod check;
 mod command;
 mod config;
@@ -50,6 +51,7 @@ mod provenance;
 mod query_budget;
 mod reliability;
 mod report;
+mod response_storage;
 mod scaling;
 mod schedule;
 mod service;
@@ -85,6 +87,27 @@ pub struct PerfArgs {
 
 #[derive(Debug, Subcommand)]
 enum PerfCommand {
+    /// Compare response retention layouts on isolated PostgreSQL and Ceph.
+    ResponseStorage,
+    /// Compare exact byte ranges and whole packs on the same scoped response data.
+    ResponseRanges,
+    /// Measure case segment rewrites and local reads across publications.
+    CaseStorage(case_storage::Args),
+    /// Measure source scans, publication resources and PostgreSQL index construction.
+    CasePublication(case_storage::BrowsingArgs),
+    /// Run one isolated client sample for the case publication campaign.
+    #[command(hide = true)]
+    CasePublicationTrial(case_storage::publication::Trial),
+    /// Measure unique storage and reclamation across pinned publications.
+    CaseRetention(case_storage::BrowsingArgs),
+    /// Compare bytes and requests as publication, browsing and run frequencies change.
+    CaseCrossover(case_storage::crossover::Inputs),
+    /// Compare cursor traversal and case reads using an isolated local PostgreSQL index.
+    CaseBrowsing(case_storage::BrowsingArgs),
+    /// Measure verified segment uploads and serial scans on local Ceph.
+    CaseCeph(case_storage::BrowsingArgs),
+    /// Compare concurrent chunk processing with isolated PostgreSQL and Ceph.
+    CaseWorkers(case_storage::BrowsingArgs),
     /// Verify that the harness is safe and ready before local or CI use.
     Check(check::CheckArgs),
     /// Create a reusable, verified test subject from one Vigilo revision.
@@ -121,6 +144,16 @@ pub struct FixtureArgs {
 /// Dispatches a parsed performance-harness command and returns its process code.
 pub fn run(args: PerfArgs) -> Result<u8> {
     match args.command {
+        PerfCommand::CasePublication(args) => case_storage::publication::execute(args),
+        PerfCommand::CasePublicationTrial(args) => case_storage::publication::trial(args),
+        PerfCommand::ResponseStorage => response_storage::execute(),
+        PerfCommand::ResponseRanges => response_storage::ranges::execute(),
+        PerfCommand::CaseStorage(args) => case_storage::execute(args),
+        PerfCommand::CaseRetention(args) => case_storage::case_retention(args),
+        PerfCommand::CaseCrossover(args) => case_storage::crossover::execute(args),
+        PerfCommand::CaseBrowsing(args) => case_storage::browse(args),
+        PerfCommand::CaseCeph(args) => case_storage::ceph::execute(args),
+        PerfCommand::CaseWorkers(args) => case_storage::ceph::workers::execute(args),
         PerfCommand::Check(args) => check::execute(args),
         PerfCommand::Build(args) => build::execute(args),
         PerfCommand::Run(args) => command::run_single(args),

@@ -1,0 +1,223 @@
+//! Operator-only, resumable verification and relocation of completed runs.
+//! Configuration stays with the operator. A transfer changes only the physical
+//! binding after the last verified page. The original object keys, frozen
+//! documents and attempt provenance remain unchanged.
+
+use anyhow::{
+    Context,
+    Result,
+    ensure,
+};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::{
+    Error,
+    PlacementClient,
+};
+use crate::{
+    blob_storage::{
+        Budget,
+        config::OwnerConfig,
+    },
+    db::workflows::run_storage::{
+        self,
+        Cursor,
+        Intent,
+    },
+};
+
+/// A completed run's immutable logical binding and current physical location.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RunStorageLocation {
+    pub original_binding: String,
+    pub active_binding: String,
+    pub version: i64,
+}
+
+/// Verification alone can never redirect reads.
+#[derive(Clone, Copy)]
+pub enum RunStorageAction<'a> {
+    /// Verify and export the active location without changing it.
+    Verify,
+    /// Copy from this active storage TOML and switch after verification.
+    CopyFrom(&'a str),
+    /// Verify and switch to an existing copy without contacting the active store.
+    Restore,
+}
+
+/// Repeat the same request until completion. A different destination or
+/// changed shard route requires a fresh operation ID and a full new pass.
+pub struct RunStorageTransfer<'a> {
+    pub tenant_id: Uuid,
+    pub run_id: Uuid,
+    pub operation_id: Uuid,
+    pub expected_version: i64,
+    pub action: RunStorageAction<'a>,
+    /// Trusted operator configuration with the same logical storage alias.
+    /// The verified destination becomes active on the last page.
+    pub target_toml: &'a str,
+    /// Maximum input objects or response members per call, from 1 through 8.
+    pub page_size: u8,
+}
+
+/// Exact logical object identity under the selected binding.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RunStorageObject {
+    pub key: String,
+    pub byte_count: u64,
+    pub blake3: String,
+}
+
+/// An empty page may represent part of a pack or a change of inventory.
+pub struct RunStoragePage {
+    pub objects: Vec<RunStorageObject>,
+    pub complete: bool,
+}
+
+impl PlacementClient {
+    /// Resolve physical storage before a completed-run verification or move.
+    pub async fn run_storage_location(
+        &self,
+        tenant_id: Uuid,
+        run_id: Uuid,
+    ) -> Result<RunStorageLocation, Error> {
+        let db = self.control().await?;
+        let run = tokio::time::timeout(
+            super::MOVE_STEP_TIMEOUT,
+            run_storage::load(db, tenant_id, run_id),
+        )
+        .await
+        .map_err(|e| Error::Dependency(e.into()))?
+        .map_err(Error::Dependency)?;
+        Ok(RunStorageLocation {
+            original_binding: run.original,
+            active_binding: run.active,
+            version: run.version,
+        })
+    }
+
+    /// Verify a bounded inventory page and commit its checkpoint. Cancellation
+    /// can race the final commit. Recheck the location before starting a new
+    /// transfer. No source or destination objects are ever removed.
+    pub async fn transfer_run_storage(
+        &self,
+        request: &RunStorageTransfer<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<RunStoragePage, Error> {
+        if !(1..=8).contains(&request.page_size)
+            || request.expected_version < 1
+            || request.operation_id.is_nil()
+        {
+            return Err(Error::InvalidInput(
+                "invalid storage transfer identity, version or page size",
+            ));
+        }
+        let parse = |text: &str| {
+            if text.len() > 65536 {
+                return Err(Error::InvalidConfiguration(
+                    "storage configuration exceeds 64 KiB",
+                ));
+            }
+            toml::from_str::<OwnerConfig>(text)
+                .map_err(|_| Error::InvalidConfiguration("invalid storage configuration"))
+        };
+        let source = match request.action {
+            RunStorageAction::CopyFrom(config) => Some(parse(config)?),
+            _ => None,
+        };
+        let target = parse(request.target_toml)?;
+        let budget = Budget::standard();
+        let operation = async {
+            let db = self.client.database.control().await?;
+            let run = run_storage::load(db, request.tenant_id, request.run_id).await?;
+            let routes = run_storage::routes(&mut *db.acquire().await?, &run).await?;
+            let intent = Intent {
+                version: request.expected_version,
+                source: source.as_ref().map(OwnerConfig::binding_hash).transpose()?,
+                target: target.binding_hash()?,
+                routes: run_storage::fingerprint(&routes)?,
+            };
+            ensure!(
+                run.alias == target.alias()
+                    && source.as_ref().is_none_or(|s| s.alias() == run.alias),
+                "storage alias changed"
+            );
+            ensure!(
+                matches!(request.action, RunStorageAction::Verify) == (intent.target == run.active),
+                "verification requires the active binding and relocation requires a different binding"
+            );
+            target.validate(&run.limits)?;
+            if let Some(s) = &source {
+                s.validate(&run.limits)?;
+            }
+            ensure!(
+                run.version == intent.version
+                    && intent.source.as_ref().is_none_or(|s| *s == run.active),
+                "stale storage source or version"
+            );
+            let before = run_storage::resume(db, &run, request.operation_id, &intent).await?;
+            let mut cursor = before.clone();
+            let limit = i64::from(request.page_size);
+            let references = match &cursor {
+                Cursor::Dataset(_) | Cursor::Plan(_) => run.inputs(db, &mut cursor, limit).await?,
+                Cursor::Responses { index, .. } => {
+                    let route = routes.get(*index).context("missing response route")?;
+                    let execution = self
+                        .client
+                        .database
+                        .operator_execution_database(&route.database_alias, false, &self.bindings)
+                        .await?;
+                    run.responses(&execution, &routes, &mut cursor, limit)
+                        .await?
+                }
+                Cursor::Done => {
+                    return Ok(RunStoragePage {
+                        objects: vec![],
+                        complete: true,
+                    });
+                }
+            };
+            let mut objects = Vec::new();
+            if !references.is_empty() {
+                let destination = target
+                    .transfer_store(run.limits.0.clone(), budget, cancel)
+                    .await?;
+                let origin = match source {
+                    Some(config) => Some(
+                        config
+                            .transfer_store(run.limits.0.clone(), budget, cancel)
+                            .await?,
+                    ),
+                    _ => None,
+                };
+                for object in references {
+                    if let Some(store) = &origin {
+                        let file = store.read(&object, budget, cancel).await?;
+                        destination
+                            .create(&object, Box::new(file.reader().await?), budget, cancel)
+                            .await?;
+                    } else {
+                        destination.read(&object, budget, cancel).await?;
+                    }
+                    objects.push(RunStorageObject {
+                        key: object.key,
+                        byte_count: object.byte_count,
+                        blake3: object.digest,
+                    });
+                }
+            }
+            run_storage::advance(db, &run, request.operation_id, &intent, &before, &cursor).await?;
+            Ok(RunStoragePage {
+                objects,
+                complete: matches!(cursor, Cursor::Done),
+            })
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(Error::Cancelled),
+            result = tokio::time::timeout_at(budget.deadline, operation) =>
+                result.map_err(|e| Error::Dependency(e.into()))?.map_err(Error::Dependency),
+        }
+    }
+}

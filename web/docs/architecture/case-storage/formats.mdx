@@ -65,8 +65,10 @@ the ledger shares segment keys across versions.
 ### Case Segment: `vigilo/case-segment/v1`
 
 The first line is a header with exactly `schema`, `dataset_id`, `ordinal_start`,
-and `ordinal_end`. Ordinals use half-open ranges. Remaining lines contain exactly
-`case_ordinal`, `case_hash`, and `source`:
+and `ordinal_end`. Each page starts at zero and ends at its case count.
+A record’s `case_ordinal` is its zero-based position within the page.
+Remaining lines contain
+`case_ordinal`, `case_hash`, `source` and, when the case omits its ID, `generated_id`.
 
 ```json
 {"case_hash":"<normalized case hash>","case_ordinal":0,"source":{"id":"<case UUID>","input":{"prompt":"hello"},"task_type":"generation"}}
@@ -75,7 +77,8 @@ and `ordinal_end`. Ordinals use half-open ranges. Remaining lines contain exactl
 `source` is the original parsed case object, recursively key-sorted but retaining
 field presence, tag order, nulls, and user metadata. Do not serialize the typed
 case back into it: that would add defaults and change the submitted dataset hash.
-The case UUID is read from `source.id`; it is not duplicated in the envelope.
+A supplied UUID lives in `source.id`. For an omitted ID, the reader recomputes
+the UUIDv8 and compares it with `generated_id`.
 Validate the typed case and recompute the normalized case hash before
 accepting the record. Cases with distinct IDs may share a content hash.
 
@@ -86,8 +89,8 @@ its record or byte budget. Never split a case across objects. A single record
 that cannot fit with its header fails explicit size admission; do not truncate
 or silently omit it. No object is uploaded before its complete size and hash
 are known; a bounded spool enables replay without retaining a whole dataset.
-Segment boundaries follow the storage limits. Execution chunk boundaries follow
-the run plan.
+A segment ends at a file boundary, a retained page boundary or a local split
+within the storage limits. The run plan sets execution chunk boundaries.
 
 Each case segment is one JSONL file. `CaseSegmentHeader` represents its first record;
 `CaseSegmentBuilder` builds that file within its case-count and byte limits;
@@ -98,7 +101,10 @@ use part of a case-segment file or span several files.
 
 ### Source Fields: `vigilo/dataset-source-fields/v1`
 
-This JSON object has exactly `schema`, `cases_present`, and `fields`. `fields`
+This JSON object contains `schema`, `cases_present` and `fields`. When the
+dataset ID is omitted, `generated_id` stores its UUIDv7. For a file selection,
+`files` records ordered relative paths and exclusive ending ordinals. The
+upload ledger pins a BLAKE3 digest of this list for replay checks. `fields`
 retains all original top-level dataset fields except `cases`, with recursive
 key sorting and field presence preserved. `cases_present` records whether that
 key was supplied. The root manifest references this bounded object.
@@ -155,7 +161,10 @@ hashes, schema, and ranges. The root descriptor has exactly `level`,
 `range_start`, `range_end`, and `object`. Record counts and level are bounded.
 Cycles, overlap, gaps, invalid level transitions, and excessive depth fail closed.
 
-Dataset index intervals are case ordinals. Run index intervals are zero-based
+Dataset index intervals are global case ordinals. A leaf’s range length
+must equal the referenced page’s case count. Readers check dataset ownership
+and add the leaf’s `range_start` to each verified local ordinal exactly once
+before computing membership or handing cases to workers. Run index intervals are zero-based
 chunk indexes. This distinction is explicit in `kind`; do not treat chunk indexes
 as case ordinals. The default maximum fan-out is 256. Split on encoded bytes too.
 Build levels in bounded passes, never by materializing every descriptor. If a

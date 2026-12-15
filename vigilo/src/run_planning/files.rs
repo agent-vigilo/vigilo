@@ -104,6 +104,8 @@ impl<'a, 's> Writer<'a, 's> {
             range_start: Some(start),
             range_end: Some(end),
             reference: Json(reference.clone()),
+            first_case_id: None,
+            end_case_id: None,
             acknowledged: false,
         };
         let metadata = serde_json::to_vec(&object)?.len() + 1;

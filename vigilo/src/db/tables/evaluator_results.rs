@@ -28,6 +28,7 @@ pub(crate) struct EvaluatorResultInsertRow {
     pub(crate) attempt_id: Uuid,
     pub(crate) binding_id: String,
     pub(crate) evaluator_id: Uuid,
+    pub(crate) evaluator_ref: String,
     pub(crate) evaluator_version: String,
     pub(crate) evaluator_profile_id: String,
     pub(crate) evaluator_profile_version: String,
@@ -63,7 +64,7 @@ pub(crate) async fn insert_evaluator_results_batch(
     let mut inserted = 0;
     for chunk in rows.chunks(BATCH_CHUNK_SIZE) {
         let mut query = QueryBuilder::<Postgres>::new(
-            "INSERT INTO evaluator_results (run_id, run_shard, execution_id, attempt_id, binding_id, evaluator_id, evaluator_version, evaluator_profile_id, evaluator_profile_version, evaluator_interface_version, evaluator_runtime_version, dimension, outcome, judgment, blocking, measurement_kind, raw_boolean, raw_numeric, raw_ordinal, raw_unit, normalized_score, normalization_policy_hash, pass_threshold, weight, error_code, error_message, abstention_category, abstention_reason, raw_evaluator_output) ",
+            "INSERT INTO evaluator_results (run_id, run_shard, execution_id, attempt_id, binding_id, evaluator_id, evaluator_ref, evaluator_version, evaluator_profile_id, evaluator_profile_version, evaluator_interface_version, evaluator_runtime_version, dimension, outcome, judgment, blocking, measurement_kind, raw_boolean, raw_numeric, raw_ordinal, raw_unit, normalized_score, normalization_policy_hash, pass_threshold, weight, error_code, error_message, abstention_category, abstention_reason, raw_evaluator_output) ",
         );
         query.push_values(chunk, |mut b, row| {
             b.push_bind(row.run_id)
@@ -72,6 +73,7 @@ pub(crate) async fn insert_evaluator_results_batch(
                 .push_bind(row.attempt_id)
                 .push_bind(&row.binding_id)
                 .push_bind(row.evaluator_id)
+                .push_bind(&row.evaluator_ref)
                 .push_bind(&row.evaluator_version)
                 .push_bind(&row.evaluator_profile_id)
                 .push_bind(&row.evaluator_profile_version)

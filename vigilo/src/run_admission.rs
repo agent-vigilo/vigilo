@@ -169,7 +169,7 @@ async fn resume_claimed(
             context
                 .execution_resources(request, &plan.limits, cancel)
                 .await
-                .map(|(_, store)| store)
+                .map(|(_, store, _)| store)
         },
         budget,
         cancel,

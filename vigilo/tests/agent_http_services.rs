@@ -342,8 +342,22 @@ async fn call_bytes(
 }
 
 async fn invoke_bytes(response: &[u8], limit: u64) -> anyhow::Result<agent_client::Invocation> {
+    invoke_media(response, limit, None).await
+}
+
+async fn invoke_media(
+    response: &[u8],
+    limit: u64,
+    media: Option<&str>,
+) -> anyhow::Result<agent_client::Invocation> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
+    let mut target = profile(&url);
+    if let Some(media) = media {
+        target.agent.config =
+            serde_json::json!({"request_format":"vigilo_case", "response_media_type": media});
+        target.harness.http_mut().max_response_bytes = Some(limit);
+    }
     let response = response.to_owned();
     let mut server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -385,16 +399,22 @@ async fn invoke_bytes(response: &[u8], limit: u64) -> anyhow::Result<agent_clien
             credentials: &agent_client::credentials::Provider::default(),
             limits: Limits {
                 max_request_bytes: 4096,
-                max_response_bytes: limit,
+                max_response_bytes: if media.is_some() { 4_194_304 } else { limit },
+                max_streamed_response_bytes: media.map(|_| limit),
             },
         },
         Uuid::nil(),
         Uuid::nil(),
         Uuid::nil(),
-        &profile(&url),
+        &target,
         &case(),
     )
     .await;
+    if result.is_err() && media.is_some() {
+        server.abort();
+        let _ = server.await;
+        return result;
+    }
     match tokio::time::timeout(std::time::Duration::from_secs(3), &mut server).await {
         Ok(joined) => joined.expect("HTTP fixture failed"),
         Err(_) => {
@@ -450,6 +470,7 @@ async fn oversized_request_and_profile_fail_before_connection() {
     let limits = Limits {
         max_request_bytes: 1,
         max_response_bytes: 10,
+        ..Default::default()
     };
     let result = agent_client::invoke(
         agent_client::Services {
@@ -473,24 +494,36 @@ async fn oversized_request_and_profile_fail_before_connection() {
             .to_string()
             .contains("request serialization")
     );
-    p.harness.http_mut().max_response_bytes = Some(11);
-    let result = agent_client::invoke(
-        agent_client::Services {
-            destination: None,
-            resources: None,
-            client: &client(),
-            limits,
-            credentials: &agent_client::credentials::Provider::default(),
-        },
-        Uuid::nil(),
-        Uuid::nil(),
-        Uuid::nil(),
-        &p,
-        &case(),
-    )
-    .await
-    .map(|invocation| invocation.output);
-    assert!(result.unwrap_err().to_string().contains("worker ceiling"));
+    for (limits, requested, reason) in [
+        (limits, 11, "worker ceiling"),
+        (
+            Limits {
+                max_response_bytes: 4_194_305,
+                ..Default::default()
+            },
+            1,
+            "buffered evidence",
+        ),
+    ] {
+        p.harness.http_mut().max_response_bytes = Some(requested);
+        let result = agent_client::invoke(
+            agent_client::Services {
+                destination: None,
+                resources: None,
+                client: &client(),
+                limits,
+                credentials: &agent_client::credentials::Provider::default(),
+            },
+            Uuid::nil(),
+            Uuid::nil(),
+            Uuid::nil(),
+            &p,
+            &case(),
+        )
+        .await
+        .map(|invocation| invocation.output);
+        assert!(result.unwrap_err().to_string().contains(reason));
+    }
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
             .await
@@ -1470,4 +1503,68 @@ async fn read_headers(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Vec<u
         headers.push(stream.read_u8().await.unwrap());
     }
     headers
+}
+
+#[tokio::test]
+async fn streamed_response_above_inline_limit() {
+    let size = 4_194_305;
+    let mut response =
+        format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {size}\r\n\r\n")
+            .into_bytes();
+    response.resize(response.len() + size, 42);
+    let output = invoke_media(&response, size as u64, Some("image/png"))
+        .await
+        .unwrap()
+        .output;
+    assert!(output.captured_body.is_none());
+    let body = output.streamed_body.unwrap();
+    assert_eq!(body.len(), size as u64);
+    assert_eq!(
+        body.digest(),
+        blake3::hash(&response[response.len() - size..])
+            .to_hex()
+            .as_str()
+    );
+    assert_eq!(body.read(4_194_304, 1).unwrap(), [42]);
+    drop(body);
+    // An interrupted transfer must never hand a partial file to an evaluator.
+    assert!(
+        invoke_media(
+            &response[..response.len() - 1],
+            size as u64,
+            Some("image/png")
+        )
+        .await
+        .is_err()
+    );
+    let encoded = gzip_bytes(&response[response.len() - size..]);
+    let mut compressed = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        encoded.len()
+    ).into_bytes();
+    compressed.extend_from_slice(&encoded);
+    let decoded = invoke_media(&compressed, size as u64, Some("image/png"))
+        .await
+        .unwrap()
+        .output
+        .streamed_body
+        .unwrap();
+    assert_eq!(decoded.len(), size as u64);
+    assert_eq!(decoded.read(4_194_304, 1).unwrap(), [42]);
+    drop(decoded);
+    assert!(
+        invoke_media(&compressed, size as u64 - 1, Some("image/png"))
+            .await
+            .is_err()
+    );
+    assert!(
+        invoke_media(&response, size as u64 - 1, Some("image/png"))
+            .await
+            .is_err()
+    );
+    assert!(
+        invoke_media(&response, size as u64, Some("video/mp4"))
+            .await
+            .is_err()
+    );
 }

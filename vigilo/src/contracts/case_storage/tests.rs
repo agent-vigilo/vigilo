@@ -109,6 +109,43 @@ fn rejects<T: StorageDocument>(value: Value) {
 }
 
 #[test]
+fn publication_verifies_each_stored_case_once() {
+    let limits = FormatLimits::default();
+    let object = reference(StorageFormat::CaseSegment, SEGMENT);
+    let reader = read_segment(&object, SEGMENT, &limits).unwrap();
+    let mut identity = DatasetIdentityBuilder::new(&source(), &limits).unwrap();
+    let before = identity::CASE_HASH_COUNT.get();
+    identity.push_segment(reader).unwrap();
+    let hashes = identity::CASE_HASH_COUNT.get() - before;
+    let root = manifest();
+    identity.verify(&root, &limits).unwrap();
+    assert_eq!(hashes, root.case_count as usize);
+}
+
+#[test]
+fn publication_rejects_partial_segments_and_changed_content_with_a_valid_object_digest() {
+    let limits = FormatLimits::default();
+    let object = reference(StorageFormat::CaseSegment, SEGMENT);
+    let mut reader = read_segment(&object, SEGMENT, &limits).unwrap();
+    reader.next().unwrap().unwrap();
+    let mut identity = DatasetIdentityBuilder::new(&source(), &limits).unwrap();
+    assert!(identity.push_segment(reader).is_err());
+
+    let changed = std::str::from_utf8(SEGMENT)
+        .unwrap()
+        .replacen("classification", "changed", 1);
+    let bytes = changed.as_bytes();
+    let reader = read_segment(
+        &reference(StorageFormat::CaseSegment, bytes),
+        bytes,
+        &limits,
+    )
+    .unwrap();
+    let error = identity.push_segment(reader).unwrap_err();
+    assert!(error.to_string().contains("normalized case hash mismatch"));
+}
+
+#[test]
 fn downloadable_dataset_objects_and_identities_are_exact() {
     let limits = FormatLimits::default();
     let root: ObjectRef = serde_json::from_slice(REFERENCE).unwrap();
@@ -235,6 +272,7 @@ fn segment_limits_count_header_lf_and_utf8_and_split_without_consuming() {
     let dataset_id = manifest().dataset_id;
     let mut limits = FormatLimits::default();
     limits.segment.max_cases = 1;
+    let before = identity::CASE_HASH_COUNT.get();
     let mut builder = CaseSegmentBuilder::new(dataset_id, 0, &limits).unwrap();
     assert!(builder.try_push(&records[0]).unwrap());
     assert!(!builder.try_push(&records[1]).unwrap());
@@ -242,13 +280,27 @@ fn segment_limits_count_header_lf_and_utf8_and_split_without_consuming() {
     let mut builder = CaseSegmentBuilder::new(dataset_id, 1, &limits).unwrap();
     assert!(builder.try_push(&records[1]).unwrap());
     let second = builder.finish().unwrap();
+    assert_eq!(identity::CASE_HASH_COUNT.get() - before, 2);
     assert!(first.ends_with(b"\n") && second.ends_with(b"\n"));
     let mut limits = FormatLimits::default();
     limits.segment.max_bytes = first.len();
+    let encoded = serde_json::to_vec(&records[0]).unwrap().len();
+    CaseSegmentBuilder::check_single(dataset_id, 0, encoded, &limits).unwrap();
+    CaseSegmentBuilder::check_single(dataset_id, 1000, encoded + 3, &limits).unwrap();
+    assert!(CaseSegmentBuilder::check_single(dataset_id, 1000, encoded + 4, &limits).is_err());
+    assert!(CaseSegmentBuilder::check_single(dataset_id, 0, encoded + 1, &limits).is_err());
+    let before = identity::CASE_HASH_COUNT.get();
     let mut builder = CaseSegmentBuilder::new(dataset_id, 0, &limits).unwrap();
     assert!(builder.try_push(&records[0]).unwrap());
     assert!(!builder.try_push(&records[1]).unwrap());
     assert_eq!(builder.finish().unwrap(), first);
+    assert_eq!(identity::CASE_HASH_COUNT.get() - before, 1);
+    let mut retry = CaseSegmentBuilder::new(dataset_id, 1, &limits).unwrap();
+    let mut changed = records[1].clone();
+    changed.source["input"] = json!("changed");
+    assert!(retry.try_push(&changed).is_err());
+    assert!(retry.try_push(&records[1]).unwrap());
+    assert_eq!(retry.finish().unwrap(), second);
     limits.segment.max_bytes -= 1;
     let mut builder = CaseSegmentBuilder::new(dataset_id, 0, &limits).unwrap();
     assert!(builder.try_push(&records[0]).is_err());
@@ -348,7 +400,22 @@ fn segment_writer_failure_is_atomic_and_header_width_is_accounted() {
         &FormatLimits::default(),
     )
     .unwrap();
-    assert_eq!(reader.header().ordinal_end, 10);
+    assert_eq!(reader.header().ordinal_start, 0);
+    assert_eq!(reader.header().ordinal_end, 1);
+    let reference = reference(StorageFormat::CaseSegment, &encoded);
+    let limits = FormatLimits::default();
+    let proof = reference.verify(&encoded, &limits).unwrap();
+    assert!(
+        decode_case_segment(&proof)
+            .unwrap()
+            .validate_at(&limits, manifest().dataset_id, 9, 11)
+            .is_err()
+    );
+    let mut mapped = decode_case_segment(&proof)
+        .unwrap()
+        .validate_at(&limits, manifest().dataset_id, 9, 10)
+        .unwrap();
+    assert_eq!(mapped.next().unwrap().unwrap().case_ordinal, 9);
     reader.validate_remaining().unwrap();
 }
 
@@ -536,6 +603,8 @@ fn incremental_identity_preserves_unknown_fields_nulls_and_sorted_top_level_posi
         let source = DatasetSourceFields {
             schema: StorageFormat::DatasetSourceFields,
             cases_present: true,
+            generated_id: None,
+            files: vec![],
             fields: fields.clone(),
         };
         let mut full = fields;
@@ -1220,4 +1289,78 @@ fn streaming_validation_rejects_bad_records_and_incomplete_suffixes() {
         .unwrap();
     reader.next().unwrap().unwrap();
     assert!(reader.validate_remaining().is_err());
+}
+
+#[test]
+fn generated_case_uuid_vectors() {
+    for (input, context, expected) in [
+        (
+            json!({"message":"Hello"}),
+            Value::Null,
+            "970d6049-6d22-8926-88d1-22a3385f0ba0",
+        ),
+        (
+            json!({"message":"Hello"}),
+            json!({}),
+            "7bbd28b3-dc79-800f-a5ec-0fdfdcd27c96",
+        ),
+        (
+            json!({"z":["café",true],"a":2}),
+            Value::Null,
+            "4a1f318c-1374-8ee8-bf55-005bc1cc129a",
+        ),
+    ] {
+        let mut source = json!({"input":input,"task_type":"classification","context":context});
+        for field in ["expected", "tags", "metadata", "case_group"] {
+            source[field] = match field {
+                "tags" => json!(["x"]),
+                "metadata" => json!({"x":1}),
+                _ => json!("changed"),
+            };
+            assert_eq!(
+                CaseRecord::parse_source(&source).unwrap().id.to_string(),
+                expected
+            );
+        }
+    }
+}
+
+/// Freeze the future media inputs independently of asset upload support.
+#[test]
+fn binding_uuid_vectors() {
+    let items = json!([
+        ["input", "base", "2".repeat(64)],
+        ["input", "source", "1".repeat(64)],
+        ["context", "mask", "3".repeat(64)]
+    ]);
+    assert_eq!(
+        identity::generated_id("image_edit", &json!({"prompt":"Rotate"}), None, &items)
+            .unwrap()
+            .to_string(),
+        "3792df3c-db1e-8b9f-9f6a-18bd5a7a90ad"
+    );
+    let id = "018f1111-1111-7111-8111-111111111101";
+    for (a, b, expected) in [
+        ("1", "2", "3043e2f1-4436-819c-813f-68ba867603ae"),
+        ("2", "1", "4577eff0-d7d7-852d-9a78-ecd04112b64b"),
+    ] {
+        let mut bindings = blake3::Hasher::new();
+        bindings.update(b"vigilo/asset-bindings/v1\0");
+        bindings.update(
+            &serde_json::to_vec(&json!([
+                [id, "input", "source", "image/png", 200, a.repeat(64)],
+                [id, "expected", "reference", "image/png", 200, b.repeat(64)]
+            ]))
+            .unwrap(),
+        );
+        let mut version = blake3::Hasher::new();
+        version
+            .update(b"vigilo/dataset-version/assets/v1\0")
+            .update(&[0xaa; 32])
+            .update(bindings.finalize().as_bytes());
+        assert_eq!(
+            identity::uuid_from_digest(version.finalize()).to_string(),
+            expected
+        );
+    }
 }

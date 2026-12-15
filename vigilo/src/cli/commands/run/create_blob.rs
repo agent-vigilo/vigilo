@@ -24,26 +24,42 @@ pub(super) fn profile_input(
     inline: Option<String>,
     file: Option<PathBuf>,
 ) -> anyhow::Result<Value> {
-    use std::io::Read;
-    let raw = match (inline, file) {
-        (Some(raw), None) => raw,
-        (None, Some(path)) => {
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)?
-                .take(8 * 1024 * 1024 + 1)
-                .read_to_end(&mut bytes)?;
-            String::from_utf8(bytes)?
+    use crate::dataset_ingestion::input::{
+        self,
+        DOCUMENT_CAP,
+    };
+    let bytes = match (inline, file) {
+        (Some(raw), None) => {
+            ensure!(raw.len() as u64 <= DOCUMENT_CAP, "profile exceeds 8 MiB");
+            raw.into_bytes()
         }
+        (None, Some(path)) => input::document(std::fs::File::open(path)?, "profile")?,
         _ => anyhow::bail!("exactly one profile source is required"),
     };
-    ensure!(raw.len() <= 8 * 1024 * 1024, "profile exceeds 8 MiB");
-    let value = canonical_json(&crate::dataset_ingestion::input::yaml(raw.as_bytes())?);
+    let value = canonical_json(&input::yaml(&bytes)?);
+    anyhow::ensure!(
+        value.get("cases").is_none(),
+        "select cases in the dataset, not the profile"
+    );
     ensure!(
-        serde_json::to_vec(&value)?.len() <= 8 * 1024 * 1024,
+        serde_json::to_vec(&value)?.len() as u64 <= DOCUMENT_CAP,
         "profile exceeds encoded 8 MiB limit"
     );
     Ok(value)
 }
+
+/// Reject incompatible response limits before opening storage or uploading cases.
+pub(super) fn checked_profile(
+    context: &Context,
+    inline: Option<String>,
+    file: Option<PathBuf>,
+) -> anyhow::Result<Value> {
+    let payload = profile_input(inline, file)?;
+    let profile: RunProfile = serde_json::from_value(payload.clone())?;
+    context.agent_http_limits().check_response(&profile)?;
+    Ok(payload)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn exec(
     context: Context,
@@ -64,9 +80,8 @@ pub(super) async fn exec(
         }
     });
     let result = async {
+        let payload = checked_profile(&context, profile, profile_file)?;
         let owner = context.run_storage_owner(storage_config.as_deref()).await?;
-        let payload = profile_input(profile, profile_file)?;
-        let _: RunProfile = serde_json::from_value(payload.clone())?;
         let db = context.dbr().await?.control().await?;
         let upload = dataset_upload::load(db, upload_id).await?;
         let catalog = dataset_upload::catalog(db, upload_id)
@@ -182,6 +197,7 @@ mod tests {
     #[test]
     fn bounded_profile_source_rejects_missing_conflicting_and_oversized_inputs() {
         assert!(profile_input(None, None).is_err());
+        assert!(profile_input(Some("cases: []".into()), None).is_err());
         assert!(profile_input(Some("{}".into()), Some("missing".into())).is_err());
         assert!(profile_input(Some(" ".repeat(8 * 1024 * 1024 + 1)), None).is_err());
         assert!(profile_input(Some("not: [valid".into()), None).is_err());

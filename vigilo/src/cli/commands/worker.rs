@@ -480,7 +480,7 @@ impl EvaluatorLoaderService {
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("missing storage binding"))?;
                 let request = crate::operations::resources::Request::accepted(tenant_id,run_id,&reference.digest,binding.to_owned())?;
-                let (resources, store) = self.context.execution_resources(request,&limits,cancel).await?;
+                let (resources, store, owner) = self.context.execution_resources(request,&limits,cancel).await?;
                 let reader = Arc::new(
                     crate::case_reader::RunReader::open_cached(
                         store,
@@ -521,6 +521,18 @@ impl EvaluatorLoaderService {
                     );
                 }
                 let response_identity = execution_processing::response::Identity {
+                    storage: if matches!(snapshot.profile.persistence.mode, crate::contracts::run::PersistenceMode::Full) {
+                        // Reuse the verified owner, without forwarding responses to an input-only route.
+                        let responses = Box::pin(owner.response_route().reader(
+                            reader.limits.clone(), crate::blob_storage::Budget::standard(), cancel,
+                        )).await?;
+                        Some(crate::response_storage::Storage::new(
+                            Arc::from(responses), tenant_id, run_id, run_shard,
+                            binding.to_owned(), reference.storage_alias.clone(),
+                        )?)
+                    } else {
+                        None
+                    },
                     profile_hash: reader.configuration.snapshot["profile_hash"].as_str()
                         .ok_or_else(|| anyhow::anyhow!("missing profile identity"))?.to_owned(),
                     execution_plan_hash: snapshot.execution_plan_hash.clone(),
@@ -905,15 +917,17 @@ async fn run_worker_message(
     runtime: WorkerRuntime,
     message: crate::mq::ConsumedMessage,
 ) -> anyhow::Result<WorkerCycleOutcome> {
+    // Keep the chunk state out of every enclosing worker and host future.
+    // Both dispatch paths share this boundary, including malformed messages.
     let Ok(payload) = serde_json::from_value::<ChunkReadyMessage>(message.payload.clone()) else {
         let mut claimed = false;
-        return run_worker_message_admitted(
+        return Box::pin(run_worker_message_admitted(
             context,
             evaluator_loader,
             runtime,
             &message,
             &mut claimed,
-        )
+        ))
         .await;
     };
     let database_router = context.dbr().await?;
@@ -945,13 +959,13 @@ async fn run_worker_message(
     };
 
     let mut claimed = false;
-    match run_worker_message_admitted(
+    match Box::pin(run_worker_message_admitted(
         context.clone(),
         evaluator_loader,
         runtime,
         &message,
         &mut claimed,
-    )
+    ))
     .await
     {
         Ok(outcome) => {
@@ -1198,7 +1212,7 @@ async fn run_worker_message_admitted(
         runtime.clone(),
     );
     let loaded = tokio::select! {
-        result=evaluator_loader.get_or_build_run_context(chunk.tenant_id,chunk.run_id,chunk.run_shard,db,&payload.database_alias,&heartbeat.cancel)=>result,
+        result=Box::pin(evaluator_loader.get_or_build_run_context(chunk.tenant_id,chunk.run_id,chunk.run_shard,db,&payload.database_alias,&heartbeat.cancel))=>result,
         _=heartbeat.cancel.cancelled()=>Err(anyhow::anyhow!("chunk authority lost during context read")),
     };
     let run_context = match loaded {
@@ -1301,7 +1315,9 @@ async fn run_worker_message_admitted(
                     };
                     case_ids.extend(cases.iter().map(|case| case.case_id));
                     outcomes.extend(
-                        execution_processing::process_case_batch_execution(
+                        // The batch owns concurrent case, evaluator and response I/O futures.
+                        // Allocate once per batch, independent of the number of cases.
+                        Box::pin(execution_processing::process_case_batch_execution(
                             &run_context.resources.apply(&context),
                             db,
                             &payload.database_alias,
@@ -1312,7 +1328,7 @@ async fn run_worker_message_admitted(
                             &run_context.response_identity,
                             &cases,
                             &heartbeat.guard.control,
-                        )
+                        ))
                         .await?,
                     );
                 }

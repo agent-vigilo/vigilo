@@ -17,15 +17,41 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 # Validate
 
-Run `vigilo run validate` before creating a run. It parses the profile and
-dataset, checks the case groups and scorecard selectors, and looks up the
-referenced evaluators in the control database. Every case must match a group
-with a runnable evaluator. Callback completion requires a host and is rejected
-by the standalone CLI.
+Run `vigilo run validate` to check a dataset against a profile before creating
+a run. It reads evaluator metadata and HTTP policies from the control database.
+It makes no agent calls and creates no uploads, datasets or runs.
 
-A successful response includes the parsed inputs in `data` and expected case
-and evaluator invocation counts in `meta.executability`. Validation leaves the
-database untouched and makes no agent calls.
+```bash
+vigilo run validate --profile-file example/profile.yaml --dataset-file example/dataset.yaml
+```
+
+## Inputs and limits
+
+Supply each input once, inline or by file. YAML and JSON documents have an
+8 MiB limit each. For larger datasets, pass a file ending in `.jsonl` to
+`--dataset-file`. Use the [versioned header and line format](../../../case-storage/ingestion.mdx#input-formats).
+The input and validation scratch budgets are each 8 GiB. Every case must fit
+an 8 MiB segment with its record envelope and header.
+
+Vigilo checks each case as it reads it. Every case needs a matching group
+with an evaluator, every scorecard gate needs a matching case, and all
+referenced evaluators must be runnable. The standalone CLI rejects callback
+completion. Temporary files used to find duplicate IDs are removed on success,
+failure or cancellation.
+
+## Reading the result
+
+A successful validation returns `data.valid` and the supplied `data.dataset_id`.
+An omitted ID appears as null. Validation does not register a dataset.
+Check `meta.dataset_cases` and `meta.profile_case_groups` against the inputs
+identified in `meta.sources`. Under `meta.executability`, compare the expected
+execution and evaluator invocation counts. A case can trigger several evaluators.
+The summary also reports unique and runnable evaluator counts. It omits the
+profile and case contents.
+
+On failure the command exits with an error. Diagnostics are limited to 4 KiB.
+For a malformed case or routing failure, check the reported case number or
+JSONL line. The JSONL header counts as line 1.
 
 ## Execution Flow
 

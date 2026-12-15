@@ -43,6 +43,8 @@ pub(crate) struct Upload {
     pub status: String,
     pub storage_alias: String,
     pub binding_hash: String,
+    #[serde(skip)]
+    pub base_upload_id: Option<Uuid>,
     pub identity: Json<DatasetIdentity>,
     pub limits: Json<FormatLimits>,
     pub case_cursor: i32,
@@ -96,6 +98,12 @@ pub(crate) struct Object {
     pub range_start: Option<i32>,
     pub range_end: Option<i32>,
     pub reference: Json<ObjectRef>,
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_case_id: Option<Uuid>,
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_case_id: Option<Uuid>,
     pub acknowledged: bool,
 }
 #[derive(Clone, Debug, sqlx::FromRow, Serialize)]
@@ -148,6 +156,8 @@ pub(crate) async fn reusable<'a>(
             .bind(binding)
             .bind(&identity.dataset_hash)
             .bind(Json(limits))
+            .bind(identity.dataset_version_id)
+            .bind(Json(identity))
             .fetch_optional(&mut *c)
             .await?;
         c.finish().await?;
@@ -165,7 +175,46 @@ pub(crate) async fn begin<'a>(
     identity: &DatasetIdentity,
     limits: &FormatLimits,
 ) -> Result<Upload> {
+    register(db.into(), id, alias, binding, identity, limits, false).await
+}
+
+/// Resolve the winning UUID after concurrent registration. A stale or
+/// changed source must fail before a lease or any storage access.
+pub(crate) async fn begin_prepared<'a>(
+    db: impl Into<Access<'a>> + Send,
+    id: Uuid,
+    alias: &str,
+    binding: &str,
+    prepared: &mut crate::dataset_ingestion::input::Prepared,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Upload> {
     let db = db.into();
+    if prepared.fields.generated_id.is_none() {
+        return begin(db, id, alias, binding, &prepared.identity, &prepared.limits).await;
+    }
+    let row = register(
+        db,
+        id,
+        alias,
+        binding,
+        &prepared.identity,
+        &prepared.limits,
+        true,
+    )
+    .await?;
+    prepared.reconcile(&row.identity, cancel).await?;
+    Ok(row)
+}
+
+async fn register(
+    db: Access<'_>,
+    id: Uuid,
+    alias: &str,
+    binding: &str,
+    identity: &DatasetIdentity,
+    limits: &FormatLimits,
+    generated: bool,
+) -> Result<Upload> {
     limits.validate()?;
     crate::contracts::case_storage::validate_digest(&identity.dataset_hash)?;
     ensure!(
@@ -191,7 +240,10 @@ pub(crate) async fn begin<'a>(
         ensure!(
             row.storage_alias == alias
                 && row.binding_hash == binding
-                && row.identity.0 == *identity
+                && (row.identity.0 == *identity
+                    || (generated
+                        && row.identity.dataset_hash == identity.dataset_hash
+                        && row.identity.files_hash == identity.files_hash))
                 && row.limits.0 == *limits,
             "upload replay changed identity, segmentation, or storage owner"
         );
@@ -643,4 +695,58 @@ pub(crate) async fn catalog_for(db: Access<'_>, id: Uuid) -> Result<Option<Catal
     let row = catalog(&mut *c, id).await?;
     c.finish().await?;
     Ok(row)
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct PageEdges {
+    pub first_case_id: Option<Uuid>,
+    pub end_case_id: Option<Uuid>,
+    pub range_start: Option<i32>,
+    pub range_end: Option<i32>,
+}
+
+/// Match a bounded batch of authored UUIDs against the registration-time
+/// publication. The two indexes permit lookup even when whole files move.
+/// A missing or inaccessible base must not silently change a retry's layout.
+pub(crate) async fn page_edges(
+    db: Access<'_>,
+    upload: &Upload,
+    ids: &[Uuid],
+) -> Result<Vec<PageEdges>> {
+    db.verify(upload)?;
+    ensure!(
+        !ids.is_empty() && ids.len() <= 4096,
+        "invalid page lookup batch"
+    );
+    let base = upload.base_upload_id.context("missing base publication")?;
+    bounded(async {
+        let mut c = db.connection().await?;
+        let rows = sqlx::query_as(
+            "SELECT o.first_case_id,o.end_case_id,o.range_start,o.range_end
+           FROM dataset_uploads b LEFT JOIN dataset_upload_objects o
+             ON o.upload_id=b.id AND o.tenant_id=b.tenant_id AND o.kind='segment'
+             AND o.acknowledged AND NOT o.cleaned
+             AND (o.first_case_id=ANY($6) OR o.end_case_id=ANY($6))
+           WHERE b.id=$1 AND b.tenant_id=$2 AND b.binding_hash=$3
+             AND b.identity->>'dataset_id'=$4 AND b.limits=$5
+             AND b.status='finalized' AND b.storage_alias=$7
+           LIMIT 8193",
+        )
+        .bind(base)
+        .bind(upload.tenant_id)
+        .bind(&upload.binding_hash)
+        .bind(upload.identity.dataset_id.to_string())
+        .bind(&upload.limits)
+        .bind(ids)
+        .bind(&upload.storage_alias)
+        .fetch_all(&mut *c)
+        .await?;
+        ensure!(
+            !rows.is_empty() && rows.len() <= 2 * ids.len(),
+            "invalid or inaccessible base publication"
+        );
+        c.finish().await?;
+        Ok(rows)
+    })
+    .await
 }

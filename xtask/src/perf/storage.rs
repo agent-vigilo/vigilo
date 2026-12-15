@@ -185,6 +185,21 @@ impl Reader {
         Ok(())
     }
 
+    /// Install a new object under the isolated campaign prefix, refusing
+    /// collisions so a repeated write cannot replace previously verified data.
+    pub(super) fn put_fixture(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
+        self.runtime.block_on(
+            self.client
+                .put_object()
+                .bucket("vigilo-perf")
+                .key(format!("{}/{key}", self.prefix))
+                .if_none_match("*")
+                .body(ByteStream::from(bytes))
+                .send(),
+        )?;
+        Ok(())
+    }
+
     fn read(&self, reference: &Value) -> Result<Vec<u8>> {
         ensure!(
             reference["storage_alias"] == "cases" && reference["hash_scheme"] == "blake3-256",
@@ -194,18 +209,57 @@ impl Reader {
         let count = reference["byte_count"]
             .as_u64()
             .context("missing object byte count")?;
+        let bytes = self.get_fixture(key, count)?;
+        verify_bytes(reference, &bytes)?;
+        Ok(bytes)
+    }
+
+    /// Time the bounded transfer separately from the caller's digest and codec checks.
+    pub(super) fn get_fixture(&self, key: &str, count: u64) -> Result<Vec<u8>> {
+        self.fetch(key, count, None)
+    }
+
+    /// A range response must describe the exact slice and original object size.
+    /// Reject ignored ranges before collecting any response bytes.
+    pub(super) fn get_range(
+        &self,
+        key: &str,
+        total: u64,
+        offset: u64,
+        count: u64,
+    ) -> Result<Vec<u8>> {
+        let end = offset.checked_add(count).context("range overflow")?;
+        ensure!(
+            count > 0 && end <= total && total <= 64 * 1024 * 1024,
+            "invalid fixture range"
+        );
+        self.fetch(key, count, Some((offset, end - 1, total)))
+    }
+
+    fn fetch(&self, key: &str, count: u64, range: Option<(u64, u64, u64)>) -> Result<Vec<u8>> {
         ensure!(
             count > 0 && count <= 64 * 1024 * 1024,
             "fixture object exceeds 64 MiB"
         );
         self.runtime.block_on(async {
-            let mut object = self
+            let mut request = self
                 .client
                 .get_object()
                 .bucket("vigilo-perf")
-                .key(format!("{}/{key}", self.prefix))
-                .send()
-                .await?;
+                .key(format!("{}/{key}", self.prefix));
+            if let Some((start, end, _)) = range {
+                request = request.range(format!("bytes={start}-{end}"));
+            }
+            let mut object = request.send().await?;
+            if let Some((start, end, total)) = range {
+                verify_range(
+                    object.content_range(),
+                    object.content_length(),
+                    start,
+                    end,
+                    total,
+                )?;
+            }
             let mut bytes = Vec::new();
             while let Some(part) = object.body.try_next().await? {
                 ensure!(
@@ -214,7 +268,7 @@ impl Reader {
                 );
                 bytes.extend_from_slice(&part);
             }
-            verify_bytes(reference, &bytes)?;
+            ensure!(bytes.len() as u64 == count, "truncated fixture object");
             Ok(bytes)
         })
     }
@@ -260,6 +314,21 @@ impl Reader {
         Ok(i64::from(next))
     }
 }
+fn verify_range(
+    header: Option<&str>,
+    length: Option<i64>,
+    start: u64,
+    end: u64,
+    total: u64,
+) -> Result<()> {
+    let expected = format!("bytes {start}-{end}/{total}");
+    ensure!(
+        header == Some(expected.as_str()) && length == Some((end - start + 1) as i64),
+        "unexpected object range or length"
+    );
+    Ok(())
+}
+
 fn verify_bytes(reference: &Value, bytes: &[u8]) -> Result<()> {
     ensure!(
         reference["byte_count"].as_u64() == Some(bytes.len() as u64)
@@ -268,7 +337,12 @@ fn verify_bytes(reference: &Value, bytes: &[u8]) -> Result<()> {
     );
     Ok(())
 }
-fn parse_segment(bytes: &[u8], dataset: &str, start: i32, end: i32) -> Result<Vec<Value>> {
+pub(super) fn parse_segment(
+    bytes: &[u8],
+    dataset: &str,
+    start: i32,
+    end: i32,
+) -> Result<Vec<Value>> {
     ensure!(bytes.last() == Some(&b'\n'), "fixture segment is truncated");
     let mut lines = bytes[..bytes.len() - 1].split(|c| *c == b'\n');
     let header: Value = serde_json::from_slice(lines.next().context("missing segment header")?)?;
@@ -311,6 +385,20 @@ fn parse_segment(bytes: &[u8], dataset: &str, start: i32, end: i32) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn response_ranges_require_exact_bounds_and_length() {
+        let valid = Some("bytes 8-10/20");
+        assert!(verify_range(valid, Some(3), 8, 10, 20).is_ok());
+        for (header, count) in [
+            (None, 20),
+            (valid, 2),
+            (Some("bytes 7-9/20"), 3),
+            (Some("bytes 8-10/21"), 3),
+        ] {
+            assert!(verify_range(header, Some(count), 8, 10, 20).is_err());
+        }
+    }
+
     #[test]
     fn storage_oracle_rejects_corruption_truncation_and_wrong_membership() {
         let bytes = b"sentinel";

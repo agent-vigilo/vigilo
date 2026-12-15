@@ -42,6 +42,8 @@ use super::{
     run::PersistenceMode,
 };
 
+#[path = "response_retention/objects.rs"]
+pub(crate) mod objects;
 const MAX_PAYLOAD: usize = 20 * 1024 * 1024;
 const MAX_METADATA: usize = 2 * 1024 * 1024;
 
@@ -101,6 +103,8 @@ struct Metadata {
     stop_reason: Option<StopReason>,
     /// Safe classification only, never parser excerpts or response text.
     mapping_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    location: Option<objects::Location>,
     payload_hash: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     metadata_hash: String,
@@ -110,7 +114,8 @@ struct Metadata {
 #[derive(Clone)]
 pub(crate) struct RetainedResponse {
     metadata: Arc<Metadata>,
-    payload: Arc<Vec<u8>>,
+    payload: bytes::Bytes,
+    stream: Option<super::evaluator::stream::StreamedBody>,
 }
 impl std::fmt::Debug for RetainedResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -148,7 +153,9 @@ impl RetainedResponse {
     ) -> anyhow::Result<Self> {
         let full = matches!(retention, PersistenceMode::Full);
         ensure!(
-            body.is_none_or(|body| body.bytes().len() <= 4 * 1024 * 1024),
+            body.is_none_or(
+                |body| body.bytes().len() <= vigilo::invocation::wire::MAX_EVIDENCE_BYTES
+            ),
             "original response exceeds retention limit"
         );
         let configuration_hash = configuration_hash(configuration)?;
@@ -175,6 +182,7 @@ impl RetainedResponse {
             status: None,
             stop_reason: None,
             mapping_error: None,
+            location: None,
             payload_hash: String::new(),
             metadata_hash: String::new(),
         };
@@ -265,7 +273,8 @@ impl RetainedResponse {
         metadata.metadata_hash = hash(&bounded_json(&metadata)?);
         let packet = Self {
             metadata: Arc::new(metadata),
-            payload: Arc::new(payload),
+            payload: payload.into(),
+            stream: None,
         };
         packet.validate()?;
         Ok(packet)
@@ -292,6 +301,7 @@ impl RetainedResponse {
     pub(crate) fn payload(&self) -> &[u8] {
         &self.payload
     }
+    #[cfg(test)]
     pub(crate) fn from_storage(
         metadata: serde_json::Value,
         payload: Vec<u8>,
@@ -304,7 +314,8 @@ impl RetainedResponse {
             .context("invalid retained response metadata")?;
         let packet = Self {
             metadata: Arc::new(metadata),
-            payload: Arc::new(payload),
+            payload: payload.into(),
+            stream: None,
         };
         packet.validate()?;
         Ok(packet)
@@ -318,10 +329,6 @@ impl RetainedResponse {
             "retained metadata integrity failure"
         );
         ensure!(
-            self.payload.len() <= MAX_PAYLOAD && hash(&self.payload) == self.metadata.payload_hash,
-            "retained payload integrity failure"
-        );
-        ensure!(
             self.metadata.provenance.runtime_artifact_digest.len() == 64
                 && self
                     .metadata
@@ -330,6 +337,26 @@ impl RetainedResponse {
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
             "runtime artifact identity is required"
+        );
+        if let Some(body) = &self.stream {
+            ensure!(
+                self.payload.is_empty()
+                    && matches!(content.retention, PersistenceMode::Full)
+                    && content.original_length == Some(body.len())
+                    && content.original_hash.as_deref() == Some(body.digest())
+                    && content.content_type.as_deref() == Some(body.media())
+                    && content.payload_hash == body.digest()
+                    && content.items.is_none()
+                    && content.mapping_error.is_none()
+                    && content.configuration_hash
+                        == configuration_hash(content.configuration.as_ref())?,
+                "invalid streamed response"
+            );
+            return Ok(());
+        }
+        ensure!(
+            self.payload.len() <= MAX_PAYLOAD && hash(&self.payload) == self.metadata.payload_hash,
+            "retained payload integrity failure"
         );
         if matches!(self.metadata.retention, PersistenceMode::Summary) {
             ensure!(
@@ -347,7 +374,7 @@ impl RetainedResponse {
             );
             if let Some(length) = self.metadata.original_length {
                 ensure!(
-                    length <= 4 * 1024 * 1024,
+                    length <= vigilo::invocation::wire::MAX_EVIDENCE_BYTES as u64,
                     "original response exceeds retention limit"
                 );
                 ensure!(

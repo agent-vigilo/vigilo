@@ -44,6 +44,10 @@ pub(crate) mod s3;
 #[cfg(test)]
 #[path = "blob_storage/tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) async fn test_store() -> Arc<dyn BlobStorage> {
+    tests::test_store().await
+}
 
 pub(crate) const DEFAULT_OPERATION_SECONDS: u64 = 120;
 
@@ -172,7 +176,7 @@ impl VerifiedFile {
     pub fn reference(&self) -> &ObjectRef {
         &self.reference
     }
-    pub async fn reader(&self) -> Result<impl AsyncRead + Unpin + Send + '_> {
+    pub async fn reader(&self) -> Result<tokio::fs::File> {
         tokio::fs::File::open(self.file.path())
             .await
             .map_err(StorageError::io)
@@ -200,6 +204,17 @@ pub(crate) trait BlobStorage: Send + Sync {
         budget: Budget,
         cancel: &CancellationToken,
     ) -> Result<VerifiedFile>;
+    /// Fetch a single packed member. Reject ignored ranges, truncation and
+    /// revision changes before returning any bytes to the authorized reader.
+    async fn member(
+        &self,
+        object: &ObjectRef,
+        offset: u64,
+        length: u64,
+        digest: &str,
+        budget: Budget,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>>;
     /// Delete only an exact, durably owned unpublished object. The caller holds
     /// cleanup authority and proves that no admitted writer remains in flight.
     /// Repeated deletion is safe; this API never lists a bucket or prefix.
@@ -227,6 +242,15 @@ pub(crate) trait Transport: Send + Sync {
         no_progress: Duration,
     ) -> Result<()>;
     async fn get(&self, reference: &ObjectRef, no_progress: Duration) -> Result<Download>;
+    async fn range(
+        &self,
+        _object: &ObjectRef,
+        _offset: u64,
+        _length: u64,
+        _no_progress: Duration,
+    ) -> Result<Download> {
+        Err(StorageError::new(ErrorKind::Unsupported))
+    }
     async fn delete_object(&self, key: &str) -> Result<()>;
 }
 pub(crate) struct Download {
@@ -596,6 +620,79 @@ impl<T: Transport> BlobStorage for Store<T> {
         }
         .await;
         result.map_err(|e| self.context(e, "create", reference, uncertain))
+    }
+    async fn member(
+        &self,
+        object: &ObjectRef,
+        offset: u64,
+        length: u64,
+        digest: &str,
+        budget: Budget,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>> {
+        self.validate(object)?;
+        if object.schema != StorageFormat::ResponsePack
+            || length == 0
+            || length > 4 * 1024 * 1024
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > object.byte_count)
+            || crate::contracts::case_storage::validate_digest(digest).is_err()
+        {
+            return Err(StorageError::new(ErrorKind::Invalid));
+        }
+        let mut op = Operation::new(budget, cancel)?;
+        let _permit = op
+            .wait(async {
+                self.resources
+                    .streams
+                    .acquire()
+                    .await
+                    .map_err(|_| StorageError::new(ErrorKind::Local))
+            })
+            .await?;
+        loop {
+            let mut download = match op
+                .request(
+                    self.transport
+                        .range(object, offset, length, op.budget.no_progress),
+                )
+                .await
+            {
+                Err(e) if e.kind == ErrorKind::Transient => {
+                    op.backoff().await?;
+                    continue;
+                }
+                other => other?,
+            };
+            if download.length != length
+                || object
+                    .revision
+                    .as_ref()
+                    .is_some_and(|v| Some(v) != download.revision.as_ref())
+            {
+                return Err(StorageError::new(ErrorKind::Corrupt));
+            }
+            let data = op
+                .wait(async {
+                    let mut data = Vec::with_capacity(length as usize + 1);
+                    tokio::time::timeout(
+                        op.budget.no_progress,
+                        (&mut download.reader)
+                            .take(length + 1)
+                            .read_to_end(&mut data),
+                    )
+                    .await
+                    .map_err(|_| StorageError::new(ErrorKind::Timeout))?
+                    .map_err(StorageError::io)?;
+                    Ok(data)
+                })
+                .await?;
+            if data.len() as u64 != length || blake3::hash(&data).to_hex().as_str() != digest {
+                return Err(StorageError::new(ErrorKind::Corrupt));
+            }
+            return Ok(data);
+        }
     }
     async fn remove_owned(
         &self,

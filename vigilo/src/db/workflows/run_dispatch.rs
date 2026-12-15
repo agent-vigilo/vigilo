@@ -526,7 +526,7 @@ async fn commit_dispatch_cursor(
 
 #[cfg(test)]
 #[path = "run_dispatch/postgres_tests.rs"]
-mod postgres_tests;
+pub(super) mod postgres_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

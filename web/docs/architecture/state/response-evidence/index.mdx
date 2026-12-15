@@ -10,9 +10,9 @@ import persistenceFlow from './persistence.mmd';
 # Response Evidence
 
 Response evidence belongs to one execution attempt and is shared by its evaluators.
-The attempt persistence boundary accepts a validated packet containing metadata and
-a binary payload. It writes both with the attempt's terminal transition, under the
-same shard fence, chunk lock, current-attempt check, and worker lease.
+A worker verifies the response object before it commits the reference with
+the terminal attempt transition. The shard fence, chunk lock, current attempt
+and worker lease guard that transition. No storage transfer holds a SQL lock.
 
 The worker maps a complete successful response once per attempt using the
 [configured interpretation](/docs/configuration/run-profile#mapping-engine), then
@@ -20,19 +20,23 @@ shares immutable evidence across evaluators. Mapping failure leaves raw evidence
 available to independent evaluators. Required mapped evidence fails explicitly;
 interpretation errors do not retry the agent. Non-success HTTP responses and partial
 bodies remain invocation failures, with diagnostics rather than scoreable bodies.
-Retained evidence is an internal persistence contract; a public replay command is
-not provided.
+Hosts can [read the original response](#read-one-original-response) for a specific attempt.
 
 ## Ownership and Writes
 
 <Mermaid value={persistenceFlow} />
 
-`execution_attempts.response_evidence` holds versioned metadata;
-`response_evidence_bytes` holds original response bytes and decoded content.
-The packet schema identity is `1.0.0`, independent of the application version;
-unsupported identities fail closed. Metadata and payload each carry a BLAKE3
-integrity checksum. Both columns are null when no packet exists. A summary packet has metadata and an empty
-byte payload, making deliberate omission distinguishable from absent evidence.
+`execution_attempts.response_evidence` holds versioned metadata, provenance
+and the verified object location for a nonempty retained response. The
+location records the storage binding, object identity, offset and length.
+BLAKE3 digests cover the metadata, member and complete object. A missing
+packet, summary retention and an empty response have distinct representations.
+
+A pack contains up to 100 buffered responses and 4 MiB. Larger packets and
+explicitly streamed media occupy individual objects. A pack belongs to one
+tenant, run, shard and pinned storage binding. Retain the same access policy
+for every member. Restrict worker credentials to the authorized namespace.
+A byte range limits the transfer size and provides no access control.
 
 The execution shard stores evidence used to resume deferred scoring separately
 from the retained response packet. A replacement worker loads it under a new
@@ -43,14 +47,59 @@ The same batched statement that completes or fails attempts stores the packet.
 It verifies the owning run, execution and attempt, plus the case hash, profile hash,
 execution-plan hash, retention mode and mapping hash against frozen state.
 The compact execution snapshot stores the retention mode and mapping hash; the full
-profile remains in blob storage. These fields travel through existing snapshot
-creation and attempt writes, without additional database calls.
+profile remains in blob storage. Each nonempty object requires a short
+reservation transaction before upload. The terminal transaction consumes
+the reservation and publishes all member references together.
 An expired lease, replaced attempt, wrong worker or inconsistent provenance cannot
 write evidence. A committed terminal packet cannot be replaced by a late worker.
 
-Ordinary status and result queries omit these columns. A dedicated read selects one
-attempt's packet and validates its owner, schema, hashes and ranges. Resource reads
-during evaluation remain in memory; they do not query these columns.
+Ordinary status and result queries omit response bodies. An internal read
+validates ownership, schema, binding and bounds before fetching a member.
+A single packed member uses an exact range. A grouped read can verify the
+whole pack once. Evaluators read from memory or a private file through
+invocation-scoped handles.
+
+## Read one original response
+
+Use `vigilo::operations::export::ResponseClient::read_response` when a caller
+opens an individual attempt. Pass the authenticated caller, the execution
+reference from the results page, the attempt ID, a byte limit from 1 byte
+to 16 MiB, an asynchronous writer and a cancellation token. The limit applies
+to the entire original. Callers cannot request offsets or select objects.
+
+| Outcome | Meaning |
+| --- | --- |
+| `Absent` | No original was captured for this attempt. |
+| `Summary` | The retention policy omitted the body. |
+| `Body` | The writer received the original bytes. The result includes the byte count, BLAKE3 digest and optional agent-supplied content type. A count of zero means a captured empty body. |
+
+Create a shared client with a dedicated read-only login and a trusted
+`Resolver`. Apply [reader permissions](../../flows/run/export/index.mdx#reader-permissions)
+and caller-scoped row policies on every database. Grant SELECT only on the
+columns below, according to each database's role.
+
+| Database | Table | Columns |
+| --- | --- | --- |
+| Control | `runs` | tenant_id, id, status, profile_hash |
+| Control | `run_plans` | tenant_id, run_id, storage_binding_hash, recovered_binding_hash, storage_version, status, execution_requested |
+| Control | `shard_placements` | tenant_id, run_id, run_shard, database_alias, write_epoch, route_version, status |
+| Control | `database_placements` | alias, role, status |
+| Execution | `local_shard_admissions` | tenant_id, run_id, run_shard, database_alias, write_epoch, state |
+| Execution | `executions` | tenant_id, run_id, run_shard, id, case_hash |
+| Execution | `execution_attempts` | tenant_id, run_id, run_shard, execution_id, id, response_evidence |
+
+The client checks placement, caller visibility and attempt ownership.
+Implement `response_binding` to authorize content access and return the
+active storage configuration. Supply short-lived read credentials through
+`response_storage_credentials`. Both hooks deny access by default.
+Only nonempty bodies require storage credentials.
+
+After a completed run moves, the original binding still identifies the
+object. The active binding determines where to read it. Vigilo verifies
+the original bytes before writing in blocks of at most 64 KiB. Packed
+reads exclude neighboring responses and decoded resources. Missing or
+corrupt objects fail the read. Discard any partial output after an error,
+timeout or cancellation. Treat the content type as untrusted.
 
 ## Content and Provenance
 
@@ -85,21 +134,85 @@ mapping configuration from the packet. The raw-output and evaluator-evidence fla
 control evaluator results and diagnostics; they do not silently discard a full
 response packet. See [persistence settings](/docs/configuration/run-profile#persistence).
 
-Workers reject an effective response limit above 4 MiB before calling the agent;
-profiles can explicitly lower a larger worker ceiling. Packets allow at most 4 MiB of original bytes, 20 MiB of total binary payload,
-2 MiB of serialized metadata, 4096 mapped items, 8192 content parts, 63 distinct
-decoded resources and 16 MiB of logical mapped content. Repeated references count
-against logical content limits, preventing amplification during reconstruction.
-The database also enforces paired metadata/payload presence and storage size limits.
-Larger payloads increase storage, WAL and transfer costs even when statement counts
-stay constant.
+Buffered responses allow 4 MiB of original bytes, 20 MiB of total binary
+payload, 2 MiB of serialized metadata, 4096 mapped items, 8192 content parts,
+63 distinct decoded resources and 16 MiB of logical mapped content.
+Repeated references count against logical limits.
 
-The attempt owns the packet's lifetime. Deleting the attempt, its execution or its
-run removes the packet through existing cascades. There is no independent resource
-row or orphaned response object to collect. Removing a required external artifact
-makes replay unavailable; surviving provenance still identifies the required digest.
-No automatic runtime-artifact archive or retention duration is provided.
+[Explicit raw media](/docs/configuration/runtime-settings#streamed-media)
+uses private files with up to four active captures per process. Each body
+can hold up to 16 MiB. Evaluators read at most 64 KiB per call. The last
+handle releases the file. Incomplete transfers cannot produce handles.
+
+The attempt owns its metadata. Deleting its run removes the database
+references. Vigilo keeps retained objects. Never delete objects by prefix
+or grant a client a pack URL for one response.
 
 Operators retain the exact Vigilo binary or immutable container image identified
 by the packet. Workers hash the executable once per process using streaming I/O;
 deployment executables must remain immutable while the process is running.
+
+## Move or restore a completed run
+
+A database shard move carries the attempt metadata and leaves the blobs
+in place. To move the blobs, use the trusted operator API after the run
+completes. It covers the dataset publication, run plan and committed
+response objects. Back up the control and execution databases separately.
+Keep the evaluator registry and runtime artifacts needed for replay.
+
+1. Call `PlacementClient::run_storage_location` with the tenant and run IDs.
+   Save the active binding and version. Keep the original storage configuration
+   available for rollback.
+2. Create a `RunStorageTransfer` with those IDs, a fresh operation UUID,
+   the expected version, and a page size from 1 to 8. Supply trusted storage
+   TOML using the same logical alias and the physical endpoints. Transfers
+   bypass worker read replicas.
+3. Call `PlacementClient::transfer_run_storage` until `complete` is true.
+   Save each returned key, byte count and BLAKE3 digest for the inventory.
+   A page can be empty while a pack spans multiple pages.
+
+| Goal | `action` | `target_toml` |
+| --- | --- | --- |
+| Verify and export the current inventory | `Verify` | Active storage |
+| Copy and switch | `CopyFrom(active_toml)` | New storage |
+| Roll back or activate a restored archive | `Restore` | Retained or restored storage |
+
+Grant read access to both locations and conditional create access to the
+copy destination. Keep objects immutable throughout the transfer. Restore
+cold objects to readable storage before verification. Vigilo verifies each
+object and checks pack membership against the original attempt metadata.
+A conflicting object stops the move. The last page switches the physical
+location atomically. Source objects, embedded references and other runs
+stay unchanged.
+
+After an interruption, check the active version. If it is unchanged, repeat
+the request with the same operation ID to resume. If a shard moved, wait
+for active routes and start a new operation. If a page response was lost,
+run a fresh verification pass to export a complete inventory. A stale
+version cannot switch storage, even after a rollback.
+
+## Recover abandoned uploads
+
+An interrupted upload or failed settlement can leave an unpublished object.
+The execution database issues a fresh upload ID for every publication,
+including retries with identical bytes. Each reservation stays on the
+database that issued it. A successful settlement removes it even if the
+worker loses the commit acknowledgement.
+
+Run `PlacementClient::cleanup_response_uploads` periodically for each
+physical execution placement, tenant and run storage binding. Supply
+the placement alias, tenant UUID, trusted storage TOML, a page size from
+1 to 100 and a cancellation token. Use the original namespace with
+separate cleanup credentials. Workers need conditional writes and reads.
+Reserve object deletion for the operator. The operator database role
+needs visibility into reservations and chunk leases for the selected tenant.
+
+A pass checks one page in age order. It skips active leases and gives
+uploads four minutes before inspection, twice the transfer deadline.
+Claiming an abandoned reservation permanently blocks publication.
+The operator deletes only the exact reserved key. Missing objects count
+as cleaned. After an interruption another pass can retry the claim after
+four minutes. A zero count can mean the page contained live writers.
+
+Drain pending reservations on the original database before retiring a
+placement. Committed objects never enter this cleanup queue.

@@ -14,18 +14,20 @@ sequenceDiagram
     User->>Vigilo: vigilo run validate
     activate Vigilo
 
-    Vigilo->>Vigilo: Load and parse profile and dataset inputs
-    alt Invalid inputs or callback completion
-        Vigilo-->>User: Validation error
-    else Supported inputs
-        Vigilo->>ControlDB: Look up evaluator versions and state
-        ControlDB-->>Vigilo: Registry metadata
-        Vigilo->>Vigilo: Check case group matches, runnable bindings and scorecard selectors
-        alt Every case and gate covered
-            Vigilo-->>User: Parsed inputs and expected invocation counts
-        else Coverage or evaluator check fails
-            Vigilo-->>User: Validation error
+    Vigilo->>Vigilo: Check profile limits and standalone completion
+    loop Each bounded case in dataset order
+        Vigilo->>Vigilo: Resolve case ID, check record size, route case and update gate coverage
+    end
+    Vigilo->>Vigilo: Check sorted IDs and release temporary files
+    alt Invalid input or uncovered gate
+        Vigilo-->>User: Bounded validation error
+    else Valid coverage
+        Vigilo->>ControlDB: Resolve distinct evaluator references and HTTP policies in batches
+        ControlDB-->>Vigilo: Registry metadata and policy rules
+        alt All evaluators runnable
+            Vigilo-->>User: Supplied dataset ID, sources, readiness and counts
+        else Invalid evaluator or policy
+            Vigilo-->>User: Bounded validation error
         end
     end
-
     deactivate Vigilo

@@ -299,3 +299,50 @@ fn replay_binds_fresh_handles_and_rejects_the_previous_invocations_handle() {
         EvaluatorOutcome::Completed(Measurement::Binary { value: true })
     ));
 }
+
+#[tokio::test]
+async fn streamed_response_uses_scoped_reads_and_verifies_complete_digest() {
+    use crate::contracts::evaluator::stream::Writer;
+    let bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target/wasm32-wasip2/release/response_resource_fixture.wasm"),
+    )
+    .unwrap();
+    let runtime = Wasm::new(Config {
+        timeout_ms: 0,
+        fuel_per_evaluation: 10_000_000_000,
+        ..Default::default()
+    })
+    .unwrap();
+    let evaluator = PreparedEvaluator::compile(&runtime, &bytes, &current_identity()).unwrap();
+    for media in ["image/png", "video/mp4"] {
+        let mut writer = Writer::start(media, 4_194_305).await.unwrap();
+        let mut digest = blake3::Hasher::new();
+        for n in 0..64 {
+            let chunk = vec![n; 65536];
+            writer.append(&chunk).await.unwrap();
+            digest.update(&chunk);
+        }
+        writer.append(&[13]).await.unwrap();
+        digest.update(&[13]);
+        let body = writer.finish().await.unwrap();
+        let mut sample: EvaluatorInput = serde_json::from_value(json!({
+            "run_id":"run","execution_id":"execution","attempt_id":"attempt",
+            "case":{"id":"case","task_type":"media","input":"test"},
+            "actual":{},"evaluator_config":format!("{media}:4194305:{}",digest.finalize().to_hex())
+        }))
+        .unwrap();
+        sample.actual.streamed_body = Some(body);
+        let first = evaluator.execute(&runtime, sample.clone()).unwrap();
+        assert!(matches!(
+            first.outcome,
+            EvaluatorOutcome::Completed(Measurement::Binary { value: true })
+        ));
+        sample.evaluator_config = first.metadata;
+        let second = evaluator.execute(&runtime, sample).unwrap();
+        assert!(matches!(
+            second.outcome,
+            EvaluatorOutcome::Completed(Measurement::Binary { value: false })
+        ));
+    }
+}

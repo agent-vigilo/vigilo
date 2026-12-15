@@ -82,20 +82,10 @@ pub(crate) async fn finalize_execution_terminal_transitions(
             transition
                 .response_evidence
                 .as_ref()
-                .map(|evidence| evidence.metadata_json())
+                .map(|evidence| evidence.settlement_metadata(tenant_id, run_shard))
                 .transpose()
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let response_bytes = transitions
-        .iter()
-        .map(|transition| {
-            transition
-                .response_evidence
-                .as_ref()
-                .map(|evidence| evidence.payload())
-        })
-        .collect::<Vec<_>>();
-
     let execution_ids = transitions
         .iter()
         .map(|transition| transition.execution_id)
@@ -194,7 +184,7 @@ pub(crate) async fn finalize_execution_terminal_transitions(
         !chunks.is_empty() && chunks.iter().all(|(_, live)| *live),
         "terminal transitions lost chunk settlement authority"
     );
-    let applied = sqlx::query_scalar::<_, i64>(
+    let (applied, consumed) = sqlx::query_as::<_, (i64, i64)>(
         r#"
         WITH transition_input AS (
             SELECT *
@@ -212,9 +202,8 @@ pub(crate) async fn finalize_execution_terminal_transitions(
                 $17::int8[],
                 $18::jsonb[],
                 $19::jsonb[],
-                $20::bytea[],
-                $21::jsonb[]
-            ) AS t(execution_id, attempt_id, attempt_no, completed, error_message, requires_worker_lease, agent_failure, retryable, retry_not_before, jitter_ms, retry_delay_secs, agent_invocation, response_evidence, response_bytes, http_policy_revisions)
+                $20::jsonb[]
+            ) AS t(execution_id, attempt_id, attempt_no, completed, error_message, requires_worker_lease, agent_failure, retryable, retry_not_before, jitter_ms, retry_delay_secs, agent_invocation, response_evidence, http_policy_revisions)
         ),
         transition_count AS (
             SELECT COUNT(*) AS expected_count
@@ -232,6 +221,7 @@ pub(crate) async fn finalize_execution_terminal_transitions(
                 transition_input.*,
                 executions.run_id,
                 executions.run_shard,
+                executions.chunk_id,
                 COALESCE(execution_attempts.invocation_status = 'timed_out', false) AS invocation_timed_out
             FROM transition_input
             JOIN executions
@@ -263,7 +253,11 @@ pub(crate) async fn finalize_execution_terminal_transitions(
             JOIN run_guard
               ON run_guard.id = executions.run_id
              AND (transition_input.response_evidence IS NULL OR (
-                 transition_input.response_evidence #>> '{provenance,case_hash}' = executions.case_hash
+                 (NOT (transition_input.response_evidence ? 'location') OR (
+                    transition_input.response_evidence #>> '{location,binding}' = run_guard.config_snapshot->>'storage_binding_hash'
+                    AND transition_input.response_evidence #>> '{location,object,storage_alias}' = run_guard.config_snapshot #>> '{run_plan,storage_alias}'
+                 ))
+                 AND transition_input.response_evidence #>> '{provenance,case_hash}' = executions.case_hash
                  AND transition_input.response_evidence #>> '{provenance,profile_hash}' = run_guard.profile_hash
                  AND transition_input.response_evidence #>> '{provenance,execution_plan_hash}' = run_guard.config_snapshot->>'execution_plan_hash'
                  AND transition_input.response_evidence->>'retention' = run_guard.config_snapshot #>> '{response_policy,retention}'
@@ -346,7 +340,6 @@ pub(crate) async fn finalize_execution_terminal_transitions(
                     ELSE terminal_input.error_message
                 END,
                 response_evidence = COALESCE(terminal_input.response_evidence, execution_attempts.response_evidence),
-                response_evidence_bytes = COALESCE(terminal_input.response_bytes, execution_attempts.response_evidence_bytes),
                 invocation_evidence = NULL,
                 invocation_content_type = NULL,
                 outcome_summary = execution_attempts.outcome_summary
@@ -382,6 +375,24 @@ pub(crate) async fn finalize_execution_terminal_transitions(
                     AND terminal_input.retryable
                     AND terminal_input.attempt_no < $10::int
                 ) AS retry_scheduled
+        ),
+        -- Each object is consumed once, including when several attempts
+        -- reference the same pack. A concurrent cleanup claim wins or loses
+        -- on this row. A missing reservation aborts the entire transaction.
+        published AS (
+            DELETE FROM response_uploads u
+            USING terminal_input t, attempt_update a, run_chunks c, local_shard_admissions s
+            WHERE u.upload_id=(t.response_evidence #>> '{location,upload_id}')::uuid
+              AND u.cleanup_token IS NULL AND u.run_id=$7 AND u.run_shard=$8
+              AND u.binding=t.response_evidence #>> '{location,binding}'
+              AND u.digest=t.response_evidence #>> '{location,object,digest}'
+              AND u.byte_count=(t.response_evidence #>> '{location,object,byte_count}')::bigint
+              AND a.attempt_id=t.attempt_id
+              AND c.run_id=$7 AND c.run_shard=$8 AND c.id=u.chunk_id AND c.tenant_id=u.tenant_id
+              AND c.lease_token=u.lease_token AND c.id=t.chunk_id
+              AND s.run_id=$7 AND s.run_shard=$8 AND s.tenant_id=u.tenant_id
+              AND s.write_epoch=u.write_epoch AND s.state IN ('open','draining')
+            RETURNING u.upload_id
         ),
         failed_aggregate_upsert AS (
             INSERT INTO execution_aggregates (
@@ -481,7 +492,8 @@ pub(crate) async fn finalize_execution_terminal_transitions(
                 attempt_update.overall_status
         )
         SELECT
-            (SELECT COUNT(*)::bigint FROM execution_update)
+            (SELECT COUNT(*)::bigint FROM execution_update),
+            (SELECT COUNT(*)::bigint FROM published)
         "#,
     )
     .bind(execution_ids)
@@ -503,11 +515,25 @@ pub(crate) async fn finalize_execution_terminal_transitions(
     .bind(retry_delay_secs)
     .bind(agent_invocations)
     .bind(response_evidence)
-    .bind(response_bytes)
     .bind(transitions.iter().map(|t| serde_json::to_value(&t.http_policy_revisions)).collect::<Result<Vec<_>, _>>()?)
     .fetch_one(&mut *tx)
     .await?;
 
+    let uploads = transitions
+        .iter()
+        .filter_map(|t| {
+            t.response_evidence
+                .as_ref()?
+                .location()
+                .map(|loc| loc.upload_id)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    anyhow::ensure!(
+        (applied == 0 && consumed == 0)
+            || (usize::try_from(applied)? == transitions.len()
+                && usize::try_from(consumed)? == uploads.len()),
+        "terminal transitions lost response upload authority"
+    );
     // Preserve the existing stale-attempt retirement even when the batch loses
     // authority. The SQL authority guard prevents execution completion in that case.
     tx.commit().await?;

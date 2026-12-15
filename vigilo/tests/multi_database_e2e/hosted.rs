@@ -40,6 +40,9 @@ mod measurement;
 use super::postgres_probe;
 #[path = "hosted/resources.rs"]
 mod resources;
+pub(super) use resources::storage_client;
+#[path = "hosted/response.rs"]
+mod response;
 #[path = "hosted/roles.rs"]
 mod roles;
 
@@ -165,9 +168,6 @@ impl Fixture {
         count: usize,
         input: impl Fn(usize) -> Value,
     ) -> anyhow::Result<Uuid> {
-        let owner = self.root.path().join(format!("{tenant}.toml"));
-        let source = self.root.path().join(format!("{tenant}.jsonl"));
-        tokio::fs::write(&owner, toml::to_string(&self.owners[&tenant])?).await?;
         let upload_id = Uuid::now_v7();
         self.object_owners.insert(upload_id, tenant);
         let dataset = Uuid::now_v7();
@@ -181,6 +181,34 @@ impl Fixture {
                 json!({"id":Uuid::from_u128(i as u128+1),"task_type":"classification","input":input(i),"expected":{"label":"positive"}})
             );
         }
+        if !self.standalone {
+            // Publish under the real caller so the ledger and every immutable
+            // object share the same tenant, binding and publication identity.
+            use vigilo::operations::datasets::{
+                InputFormat,
+                PreparedDataset,
+                Segmentation,
+            };
+            let caller = UserContext::new(tenant, tenant).map_err(anyhow::Error::msg)?;
+            let client = self
+                .db
+                .pools()?
+                .user_client()
+                .datasets(&self.host.owners[&tenant], self.host.clone())?
+                .user(caller);
+            let prepared = Box::pin(PreparedDataset::prepare(
+                content.as_bytes(),
+                InputFormat::Jsonl,
+                Segmentation::default(),
+                &self.stop,
+            ))
+            .await?;
+            let published = Box::pin(client.upload(prepared, Some(upload_id), &self.stop)).await?;
+            return Ok(published.reference.upload_id);
+        }
+        let owner = self.root.path().join(format!("{tenant}.toml"));
+        let source = self.root.path().join(format!("{tenant}.jsonl"));
+        tokio::fs::write(&owner, toml::to_string(&self.owners[&tenant])?).await?;
         tokio::fs::write(&source, content).await?;
         let mut url = url::Url::parse(&self.db.urls[0])?;
         url.query_pairs_mut()
@@ -215,50 +243,6 @@ impl Fixture {
         );
         let result: Value = serde_json::from_slice(&output.stdout)?;
         let upload = Uuid::parse_str(result["data"]["id"].as_str().context("upload ID")?)?;
-        if self.standalone {
-            return Ok(upload);
-        }
-        // Input ingestion is a bootstrap fixture, not a hosted ingestion API.
-        // Standalone deliberately owns nil context. Import its exact immutable
-        // catalog/file references into the fixture's owner before run submission.
-        let mut tx = self.db.admin[0].begin().await?;
-        let catalog: Value = sqlx::query_scalar(
-            "DELETE FROM dataset_catalog WHERE id=$1 RETURNING to_jsonb(dataset_catalog)",
-        )
-        .bind(upload)
-        .fetch_one(&mut *tx)
-        .await?;
-        let objects: Vec<Value> = sqlx::query_scalar(
-            "SELECT to_jsonb(o) FROM dataset_upload_objects o WHERE upload_id=$1 LIMIT 129",
-        )
-        .bind(upload)
-        .fetch_all(&mut *tx)
-        .await?;
-        anyhow::ensure!(objects.len() <= 128, "fixture upload ledger exceeded bound");
-        sqlx::query("DELETE FROM dataset_upload_objects WHERE upload_id=$1")
-            .bind(upload)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE dataset_uploads SET tenant_id=$2 WHERE id=$1")
-            .bind(upload)
-            .bind(tenant)
-            .execute(&mut *tx)
-            .await?;
-        for (table, mut row) in [
-            ("dataset_catalog", vec![catalog]),
-            ("dataset_upload_objects", objects),
-        ] {
-            for object in &mut row {
-                object["tenant_id"] = json!(tenant);
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "INSERT INTO {table} SELECT (jsonb_populate_record(NULL::{table},$1)).*"
-                )))
-                .bind(&*object)
-                .execute(&mut *tx)
-                .await?;
-            }
-        }
-        tx.commit().await?;
         Ok(upload)
     }
     fn input(&self, run: Uuid, upload: Uuid) -> anyhow::Result<PrepareRun> {
@@ -423,6 +407,7 @@ impl Fixture {
             let count:i64=sqlx::query_scalar("SELECT count(*) FROM executions WHERE tenant_id=$1 AND run_id=$2 AND status='completed'").bind(owner).bind(run).fetch_one(&self.db.admin[1]).await?;
             assert_eq!(count, 101);
         }
+        Box::pin(self.check_response_reads(runs[0], owners[1])).await?;
         assert_eq!(self.agent.calls.load(Ordering::SeqCst), 202);
         assert_eq!(
             *policy.approved.lock().unwrap(),

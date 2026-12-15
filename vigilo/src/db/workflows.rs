@@ -47,4 +47,5 @@ pub(crate) mod run_profile_validation;
 pub(crate) mod run_results;
 pub(crate) mod run_shard_summary;
 pub(crate) mod run_status;
+pub(crate) mod run_storage;
 pub(crate) mod shard_admin;

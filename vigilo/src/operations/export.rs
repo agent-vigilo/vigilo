@@ -8,6 +8,7 @@
 mod attempts;
 mod evaluator_results;
 mod reader;
+mod response;
 mod sql;
 mod types;
 pub use attempts::{
@@ -21,6 +22,10 @@ pub use evaluator_results::{
 pub use reader::{
     ExportClient,
     SensitiveExportClient,
+};
+pub use response::{
+    OriginalResponse,
+    ResponseClient,
 };
 use serde::{
     Deserialize,
@@ -182,12 +187,20 @@ impl Position {
     }
 }
 
+/// Fixed projection chosen by the constructor, never by a request.
+#[derive(Clone, Copy)]
+pub(super) enum Domain {
+    Metadata,
+    Sensitive,
+    Response,
+}
+
 pub(super) async fn validate_connection(
     connection: &mut sqlx::PgConnection,
-    sensitive: bool,
+    domain: Domain,
     functions: &[String],
 ) -> Result<(), sqlx::Error> {
-    reader::permissions(connection, sensitive, functions).await
+    reader::permissions(connection, domain, functions).await
 }
 
 pub(super) async fn read_operator(

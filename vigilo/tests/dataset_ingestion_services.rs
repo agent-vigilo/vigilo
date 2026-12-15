@@ -134,6 +134,8 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
     let id = Uuid::now_v7();
     let abandoned = Uuid::now_v7();
     let revision = Uuid::now_v7();
+    let inserted = Uuid::now_v7();
+    let files = std::array::from_fn(|_| Uuid::now_v7());
     let client = aws_sdk_s3::Client::from_conf(
         aws_sdk_s3::config::Builder::new()
             .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
@@ -156,6 +158,15 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
             .build(),
     );
     let result:Result<()> = async {
+        editable_files(root.path(),&config,files).await?;
+        // Remove only the last segment of the independently generated test
+        // dataset. Failure after partial traversal must leave no output.
+        let missing:String=sqlx::query_scalar("SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND kind='segment' ORDER BY range_start DESC LIMIT 1").bind(files[1]).fetch_one(&db).await?;
+        client.delete_object().bucket(env("VIGILO_BLOB_TEST_BUCKET")?).key(format!("{prefix}/{missing}")).send().await?;
+        let partial=root.path().join("partial.jsonl");
+        let failed=output(&["dataset".into(),"download".into(),files[1].to_string(),"--storage-config".into(),config.display().to_string(),"--output-file".into(),partial.display().to_string()]).await?;
+        ensure!(!failed.status.success() && !partial.exists(),"missing segment exposed partial download");
+        check_source_downloads(root.path(), &config, files[1]).await?;
         let mut child=command().args(args("upload",Some(id),&source,&config)).spawn()?;kill_after_progress(&db,id,&mut child).await?;
         // The process is confirmed dead. Advance only its test lease rather than
         // waiting five minutes or weakening production lease/cancellation rules.
@@ -212,12 +223,13 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
             .send().await?.body.collect().await?.into_bytes();
         ensure!(shared["byte_count"]==body.len() && shared["digest"]==blake3::hash(&body).to_hex().as_str(),
             "abandoned cleanup changed a shared published segment");
+        shifted_pages(&db,&config,&appended,revision,inserted).await?;
         // Changed source is rejected even for a finalized upload ID.
         let original=tokio::fs::read(&source).await?;let changed=String::from_utf8(original)?.replacen("acceptance","changed",1);tokio::fs::write(&source,changed).await?;ensure!(!output(&args("resume",Some(id),&source,&config)).await?.status.success(),"changed resume source accepted");Ok(())
     }.await;
     // Fixture authority is separate from application cleanup. Remove only these
     // invocation IDs' recorded keys, including deliberately published versions.
-    for upload in [id, abandoned, revision] {
+    for upload in [id, abandoned, revision, inserted].into_iter().chain(files) {
         let mut after = String::new();
         loop {
             let keys:Vec<String>=sqlx::query_scalar("SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND object_key>$2 ORDER BY object_key LIMIT 128").bind(upload).bind(&after).fetch_all(&db).await?;
@@ -251,4 +263,284 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
             .await?;
     }
     result
+}
+
+// Only the final source's segment is missing. Metadata and the other
+// source must remain readable without consulting the original filesystem.
+async fn check_source_downloads(root: &Path, config: &Path, id: Uuid) -> Result<()> {
+    let page = success(&[
+        "dataset".into(),
+        "sources".into(),
+        id.to_string(),
+        "--storage-config".into(),
+        config.display().to_string(),
+    ])
+    .await?;
+    ensure!(
+        page["data"]["items"]
+            .as_array()
+            .is_some_and(|v| v.len() == 2),
+        "source listing required case data"
+    );
+    let dest = root.join("selected.jsonl");
+    let download = |name: &str| {
+        [
+            "dataset".into(),
+            "download".into(),
+            id.to_string(),
+            "--storage-config".into(),
+            config.display().to_string(),
+            "--output-file".into(),
+            dest.display().to_string(),
+            "--source".into(),
+            name.to_string(),
+        ]
+    };
+    for name in ["first", "renamed", "../last"] {
+        ensure!(
+            !output(&download(name)).await?.status.success() && !dest.exists(),
+            "invalid source published output"
+        );
+    }
+    success(&download("last")).await?;
+    let case: Value = serde_json::from_slice(&tokio::fs::read(&dest).await?)?;
+    ensure!(
+        case["input"] == "last"
+            && case["custom"] == true
+            && Uuid::parse_str(case["id"].as_str().context("missing resolved ID")?)?
+                .get_version_num()
+                == 8,
+        "source export changed row"
+    );
+    ensure!(
+        !output(&download("last")).await?.status.success(),
+        "source overwritten"
+    );
+    Ok(())
+}
+
+async fn editable_files(
+    root: &Path,
+    config: &Path,
+    [first, second, copy, edit]: [Uuid; 4],
+) -> Result<()> {
+    let path = root.join("manifest.json");
+    let manifest = json!({"cases":{"files":["last","first"]},"description":"round trip"});
+    tokio::fs::write(&path, manifest.to_string()).await?;
+    for name in ["first", "last"] {
+        tokio::fs::write(
+            root.join(name),
+            format!(
+                "{}\n",
+                json!({"task_type":"test","input":name,"custom":true})
+            ),
+        )
+        .await?;
+    }
+    let request = |op: &str, id| {
+        let mut values = args(op, Some(id), &path, config);
+        *values.iter_mut().find(|s| s.as_str() == "jsonl").unwrap() = "json".into();
+        values
+    };
+    let original = success(&request("upload", first)).await?;
+    let id = &original["data"]["dataset_id"];
+    ensure!(
+        Uuid::parse_str(id.as_str().context("missing dataset UUID")?)?.get_version_num() == 7,
+        "expected UUIDv7"
+    );
+    ensure!(
+        success(&request("resume", first)).await?["data"] == original["data"],
+        "resume changed publication"
+    );
+    ensure!(
+        success(&request("upload", second)).await?["data"]["dataset_id"] != *id,
+        "fresh implicit upload reused dataset"
+    );
+    tokio::fs::rename(root.join("last"), root.join("renamed")).await?;
+    tokio::fs::write(&path, manifest.to_string().replace("last", "renamed")).await?;
+    ensure!(
+        !output(&request("resume", first)).await?.status.success(),
+        "renamed source accepted"
+    );
+    let mut list = vec![
+        "dataset".into(),
+        "sources".into(),
+        first.to_string(),
+        "--storage-config".into(),
+        config.display().to_string(),
+        "--page-size".into(),
+        "1".into(),
+    ];
+    let page = success(&list).await?;
+    ensure!(
+        page["data"]["items"]
+            == json!([{"path":"last","range_start":0,"range_end":1,"case_count":1}]),
+        "first source summary changed"
+    );
+    list.extend([
+        "--cursor".into(),
+        page["data"]["next"]
+            .as_str()
+            .context("missing continuation")?
+            .into(),
+    ]);
+    let page = success(&list).await?;
+    ensure!(
+        page["data"]
+            == json!({"items":[{"path":"first","range_start":1,"range_end":2,"case_count":1}],"next":null}),
+        "second source summary changed"
+    );
+    list[2] = second.to_string();
+    ensure!(
+        !output(&list).await?.status.success(),
+        "cursor crossed publications"
+    );
+    let dest = root.join("download.jsonl");
+    let download = vec![
+        "dataset".into(),
+        "download".into(),
+        first.to_string(),
+        "--storage-config".into(),
+        config.display().to_string(),
+        "--output-file".into(),
+        dest.display().to_string(),
+    ];
+    success(&download).await?;
+    ensure!(
+        !output(&download).await?.status.success(),
+        "existing download overwritten"
+    );
+    let text = tokio::fs::read_to_string(&dest).await?;
+    let rows = text
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    ensure!(
+        rows.len() == 3
+            && rows[0]["fields"]["dataset_id"] == *id
+            && rows[1]["input"] == "last"
+            && rows[2]["input"] == "first"
+            && rows[2]["custom"] == true,
+        "download order or fields changed"
+    );
+    for row in &rows[1..] {
+        ensure!(
+            Uuid::parse_str(row["id"].as_str().context("missing case UUID")?)?.get_version_num()
+                == 8,
+            "expected UUIDv8"
+        );
+    }
+    let uploaded = success(&args("upload", Some(copy), &dest, config)).await?;
+    ensure!(
+        uploaded["data"]["dataset_version_id"] == original["data"]["dataset_version_id"],
+        "round trip changed membership"
+    );
+    let updated = text.replace("\"input\":\"last\"", "\"input\":\"edited\"");
+    tokio::fs::write(&dest, updated).await?;
+    let changed = success(&args("upload", Some(edit), &dest, config)).await?;
+    ensure!(
+        changed["data"]["dataset_id"] == *id
+            && changed["data"]["dataset_version_id"] != original["data"]["dataset_version_id"],
+        "edit lost dataset lineage"
+    );
+    let mut again = download;
+    again[2] = edit.to_string();
+    let edited = root.join("edited.jsonl");
+    *again.last_mut().unwrap() = edited.display().to_string();
+    success(&again).await?;
+    let result = tokio::fs::read_to_string(edited).await?;
+    let case: Value = serde_json::from_str(result.lines().nth(1).context("missing edited row")?)?;
+    ensure!(
+        case["id"] == rows[1]["id"] && case["input"] == "edited",
+        "edited case ID changed"
+    );
+    Ok(())
+}
+
+/// Check exact page reuse and both immutable snapshots against the local
+/// gateway. The original input has 120 full pages and a one-case tail.
+async fn shifted_pages(
+    db: &sqlx::PgPool,
+    config: &Path,
+    source: &Path,
+    base: Uuid,
+    inserted: Uuid,
+) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let original = tokio::fs::read_to_string(source).await?;
+    let mut lines = original.lines();
+    let header: Value = serde_json::from_str(lines.next().context("missing upload header")?)?;
+    let mut cases: Vec<_> = lines.collect();
+    ensure!(cases.len() == 1201, "unexpected page fixture size");
+    let new_case =
+        json!({"id":Uuid::now_v7(),"task_type":"generation","input":{"prompt":"new case"}})
+            .to_string();
+    cases.insert(605, &new_case);
+    let mut manifest = header["fields"].clone();
+    manifest["cases"] = json!({"files":["first.jsonl","second.jsonl"]});
+    for (name, rows) in [
+        ("first.jsonl", &cases[..600]),
+        ("second.jsonl", &cases[600..]),
+    ] {
+        tokio::fs::write(root.path().join(name), rows.join("\n") + "\n").await?;
+    }
+    let path = root.path().join("dataset.json");
+    tokio::fs::write(&path, manifest.to_string()).await?;
+    let mut upload = args("upload", Some(inserted), &path, config);
+    *upload
+        .iter_mut()
+        .find(|arg| arg.as_str() == "jsonl")
+        .context("missing format")? = "json".into();
+    success(&upload).await?;
+    let selected = root.path().join("shifted.jsonl");
+    success(&[
+        "dataset".into(),
+        "download".into(),
+        inserted.to_string(),
+        "--storage-config".into(),
+        config.display().to_string(),
+        "--output-file".into(),
+        selected.display().to_string(),
+        "--source".into(),
+        "second.jsonl".into(),
+    ])
+    .await?;
+    ensure!(
+        tokio::fs::read_to_string(selected).await? == cases[600..].join("\n") + "\n",
+        "export changed shifted rows"
+    );
+    let counts:(i64,i64,i64)=sqlx::query_as(
+        "SELECT count(*) FILTER(WHERE prior.object_key IS NULL),
+                count(*) FILTER(WHERE prior.range_start=current_page.range_start),
+                count(*) FILTER(WHERE prior.range_start+1=current_page.range_start)
+           FROM dataset_upload_objects current_page
+           LEFT JOIN dataset_upload_objects prior ON prior.upload_id=$1
+             AND prior.object_key=current_page.object_key AND prior.reference=current_page.reference
+          WHERE current_page.upload_id=$2 AND current_page.kind='segment' AND current_page.acknowledged"
+    ).bind(base).bind(inserted).fetch_one(db).await?;
+    ensure!(
+        counts == (2, 60, 60),
+        "unexpected new, unchanged or shifted pages: {counts:?}"
+    );
+    for id in [base, inserted] {
+        let dest = root.path().join(format!("{id}.jsonl"));
+        success(&[
+            "dataset".into(),
+            "download".into(),
+            id.to_string(),
+            "--storage-config".into(),
+            config.display().to_string(),
+            "--output-file".into(),
+            dest.display().to_string(),
+        ])
+        .await?;
+        let data = tokio::fs::read_to_string(dest).await?;
+        let expected = if id == base {
+            original.clone()
+        } else {
+            header.to_string() + "\n" + &cases.join("\n") + "\n"
+        };
+        ensure!(data == expected, "download changed pinned membership");
+    }
+    Ok(())
 }

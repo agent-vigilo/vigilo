@@ -195,6 +195,7 @@ mod tests {
                 metadata: BTreeMap::new(),
             },
             actual: AgentOutput {
+                streamed_body: None,
                 captured_body: None,
                 mapping: None,
                 text: Some("neutral statement".to_string()),

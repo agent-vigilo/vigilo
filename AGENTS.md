@@ -73,8 +73,8 @@ This file records Vigilo-specific constraints that are easy to miss. A nearer
   platform when available. Report required checks that did not run and why;
   never claim a live integration path was verified unless that tier ran.
 - Preserve the test tiers and aggregate 80% line-coverage gate in
-  [README.md](README.md#test-tiers). Add meaningful cases; do not weaken the gate
-  or expand exclusions to accommodate new code.
+  [CONTRIBUTING.md](CONTRIBUTING.md#test-tiers). Add meaningful cases without
+  weakening the gate or expanding exclusions to accommodate new code.
 - For ABI changes, run fixture-backed compatibility coverage with
   `--features evaluator-abi-fixtures`; do not mark these tests ignored.
 - Run the affected test first. For Rust, CI, migration, evaluator, or workflow

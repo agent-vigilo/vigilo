@@ -553,7 +553,7 @@ pub(crate) async fn start_case(
         },
         deadline,
         max_request_bytes: usize::try_from(limits.max_request_bytes)?,
-        evidence_limit: usize::try_from(limits.max_response_bytes)?.min(wire::MAX_EVIDENCE_BYTES),
+        evidence_limit: usize::try_from(limits.max_response_bytes)?,
         require_agent: route.require_agent,
         deduplicates: route.deduplicates,
         requires_reference: route.status_url.is_some(),

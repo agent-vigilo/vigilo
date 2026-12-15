@@ -16,7 +16,6 @@ use super::{
     canonical_json,
     compute_dataset_version_id,
     hash_serialized_json,
-    parse_structured_payload,
 };
 use crate::contracts::run::RunDataset;
 
@@ -52,7 +51,7 @@ fn version_id(payload: &Value) -> Uuid {
 fn json_and_yaml_preserve_exact_dataset_bytes_and_hash() {
     let golden = expected();
     for source in [JSON, YAML] {
-        let parsed = parse_structured_payload(source, "dataset").unwrap();
+        let parsed = crate::dataset_ingestion::input::yaml(source.as_bytes()).unwrap();
         let canonical = canonical_json(&parsed);
         assert_eq!(
             serde_json::to_string(&canonical).unwrap(),

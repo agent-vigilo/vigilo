@@ -50,6 +50,7 @@ const MAX_MOVE_BATCHES: u16 = 64;
 const MOVE_STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
 mod rebalance;
+mod storage;
 pub use rebalance::{
     AppliedShardRebalanceItem,
     ApplyShardRebalanceRequest,
@@ -60,6 +61,13 @@ pub use rebalance::{
     ShardRebalancePlan,
     ShardRebalanceStatus,
     ShardRebalanceSummary,
+};
+pub use storage::{
+    RunStorageAction,
+    RunStorageLocation,
+    RunStorageObject,
+    RunStoragePage,
+    RunStorageTransfer,
 };
 
 /// Operator handle sharing the standalone client's control pool.
@@ -249,6 +257,60 @@ impl PlacementClient {
             client,
             bindings: Arc::new(bindings),
         })
+    }
+
+    /// Reconcile up to 100 expired response uploads on one physical placement.
+    /// Use a dedicated operator binding for the same storage namespace. The
+    /// caller supplies a trusted tenant and must be able to see all its leases.
+    /// Returns the number of retired reservations, including missing objects.
+    /// A failed or cancelled pass can be retried after the claim timeout.
+    pub async fn cleanup_response_uploads(
+        &self,
+        database_alias: &str,
+        tenant: Uuid,
+        storage_toml: &str,
+        page_size: u16,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<usize, Error> {
+        use crate::blob_storage::{
+            Budget,
+            config::OwnerConfig,
+        };
+        if !valid_name(database_alias) || !(1..=MAX_PAGE_SIZE).contains(&page_size) {
+            return Err(Error::InvalidInput(
+                "invalid response cleanup placement or page size",
+            ));
+        }
+        let owner = toml::from_str::<OwnerConfig>(storage_toml)
+            .map_err(|_| Error::InvalidConfiguration("invalid response cleanup storage"))?;
+        let binding = owner.binding_hash().map_err(Error::Dependency)?;
+        let owner = owner.response_route();
+        let operation = async {
+            let db = self
+                .client
+                .database
+                .operator_execution_database(database_alias, false, &self.bindings)
+                .await?;
+            let store = owner
+                .reader(Default::default(), Budget::standard(), cancel)
+                .await?;
+            crate::response_storage::sweep(
+                &db,
+                tenant,
+                &binding,
+                owner.alias(),
+                store.as_ref(),
+                page_size,
+                cancel,
+            )
+            .await
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(Error::Cancelled),
+            result = tokio::time::timeout_at(Budget::standard().deadline, operation) =>
+                result.map_err(|e|Error::Dependency(e.into()))?.map_err(Error::Dependency),
+        }
     }
 
     /// Reads one page from the control catalog with one indexed data query.

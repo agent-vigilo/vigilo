@@ -141,7 +141,8 @@ These fields limit the serialized request and the evidence body. Omission
 uses the worker ceiling. Zero is invalid; a value above the executing worker's
 ceiling fails before HTTP invocation. Run validation cannot determine every worker's
 local ceiling. See [runtime limits](./runtime-settings.mdx#agent-http-bodies) for flags,
-defaults, and failure behavior.
+defaults, and failure behavior. For a raw PNG or MP4 response, configure
+[streamed media](./runtime-settings.mdx#streamed-media) on the profile and workers.
 
 ## `harness`
 

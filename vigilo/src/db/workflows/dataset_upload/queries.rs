@@ -23,6 +23,9 @@ pub(super) const FIND_REUSABLE: &str = r#"
     AND binding_hash=$2
     AND dataset_hash=$3
     AND limits=$4
+    AND dataset_version_id=$5
+    AND EXISTS (SELECT 1 FROM dataset_uploads u WHERE u.tenant_id=dataset_catalog.tenant_id
+        AND u.id=dataset_catalog.id AND u.status='finalized' AND u.identity=$6)
     ORDER BY created_at,
     id
     LIMIT 1
@@ -33,12 +36,19 @@ pub(super) const INSERT_UPLOAD: &str = r#"
     storage_alias,
     binding_hash,
     identity,
-    limits)
+    limits,
+    base_upload_id)
     VALUES($1,
     $2,
     $3,
     $4,
-    $5)
+    $5,
+    (SELECT u.id FROM dataset_uploads u
+     WHERE u.tenant_id = NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid
+       AND u.storage_alias=$2 AND u.binding_hash=$3 AND u.status='finalized'
+       AND u.identity->>'dataset_id' = $4::jsonb->>'dataset_id'
+       AND u.limits=$5
+     ORDER BY u.finalized_at DESC, u.id DESC LIMIT 1))
     ON CONFLICT DO NOTHING
 "#;
 
@@ -208,7 +218,7 @@ pub(super) const INSERT_CATALOG: &str = r#"
 
 pub(super) const FINALIZE_UPLOAD: &str = r#"
     UPDATE dataset_uploads
-    SET status='finalized', lease_owner=NULL, leased_until=NULL
+    SET status='finalized', finalized_at=clock_timestamp(), lease_owner=NULL, leased_until=NULL
     WHERE id=$1 AND lease_owner=$2 AND generation=$3
       AND leased_until>clock_timestamp() AND expires_at>clock_timestamp()
       AND status='finalizing'

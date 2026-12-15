@@ -11,6 +11,9 @@ use serde::{
     Serialize,
 };
 
+/// Maximum decoded size of an explicitly streamed inline media response.
+pub const MAX_STREAMED_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// The exact primary target requested by the run and reported by the harness.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +111,28 @@ impl Harness {
 
     /// Checks the harness destinations and the selected completion requirements.
     pub fn validate(&self, callback_available: bool) -> Result<()> {
+        self.validate_endpoint(callback_available, super::wire::MAX_EVIDENCE_BYTES as u64)
+    }
+
+    /// Check an explicitly selected raw media harness. The caller also validates
+    /// the request format, media type and deployment's streaming ceiling.
+    pub fn validate_streamed_media(&self) -> Result<()> {
+        ensure!(
+            matches!(
+                self,
+                Self::DirectProbe {
+                    completion: Completion::Inline {},
+                    require_executed_agent: false,
+                    executed_agent_pointer: None,
+                    ..
+                }
+            ),
+            "raw media requires an inline Direct Probe without identity extraction"
+        );
+        self.validate_endpoint(false, MAX_STREAMED_RESPONSE_BYTES)
+    }
+
+    fn validate_endpoint(&self, callback_available: bool, ceiling: u64) -> Result<()> {
         let (http, completion, capabilities) = match self {
             Self::DirectProbe {
                 http,
@@ -122,7 +147,7 @@ impl Harness {
                 ..
             } => (http, completion, capabilities),
         };
-        http.validate()?;
+        http.validate(ceiling)?;
         match completion {
             Completion::Inline {} => {
                 ensure!(
@@ -202,7 +227,13 @@ fn post() -> String {
 }
 
 impl HttpEndpoint {
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, ceiling: u64) -> Result<()> {
+        if let Some(value) = self.max_response_bytes {
+            ensure!(
+                (1..=ceiling).contains(&value),
+                "harness.http.max_response_bytes={value} outside response evidence range 1..={ceiling}"
+            );
+        }
         endpoint_url(&self.url)?;
         reqwest::Method::from_bytes(self.method.as_bytes())?;
         ensure!(

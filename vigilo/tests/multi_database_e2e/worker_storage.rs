@@ -216,7 +216,7 @@ async fn observe(
 }
 
 /// Linux process high-water observation, optional on other service-test hosts.
-fn rss_high_water_kib(pid: u32) -> Option<u64> {
+pub(super) fn rss_high_water_kib(pid: u32) -> Option<u64> {
     fs::read_to_string(format!("/proc/{pid}/status"))
         .ok()?
         .lines()

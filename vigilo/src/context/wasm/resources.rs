@@ -1,8 +1,9 @@
 //! Per-invocation ownership and budgets for evaluator response resources.
 //!
 //! Tables share immutable captured allocations, but never handles or read budgets.
+//! Anonymous files are read only in bounded ranges on the evaluator executor.
 //! Process-local nonreused handle ranges prevent stale or foreign IDs from aliasing
-//! a resource in another invocation. No global resource registry or I/O is used.
+//! a resource in another invocation. No global resource registry is used.
 //! Dropping a store drops its table and references, including after a Wasm trap.
 
 use std::{
@@ -28,8 +29,37 @@ pub(crate) const MAX_READ_BYTES: u32 = 64 * 1024;
 pub(crate) const MAX_READ_CALLS: u32 = 4096;
 static NEXT_RANGE: AtomicU64 = AtomicU64::new(1);
 
+pub(crate) enum Source {
+    Memory(CapturedBody),
+    File(crate::contracts::evaluator::stream::StreamedBody),
+}
+impl From<CapturedBody> for Source {
+    fn from(body: CapturedBody) -> Self {
+        Self::Memory(body)
+    }
+}
+impl From<crate::contracts::evaluator::stream::StreamedBody> for Source {
+    fn from(body: crate::contracts::evaluator::stream::StreamedBody) -> Self {
+        Self::File(body)
+    }
+}
+impl Source {
+    pub(super) fn len(&self) -> u64 {
+        match self {
+            Self::Memory(body) => body.bytes().len() as u64,
+            Self::File(body) => body.len(),
+        }
+    }
+    pub(super) fn content_type(&self) -> Option<&str> {
+        match self {
+            Self::Memory(body) => body.content_type(),
+            Self::File(body) => Some(body.media()),
+        }
+    }
+}
+
 pub(crate) struct Resources {
-    resources: BTreeMap<u64, CapturedBody>,
+    resources: BTreeMap<u64, Source>,
     next: u64,
     end: u64,
     remaining_bytes: u64,
@@ -74,10 +104,11 @@ impl Resources {
     /// memory quota, or resource slot. Captured bytes remain shared and immutable.
     pub(crate) fn insert(
         &mut self,
-        body: CapturedBody,
+        body: impl Into<Source>,
     ) -> Result<ResourceHandle, ResourceReadError> {
         self.check_deadline()?;
-        let bytes = body.bytes().len() as u64;
+        let body = body.into();
+        let bytes = body.len();
         if self.next == self.end || bytes > self.remaining_bytes {
             return Err(ResourceReadError::LimitExceeded);
         }
@@ -120,16 +151,23 @@ impl Resources {
         if max_bytes == 0 || max_bytes > MAX_READ_BYTES {
             return Err(ResourceReadError::LimitExceeded);
         }
-        if offset > body.bytes().len() as u64 {
+        if offset > body.len() {
             return Err(ResourceReadError::OutOfBounds);
         }
         let offset = usize::try_from(offset).map_err(|_| ResourceReadError::OutOfBounds)?;
-        let length = (body.bytes().len() - offset).min(max_bytes as usize);
+        let length = (body.len() as usize - offset).min(max_bytes as usize);
         if length as u64 > self.remaining_read_bytes {
             return Err(ResourceReadError::LimitExceeded);
         }
         self.remaining_read_bytes -= length as u64;
-        Ok(body.bytes()[offset..offset + length].to_vec())
+        let bytes = match body {
+            Source::Memory(body) => body.bytes()[offset..offset + length].to_vec(),
+            Source::File(body) => body
+                .read(offset as u64, length)
+                .map_err(|_| ResourceReadError::Unavailable)?,
+        };
+        self.check_deadline()?;
+        Ok(bytes)
     }
 }
 
@@ -239,7 +277,10 @@ mod tests {
         assert_eq!(pointer, clone.bytes().as_ptr());
         let mut table = Resources::new(6, None).unwrap();
         let handle = table.insert(clone).unwrap();
-        assert_eq!(table.resources[&handle.0].bytes().as_ptr(), pointer);
+        let Source::Memory(stored) = &table.resources[&handle.0] else {
+            panic!("expected memory resource")
+        };
+        assert_eq!(stored.bytes().as_ptr(), pointer);
         drop(table);
         assert_eq!(original.bytes(), b"secret");
         assert!(!format!("{original:?}").contains("secret"));

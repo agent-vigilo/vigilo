@@ -26,10 +26,7 @@ use serde::Deserialize;
 use crate::{
     agent_client::{
         credentials,
-        limits::{
-            Limits,
-            MAX_BODY_BYTES,
-        },
+        limits::Limits,
     },
     evaluator_requests,
     mq::{
@@ -194,6 +191,7 @@ pub(super) struct Agent {
 struct AgentHttp {
     max_request_bytes: Option<u64>,
     max_response_bytes: Option<u64>,
+    max_streamed_response_bytes: Option<u64>,
     ca_file: Option<PathBuf>,
     server_certificate: Option<ServerCertificate>,
 }
@@ -284,12 +282,7 @@ impl SystemConfig {
                 "invalid services.messaging.namespace"
             );
         }
-        let agent_http = config.agent_http_limits();
-        ensure!(
-            (1..=MAX_BODY_BYTES).contains(&agent_http.max_request_bytes)
-                && (1..=MAX_BODY_BYTES).contains(&agent_http.max_response_bytes),
-            "runtime.agent.http byte limits must be between 1 and {MAX_BODY_BYTES}"
-        );
+        config.agent_http_limits().validate()?;
         let directory = path
             .parent()
             .context("System.toml directory is unavailable")?;
@@ -379,6 +372,7 @@ impl SystemConfig {
             max_response_bytes: http
                 .max_response_bytes
                 .unwrap_or(defaults.max_response_bytes),
+            max_streamed_response_bytes: http.max_streamed_response_bytes,
         }
     }
 
@@ -464,6 +458,10 @@ impl SystemConfig {
         default!(
             "agent_max_request_bytes",
             runtime.agent.http.max_request_bytes
+        );
+        default!(
+            "agent_max_streamed_response_bytes",
+            runtime.agent.http.max_streamed_response_bytes
         );
         default!(
             "agent_max_response_bytes",
@@ -638,6 +636,93 @@ mod tests {
     }
 
     #[test]
+    fn system_response_limit_matches_evidence_capacity() {
+        let config =
+            load("[runtime.agent.http]\nmax_request_bytes=1073741824\nmax_response_bytes=4194304")
+                .unwrap();
+        assert_eq!(config.agent_http_limits().max_request_bytes, 1 << 30);
+        assert_eq!(config.agent_http_limits().max_response_bytes, 4_194_304);
+        for value in ["4194305", "0", "18446744073709551616"] {
+            let result = load(&format!("[runtime.agent.http]\nmax_response_bytes={value}"));
+            let error = result.err().expect("invalid response ceiling accepted");
+            if value == "4194305" {
+                let message = error.to_string();
+                for part in [
+                    "runtime.agent.http.max_response_bytes",
+                    "4194305",
+                    "4194304",
+                    "evidence",
+                ] {
+                    assert!(message.contains(part), "{message}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn streamed_response_limit_requires_explicit_bounded_bytes() {
+        assert!(
+            load("")
+                .unwrap()
+                .agent_http_limits()
+                .max_streamed_response_bytes
+                .is_none()
+        );
+        for n in [1, 16_777_216] {
+            let cfg = load(&format!(
+                "[runtime.agent.http]\nmax_streamed_response_bytes={n}"
+            ))
+            .unwrap();
+            assert_eq!(cfg.agent_http_limits().max_streamed_response_bytes, Some(n));
+        }
+        for invalid in ["0", "16777217", "'16MiB'"] {
+            assert!(
+                load(&format!(
+                    "[runtime.agent.http]\nmax_streamed_response_bytes={invalid}"
+                ))
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn worker_response_limit_is_independent_of_request_limit() {
+        let parse = |value: &str| {
+            App::command().try_get_matches_from([
+                "vigilo",
+                "worker",
+                "--messaging-url",
+                "amqps://broker.example",
+                "--agent-max-request-bytes",
+                "1073741824",
+                "--agent-max-response-bytes",
+                value,
+                "start",
+            ])
+        };
+        for value in ["1", "4194304"] {
+            parse(value).unwrap();
+        }
+        for value in ["4194305", "0", "18446744073709551616"] {
+            let error = parse(value).unwrap_err();
+            // The CLI logs clap context fields, not its formatted source chain.
+            let message = error
+                .context()
+                .map(|(_, value)| value.to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            for part in [
+                "--agent-max-response-bytes",
+                value,
+                "EVIDENCE_BYTES",
+                "4194304",
+            ] {
+                assert!(message.contains(part), "{message}");
+            }
+        }
+    }
+
+    #[test]
     fn separate_storage_owners_and_worker_settings_use_existing_validators() -> anyhow::Result<()> {
         let config = load(
             r#"
@@ -657,6 +742,7 @@ max_inflight_chunks = 8
 max_instances = 12
 [runtime.agent.http]
 max_request_bytes = 12345
+max_response_bytes = 2048
 [runtime.evaluator.http]
 requests = 3
 [services.storage.runs]
@@ -691,6 +777,7 @@ presigned_uploads = "disabled"
         let runtime = app.command.context_config("primary", &config)?;
         assert_eq!(runtime.agent_tls_minimum, Minimum::PostQuantum);
         assert_eq!(runtime.agent_http.max_request_bytes, 12345);
+        assert_eq!(runtime.agent_http.max_response_bytes, 2048);
         let coordinator = config.configure(App::command()).try_get_matches_from([
             "vigilo",
             "coordinator",

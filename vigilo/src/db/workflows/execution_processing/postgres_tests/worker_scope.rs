@@ -59,6 +59,7 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
         "run_chunks",
         "executions",
         "execution_attempts",
+        "response_uploads",
         "evaluator_results",
         "evaluator_diagnostics",
         "execution_aggregates",
@@ -66,6 +67,12 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
     ] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY work ON {table} TO {role} USING(tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND run_id=NULLIF(current_setting('vigilo.run_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='' AND COALESCE(current_setting('vigilo.run_batch',true),'')=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};"))).execute(&pool).await.unwrap();
     }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT DELETE ON response_uploads TO {role}"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     let restricted=sqlx::postgres::PgPoolOptions::new().max_connections(1)
         .after_connect(|c,_|Box::pin(async move {sqlx::query("SELECT set_config('vigilo.tenant_id','',false),set_config('vigilo.run_id','',false),set_config('vigilo.actor_id','',false),set_config('vigilo.run_batch','',false)").execute(c).await?;Ok(())}))
         .connect_with(pool.connect_options().as_ref().clone().username(&role).password("fixture")).await.unwrap();
@@ -134,7 +141,8 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
             attempt_id: seed.attempt_id,
             binding_id: "quality_score".to_string(),
             evaluator_id: Uuid::now_v7(),
-            evaluator_version: "1.0.0".to_string(),
+            evaluator_ref: "test/score:1.0.0".to_string(),
+        evaluator_version: "1.0.0".to_string(),
             evaluator_profile_id: "profile".to_string(),
             evaluator_profile_version: "1.0.0".to_string(),
             evaluator_interface_version: Some("1.0.0".to_string()),
@@ -323,6 +331,15 @@ async fn add_running_case(pool: &PgPool, chunk: RunChunk, worker_id: Uuid) -> Se
             .unwrap();
     assert_eq!(allocated[0].attempt_no, 1);
     SeededAttempt {
+        storage: crate::response_storage::Storage::new(
+            crate::blob_storage::test_store().await,
+            chunk.tenant_id,
+            chunk.run_id,
+            chunk.run_shard,
+            "d".repeat(64),
+            "tests".into(),
+        )
+        .unwrap(),
         run_id: chunk.run_id,
         run_shard: chunk.run_shard,
         chunk_id: chunk.id,

@@ -20,6 +20,7 @@ pub(crate) struct EvaluatorResult {
     pub(crate) attempt_id: Uuid,
     pub(crate) binding_id: String,
     pub(crate) evaluator_id: Uuid,
+    pub(crate) evaluator_ref: String,
     pub(crate) evaluator_version: String,
     pub(crate) evaluator_profile_id: String,
     pub(crate) evaluator_profile_version: String,

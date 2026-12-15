@@ -330,12 +330,21 @@ async fn completion_and_release_are_durable_and_scoring_reuses_the_attempt(pool:
                 b"original evidence"
             );
             if pass == 1 {
-                let template =
-                    evidence_for_seed(&pool, &seed, crate::contracts::run::PersistenceMode::Full)
-                        .await;
+                let template = crate::contracts::response_retention::tests::packet(
+                    seed.run_id,
+                    seed.execution_id,
+                    seed.attempt_id,
+                    crate::contracts::run::PersistenceMode::Full,
+                );
+                bind_evidence_snapshot(&pool, &seed, &template).await;
                 let metadata = template.metadata_json().unwrap();
                 let provenance = serde_json::from_value(metadata["provenance"].clone()).unwrap();
-                let (_, retained) = super::super::response::prepare(output, &profile, provenance)
+                let (_, mut retained) =
+                    super::super::response::prepare(output, &profile, provenance)
+                        .await
+                        .unwrap();
+                seed.storage
+                    .publish(&pool, &chunk, &mut [&mut retained])
                     .await
                     .unwrap();
                 let actual = retained.metadata_json().unwrap();
@@ -361,8 +370,8 @@ async fn completion_and_release_are_durable_and_scoring_reuses_the_attempt(pool:
                 assert_eq!(attempt, ("failed_evaluation".into(), true));
                 let retained = crate::db::tables::execution_attempts::select_response_evidence(
                     &pool,
-                    seed.run_id,
-                    seed.run_shard,
+                    &seed.storage,
+                    seed.execution_id,
                     seed.attempt_id,
                 )
                 .await

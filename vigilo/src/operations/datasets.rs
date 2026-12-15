@@ -5,8 +5,14 @@
 //! Ledger transactions are short and never span storage/credential I/O. Durable
 //! leases, exact object records and quarantine preserve resume and cleanup after
 //! cancellation or a dropped future. No interface formatting or signals install.
+mod download;
+mod sources;
+pub use sources::{
+    ListSourcesRequest,
+    SourcePage,
+    SourceSummary,
+};
 pub(crate) mod workflow;
-
 use std::sync::Arc;
 
 use chrono::{
@@ -27,6 +33,7 @@ use super::{
         Resolver,
     },
 };
+pub use crate::dataset_ingestion::sources::CaseFiles;
 use crate::{
     blob_storage::config::OwnerConfig,
     contracts::case_storage::FormatLimits,
@@ -125,8 +132,25 @@ impl PreparedDataset {
         segmentation: Segmentation,
         cancel: &CancellationToken,
     ) -> Result<Self, Error> {
-        let result =
-            input::prepare_reader(reader, format.internal(), segmentation.limits()?, cancel).await;
+        Self::prepare_with_files(reader, format, segmentation, None, cancel).await
+    }
+    /// Bind an explicit file provider to this preparation only. Streams
+    /// without a provider can only contain self-contained datasets.
+    pub async fn prepare_with_files<R: tokio::io::AsyncRead + Unpin + Send>(
+        reader: R,
+        format: InputFormat,
+        segmentation: Segmentation,
+        files: Option<Arc<dyn CaseFiles>>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Error> {
+        let result = input::prepare_reader(
+            reader,
+            files,
+            format.internal(),
+            segmentation.limits()?,
+            cancel,
+        )
+        .await;
         result.map(|inner| Self { inner }).map_err(|e| {
             if cancel.is_cancelled() {
                 Error::Cancelled
@@ -337,6 +361,18 @@ impl DatasetClient {
         format: InputFormat,
         cancel: &CancellationToken,
     ) -> Result<Publication, Error> {
+        self.resume_with_files(id, reader, format, None, cancel)
+            .await
+    }
+    /// Reopen the same authorized source tree under the pinned policy.
+    pub async fn resume_with_files<R: tokio::io::AsyncRead + Unpin + Send>(
+        &self,
+        id: Uuid,
+        reader: R,
+        format: InputFormat,
+        files: Option<Arc<dyn CaseFiles>>,
+        cancel: &CancellationToken,
+    ) -> Result<Publication, Error> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -352,8 +388,14 @@ impl DatasetClient {
                 "storage owner binding changed"
             );
             let prepared = PreparedDataset {
-                inner: input::prepare_reader(reader, format.internal(), row.limits.0, cancel)
-                    .await?,
+                inner: input::prepare_reader(
+                    reader,
+                    files,
+                    format.internal(),
+                    row.limits.0,
+                    cancel,
+                )
+                .await?,
             };
             self.upload_inner(prepared, Some(id), cancel).await
         }

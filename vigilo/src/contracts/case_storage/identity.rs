@@ -35,6 +35,8 @@ pub(crate) struct DatasetIdentity {
     pub dataset_version_id: Uuid,
     pub dataset_hash: String,
     pub case_count: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_hash: Option<String>,
 }
 /// Sorts object keys recursively while preserving array order and field presence.
 pub(crate) fn canonical_json(value: &Value) -> Value {
@@ -65,7 +67,29 @@ pub(crate) fn uuid_from_json(value: &Value) -> Result<Uuid> {
     Ok(uuid_from_digest(blake3::hash(&serde_json::to_vec(value)?)))
 }
 
-fn uuid_from_digest(digest: blake3::Hash) -> Uuid {
+/// Only missing IDs use this domain. Content and membership hashes have
+/// different inputs and remain independent of the case UUID.
+pub(super) fn generated_id(
+    task: &str,
+    input: &Value,
+    context: Option<&Value>,
+    assets: &Value,
+) -> Result<Uuid> {
+    #[cfg(test)]
+    GENERATED_COUNT.set(GENERATED_COUNT.get() + 1);
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"vigilo/case-id/v1\0");
+    serde_json::to_writer(
+        &mut hash,
+        &json!({"assets":assets,"context":context.map(canonical_json),"input":canonical_json(input),"task_type":task}),
+    )?;
+    Ok(uuid_from_digest(hash.finalize()))
+}
+
+#[cfg(test)]
+thread_local! { pub(crate) static GENERATED_COUNT:std::cell::Cell<usize>=const{std::cell::Cell::new(0)}; }
+
+pub(super) fn uuid_from_digest(digest: blake3::Hash) -> Uuid {
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&digest.as_bytes()[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x80;
@@ -88,7 +112,14 @@ pub(crate) fn normalized_case_payload(case: &DatasetCase) -> Result<Value> {
     }))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CASE_HASH_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn case_hash(case: &DatasetCase) -> Result<String> {
+    #[cfg(test)]
+    CASE_HASH_COUNT.set(CASE_HASH_COUNT.get() + 1);
     hash_serialized_json(&normalized_case_payload(case)?)
 }
 
@@ -116,8 +147,7 @@ impl DatasetIdentityBuilder {
             fields.cases_present,
             "nonempty datasets require cases_present"
         );
-        let dataset: crate::contracts::run::RunDataset =
-            serde_json::from_value(fields.fields.clone())?;
+        let dataset = fields.resolved()?;
         let prefix = serde_json::to_vec(
             &json!({ "dataset_id": dataset.dataset_id, "dataset_version": dataset.dataset_version }),
         )?;
@@ -173,8 +203,64 @@ impl DatasetIdentityBuilder {
         })
     }
 
-    /// Appends one verified source record in submitted order without retaining it.
+    /// Construct and fold a fresh record together so a caller cannot supply an
+    /// unchecked digest. Reuse the typed case for validation and ID sorting.
+    pub(crate) fn push_source(&mut self, source: Value) -> Result<(CaseRecord, DatasetCase)> {
+        let case = CaseRecord::parse_source(&source)?;
+        let record = CaseRecord {
+            generated_id: source.get("id").is_none().then_some(case.id),
+            case_ordinal: self.ordinal,
+            case_hash: case_hash(&case)?,
+            source,
+        };
+        super::codec::compact(&record, self.record_bytes)?;
+        self.append(&record, case.id)?;
+        Ok((record, case))
+    }
+
+    /// Recheck stored content through the segment reader. Consume the entire
+    /// segment, using the ID from the reader's validation of each record.
+    pub(crate) fn push_segment(
+        &mut self,
+        mut reader: super::codec::CaseSegmentReader<'_>,
+    ) -> Result<()> {
+        ensure!(
+            reader.header().dataset_id == self.dataset_id
+                && reader.header().ordinal_start == self.ordinal,
+            "segment does not match dataset identity or position"
+        );
+        while let Some(result) = reader.next_with_id() {
+            let (record, id) = result?;
+            self.append(&record, id)?;
+        }
+        ensure!(
+            reader.header().ordinal_end == self.ordinal,
+            "incomplete segment membership"
+        );
+        reader.validate_remaining()
+    }
+
+    /// Fold the reader's validated UUID without re-parsing or hashing the case.
+    pub(crate) fn next_record(
+        &mut self,
+        reader: &mut super::codec::CaseSegmentReader<'_>,
+    ) -> Result<Option<(CaseRecord, Uuid)>> {
+        let Some((record, id)) = reader.next_with_id().transpose()? else {
+            return Ok(None);
+        };
+        self.append(&record, id)?;
+        Ok(Some((record, id)))
+    }
+
+    /// Independently verify records that arrive without a segment reader.
     pub(crate) fn push(&mut self, record: &CaseRecord) -> Result<()> {
+        // Bound caller-constructed records before typed validation clones values.
+        super::codec::compact(record, self.record_bytes)?;
+        let case = record.validate()?;
+        self.append(record, case.id)
+    }
+
+    fn append(&mut self, record: &CaseRecord, id: Uuid) -> Result<()> {
         ensure!(
             record.case_ordinal == self.ordinal,
             "dataset identity ordinal gap or overlap"
@@ -183,12 +269,9 @@ impl DatasetIdentityBuilder {
             .ordinal
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("dataset case count exceeds i32"))?;
-        // Bound caller-constructed records before typed validation clones values.
-        super::codec::compact(record, self.record_bytes)?;
-        let case = record.validate()?;
         let source = serde_json::to_vec(&canonical_json(&record.source))?;
         let membership = serde_json::to_vec(
-            &json!({ "case_id": case.id, "case_ordinal": record.case_ordinal, "case_hash": record.case_hash }),
+            &json!({ "case_id": id, "case_ordinal": record.case_ordinal, "case_hash": record.case_hash }),
         )?;
         if self.ordinal > 0 {
             self.source.update(b",");

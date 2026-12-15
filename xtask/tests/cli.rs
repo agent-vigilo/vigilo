@@ -33,3 +33,30 @@ fn invalid_perf_command_uses_the_invalid_campaign_exit_code() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("error:"));
 }
+
+#[test]
+fn case_storage_output_uses_relative_paths_and_omits_host_metadata() -> anyhow::Result<()> {
+    let workspace = tempfile::tempdir()?;
+    std::fs::write(workspace.path().join("Cargo.toml"), "[workspace]\n")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .current_dir(workspace.path())
+        .args(["perf", "case-storage", "--publications", "1"])
+        .output()?;
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout)?;
+    let (digest, relative) = stdout.trim().split_once(' ').unwrap();
+    let path = std::path::Path::new(relative);
+    assert!(path.starts_with("target/perf/runs"));
+    let bytes = std::fs::read(workspace.path().join(path))?;
+    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), digest);
+    let report: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert!(report.get("platform").is_none());
+    assert!(report.get("arch").is_none());
+    assert!(
+        report["samples"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+    );
+    workspace.close()?;
+    Ok(())
+}

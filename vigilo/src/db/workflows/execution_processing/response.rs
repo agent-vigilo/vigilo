@@ -17,6 +17,7 @@ use crate::contracts::{
 /// Immutable identities read from the existing verified run context.
 #[derive(Debug)]
 pub(crate) struct Identity {
+    pub(crate) storage: Option<crate::response_storage::Storage>,
     pub(crate) profile_hash: String,
     pub(crate) execution_plan_hash: String,
     pub(crate) runtime_artifact_digest: String,
@@ -47,8 +48,7 @@ pub(crate) async fn runtime_digest() -> anyhow::Result<String> {
         .clone())
 }
 
-/// Reject incompatible effective capture limits before invoking an agent. The
-/// durable evidence contract bounds original bytes to the same 4 MiB ceiling.
+/// Reject incompatible buffered and streamed capture limits before invocation.
 pub(crate) fn validate_limits(
     limits: crate::agent_client::limits::Limits,
     profile: &RunProfile,
@@ -57,13 +57,9 @@ pub(crate) fn validate_limits(
         Failure,
         Kind,
     };
-    let effective = limits
-        .resolve(profile.harness.http())
+    limits
+        .resolve_profile(profile)
         .map_err(|error| Failure::terminal(Kind::Configuration, error))?;
-    if effective.max_response_bytes > 4 * 1024 * 1024 {
-        return Err(Failure::terminal(Kind::Configuration,
-            "response evidence supports at most 4 MiB; set harness.http.max_response_bytes accordingly").into());
-    }
     Ok(())
 }
 
@@ -76,6 +72,26 @@ pub(crate) async fn prepare(
 ) -> anyhow::Result<(AgentOutput, RetainedResponse)> {
     let configuration = profile.agent.response.clone();
     let retention = profile.persistence.mode.clone();
+    if let Some(stream) = &output.streamed_body {
+        anyhow::ensure!(
+            output.captured_body.is_none()
+                && output.mapping.is_none()
+                && profile
+                    .agent
+                    .config
+                    .get("response_media_type")
+                    .and_then(|v| v.as_str())
+                    == Some(stream.media()),
+            "streamed response identity mismatch"
+        );
+        let packet = RetainedResponse::capture_stream(
+            provenance,
+            retention,
+            stream.clone(),
+            configuration.as_ref(),
+        )?;
+        return Ok((output, packet));
+    }
     tokio::task::spawn_blocking(move || {
         let body = output
             .captured_body
@@ -146,11 +162,28 @@ mod tests {
                 .retryable
         );
         profile.harness.http_mut().max_response_bytes = Some(4 * 1024 * 1024);
-        validate_limits(ceilings, &profile).unwrap();
-        profile.harness.http_mut().max_response_bytes = Some(0);
         assert!(validate_limits(ceilings, &profile).is_err());
+        validate_limits(Default::default(), &profile).unwrap();
+        profile.harness.http_mut().max_response_bytes = Some(0);
+        assert!(validate_limits(Default::default(), &profile).is_err());
         profile.harness.http_mut().max_response_bytes = None;
         validate_limits(Default::default(), &profile).unwrap();
+        profile.agent.config =
+            serde_json::json!({"request_format":"vigilo_case","response_media_type":"image/png"});
+        let saved_response = profile.agent.response.take();
+        let media = crate::agent_client::limits::Limits {
+            max_streamed_response_bytes: Some(16_777_216),
+            ..Default::default()
+        };
+        profile.harness.http_mut().max_response_bytes = Some(16_777_216);
+        assert!(validate_limits(Default::default(), &profile).is_err());
+        validate_limits(media, &profile).unwrap();
+        profile.harness.http_mut().max_response_bytes = Some(16_777_217);
+        assert!(validate_limits(media, &profile).is_err());
+        profile.harness.http_mut().max_response_bytes = None;
+        profile.agent.response = saved_response;
+        assert!(validate_limits(media, &profile).is_err());
+        profile.agent.config = serde_json::json!({});
         let provenance = Provenance {
             run_id: uuid::Uuid::new_v4(),
             execution_id: uuid::Uuid::new_v4(),
