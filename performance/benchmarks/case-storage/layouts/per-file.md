@@ -1,4 +1,6 @@
-# Independent file segments · 2026-12-12
+# Independent file segments
+
+[Case storage benchmarks](../README.md) · Recorded 2026-12-12
 
 Giving each file its own segment boundaries makes appends cheap. It can also
 split a worker's 100 consecutive cases across several segments. The difference
@@ -84,7 +86,7 @@ cargo perf case-storage --layout sequential --cases 1000 --payload 1024 --public
 - Sequential report BLAKE3
   `2ed2b27a9096941770e9a09b465fddf20ad4819e7e114d3df57c2b0ac36e43bb`.
 - All 632 snapshots per layout passed verification. The control reproduced
-  the [original baseline](2026-12-12-sequential-storage.md) segment counts
+  the [original baseline](sequential.md) segment counts
   and byte totals. The single-file histories matched across layouts.
 - Local disk, Cargo dev profile. Both
   layouts use seed 20261024, 1,024 bytes of padding and 100 cases or 8 MiB

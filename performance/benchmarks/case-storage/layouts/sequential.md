@@ -1,4 +1,6 @@
-# Sequential case storage · 2026-12-12
+# Sequential case storage
+
+[Case storage benchmarks](../README.md) · Recorded 2026-12-12
 
 Appending to the end of a category often inserts a case in the middle of
 the flattened dataset. Across 100 appends, ten equal categories wrote **9.9

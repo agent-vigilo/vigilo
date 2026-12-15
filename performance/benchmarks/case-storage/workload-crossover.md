@@ -1,4 +1,6 @@
-# When execution reads outweigh publication savings · 2026-12-12
+# When execution reads outweigh publication savings
+
+[Case storage benchmarks](README.md) · Recorded 2026-12-12
 
 **Decision.** Keep sequential storage as the read-heavy control alongside
 ordered copy-on-write. With fixed 100-case tasks, sequential storage moves
@@ -80,7 +82,7 @@ publication. Each changes one assumption from the base scenario.
   cuts copy-on-write traffic after middle inserts from 2,423.92 to
   1,259.83 MB. It adds 49 tasks to the original 10,100. For appends,
   packing cuts traffic from 2,362.24 to 1,251.22 MB but adds 855 tasks.
-  The [concurrent worker runs](2026-12-12-case-workers.md) show that extra
+  The [concurrent worker runs](execution/concurrency.md) show that extra
   tasks can increase elapsed time even when fewer bytes move.
 - **Browsing.** Loading the first authored page at each of four middle-insert
   checkpoints adds four GETs for copy-on-write. Loading the first page
@@ -96,9 +98,9 @@ publication. Each changes one assumption from the base scenario.
 
 ## Reproduce and interpret
 
-Run the [offline comparison](../README.md#case-storage-crossover) once per
-verified [scale report](2026-12-12-case-scale.md#evidence) and supply the
-matching [retention report](2026-12-12-case-retention.md#evidence) for
+Run the [offline comparison](reproduction.md#case-storage-crossover) once per
+verified [scale report](scalability.md#evidence) and supply the
+matching [retention report](retention.md#evidence) for
 1,000 cases at both payloads and 10,000 at 1 KiB. The other two sizes
 have no retention estimate. Each output records the exact input digests.
 
@@ -118,7 +120,7 @@ incremental publications and 240 browsing checkpoints. The reports
 cover 111 scenarios and 1,332 pairwise comparisons across both measures.
 There is no sampling interval for the arithmetic. The model excludes
 cache hits across tasks, SQL traffic, network overhead, provider pricing
-and client CPU. Use the [publication measurements](2026-12-12-case-publication.md)
+and client CPU. Use the [publication measurements](publication.md)
 for client and index costs. No operator latency target or observed
 production workload mix was supplied.
 

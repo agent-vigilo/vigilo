@@ -1,11 +1,13 @@
-# Reading immutable response packs · 2026-12-13
+# Reading immutable response packs
+
+[Response storage benchmarks](README.md) · Recorded 2026-12-13
 
 **Fetch each pack once for a full scan.** Whole objects won all 80 scan
 pairs and 65 of 80 random selections. For one 64 KiB response inside a
 4 MiB pack, a range cut the transfer by 98.4% and reduced median latency
 from 11.35 to 3.62 ms. Ranges won all eight pairs for that lookup.
 
-The [storage comparison](2026-12-13-response-storage.md) measures write
+The [storage comparison](storage-layouts.md) measures write
 cost and database space. This experiment keeps the stored objects fixed
 and changes how the reader accesses them.
 
@@ -43,7 +45,7 @@ Whole packs still won all 80 scans and 67 of 80 random selections with
 Nagle disabled. The tuned report BLAKE3 is
 `89e268f46ce60411697f2c7e91e68ebc621beae6b35f7fccc8ee3a21271b529b`.
 The detailed tables below use a separate rerun with the setting enabled
-in the [shared configuration](../../infra/dev/ceph/ceph.conf).
+in the [shared configuration](../../../infra/dev/ceph/ceph.conf).
 
 ### Why small reads stalled
 
@@ -140,15 +142,15 @@ and access policy. Never grant a caller broader object access than the
 responses they may read. Resolve authorized response IDs to locations
 inside the service.
 
-The [benchmark](../../xtask/src/perf/response_storage/ranges.rs) uses a
+The [benchmark](../../../xtask/src/perf/response_storage/ranges.rs) uses a
 tenant/run/shard prefix and a composite PostgreSQL key. It rejects a wrong
 tenant, run or shard before fetching response bytes. Its single gateway
 credential can access all fixture objects. The experiment leaves provider
 policy enforcement untested.
 
-Current [attempts](../../vigilo/migrations/0020_create_execution_attempts.sql)
+Current [attempts](../../../vigilo/migrations/0020_create_execution_attempts.sql)
 bind tenant and run through a foreign key. The
-[shard movement workflow](../../vigilo/src/db/workflows/shard_admin.rs)
+[shard movement workflow](../../../vigilo/src/db/workflows/shard_admin.rs)
 copies SQL rows, including attempts, between placements. If responses move
 to object storage, a database move alone would carry references. Moving
 the objects to a new storage binding would require an inventory by owner,
@@ -156,17 +158,17 @@ a verified copy and a coordinated switch of the binding and references.
 Keep shared dataset and evaluator objects in their own inventories with
 their existing publication and run pins.
 
-[Run resource resolution](../../vigilo/src/context/resources.rs) checks
+[Run resource resolution](../../../vigilo/src/context/resources.rs) checks
 the requested identity and storage binding. Hosts supply access policy and
-credentials. [Dataset objects](../../vigilo/src/db/workflows/dataset_upload.rs)
-and [evaluator artifacts](../../vigilo/src/evaluator_artifacts.rs) carry
-tenant identity in their keys. [Run plans](../../vigilo/src/run_planning/files.rs)
+credentials. [Dataset objects](../../../vigilo/src/db/workflows/dataset_upload.rs)
+and [evaluator artifacts](../../../vigilo/src/evaluator_artifacts.rs) carry
+tenant identity in their keys. [Run plans](../../../vigilo/src/run_planning/files.rs)
 use a run ID beneath the configured prefix. A tenant prefix search alone
 cannot enumerate all objects across these layouts.
 
 ## Reproduction
 
-Run [the optimized command](../README.md#response-storage) with Docker
+Run [the optimized command](README.md#response-storage) with Docker
 and Compose. It provisions isolated PostgreSQL and Ceph services. For each
 workload, both layouts pack the same 100 deterministic bodies into objects
 of up to 4 MiB and either 10 or 100 members. A larger response occupies its

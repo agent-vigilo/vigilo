@@ -1,4 +1,6 @@
-# Case publication retention · 2026-12-12
+# Case publication retention
+
+[Case storage benchmarks](README.md) · Recorded 2026-12-12
 
 **Decision.** Favor ordered copy-on-write pages for frequently executed
 datasets. They limit how far a middle insertion propagates and allow
@@ -54,11 +56,11 @@ for the latest publication. In the middle-insert workload it rewrote
 The workload matters. After 100 scattered edits, keeping just the latest
 and two pins uses 22.02 MB for copy-on-write versus 19.38 MB for compacted
 logs. If storage dominates, measure the actual mix of edits, pinned runs
-and [worker reads](2026-12-12-case-workers.md) before choosing a layout.
+and [worker reads](execution/concurrency.md) before choosing a layout.
 
 ## Reproduction and scope
 
-Run the [local retention commands](../README.md#publication-retention).
+Run the [local retention commands](reproduction.md#publication-retention).
 Seed 20261024 fixes the edit order. Appends rotate across files, scattered
 edits change one revision, and each insert or deletion targets the midpoint
 of the first file. All layouts use the same cases and 100-record cap.

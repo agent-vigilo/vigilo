@@ -236,7 +236,7 @@ Missing detailed counters cannot satisfy a normal query-budget check.
 whether budgets were applied retrospectively, and each tuple's repetition count,
 ceiling, observed minimum/maximum, independent per-role maxima and pass/fail result.
 Reports occupy a separate directory; source campaigns remain unchanged. See
-[Creation Statement Budgets](../README.md#creation-statement-budgets).
+[Creation Statement Budgets](../guides/results.md#creation-statement-budgets).
 
 `sample.external` records PostgreSQL calls/time/rows, WAL bytes, database-size
 delta, per-public-table `table_writes` deltas (`inserted`, `updated`, `deleted`),

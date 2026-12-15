@@ -1,4 +1,6 @@
-# Ordered copy-on-write pages · 2026-12-12
+# Ordered copy-on-write pages
+
+[Case storage benchmarks](../README.md) · Recorded 2026-12-12
 
 Copy-on-write reduced the bytes written by repeated middle insertions by
 50–86% compared with independent file segmentation. With one cold scan per
@@ -105,7 +107,7 @@ cargo perf case-storage --layout sequential --cases 1000 --payload 1024 --public
   `db0d9acd2b3d0be91ca538a5537e4059a09ea44ab5359c08a60ef158118f317b`.
 - All 935 snapshots per layout passed verification. Both controls reproduced
   the segment counts, byte totals and projected reads for all 632 snapshots
-  shared with the [previous comparison](2026-12-12-per-file-storage.md).
+  shared with the [previous comparison](per-file.md).
 - Local disk, Cargo dev profile.
   Seed 20261024, 1,024 bytes of padding, 100 cases or 8 MiB per object.
   Each history retains its initial and latest publications. No compaction

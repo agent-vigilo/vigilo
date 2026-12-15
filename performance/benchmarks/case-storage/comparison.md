@@ -1,10 +1,10 @@
-# Storage layout for multi-file datasets · 2026-12-13
+# Comparing storage layouts for multi-file datasets
 
-**Decision.** Use ordered copy-on-write pages within each source file.
-Keep execution chunks at 100 consecutive cases, with a shorter final chunk.
-List case metadata by cursor and fetch bodies on demand.
+[Case storage benchmarks](README.md) · Recorded 2026-12-13
 
-This design prioritizes people who organize cases by topic, insert records
+See the [case storage decision](../../decisions/case-storage.md) for the selected layout.
+
+Ordered copy-on-write prioritizes people who organize cases by topic, insert records
 in the middle of a file and keep older publications for reproducible runs.
 An insertion can change the position of every later case. It should only
 require writing the affected case pages and updating the publication index.
@@ -54,9 +54,9 @@ original and publication 50. Actual usage and retention policies vary.
 | Append-only with compaction | 21.29 | 2,029.21 | 18,745 | 15.55 |
 
 Values are means per 100-change history, rounded after averaging. The
-first two columns use the [workload projections](2026-12-12-case-crossover.md)
+first two columns use the [workload projections](workload-crossover.md)
 at zero and one run. The last two use the matching
-[delayed cleanup policy](2026-12-12-case-retention.md). Transfers exclude
+[delayed cleanup policy](retention.md). Transfers exclude
 the initial upload. Retention counts unique live object bytes. Requests
 count GET, PUT and DELETE operations separately from byte volume.
 
@@ -80,7 +80,7 @@ Packing whole pages into tasks reduces duplicate reads. It also creates
 short tasks that each need dispatch, leases and settlement. Across 100
 middle inserts at the reference size, packing saves 1,164 MB for 49
 extra tasks. Across 100 appends it adds 855 tasks. In the
-[concurrent comparison](2026-12-12-case-workers.md), packing slowed all
+[concurrent comparison](execution/concurrency.md), packing slowed all
 12 small append pairs. At 10,000 cases with four workers the result
 changed direction with payload size. Keep fixed chunks. Revisit packing
 if repeated runs with representative caching and evaluation costs reduce
@@ -93,7 +93,7 @@ case ID to break sort ties. Listing a page requires zero case-body GETs.
 At the reference size, opening the first authored page at four checkpoints
 cost four GETs. Opening the first revision-sorted page each time cost 144.
 
-The physical SQL index design remains open. The [scale report](2026-12-12-case-scale.md)
+The physical SQL index design is a separate concern. The [scale report](scalability.md)
 pools four layouts for a 0.68 ms sorted metadata p95 at 50,000 cases.
 For copy-on-write alone the nearest-rank p95 was 12.62 ms across 12,010
 pages. All 869 pages over 5 ms came from the scattered-edit checkpoint
@@ -104,7 +104,7 @@ latency guarantee follows from these local results.
 ## Evidence and limits
 
 Reviewed revision `c1a3d5e4a7c7c8ceeb92b599bc707964556f2c06`.
-The [comparison protocol and evidence index](case-storage.md) links the
+The [comparison protocol and evidence index](README.md) links the
 commands, source revisions and BLAKE3 report digests. All five offline
 crossover reports reproduced byte for byte. To reproduce the table,
 average the three histories by layout in the 10,000-case, 1 KiB report.
@@ -115,18 +115,20 @@ pages for `copy-on-write` in the 50,000-case browsing report and sort
 
 The fixtures model one change at a time, keep compact metadata in memory
 and exclude media transfers. The
-[publication benchmark](2026-12-12-case-publication.md) re-encodes every
+[publication benchmark](publication.md) re-encodes every
 copy-on-write page and loads a complete SQL index.
 
-## Implementation check · 2026-12-14
+## Implementation check
 
-The [publication regression](../../vigilo/src/db/workflows/dataset_upload/postgres_tests/sharing.rs)
+Verified on 2026-12-14.
+
+The [publication regression](../../../vigilo/src/db/workflows/dataset_upload/postgres_tests/sharing.rs)
 uses the production ingestion pipeline, a fresh PostgreSQL database and an
 in-memory storage transport that records each segment PUT. It publishes
 1,000 cases with distinct IDs, 1,024 prompt bytes each and a 100-case page
 limit, then inserts one case at zero-based position 450. The unchanged
 pages must retain both their object keys and digests. Run with a disposable
-test database configured as described in [CONTRIBUTING](../../CONTRIBUTING.md).
+test database configured as described in [CONTRIBUTING](../../../CONTRIBUTING.md).
 
 ```sh
 cargo test -p vigilo --locked --lib middle_edits_reuse_shifted_pages -- --ignored --nocapture
@@ -139,8 +141,8 @@ cargo test -p vigilo --locked --lib middle_edits_reuse_shifted_pages -- --ignore
 
 The original fifth page splits into two pages. Nine pages retain their
 bytes, including five whose global ranges move. The
-[segment contract](../../web/docs/architecture/case-storage/formats.mdx)
-keeps global order in the index. The [worker reader](../../vigilo/src/case_reader.rs)
+[segment contract](../../../web/docs/architecture/case-storage/formats.mdx)
+keeps global order in the index. The [worker reader](../../../vigilo/src/case_reader.rs)
 maps local positions into that order before checking chunk membership.
 
 These counts cover case objects only. The client still scans the full

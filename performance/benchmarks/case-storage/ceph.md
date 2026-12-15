@@ -1,4 +1,6 @@
-# Case storage on local Ceph · 2026-12-12
+# Case storage on local Ceph
+
+[Case storage benchmarks](README.md) · Recorded 2026-12-12
 
 **Decision.** Take ordered copy-on-write pages into the concurrent worker
 test. Compare fixed and packed tasks when the two plans differ substantially.
@@ -85,9 +87,9 @@ from 585 to 413 ms with 1 KiB padding and from 4.45 to 2.56 s with 16 KiB.
 
 ## What was measured
 
-Follow the [Ceph benchmark commands](../README.md#ceph-case-traffic) with
-Docker Compose and a release build. The [harness](../../xtask/src/perf/case_storage/ceph.rs)
-uses the [scale fixtures](2026-12-12-case-scale.md) with ten balanced files,
+Follow the [Ceph benchmark commands](reproduction.md#ceph-case-traffic) with
+Docker Compose and a release build. The [harness](../../../xtask/src/perf/case_storage/ceph.rs)
+uses the [scale fixtures](scalability.md) with ten balanced files,
 seed 20261024 and a maximum of 100 cases or 8 MiB per segment. Histories
 rotate appends across files, insert at the midpoint of the first file or
 edit existing cases. All four layouts process the same changes.

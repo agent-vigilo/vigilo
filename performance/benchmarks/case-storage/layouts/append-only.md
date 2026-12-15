@@ -1,4 +1,6 @@
-# Append-only case storage · 2026-12-12
+# Append-only case storage
+
+[Case storage benchmarks](../README.md) · Recorded 2026-12-12
 
 Appending a single case wrote just 1,364 bytes. Keeping those small objects
 cheap to read proved harder. In ten equal files, scattered edits saved 4.2%
@@ -88,7 +90,7 @@ cargo perf case-storage --layout append-only --cases 1000 --payload 1024 --publi
 - Append-only report BLAKE3
   `61c33aa33c155d74760cbca8006040173b9fd1d65e0384c23fa210c2b8dccb39`.
   The other three reports match the digests in the
-  [ordered page comparison](2026-12-12-ordered-pages.md#reproduce).
+  [ordered page comparison](copy-on-write.md#reproduce).
 - Local disk, Cargo dev profile, seed 20261024, 1,024 bytes of padding,
   100 cases or 8 MiB per object. All 935 snapshots passed log replay.
   The ordered workload steps matched the three controls. Measured reads

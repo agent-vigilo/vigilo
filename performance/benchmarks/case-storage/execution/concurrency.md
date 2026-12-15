@@ -1,4 +1,6 @@
-# Concurrent case workers · 2026-12-12
+# Concurrent case workers
+
+[Case storage benchmarks](../README.md) · Recorded 2026-12-12
 
 **Decision.** Keep fixed chunks of up to 100 cases as the default.
 When comparing storage layouts, keep packed chunks as a candidate where
@@ -70,7 +72,7 @@ show consistent savings.
 
 ## What the fixture exercises
 
-The [reproduction commands](../README.md#concurrent-case-workers) use seed
+The [reproduction commands](../reproduction.md#concurrent-case-workers) use seed
 20261024, ordered copy-on-write pages and a local Ceph gateway. Both
 policies consume the same immutable pages in authored order. Fixed chunks
 take the next 100 cases. Packed chunks combine adjacent whole pages up to

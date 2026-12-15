@@ -1,4 +1,6 @@
-# Execution chunk database cost · 2026-12-12
+# Execution chunk database cost
+
+[Case storage benchmarks](../README.md) · Recorded 2026-12-12
 
 **Decision.** Keep 100 cases as the default. Allow for an occasional page
 split in further experiments. Avoid creating a task for every short file
@@ -51,7 +53,7 @@ reads or faster distribution of slow cases can offset the extra work.
 ## What each plan does
 
 All plans process the same 1,100 ordered cases. The first four model
-boundaries from the [storage comparison](2026-12-12-chunk-alignment.md).
+boundaries from the [storage comparison](chunk-alignment.md).
 The uniform plans isolate the effect of lowering the cap.
 
 | Plan | Cases per chunk in order | Chunks |
@@ -66,7 +68,7 @@ The uniform plans isolate the effect of lowering the cap.
 
 ## What the comparison measures
 
-The [PostgreSQL test](../../vigilo/src/db/workflows/execution_processing/postgres_tests/chunk_cost.rs)
+The [PostgreSQL test](../../../../vigilo/src/db/workflows/execution_processing/postgres_tests/chunk_cost.rs)
 starts with pending chunks. Each gets its own logical shard under the current
 round-robin rule. One connection processes all work serially on the same
 database. This captures the additional shard windows as the plan grows.
@@ -91,7 +93,7 @@ The test rejects a sample if any check fails.
 
 ## Scope and reproduction
 
-Follow the [database benchmark instructions](../README.md#execution-chunk-database-cost)
+Follow the [database benchmark instructions](../reproduction.md#execution-chunk-database-cost)
 with PostgreSQL 16.16 and the Cargo test profile. A warm-up round verifies
 all seven plans. Seven further rounds rotate the starting plan by one
 position each time. Each sample uses a fresh run in the same test database.
@@ -103,7 +105,7 @@ Concurrent workers can overlap some of that time. The storage benchmark
 uses a different workload and its timings cannot be added to these results.
 
 Base revision `d0cc74192a4f42a80be275068e6dd10800c64bf0` plus this benchmark.
-BLAKE3 of the test followed by the [dispatch fixture](../../vigilo/src/db/workflows/run_dispatch/postgres_tests.rs)
+BLAKE3 of the test followed by the [dispatch fixture](../../../../vigilo/src/db/workflows/run_dispatch/postgres_tests.rs)
 is `4883c7a8b9cc3ac25b818313e642a546b4474e16c458e46fa481fc8f26c8b90f`.
 All 56 runs passed, including seven warm-ups. The 49 measured samples
 cover 53,900 completed cases. BLAKE3 of `samples.json` is

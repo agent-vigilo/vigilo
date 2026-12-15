@@ -1,4 +1,6 @@
-# Browsing published cases · 2026-12-12
+# Browsing published cases
+
+[Case storage benchmarks](README.md) · Recorded 2026-12-12
 
 **Decision.** Favor a metadata list backed by a publication-specific
 PostgreSQL index. Load full case bodies when a reader opens a case.
@@ -44,7 +46,7 @@ sorted latency are too small to choose a storage layout from this run.
 
 ## What a page contains
 
-The [benchmark](../../xtask/src/perf/case_storage/browsing.rs) asks PostgreSQL
+The [benchmark](../../../xtask/src/perf/case_storage/browsing.rs) asks PostgreSQL
 for up to 50 cases and one lookahead row. The response includes the case
 UUID, ordinal, source file number, revision, segment digest and record slot.
 The cursor starts after the last returned key and UUID. The lookahead row
@@ -95,7 +97,7 @@ object reads, retained history costs and concurrent readers remain open.
 
 ## Reproduce
 
-Follow the [case browsing instructions](../README.md#case-browsing) using the
+Follow the [case browsing instructions](reproduction.md#case-browsing) using the
 Cargo dev profile, local disk, PostgreSQL 16.16, seed 20261024, 1,024 bytes of
 padding and segments capped at 100 cases or 8 MiB. The benchmark reports
 only measurements and fixture parameters.

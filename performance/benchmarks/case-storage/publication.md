@@ -1,4 +1,6 @@
-# Client publication cost · 2026-12-12
+# Client publication cost
+
+[Case storage benchmarks](README.md) · Recorded 2026-12-12
 
 **Decision.** Keep ordered copy-on-write and append-only in the workload
 comparison. Append-only used less client CPU for incremental publication
@@ -88,13 +90,13 @@ digests. The measurements cannot establish how much a copy-on-write
 encoder that reuses unchanged pages before serialization would cost.
 
 A fresh publication showed no consistent winner. Incremental savings
-also need to cover [compaction and retained history](2026-12-12-case-retention.md)
-and [worker reads](2026-12-12-case-workers.md). The comparison measures
+also need to cover [compaction and retained history](retention.md)
+and [worker reads](execution/concurrency.md). The comparison measures
 one change at a time, so no log reaches its compaction threshold here.
 
 ## Measurement boundaries
 
-Use the [reproduction commands](../README.md#case-publication-resources)
+Use the [reproduction commands](reproduction.md#case-publication-resources)
 with PostgreSQL 16 on loopback and local digest storage. Seed 20261024
 determines file selection and case revisions. Each layout gets one
 verification run per fixture and change, then four measured rounds

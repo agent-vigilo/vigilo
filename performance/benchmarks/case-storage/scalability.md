@@ -1,4 +1,6 @@
-# Case storage and browsing at scale · 2026-12-12
+# Case storage and browsing at scale
+
+[Case storage benchmarks](README.md) · Recorded 2026-12-12
 
 **Decision.** Favor ordered copy-on-write pages for the next storage test.
 Keep authored order and list metadata first. Compare fixed 100-case tasks
@@ -50,7 +52,7 @@ copy-on-write, 95,605 object reads fell to 50,955, with tasks rising from
 to 1,955 tasks. At 50K they added only 1.7%.
 
 For middle insertions, packing copy-on-write pages cut total traffic by
-48.4% with 49 additional tasks across 100 scans. The [database benchmark](2026-12-12-chunk-cost.md)
+48.4% with 49 additional tasks across 100 scans. The [database benchmark](execution/chunk-cost.md)
 measured smaller runs with one chunk per shard. At 50K multiple chunks
 share each shard. The earlier timings cannot predict elapsed time here.
 
@@ -82,7 +84,7 @@ this work out of the list request.
 
 ## How to reproduce the comparison
 
-Use the [scale commands](../README.md#case-storage-at-scale) with PostgreSQL
+Use the [scale commands](reproduction.md#case-storage-at-scale) with PostgreSQL
 16 and the Cargo release profile. Each fixture starts with ten equal files,
 seed 20261024 and 100-case segments capped at 8 MiB. Each of four layouts
 replays three independent histories of 100 publications. Appends rotate
@@ -91,12 +93,12 @@ one existing case per step. The initial publication stays pinned. Append-only
 compacts a file after eight new objects.
 
 Each history verifies membership, revisions, source content and order.
-Object counts and bytes come from the [storage comparison](case-storage.md).
+Object counts and bytes come from the [storage comparison](README.md).
 At steps 1, 10, 50 and 100 the harness retains verified objects by hard link.
 Six histories share preparation time, so publication timers and filesystem
 occupancy during preparation are unsuitable for comparisons.
 
-The serial [cursor benchmark](2026-12-12-case-browsing.md) follows every page
+The serial [cursor benchmark](browsing.md) follows every page
 of each checkpoint in authored order, in revision and UUID order, and in
 revision and UUID order within the first file. A second session publishes
 between page requests during verification. Every location is checked.

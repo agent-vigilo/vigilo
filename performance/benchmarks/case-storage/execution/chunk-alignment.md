@@ -1,4 +1,6 @@
-# Execution chunk alignment · 2026-12-12
+# Execution chunk alignment
+
+[Case storage benchmarks](../README.md) · Recorded 2026-12-12
 
 **Decision.** Favor packed chunks for further testing with ordered copy-on-write
 pages. They preserve the read savings from page boundaries and avoid a separate
@@ -28,7 +30,7 @@ For appends, both layouts created 1,955 tasks, but append-only needed
 
 ## Experiment
 
-The [four chunk policies](../README.md#execution-chunk-alignment) use the
+The [four chunk policies](../reproduction.md#execution-chunk-alignment) use the
 same immutable snapshot and preserve authored order. Tasks hold at most
 100 live cases. Fixed chunks cross file and segment boundaries. File chunks
 restart in each file. Segment chunks stop whenever the storage object changes.
@@ -117,7 +119,7 @@ for packing. There is no universal winner.
 
 All four layouts passed verification for 935 snapshots each. Fixed traffic,
 publication counts and maintenance bytes matched the
-[prior reports](2026-12-12-append-only.md#evidence-and-scope). The harness
+[prior reports](../layouts/append-only.md#evidence-and-scope). The harness
 read and checked all four policies at 247 post-publication checkpoints and
 103 pre-compaction checkpoints. It verified the ordered cases, byte counts
 and distinct object reads within each task.
@@ -127,15 +129,15 @@ tasks had cold p50/p95 of 5.03/5.94 ms and warm p50/p95 of 4.83/5.31 ms.
 With 12 tasks p95 is the maximum. One local debug run in fixed policy order
 cannot establish a speedup. Compare task counts and bytes first.
 
-The [planner](../../vigilo/src/run_planning/accumulator.rs) and
-[reader](../../vigilo/src/case_reader.rs) currently assume fixed chunks.
+The [planner](../../../../vigilo/src/run_planning/accumulator.rs) and
+[reader](../../../../vigilo/src/case_reader.rs) currently assume fixed chunks.
 The benchmark models alternate boundaries locally. It excludes production
 worker caches, queue and database traffic, index I/O, remote storage and
 end-to-end execution latency.
 
 ## Reproduce
 
-Run all four [case storage commands](../README.md#case-storage-layouts) in
+Run all four [case storage commands](../reproduction.md#case-storage-layouts) in
 the Cargo dev profile with 1,000 initial cases, 1,024 bytes of padding and
 100 publications. Use the same seed (20261024), local disk, 100-case or
 8 MiB segments, initial and latest snapshot retention, and the eight-object
