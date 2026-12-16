@@ -1385,7 +1385,7 @@ fn table_write_delta(current: &TableWrites, baseline: Option<&TableWrites>) -> R
 }
 
 /// Detects resets or capacity eviction that would otherwise undercount demand.
-fn statement_epoch(client: &mut PgClient) -> Result<(String, i64)> {
+pub(super) fn statement_epoch(client: &mut PgClient) -> Result<(String, i64)> {
     let row = client.query_one(
         "SELECT stats_reset::text, dealloc::bigint FROM pg_stat_statements_info",
         &[],

@@ -34,6 +34,7 @@
 //! alone never makes a sample successful.
 
 mod artifact;
+mod asset_catalog;
 mod asset_storage;
 mod build;
 mod calibration;
@@ -88,6 +89,8 @@ pub struct PerfArgs {
 
 #[derive(Debug, Subcommand)]
 enum PerfCommand {
+    /// Compare batched PostgreSQL and paged Ceph catalogs on disposable services.
+    AssetCatalog,
     /// Measure local asset hashing, revalidation and staging without services.
     AssetStorage,
     /// Run one watchdog-bounded client process for the asset campaign.
@@ -150,6 +153,7 @@ pub struct FixtureArgs {
 /// Dispatches a parsed performance-harness command and returns its process code.
 pub fn run(args: PerfArgs) -> Result<u8> {
     match args.command {
+        PerfCommand::AssetCatalog => asset_catalog::execute(),
         PerfCommand::AssetStorage => asset_storage::execute(),
         PerfCommand::AssetStorageTrial(args) => asset_storage::trial(args),
         PerfCommand::CasePublication(args) => case_storage::publication::execute(args),

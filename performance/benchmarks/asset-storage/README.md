@@ -7,3 +7,9 @@
 [Compare hashing, source reads and staging](client-preparation.md) across repeated
 references, duplicate files and unique payloads up to 4 GiB. These measurements
 isolate the local cost of preparing and checking asset bytes before publication.
+
+## Catalog costs
+
+[Compare PostgreSQL and paged Ceph catalogs](catalog.md) for fresh publications,
+unchanged assets, edits and small selections from retained history. The report
+covers SQL statements, row changes, locks, WAL, gateway traffic and latency.
