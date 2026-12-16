@@ -13,3 +13,9 @@ isolate the local cost of preparing and checking asset bytes before publication.
 [Compare PostgreSQL and paged Ceph catalogs](catalog.md) for fresh publications,
 unchanged assets, edits and small selections from retained history. The report
 covers SQL statements, row changes, locks, WAL, gateway traffic and latency.
+
+## Asset payloads
+
+[Compare individual objects and immutable packs](packing.md) on local Ceph.
+The results cover verified writes, single and random lookups, complete scans,
+and retained bytes after eight edits.

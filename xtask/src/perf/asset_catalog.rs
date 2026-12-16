@@ -8,7 +8,6 @@ mod database;
 
 use std::{
     collections::BTreeSet,
-    path::Path,
     time::Instant,
 };
 
@@ -23,8 +22,6 @@ use serde_json::{
 };
 
 use super::{
-    EXIT_PASS,
-    artifact,
     case_storage::ceph::{
         Totals,
         byte_gap,
@@ -350,39 +347,14 @@ fn campaign(services: &mut ServiceHarness) -> Result<Value> {
 }
 
 pub(super) fn execute() -> Result<u8> {
-    let root = artifact::workspace_root()?;
-    let _lease = artifact::CampaignLease::acquire(&root)?;
-    let id = format!("catalog-{:032x}", rand::random::<u128>());
-    let output = artifact::create_run_dir(
-        &root,
-        Some(Path::new(&format!("target/perf/runs/{id}"))),
-        "catalog",
-    )?;
-    let scratch = tempfile::tempdir_in(&output)?;
-    let mut services = ServiceHarness::start(&root, scratch.path(), &id, "good", 256, false)?;
-    let result = campaign(&mut services);
-    services.stop()?;
-    scratch.close()?;
-    let mut data = result?;
-    let mut hash = blake3::Hasher::new();
-    for file in [
-        include_bytes!("asset_catalog.rs").as_slice(),
-        include_bytes!("asset_catalog/database.rs"),
-        include_bytes!("storage.rs"),
-        include_bytes!("case_storage/ceph.rs"),
-        include_bytes!("service.rs"),
-    ] {
-        hash.update(file);
-    }
-    data["benchmark_blake3"] = hash.finalize().to_hex().to_string().into();
-    let path = output.join("asset-catalog.json");
-    artifact::atomic_json(&path, &data)?;
-    println!(
-        "{} {}",
-        artifact::digest_file(&path)?,
-        path.strip_prefix(root)?.display()
-    );
-    Ok(EXIT_PASS)
+    super::storage::asset_campaign(
+        "asset-catalog",
+        &[
+            include_bytes!("asset_catalog.rs"),
+            include_bytes!("asset_catalog/database.rs"),
+        ],
+        campaign,
+    )
 }
 
 #[cfg(test)]

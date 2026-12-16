@@ -5,7 +5,10 @@
 //! accepting samples or seeding synthetic administration fixtures. Reads retain
 //! one bounded file, SQL metadata is paged, and teardown owns the entire isolated
 //! campaign volume rather than scanning storage prefixes.
-use std::time::Duration;
+use std::{
+    path::Path,
+    time::Duration,
+};
 
 use anyhow::{
     Context as _,
@@ -32,6 +35,89 @@ use serde_json::{
     json,
 };
 use tokio::runtime::Runtime;
+
+use super::{
+    EXIT_PASS,
+    artifact,
+    service::ServiceHarness,
+};
+
+pub(super) const PARALLEL: usize = 4;
+
+/// Fetch independent objects with a fixed concurrency bound and preserve input order.
+pub(super) fn parallel(
+    count: usize,
+    fetch: impl Fn(usize) -> Result<Vec<u8>> + Sync,
+) -> Result<Vec<Vec<u8>>> {
+    let workers = PARALLEL.min(count);
+    let mut output = vec![Vec::new(); count];
+    let fetch = &fetch;
+    std::thread::scope(|scope| -> Result<()> {
+        let jobs = (0..workers)
+            .map(|worker| {
+                scope.spawn(move || -> Result<Vec<_>> {
+                    (worker..count)
+                        .step_by(workers)
+                        .map(|i| Ok((i, fetch(i)?)))
+                        .collect()
+                })
+            })
+            .collect::<Vec<_>>();
+        for job in jobs {
+            for (i, bytes) in job
+                .join()
+                .map_err(|_| anyhow::anyhow!("storage transfer worker panicked"))??
+            {
+                output[i] = bytes;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(output)
+}
+
+/// Own the complete disposable topology until teardown, including on campaign
+/// failure. Publish only verified results with a digest of the measured sources.
+pub(super) fn asset_campaign(
+    name: &str,
+    sources: &[&[u8]],
+    campaign: fn(&mut ServiceHarness) -> Result<Value>,
+) -> Result<u8> {
+    let root = artifact::workspace_root()?;
+    let _lease = artifact::CampaignLease::acquire(&root)?;
+    let id = format!("{name}-{:032x}", rand::random::<u128>());
+    let output = artifact::create_run_dir(
+        &root,
+        Some(Path::new(&format!("target/perf/runs/{id}"))),
+        name,
+    )?;
+    let scratch = tempfile::tempdir_in(&output)?;
+    let mut services = ServiceHarness::start(&root, scratch.path(), &id, "good", 256, false)?;
+    let result = campaign(&mut services);
+    services.stop()?;
+    scratch.close()?;
+    let mut data = result?;
+    let mut hash = blake3::Hasher::new();
+    for file in sources {
+        hash.update(file);
+    }
+    for file in [
+        include_bytes!("storage.rs").as_slice(),
+        include_bytes!("case_storage/ceph.rs"),
+        include_bytes!("service.rs"),
+    ] {
+        hash.update(file);
+    }
+    data["benchmark_blake3"] = hash.finalize().to_hex().to_string().into();
+    let path = output.join(format!("{name}.json"));
+    artifact::atomic_json(&path, &data)?;
+    println!(
+        "{} {}",
+        artifact::digest_file(&path)?,
+        path.strip_prefix(root)?.display()
+    );
+    Ok(EXIT_PASS)
+}
 
 pub(super) struct Reader {
     runtime: Runtime,

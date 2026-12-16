@@ -37,14 +37,17 @@ use super::{
         ServiceHarness,
         storage_counter_delta,
     },
-    storage::Reader,
+    storage::{
+        PARALLEL,
+        Reader,
+        parallel,
+    },
 };
 
 const MIB: usize = 1024 * 1024;
 const PACK_BYTES: usize = 4 * MIB;
 const WIDTHS: [usize; 4] = [0, 1, 10, 100];
 const ROUNDS: usize = 8;
-const PARALLEL: usize = 4;
 
 struct Body {
     bytes: Vec<u8>,
@@ -140,34 +143,6 @@ fn transfer(reader: &Reader, objects: &[&Object], write: bool) -> Result<Vec<Vec
         );
         Ok(if write { Vec::new() } else { bytes })
     })
-}
-
-fn parallel(count: usize, fetch: impl Fn(usize) -> Result<Vec<u8>> + Sync) -> Result<Vec<Vec<u8>>> {
-    let workers = PARALLEL.min(count);
-    let mut output = vec![Vec::new(); count];
-    let fetch = &fetch;
-    std::thread::scope(|scope| -> Result<()> {
-        let jobs = (0..workers)
-            .map(|worker| {
-                scope.spawn(move || -> Result<Vec<_>> {
-                    (worker..count)
-                        .step_by(workers)
-                        .map(|i| Ok((i, fetch(i)?)))
-                        .collect()
-                })
-            })
-            .collect::<Vec<_>>();
-        for job in jobs {
-            for (i, bytes) in job
-                .join()
-                .map_err(|_| anyhow::anyhow!("transfer worker panicked"))??
-            {
-                output[i] = bytes;
-            }
-        }
-        Ok(())
-    })?;
-    Ok(output)
 }
 
 fn verify(bytes: &[u8], expected: &Body, hash: &[u8]) -> Result<()> {
