@@ -17,7 +17,8 @@ The `cargo perf` alias is local to this workspace. Raw runs stay under
 | Ordered copy-on-write pages per case file | [Case storage](decisions/case-storage.md) | [Layouts, execution and browsing](benchmarks/case-storage/README.md) |
 | Immutable response objects with small responses packed together | [Response storage](decisions/response-storage.md) | [Writes, range reads and replay](benchmarks/response-storage/README.md) |
 
-For client preparation, catalogs, packing and publication history, see the [asset storage benchmarks](benchmarks/asset-storage/README.md).
+The [asset storage benchmarks](benchmarks/asset-storage/README.md) cover client preparation,
+catalogs, packing, publication history, recovery and worker retrieval.
 
 ## Guides
 

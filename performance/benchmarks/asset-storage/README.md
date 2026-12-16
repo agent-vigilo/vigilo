@@ -25,3 +25,13 @@ and retained bytes after eight edits.
 [Follow assets through 20 publications](publication.md) from the first upload
 through scattered edits and restoration. Compare upload costs, catalog lookups
 and the cost of reading a complete version after repeated edits.
+
+## Concurrent publication and recovery
+
+[Compare sequential and competing writers](contention.md) and see what
+happens when an upload stops, a lease expires or cleanup has to restart.
+
+## Worker retrieval
+
+[Compare whole packs and ranges](workers.md) for dense, edited and sparse
+reads. See peak memory, request counts and the CLI creation query budgets.

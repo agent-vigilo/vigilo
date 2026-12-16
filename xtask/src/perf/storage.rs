@@ -286,6 +286,47 @@ impl Reader {
         Ok(())
     }
 
+    /// Delete one generation-owned key. Callers must validate the entire
+    /// durable inventory before issuing the first delete, including on retry.
+    pub(super) fn delete_fixture(&self, key: &str) -> Result<()> {
+        self.runtime.block_on(
+            self.client
+                .delete_object()
+                .bucket("vigilo-perf")
+                .key(format!("{}/{key}", self.prefix))
+                .send(),
+        )?;
+        Ok(())
+    }
+
+    /// Independent post-cleanup audit only. Reject truncation and extra keys.
+    pub(super) fn fixture_keys(&self, scope: &str) -> Result<std::collections::BTreeSet<String>> {
+        let prefix = format!("{}/", self.prefix);
+        let result = self.runtime.block_on(
+            self.client
+                .list_objects_v2()
+                .bucket("vigilo-perf")
+                .prefix(format!("{prefix}{scope}/"))
+                .max_keys(32)
+                .send(),
+        )?;
+        ensure!(
+            result.is_truncated() == Some(false),
+            "fixture audit exceeds bound"
+        );
+        result
+            .contents()
+            .iter()
+            .map(|object| {
+                Ok(object
+                    .key()
+                    .and_then(|v| v.strip_prefix(&prefix))
+                    .context("invalid audit key")?
+                    .to_owned())
+            })
+            .collect()
+    }
+
     fn read(&self, reference: &Value) -> Result<Vec<u8>> {
         ensure!(
             reference["storage_alias"] == "cases" && reference["hash_scheme"] == "blake3-256",
@@ -387,7 +428,7 @@ impl Reader {
                     "fixture segment ledger has a gap or overlap"
                 );
                 let bytes = self.read(&reference)?;
-                let records = parse_segment(&bytes, &dataset, start, end)?;
+                let records = published_segment(&bytes, &dataset, start, end)?;
                 accept(records)?;
                 next = end;
                 after = start;
@@ -423,6 +464,17 @@ fn verify_bytes(reference: &Value, bytes: &[u8]) -> Result<()> {
     );
     Ok(())
 }
+/// Stored pages have local ordinals so the same immutable bytes can move
+/// in a new publication. Verify them before applying the ledger offset.
+fn published_segment(bytes: &[u8], dataset: &str, start: i32, end: i32) -> Result<Vec<Value>> {
+    ensure!(start >= 0 && end > start, "invalid published page interval");
+    let mut records = parse_segment(bytes, dataset, 0, end - start)?;
+    for (position, record) in (start..end).zip(&mut records) {
+        record["case_ordinal"] = position.into();
+    }
+    Ok(records)
+}
+
 pub(super) fn parse_segment(
     bytes: &[u8],
     dataset: &str,
@@ -498,6 +550,19 @@ mod tests {
         let record = json!({"case_ordinal":0,"case_hash":blake3::hash(&serde_json::to_vec(&normalized).unwrap()).to_hex().to_string(),"source":source});
         let encoded=format!("{}\n{}\n",json!({"schema":"vigilo/case-segment/v1","dataset_id":dataset,"ordinal_start":0,"ordinal_end":1}),record).into_bytes();
         assert_eq!(parse_segment(&encoded, &dataset, 0, 1).unwrap().len(), 1);
+        assert_eq!(
+            published_segment(&encoded, &dataset, 100, 101).unwrap()[0]["case_ordinal"],
+            100
+        );
+        assert!(published_segment(&encoded, &dataset, 100, 102).is_err());
+        let mut misplaced = record.clone();
+        misplaced["case_ordinal"] = 100.into();
+        let global = format!(
+            "{}\n{}\n",
+            json!({"schema":"vigilo/case-segment/v1","dataset_id":dataset,"ordinal_start":100,"ordinal_end":101}),
+            misplaced
+        );
+        assert!(published_segment(global.as_bytes(), &dataset, 100, 101).is_err());
         assert!(parse_segment(&encoded[..encoded.len() - 1], &dataset, 0, 1).is_err());
         assert!(parse_segment(&encoded, "other", 0, 1).is_err());
         assert!(parse_segment(&encoded, &dataset, 0, 2).is_err());

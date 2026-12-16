@@ -577,8 +577,14 @@ impl ServiceHarness {
         }
         env
     }
+    /// The same loopback gateway and isolated namespace for read-only worker children.
+    pub(super) fn storage_location(&self) -> (&str, &str) {
+        (&self.storage_endpoint, &self.project)
+    }
+
     pub(super) fn storage_reader(&self) -> Result<super::storage::Reader> {
-        super::storage::Reader::new(&self.storage_endpoint, &self.project)
+        let (endpoint, prefix) = self.storage_location();
+        super::storage::Reader::new(endpoint, prefix)
     }
 
     /// Returns the deterministic run-scoped agent endpoint.

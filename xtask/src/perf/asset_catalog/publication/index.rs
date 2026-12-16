@@ -2,6 +2,8 @@
 //! selects candidate catalog pages. Exact member digests determine hits.
 //! A publication stores ordered locations independently of the mutable head.
 
+pub(in crate::perf) mod workers;
+
 use std::collections::{
     BTreeMap,
     BTreeSet,
@@ -56,6 +58,13 @@ pub(super) struct Io {
     pub(super) written: u64,
 }
 impl Io {
+    pub(super) fn merge(&mut self, other: Self) {
+        self.gets += other.gets;
+        self.read += other.read;
+        self.puts += other.puts;
+        self.written += other.written;
+    }
+
     pub(super) fn add(&self, t: &mut Totals) {
         t.gets += self.gets;
         t.puts += self.puts;

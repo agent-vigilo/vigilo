@@ -12,7 +12,7 @@ use super::*;
 use crate::perf::service::statement_epoch;
 
 pub(super) struct Control {
-    db: Client,
+    pub(super) db: Client,
     observer: Client,
     pid: i32,
     dbid: u32,
@@ -28,7 +28,13 @@ pub(super) struct Baseline {
 
 impl Control {
     pub(super) fn new(services: &mut ServiceHarness) -> Result<Self> {
-        let mut db = Client::connect(&services.create_database("catalog")?, NoTls)?;
+        Ok(Self::open(services)?.0)
+    }
+
+    /// Return the disposable control URL for campaigns with a second writer.
+    pub(super) fn open(services: &mut ServiceHarness) -> Result<(Self, String)> {
+        let url = services.create_database("catalog")?;
+        let mut db = Client::connect(&url, NoTls)?;
         let mut observer = Client::connect(&services.create_database("observer")?, NoTls)?;
         let execution = services.create_database("execution")?;
         let execution = services.owned_database_name(&execution)?;
@@ -54,14 +60,17 @@ impl Control {
             row.get::<_, String>(2) == "on" && row.get::<_, String>(3) == "top",
             "statement tracking disabled"
         );
-        Ok(Self {
-            db,
-            observer,
-            pid: row.get(0),
-            dbid: row.get(1),
-            execution,
-            totals: Totals::default(),
-        })
+        Ok((
+            Self {
+                db,
+                observer,
+                pid: row.get(0),
+                dbid: row.get(1),
+                execution,
+                totals: Totals::default(),
+            },
+            url,
+        ))
     }
 
     pub(super) fn reset(&mut self) -> Result<()> {
@@ -213,7 +222,7 @@ impl Control {
         self.db.batch_execute("SELECT pg_stat_force_next_flush()")?;
         let row = self.db.query_one(
             "SELECT sum(n_tup_ins)::bigint, sum(n_tup_upd)::bigint, sum(n_tup_del)::bigint
-             FROM pg_stat_user_tables WHERE relname IN ('head','registry','publications')",
+             FROM pg_stat_user_tables WHERE relname IN ('head','registry','publications','staging','worker_runs')",
             &[],
         )?;
         Ok([row.get(0), row.get(1), row.get(2)])
@@ -232,6 +241,24 @@ impl Control {
     }
 
     pub(super) fn after(&mut self, b: Baseline, registry: Option<Scenario>) -> Result<Value> {
+        let (extra, added) = match registry {
+            Some(case) => (
+                case.count.div_ceil(BATCH) + case.misses.div_ceil(BATCH),
+                case.misses,
+            ),
+            None => (0, 0),
+        };
+        self.measure(b, None, 5 + extra as i64, [1 + added as i64, 1, 0])
+    }
+
+    /// Sample SQL before forcing each writer to flush physical tuple counters.
+    pub(super) fn measure(
+        &mut self,
+        b: Baseline,
+        peer: Option<&mut Client>,
+        expected: i64,
+        changes: [i64; 3],
+    ) -> Result<Value> {
         let wal: i64 = self
             .observer
             .query_one(
@@ -253,28 +280,20 @@ impl Control {
         let calls: i64 = row.get(0);
         let execution: i64 = row.get(1);
         let sql_wal: i64 = row.get(2);
+        if let Some(peer) = peer {
+            peer.batch_execute("SELECT pg_stat_force_next_flush()")?;
+        }
         let writes = self.writes()?;
         let delta = [
             writes[0] - b.writes[0],
             writes[1] - b.writes[1],
             writes[2] - b.writes[2],
         ];
-        let (extra, added) = match registry {
-            Some(case) => (
-                case.count.div_ceil(BATCH) + case.misses.div_ceil(BATCH),
-                case.misses,
-            ),
-            None => (0, 0),
-        };
         ensure!(
-            calls == 5 + extra as i64 && execution == 0,
-            "unexpected statement counts: control={calls}, execution={execution}, expected {}",
-            5 + extra
+            calls == expected && execution == 0,
+            "unexpected statement counts: control={calls}, execution={execution}, expected {expected}"
         );
-        ensure!(
-            delta == [1 + added as i64, 1, 0],
-            "unexpected row writes: {delta:?}"
-        );
+        ensure!(delta == changes, "unexpected row writes: {delta:?}");
         ensure!(wal > 0 && sql_wal > 0, "missing WAL measurements");
         Ok(
             json!({"calls":calls,"execution_calls":execution,"inserted":delta[0],"updated":delta[1],"deleted":delta[2],"wal_bytes":wal,"statement_wal_bytes":sql_wal}),

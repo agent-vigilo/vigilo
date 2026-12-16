@@ -94,6 +94,13 @@ enum PerfCommand {
     AssetCatalog,
     /// Measure publication, catalog routing and pinned asset replay on PostgreSQL and Ceph.
     AssetPublication,
+    /// Race asset publishers and verify recovery and exact staging cleanup.
+    AssetContention,
+    /// Compare chunk-scoped asset retrieval on pinned Ceph publications.
+    AssetWorkers,
+    /// Read one pinned publication in a watchdog-bounded worker process.
+    #[command(hide = true)]
+    AssetWorkerTrial(asset_catalog::publication::workers::Trial),
     /// Compare immutable individual assets and small packs on disposable Ceph.
     AssetPacks,
     /// Measure local asset hashing, revalidation and staging without services.
@@ -159,6 +166,9 @@ pub struct FixtureArgs {
 pub fn run(args: PerfArgs) -> Result<u8> {
     match args.command {
         PerfCommand::AssetCatalog => asset_catalog::execute(),
+        PerfCommand::AssetWorkers => asset_catalog::publication::workers::execute(),
+        PerfCommand::AssetWorkerTrial(args) => asset_catalog::publication::workers::trial(args),
+        PerfCommand::AssetContention => asset_catalog::publication::contention::execute(),
         PerfCommand::AssetPublication => asset_catalog::publication::execute(),
         PerfCommand::AssetPacks => asset_packs::execute(),
         PerfCommand::AssetStorage => asset_storage::execute(),

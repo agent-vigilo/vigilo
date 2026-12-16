@@ -4,6 +4,7 @@
 //! Disposable fixture ownership replaces crash recovery in this single-writer
 //! benchmark. No production data or deployment configuration is used.
 
+pub(in crate::perf) mod contention;
 mod index;
 
 use std::{
@@ -13,6 +14,7 @@ use std::{
 };
 
 use anyhow::Context;
+pub(in crate::perf) use index::workers;
 use index::{
     Hash,
     Index,

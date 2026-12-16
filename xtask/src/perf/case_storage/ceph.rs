@@ -53,6 +53,15 @@ pub(in crate::perf) struct Totals {
 
 impl Totals {
     pub(in crate::perf) fn check(&self, delta: &BTreeMap<String, u64>, gap: u64) -> Result<()> {
+        self.check_with_deletes(delta, gap, 0)
+    }
+
+    pub(in crate::perf) fn check_with_deletes(
+        &self,
+        delta: &BTreeMap<String, u64>,
+        gap: u64,
+        deletes: u64,
+    ) -> Result<()> {
         ensure!(gap <= 1, "invalid GET counter calibration");
         let reported = self
             .read
@@ -63,7 +72,7 @@ impl Totals {
             ("put_obj_bytes", self.written),
             ("get_obj_ops", self.gets),
             ("get_obj_bytes", reported),
-            ("del_obj_ops", 0),
+            ("del_obj_ops", deletes),
         ] {
             ensure!(
                 delta.get(key) == Some(&expected),
