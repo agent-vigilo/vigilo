@@ -61,36 +61,39 @@ new bytes and do not establish the cost of asset support in Vigilo.
 measure real asset-free runs. A combined database reports shared SQL.
 Only the two-placement fixture separates control from execution statements.
 
-**All 60 samples passed correctness checks. Five of 15 scenarios exceeded
-their statement ceilings in every repetition.** The table counts measured
-samples. The two execution
-placements issued 72 statements each. The four-creator row uses
-the same finalized dataset reference for four distinct runs.
+**All 15 scenarios met their original statement ceilings on the December 16
+recheck.** Five exceeded their ceilings in the original run. All 60 samples
+in each campaign passed the correctness checks. Each count below held for
+all four samples of that scenario.
 
-| Cases | Creation | Samples | Shared | Control | Execution | Total | Ceiling | Result |
-| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| 50,000 | Fresh | 4 | 568 | — | — | 568 | 600 | Pass |
-| 50,000 | Reused source | 4 | 330 | — | — | 330 | 300 | Fail |
-| 50,000 | Finalized reference | 4 | 328 | — | — | 328 | 300 | Fail |
-| 99 | Fresh | 4 | 337 | — | — | 337 | 300 | Fail |
-| 101 | Fresh | 4 | 337 | — | — | 337 | 300 | Fail |
-| 3,100 | Fresh | 4 | 340 | — | — | 340 | 350 | Pass |
-| 3,300 | Fresh | 4 | 340 | — | — | 340 | 350 | Pass |
-| 6,300 | Fresh | 4 | 343 | — | — | 343 | 400 | Pass |
-| 6,500 | Fresh | 4 | 363 | — | — | 363 | 400 | Pass |
-| 25,500 | Fresh | 4 | 414 | — | — | 414 | 500 | Pass |
-| 25,700 | Fresh | 4 | 492 | — | — | 492 | 500 | Pass |
-| 50,000 | One gate | 4 | 610 | — | — | 610 | 700 | Pass |
-| 50,000 | Eight gates | 4 | 610 | — | — | 610 | 700 | Pass |
-| 50,000 | Two placements | 4 | — | 463 | 144 | 607 | 750 | Pass |
-| 50,000 | Four creators | 4 | 1,309 | — | — | 1,309 | 1,200 | Fail |
+Each run lock now sets the transaction's tenant, actor, run and batch in
+one statement. The row lock follows in the same request. That saves three
+statements per lock, or 45 statements for a run that takes 15 locks. The
+number of network round trips stays the same.
 
-The fixed cost deserves investigation. The 99- and 101-case samples each
-recorded 85 statements in the collector's `other` category. Reusing a
-source and using a finalized reference each recorded 94, and running four
-creators recorded 376. The category includes session settings and other
-unclassified SQL. The top-query sample does not identify every statement
-in it. These counts alone cannot establish which statements can be removed.
+| Cases | Creation | Original | Recheck | Ceiling | Remaining |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 50,000 | Fresh | 568 | 520 | 600 | 80 |
+| 50,000 | Reused source | 330 | 285 | 300 | 15 |
+| 50,000 | Finalized reference | 328 | 283 | 300 | 17 |
+| 99 | Fresh | 337 | 292 | 300 | 8 |
+| 101 | Fresh | 337 | 292 | 300 | 8 |
+| 3,100 | Fresh | 340 | 295 | 350 | 55 |
+| 3,300 | Fresh | 340 | 295 | 350 | 55 |
+| 6,300 | Fresh | 343 | 298 | 400 | 102 |
+| 6,500 | Fresh | 363 | 318 | 400 | 82 |
+| 25,500 | Fresh | 414 | 369 | 500 | 131 |
+| 25,700 | Fresh | 492 | 444 | 500 | 56 |
+| 50,000 | One gate | 610 | 550 | 700 | 150 |
+| 50,000 | Eight gates | 610 | 550 | 700 | 150 |
+| 50,000 | Two placements | 607 | 559 | 750 | 191 |
+| 50,000 | Four creators | 1,309 | 1,129 | 1,200 | 71 |
+
+With two placements, the control database went from 463 to 415 statements.
+Each execution database held steady at 72. Four creators used the same
+finalized dataset reference for four distinct runs. The smallest datasets
+have just eight statements to spare. These budgets measure statement counts
+and do not establish a latency improvement.
 
 ## How the worker comparison works
 
@@ -148,7 +151,7 @@ done
 
 ## Evidence
 
-The release snapshot uses revision `094d271248e81d0a274b0c81f90708f43980dffd`
+The original release snapshot uses revision `094d271248e81d0a274b0c81f90708f43980dffd`
 with local benchmark and documentation changes. The creation profiles and
 statement ceilings were unchanged. The storage verifier checks each
 page's local ordinals before applying its publication offset.
@@ -160,3 +163,13 @@ page's local ordinals before applying its publication offset.
 | Optimized worker report | `7416a369cd93197b5e96943c66daddedf836cbefd0d004986f442a08e4f19ad7` |
 | Creation samples | `ccca9610cc4f09b3e886b53442f492ea2982aa587089a6e44f8d7c7295ea580c` |
 | Matrix samples | `2b453444eddf8abc3da38c885080b102629bfabeb0968f377c990143de07a902` |
+
+The December 16 recheck uses revision
+`cc52a7205330d3315fe336098463cd89fcb49fe8` with the local run lock change.
+It repeats only the two CLI creation profiles.
+
+| Recheck artifact | BLAKE3 |
+| --- | --- |
+| Vigilo executable | `a8cacbf1e6350412d2b1983f17a8392bff440cfbdedad579660fa5e909737b45` |
+| Creation samples | `53c21cf094c15910eef37f02f0a1b334035df5d670337affe743b8413b7ce9a6` |
+| Matrix samples | `c0d2760b784375fa8a0d04fd36f0228c1d2b47992e3dc57faa0292b4ce4ec050` |

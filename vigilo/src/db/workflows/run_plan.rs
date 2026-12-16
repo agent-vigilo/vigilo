@@ -13,6 +13,7 @@ use anyhow::{
 use sqlx::{
     PgPool,
     Postgres,
+    Row,
     Transaction,
     types::Json,
 };
@@ -69,14 +70,32 @@ impl Lease {
     /// Bind claimed ownership before the lock statement starts. The following
     /// generation/expiry check remains separate so it observes post-wait time.
     async fn lock(self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+        // Only typed UUIDs and the empty system actor enter this submission.
+        // claim_as has already checked the caller against the row's tenant.
+        let tenant_id = self.tenant_id;
+        let actor_id = self
+            .caller
+            .map(|c| c.actor_id().to_string())
+            .unwrap_or_default();
+        let run_id = self.run_id;
         let sql = format!(
-            "{}SELECT id FROM runs WHERE id='{}'::uuid FOR UPDATE",
-            self.settings(),
-            self.run_id
+            "SELECT set_config('vigilo.tenant_id','{tenant_id}',true),
+                    set_config('vigilo.actor_id','{actor_id}',true),
+                    set_config('vigilo.run_id','{run_id}',true),
+                    set_config('vigilo.run_batch','',true);
+             SELECT id FROM runs WHERE id='{run_id}'::uuid FOR UPDATE"
         );
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-            .fetch_one(&mut **tx)
+        let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&mut **tx)
             .await?;
+        // Scope always returns one row, even when policy hides the run.
+        let [_, locked] = rows.as_slice() else {
+            return Err(sqlx::Error::RowNotFound.into());
+        };
+        ensure!(
+            locked.try_get::<Uuid, _>("id")? == run_id,
+            "locked unexpected run"
+        );
         Ok(())
     }
 }

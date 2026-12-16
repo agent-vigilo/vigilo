@@ -3,6 +3,88 @@ use futures_util::FutureExt;
 
 use super::*;
 
+async fn tenant_pool(db: &PgPool, tenant: Uuid) -> PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |c, _| {
+            Box::pin(async move {
+                sqlx::query("SELECT set_config('vigilo.tenant_id',$1,false)")
+                    .bind(tenant.to_string())
+                    .execute(c)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(db.connect_options().as_ref().clone())
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn run_lock_binds_scope_and_locks_in_one_submission(db: PgPool) {
+    use crate::db::{
+        scope::UserContext,
+        workflows::run_shard_summary::test_support::record_queries,
+    };
+
+    let tenant = Uuid::now_v7();
+    let owned = tenant_pool(&db, tenant).await;
+    let caller = UserContext::new(tenant, Uuid::now_v7()).unwrap();
+    for identity in [None, Some(caller)] {
+        let fixture = Fixture::new(&owned).await;
+        let access = preparation::Access::new(&owned, identity);
+        let lease = claim_as(access, fixture.plan.run_id).await.unwrap();
+        let mut tx = db.begin().await.unwrap();
+        sqlx::query("SELECT set_config('vigilo.actor_id','stale',true), set_config('vigilo.run_batch','stale',true)")
+            .execute(&mut *tx).await.unwrap();
+        let (locked, calls) = record_queries(lease.lock(&mut tx)).await;
+        locked.unwrap();
+        assert_eq!(calls.len(), 1, "scope and lock must share one submission");
+        // Only fixed SQL and typed UUIDs occur in this submission.
+        assert_eq!(
+            calls[0].trim_end_matches(';').split(';').count(),
+            2,
+            "one scope statement followed by one row lock"
+        );
+        let scope: (String, String, String, String) = sqlx::query_as(
+            "SELECT current_setting('vigilo.tenant_id'), current_setting('vigilo.actor_id'),
+                    current_setting('vigilo.run_id'), current_setting('vigilo.run_batch')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            scope,
+            (
+                identity
+                    .map_or(lease.tenant_id, |c| c.tenant_id())
+                    .to_string(),
+                identity
+                    .map(|c| c.actor_id().to_string())
+                    .unwrap_or_default(),
+                lease.run_id.to_string(),
+                String::new(),
+            )
+        );
+        tx.rollback().await.unwrap();
+
+        // A successful scope setup must never count as a successful lock.
+        let missing = Lease {
+            run_id: Uuid::now_v7(),
+            ..lease
+        };
+        let mut tx = db.begin().await.unwrap();
+        let error = missing.lock(&mut tx).await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<sqlx::Error>(),
+            Some(sqlx::Error::RowNotFound)
+        ));
+        tx.rollback().await.unwrap();
+    }
+    owned.close().await;
+}
+
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn admission_followups_use_claimed_scope_and_preserve_fences(db: PgPool) {
@@ -15,20 +97,7 @@ async fn admission_followups_use_claimed_scope_and_preserve_fences(db: PgPool) {
         .unwrap();
     let other = Fixture::new(&db).await;
     let other_tenant = Uuid::now_v7();
-    let tenant_db = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .after_connect(move |c, _| {
-            Box::pin(async move {
-                sqlx::query("SELECT set_config('vigilo.tenant_id',$1,false)")
-                    .bind(other_tenant.to_string())
-                    .execute(c)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect_with(db.connect_options().as_ref().clone())
-        .await
-        .unwrap();
+    let tenant_db = tenant_pool(&db, other_tenant).await;
     let second = Fixture::new(&tenant_db).await;
     let preparation = claim(&tenant_db, second.plan.run_id).await.unwrap();
     assert_eq!(preparation.tenant_id, other_tenant);
@@ -65,6 +134,17 @@ async fn admission_followups_use_claimed_scope_and_preserve_fences(db: PgPool) {
     })).connect_with(db.connect_options().as_ref().clone().username(&role).password("fixture")).await.unwrap();
     let result = std::panic::AssertUnwindSafe(async {
         let lease = admission::claim(&restricted, plan.run_id).await.unwrap();
+        let hidden = Lease {
+            run_id: second_plan.run_id,
+            ..lease
+        };
+        let mut tx = restricted.begin().await.unwrap();
+        let error = hidden.lock(&mut tx).await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<sqlx::Error>(),
+            Some(sqlx::Error::RowNotFound)
+        ));
+        tx.rollback().await.unwrap();
         let (renewed, queries) =
             crate::db::workflows::run_shard_summary::test_support::record_queries(
                 admission::renew(&restricted, lease),
