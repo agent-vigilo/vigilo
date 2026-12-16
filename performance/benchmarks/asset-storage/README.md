@@ -19,3 +19,9 @@ covers SQL statements, row changes, locks, WAL, gateway traffic and latency.
 [Compare individual objects and immutable packs](packing.md) on local Ceph.
 The results cover verified writes, single and random lookups, complete scans,
 and retained bytes after eight edits.
+
+## Publication history
+
+[Follow assets through 20 publications](publication.md) from the first upload
+through scattered edits and restoration. Compare upload costs, catalog lookups
+and the cost of reading a complete version after repeated edits.

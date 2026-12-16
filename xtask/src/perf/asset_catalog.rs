@@ -5,6 +5,7 @@
 //! SQL statements and gateway counters before the campaign is accepted.
 
 mod database;
+pub(super) mod publication;
 
 use std::{
     collections::BTreeSet,
@@ -280,7 +281,7 @@ fn series(
         };
         let locks = db.commit(version, &next, &membership, inserts, round == 0)?;
         let elapsed = start.elapsed().as_nanos() as u64;
-        let metrics = db.after(start_counts, layout, case)?;
+        let metrics = db.after(start_counts, matches!(layout, Layout::Sql).then_some(case))?;
         let traffic = std::mem::take(&mut catalog.traffic);
 
         // Independent oracle. The edit replaces the first item with a new

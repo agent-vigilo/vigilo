@@ -96,6 +96,27 @@ impl Control {
         Ok((row.get(0), row.get(1)))
     }
 
+    /// Pin catalog and binding references from one consistent snapshot.
+    pub(super) fn publication_head(&mut self) -> Result<(i64, Vec<u8>, Vec<u8>)> {
+        let row = self.db.query_one(
+            "SELECT h.version,h.root,coalesce(p.membership,''::bytea)
+            FROM head h LEFT JOIN publications p USING(version) WHERE h.scope=1",
+            &[],
+        )?;
+        Ok((row.get(0), row.get(1), row.get(2)))
+    }
+
+    /// Read an immutable binding reference independently of the current head.
+    pub(super) fn binding(&mut self, version: i64) -> Result<Vec<u8>> {
+        Ok(self
+            .db
+            .query_one(
+                "SELECT membership FROM publications WHERE version=$1",
+                &[&version],
+            )?
+            .get(0))
+    }
+
     pub(super) fn lookup(&mut self, requested: &[Record]) -> Result<Vec<Record>> {
         let mut found = Vec::new();
         for chunk in requested.chunks(BATCH) {
@@ -210,7 +231,7 @@ impl Control {
         Ok(Baseline { writes, epoch, lsn })
     }
 
-    pub(super) fn after(&mut self, b: Baseline, layout: Layout, case: Scenario) -> Result<Value> {
+    pub(super) fn after(&mut self, b: Baseline, registry: Option<Scenario>) -> Result<Value> {
         let wal: i64 = self
             .observer
             .query_one(
@@ -238,12 +259,12 @@ impl Control {
             writes[1] - b.writes[1],
             writes[2] - b.writes[2],
         ];
-        let (extra, added) = match layout {
-            Layout::Sql => (
+        let (extra, added) = match registry {
+            Some(case) => (
                 case.count.div_ceil(BATCH) + case.misses.div_ceil(BATCH),
                 case.misses,
             ),
-            Layout::Pages(_) => (0, 0),
+            None => (0, 0),
         };
         ensure!(
             calls == 5 + extra as i64 && execution == 0,

@@ -92,6 +92,8 @@ pub struct PerfArgs {
 enum PerfCommand {
     /// Compare batched PostgreSQL and paged Ceph catalogs on disposable services.
     AssetCatalog,
+    /// Measure publication, catalog routing and pinned asset replay on PostgreSQL and Ceph.
+    AssetPublication,
     /// Compare immutable individual assets and small packs on disposable Ceph.
     AssetPacks,
     /// Measure local asset hashing, revalidation and staging without services.
@@ -157,6 +159,7 @@ pub struct FixtureArgs {
 pub fn run(args: PerfArgs) -> Result<u8> {
     match args.command {
         PerfCommand::AssetCatalog => asset_catalog::execute(),
+        PerfCommand::AssetPublication => asset_catalog::publication::execute(),
         PerfCommand::AssetPacks => asset_packs::execute(),
         PerfCommand::AssetStorage => asset_storage::execute(),
         PerfCommand::AssetStorageTrial(args) => asset_storage::trial(args),
