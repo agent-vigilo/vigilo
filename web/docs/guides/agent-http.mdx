@@ -1,0 +1,127 @@
+---
+title: Match an HTTP endpoint
+sidebar_position: 2
+description: See how a Direct Probe turns case input into JSON, plain text, form fields or Chat Completions requests.
+---
+
+An inline Direct Probe posts the case's `input` as JSON. For the
+[echo example](./getting-started.mdx#try-an-http-endpoint), that means
+`{"user_message":"Hello"}`. The target needs no Vigilo SDK.
+
+For a different API, keep the URL in `harness.http` and replace the request
+and response settings under `harness`. Each example below uses this case data.
+
+```yaml
+input:
+  prompt: "Café & tea?"
+  turns: [{role: user, content: "Café & tea?"}]
+  "item.count": 2
+context:
+  locale: fr
+```
+
+## Plain text
+
+Select one string. The body contains only its UTF-8 bytes, with no trailing newline.
+
+```yaml
+request:
+  media_type: text/plain
+  source: input.prompt
+```
+
+```http
+Content-Type: text/plain
+
+Café & tea?
+```
+
+## Nested JSON with selected context
+
+Put the destination on the left. Dots create nested objects, brackets select
+a list item, and quotes inside brackets keep a literal dot in a key.
+Only the selected context field leaves the worker.
+
+```yaml
+forward_case_context: true
+request:
+  mapping:
+    order.question: input.turns[0].content
+    order.count: 'input["item.count"]'
+    language: context.locale
+response:
+  source: result.text
+```
+
+```http
+Content-Type: application/json
+
+{"language":"fr","order":{"count":2,"question":"Café & tea?"}}
+```
+
+For a reply of `{"result":{"text":"Oui"}}`, the evaluator receives the text
+`Oui`. The original response bytes stay separate from the mapped text.
+
+## URL-encoded form
+
+Form field names are literal. Here the server reads one field named `chat.q`.
+
+```yaml
+request:
+  media_type: application/x-www-form-urlencoded
+  mapping:
+    chat.q: input.prompt
+```
+
+```http
+Content-Type: application/x-www-form-urlencoded
+
+chat.q=Caf%C3%A9+%26+tea%3F
+```
+
+## Multipart text fields
+
+The worker generates a fresh boundary, shown here as `BOUNDARY`.
+Each line ends with CRLF, including the closing delimiter.
+
+```yaml
+request:
+  media_type: multipart/form-data
+  mapping:
+    question: input.prompt
+```
+
+```http
+Content-Type: multipart/form-data; boundary=BOUNDARY
+
+--BOUNDARY
+Content-Disposition: form-data; name="question"
+Content-Type: text/plain
+
+Café & tea?
+--BOUNDARY--
+```
+
+## Chat Completions
+
+Pass ordered text turns to a compatible endpoint. For a single prompt,
+replace `messages: input.turns` with `source: input.prompt`.
+
+```yaml
+request:
+  adapter: openai_compatible_chat_completions
+  model: example-model
+  messages: input.turns
+response:
+  source: choices[0].message.content
+```
+
+```http
+Content-Type: application/json
+
+{"model":"example-model","messages":[{"role":"user","content":"Café & tea?"}],"stream":false}
+```
+
+See [request formats and limits](../configuration/run-profile.mdx#request-format-support)
+for selection rules and [response mapping](../configuration/run-profile.mdx#explicit-response-contracts)
+for more ways to score replies.

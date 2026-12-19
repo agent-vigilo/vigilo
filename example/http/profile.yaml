@@ -1,0 +1,33 @@
+profile_id: http_echo
+profile_version: 1.0.0
+description: Score the text returned by a JSON echo server.
+agent: {provider: example, name: echo, version: 1.0.0}
+harness:
+  kind: direct_probe
+  completion: {kind: inline}
+  http: {url: 'http://agent:8080/echo'}
+  response: {source: text}
+
+defaults:
+  max_attempts: 1
+  request_timeout_secs: 10
+  fail_on_any_blocking_failure: true
+  min_execution_score: 0.85
+case_groups:
+  - id: sentiment_classification
+    description: Score each echoed message.
+    applies_to: {task_type: classification}
+    evaluators:
+      - id: sentiment_score
+        ref: vigilo/sentiment-basic-en:0.1.0
+        required: true
+        dimension: quality
+        blocking: false
+        weight: 1.0
+        normalization:
+          method: ordinal
+          values: {positive: 1.0, neutral: 0.5, negative: 0.0}
+        pass_threshold: 0.5
+    aggregation:
+      dimensions:
+        quality: {method: weighted_mean, blocking: false, weight: 1.0}
