@@ -144,25 +144,36 @@ pub(crate) struct Exchange {
 }
 
 impl Exchange {
+    /// Keep native coordination data at the participating recipient even when
+    /// the selected pool uses an ambient proxy. Never replay a native envelope.
+    pub(crate) async fn execute_once(
+        &self,
+        request: Request<Body>,
+        deadline: Instant,
+    ) -> Result<Response<Incoming>, Failure> {
+        tokio::time::timeout_at(deadline, self.send(request))
+            .await
+            .unwrap_or_else(|_| Err(Failure::timeout("agent HTTP deadline exceeded")))
+    }
+
     /// Execute through response headers by the invocation's absolute deadline.
     pub(crate) async fn execute(
         &self,
         request: Request<Body>,
         deadline: Instant,
     ) -> Result<Response<Incoming>, Failure> {
+        if self.proxies.is_none() {
+            return self.execute_once(request, deadline).await;
+        }
         tokio::time::timeout_at(deadline, async {
-            if self.proxies.is_some() {
-                let policy = Redirects {
-                    remaining: 10,
-                    minimum: self.minimum,
-                    previous: None,
-                };
-                FollowRedirect::with_policy(service_fn(|request| self.send(request)), policy)
-                    .oneshot(request)
-                    .await
-            } else {
-                self.send(request).await
-            }
+            let policy = Redirects {
+                remaining: 10,
+                minimum: self.minimum,
+                previous: None,
+            };
+            FollowRedirect::with_policy(service_fn(|request| self.send(request)), policy)
+                .oneshot(request)
+                .await
         })
         .await
         .unwrap_or_else(|_| Err(Failure::timeout("agent HTTP deadline exceeded")))

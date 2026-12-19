@@ -79,7 +79,18 @@ pub struct Chat {
         skip_serializing_if = "Option::is_none"
     )]
     pub media_type: Option<String>,
-    pub source: Selector,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source: Option<Selector>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub messages: Option<Selector>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -154,6 +165,19 @@ pub enum Stop {
     Many(Vec<String>),
 }
 
+impl Chat {
+    /// Select one prompt or one ordered conversation. The selected data never
+    /// determines which protocol shape to send.
+    pub fn selection(&self) -> Result<&Selector> {
+        match (&self.source, &self.messages) {
+            (Some(path), None) | (None, Some(path)) => Ok(path),
+            _ => {
+                anyhow::bail!("harness.request requires exactly one of source or messages for chat")
+            }
+        }
+    }
+}
+
 impl Request {
     pub fn validate(&self, forward: bool) -> Result<()> {
         let mut uses_context = false;
@@ -185,7 +209,24 @@ impl Request {
                         .is_none_or(|m| m == "application/json"),
                     "harness.request.media_type must be application/json for chat"
                 );
-                check(&chat.source)?;
+                check(chat.selection()?)?;
+                ensure!(
+                    chat.max_tokens != Some(0),
+                    "harness.request.max_tokens must be positive"
+                );
+                for (name, number) in [
+                    ("temperature", chat.temperature),
+                    ("top_p", chat.top_p),
+                    ("min_p", chat.min_p),
+                    ("presence_penalty", chat.presence_penalty),
+                    ("frequency_penalty", chat.frequency_penalty),
+                    ("repeat_penalty", chat.repeat_penalty),
+                ] {
+                    ensure!(
+                        number.is_none_or(f64::is_finite),
+                        "harness.request.{name} must be finite"
+                    );
+                }
             }
             Self::Generic {
                 media_type,

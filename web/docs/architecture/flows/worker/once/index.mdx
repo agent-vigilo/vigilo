@@ -28,7 +28,9 @@ Pause drains the already allocated batch and blocks further batch admission.
 Revocation cancels supported in-flight work while lease-fenced persistence retains
 safely completed results. See [cancellation](/docs/architecture/flows/run/cancel/).
 
-The worker [selects and encodes the request](/docs/configuration/run-profile/#request-format-support) before resolving credentials. A missing request field prevents the call. A failed response mapping preserves original evidence and never triggers another call.
+The worker [selects and encodes the request](/docs/configuration/run-profile/#request-format-support) before resolving credentials. A missing request field prevents the call.
+[Native submissions](/docs/configuration/run-profile/#native-recipients) stop at the configured recipient.
+A failed response mapping preserves original evidence and never triggers another call.
 
 With full retention, the worker reserves and verifies [response objects](/docs/architecture/state/response-evidence/)
 before it commits their references. Summary retention skips the upload.

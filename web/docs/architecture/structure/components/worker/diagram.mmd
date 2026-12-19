@@ -124,8 +124,8 @@ flowchart TD
     DeferredInvocation -->|"Submits a Delegated Trial"| Trial
     DeferredInvocation -->|"Restores accepted evidence"| CapturedBody
     AgentClient -->|"Direct Probe <br> <small>[HTTP]</small>"| TargetAgent
-    AgentClient -->|"Submits case input and receives the outcome <br> <small>[HTTP]</small>"| Trial
-    Trial -->|Drives the session with| TargetAgent
+    AgentClient -->|"Submits a native envelope and receives the outcome <br> <small>[HTTP]</small>"| Trial
+    Trial -->|Sends task input without native coordination data to| TargetAgent
     CapturedBody["<b>Original Response Bytes</b><br/>Shared buffer or bounded media spool."]:::component
     ResponseResources["<b>Response Resource Table</b><br/>Evaluator-store ownership; scoped handles and read budgets."]:::component
     AgentClient -->|"Captures complete decoded bodies"| CapturedBody

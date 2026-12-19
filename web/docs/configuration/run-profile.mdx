@@ -137,10 +137,30 @@ and case groups select evaluators and scoring. The harness specifies `kind`,
 For both deferred kinds, set `capabilities.idempotent_submission` to `true`
 or `false` to match the harness's behavior. Inline completion omits `capabilities`.
 
-| Harness kind | HTTP endpoint and response |
+**Choose the recipient before choosing a protocol.** For black-box evaluation,
+use an inline Direct Probe with the target's usual request format. Native calls
+identify the evaluation protocol even when the attempt header is off.
+
+| Harness kind | What the recipient sees |
 | --- | --- |
 | `direct_probe` | Invokes the target directly. Inline completion sends the case input as JSON by default. See [request formats](#request-format-support) for Chat Completions and native invocation. |
-| `delegated_trial` | Invokes a separate harness that drives a session with the requested agent. It uses the native invocation envelope. |
+| `delegated_trial` | A separate harness receives a native submission and drives the target session. |
+
+### Native recipients
+
+Use `request: {adapter: native}` only with a participating inline endpoint.
+Polling, callbacks and Delegated Trials always use native submissions. The
+recipient sees the requested agent identity, invocation ID, deadline and input.
+For inline calls that ID is the attempt UUID. Callback submissions also give
+the recipient a callback URL and token. Configure the final URL directly.
+Vigilo does not follow redirects for native calls.
+
+In a Delegated Trial, the harness controls what the target sees. Send only
+the ordinary task input and explicitly authorized context to the target.
+Keep the envelope, routing identity, deadline, correlation headers, callback
+credentials, provider references and scoring information inside the harness.
+Verify that boundary at the target. Vigilo cannot inspect calls made by an
+external harness.
 
 ```yaml
 agent:
@@ -424,8 +444,11 @@ To send context, set `harness.forward_case_context: true` and explicitly
 select the fields you need, such as `context.locale`. Native submissions
 include the full context when enabled.
 
-For Chat Completions, supply the requested model and select a string.
-The target's identity stays the same if it routes requests to different models.
+### Chat Completions
+
+Set the requested `model` and select either a string with `source` or a
+conversation with `messages`. For a single user message, use this example
+under `harness`.
 
 ```yaml
 request:
@@ -436,15 +459,42 @@ response:
   source: choices[0].message.content
 ```
 
-The adapter sends one user message and `stream: false`. An optional
-`system_prompt` adds a preceding system message. Only configured options
-are sent, including `temperature`, `top_p`, `min_p`, `max_tokens`, `stop`,
-`seed`, `response_format`, `presence_penalty`, `frequency_penalty` and
-`repeat_penalty`.
+For a conversation, put the ordered turns in the case input.
 
-For a participating inline endpoint, `request: {adapter: native}` selects the
-[native contract](#harness). Delegated Trials and deferred submissions always
-use that contract, including its invocation ID and deadline.
+```yaml
+input:
+  history:
+    - {role: user, content: "Where is Kyoto?"}
+    - {role: assistant, content: "Japan."}
+    - {role: user, content: "Which island?"}
+```
+
+Select the whole list in the profile.
+
+```yaml
+request:
+  adapter: openai_compatible_chat_completions
+  model: example-model
+  messages: input.history
+response:
+  source: choices[0].message.content
+```
+
+The list must contain at least one message. Each turn has exactly a `role`
+(`system`, `developer`, `user` or `assistant`) and string `content`. Vigilo
+keeps the order and whitespace. Missing fields, tool calls, media blocks and
+extra keys fail before the call. An optional `system_prompt` goes first,
+even when the selected history already includes a system message.
+
+The adapter always sends `stream: false`. Omit `temperature` to leave the
+choice to the endpoint. An explicit `0` is sent unchanged. Other optional
+settings include `top_p`, `min_p`, positive `max_tokens`, `stop`, `seed`,
+`response_format`, `presence_penalty`, `frequency_penalty` and `repeat_penalty`.
+
+A router may report a different model in the reply. The requested model stays
+in the profile and the reported value stays in the original evidence. Neither
+changes the target's `agent` identity. Use an explicit response mapping if
+an evaluator needs the reported value.
 
 ## `case_groups`
 

@@ -94,7 +94,7 @@ flowchart TD
     Credentials -- Yes --> Http
     Credentials -- No --> Persist
     Http --> Permit
-    Http -. Invocation, media type or byte limit error .-> Persist
+    Http -. Native redirect, invocation, media type or byte limit error .-> Persist
     Cases -. Load fails .-> Release
 
     Permit --> Resources[Install scoped original-body resources]

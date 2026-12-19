@@ -1089,8 +1089,11 @@ async fn timeout_after_remote_acceptance_can_repeat_effects_with_distinct_attemp
             assert_eq!(accepted.len(), 2);
             for body in &accepted {
                 if chat {
-                    assert!(body.get("execution_id").is_none());
-                    assert!(body.get("attempt_id").is_none());
+                    assert_eq!(body, &json!({
+                        "model":"fixture",
+                        "messages":[{"role":"user","content":"hello"}],
+                        "stream":false
+                    }));
                 } else {
                     assert_eq!(body, &case().input);
                 }

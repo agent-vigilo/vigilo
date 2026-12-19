@@ -186,7 +186,7 @@ pub(crate) async fn send(
                 message.body.unwrap_or_default(),
             )))
             .map_err(|_| Failure::terminal(Kind::Configuration, "invalid deferred HTTP request"))?;
-        let response = client.execute(request, deadline).await?;
+        let response = client.execute_once(request, deadline).await?;
         if let Some(tls) = response.extensions().get::<crate::tls::Negotiation>() {
             tracing::debug!(%attempt_id, ?tls, "negotiated deferred agent TLS");
         }

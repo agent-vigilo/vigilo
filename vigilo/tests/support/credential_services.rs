@@ -470,6 +470,54 @@ async fn attempt_header_requires_opt_in_and_stops_at_redirects() {
 }
 
 #[tokio::test]
+async fn native_submission_stays_at_the_participating_endpoint() {
+    use serde_json::json;
+    for delegated in [false, true] {
+        let target = Server::new(400, String::new(), "", false).await;
+        let mut endpoint = Server::new(
+            307,
+            String::new(),
+            &format!("Location: {}\r\n", target.url),
+            false,
+        )
+        .await;
+        let mut config = serde_json::to_value(profile(&endpoint.url)).unwrap();
+        if delegated {
+            config["harness"] = json!({"kind":"delegated_trial","completion":{"kind":"inline"},"http":{"url":endpoint.url}});
+        } else {
+            config["harness"]["request"] = json!({"adapter":"native"});
+        }
+        let p: RunProfile = serde_json::from_value(config).unwrap();
+        let before = chrono::Utc::now();
+        let failure = invoke(&Provider::default(), &p).await.unwrap_err();
+        let after = chrono::Utc::now();
+        let request = endpoint.request().await;
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert_no_agent_trace(head);
+        let submission =
+            vigilo::invocation::wire::Submission::decode(body.as_bytes(), 4096, false).unwrap();
+        assert_eq!(submission.invocation_id, execution().attempt_id);
+        assert_eq!(
+            submission.requested_agent,
+            agent_client::requested_agent(&p).unwrap()
+        );
+        let timeout = chrono::TimeDelta::seconds(i64::from(p.defaults.request_timeout_secs));
+        assert!(
+            submission.deadline_at >= before + timeout && submission.deadline_at <= after + timeout
+        );
+        let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(parsed["case"], json!({"input":"hello"}));
+        assert!(parsed.get("callback").is_none());
+        let failure = failure
+            .downcast_ref::<agent_client::failure::Failure>()
+            .unwrap();
+        assert_eq!(failure.http_status, Some(307));
+        assert!(!failure.retryable);
+        assert!(!target.task.as_ref().unwrap().is_finished());
+    }
+}
+
+#[tokio::test]
 async fn deferred_submission_sends_attempt_header_only_when_requested() {
     use agent_client::deferred;
     for enabled in [false, true] {
@@ -843,4 +891,157 @@ async fn invalid_selection_and_oversized_framing_never_connect() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn chat_routing_preserves_identity_provider_options_and_original_reply() {
+    use serde_json::{
+        Value,
+        json,
+    };
+    let reply = json!({
+        "executed":{"provider":"test","name":"test","version":"1.0.0"},
+        "model":"reported-backend","choices":[{"message":{"content":"answer"}}],
+        "usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}
+    })
+    .to_string();
+    let mut server = Server::new(
+        200,
+        reply.clone(),
+        "Content-Type: application/json\r\n",
+        false,
+    )
+    .await;
+    let mut config = serde_json::to_value(profile(&server.url)).unwrap();
+    let options = json!({
+        "temperature":0.0,"top_p":0.9,"min_p":0.02,"max_tokens":80,
+        "stop":["END","STOP"],"seed":17,"response_format":{"type":"json_object"},
+        "presence_penalty":0.1,"frequency_penalty":0.2,"repeat_penalty":1.1
+    });
+    let mut request = json!({
+        "adapter":"openai_compatible_chat_completions","model":"requested-route",
+        "messages":"input.history","system_prompt":"stay brief"
+    });
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(options.as_object().unwrap().clone());
+    config["harness"]["request"] = request;
+    config["harness"]["response"] = json!({"source":"choices[0].message.content"});
+    config["harness"]["executed_agent_source"] = json!("executed");
+    config["harness"]["require_executed_agent"] = json!(true);
+    let profile: RunProfile = serde_json::from_value(config).unwrap();
+    let profile: RunProfile =
+        serde_json::from_value(serde_json::to_value(profile).unwrap()).unwrap();
+    let mut probe = case();
+    let history = json!([
+        {"role":"user","content":"first"},
+        {"role":"assistant","content":"previous"},
+        {"role":"user","content":" follow up\n"}
+    ]);
+    probe.input = json!({"history":history,"prompt":"canary"});
+    probe.expected = Some(json!({"answer":"canary"}));
+    probe.context = Some(json!({"secret":"canary"}));
+    let invocation = agent_client::invoke(
+        agent_client::Services {
+            client: &client(),
+            destination: None,
+            limits: Limits::default(),
+            credentials: &Provider::default(),
+            resources: None,
+        },
+        Uuid::nil(),
+        Uuid::from_u128(1),
+        execution().attempt_id,
+        &profile,
+        &probe,
+    )
+    .await
+    .unwrap();
+    let received = server.request().await;
+    let (headers, body) = received.split_once("\r\n\r\n").unwrap();
+    assert_no_agent_trace(headers);
+    let mut expected = options;
+    expected["model"] = json!("requested-route");
+    expected["stream"] = json!(false);
+    expected["messages"] = history;
+    expected["messages"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"role":"system","content":"stay brief"}));
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), expected);
+    let original = invocation.output.captured_body.unwrap();
+    assert_eq!(original.bytes(), reply.as_bytes());
+    let mapped = vigilo::response_mapping::map_response(
+        &original,
+        profile.harness.configuration(),
+        Default::default(),
+    )
+    .unwrap();
+    let vigilo::response::OutputItem::Message { content, .. } = &mapped.items.unwrap()[0] else {
+        panic!()
+    };
+    assert!(
+        matches!(&content[0].source,vigilo::response_mapping::MappedSource::InlineText{text} if text=="answer")
+    );
+    assert_eq!(
+        agent_client::requested_agent(&profile).unwrap().name,
+        "test"
+    );
+    assert_eq!(
+        invocation.diagnostics.usage.as_ref().unwrap().total_tokens,
+        Some(7)
+    );
+    let diagnostics = serde_json::to_string(&invocation.diagnostics).unwrap();
+    assert!(!diagnostics.contains("reported-backend") && !diagnostics.contains("requested-route"));
+}
+
+#[tokio::test]
+async fn delegated_trial_requires_matching_identity_invocation_and_decoded_media() {
+    use serde_json::json;
+    let success = json!({
+        "schema_version":"1.0.0","status":"completed","invocation_id":execution().attempt_id,
+        "executed_agent":{"provider":"test","name":"test","version":"1.0.0"},
+        "evidence":{"encoding":"utf8","content_type":"text/plain","body":"answer"}
+    });
+    for variant in ["valid", "missing", "wrong_agent", "wrong_id", "wrong_type"] {
+        let mut reply = success.clone();
+        match variant {
+            "missing" => {
+                reply.as_object_mut().unwrap().remove("executed_agent");
+            }
+            "wrong_agent" => reply["executed_agent"]["name"] = json!("different"),
+            "wrong_id" => reply["invocation_id"] = json!(Uuid::from_u128(3)),
+            "wrong_type" => reply["evidence"]["content_type"] = json!("application/json"),
+            "valid" => {}
+            _ => unreachable!(),
+        }
+        let server = Server::new(
+            200,
+            reply.to_string(),
+            "Content-Type: application/json\r\n",
+            false,
+        )
+        .await;
+        let mut config = serde_json::to_value(profile(&server.url)).unwrap();
+        config["harness"] = json!({"kind":"delegated_trial","http":{"url":server.url},"completion":{"kind":"inline"},"response":{"media_type":"text/plain"}});
+        let p: RunProfile = serde_json::from_value(config).unwrap();
+        let result = invoke(&Provider::default(), &p).await;
+        if variant == "valid" {
+            let evidence = result.unwrap().captured_body.unwrap();
+            assert_eq!(evidence.bytes(), b"answer");
+            assert_eq!(evidence.content_type(), Some("text/plain"));
+        } else {
+            let error = result.unwrap_err();
+            let failure = error
+                .downcast_ref::<agent_client::failure::Failure>()
+                .unwrap();
+            assert_eq!(
+                failure.kind,
+                agent_client::failure::Kind::InvalidResponse,
+                "{variant}"
+            );
+            assert!(!failure.retryable);
+        }
+    }
 }

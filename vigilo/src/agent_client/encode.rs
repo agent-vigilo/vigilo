@@ -1,10 +1,15 @@
 //! Encode ordinary Direct Probe bodies before credential lookup or network I/O.
 //! Selection borrows only the authorized case roots. Every encoder charges the
 //! wire bytes, including escaping and multipart headers, against one ceiling.
-use serde_json::{
-    Value,
-    json,
+use serde::{
+    Serialize,
+    Serializer,
+    ser::{
+        SerializeMap,
+        SerializeSeq,
+    },
 };
+use serde_json::Value;
 use vigilo::invocation::{
     payload::{
         Chat,
@@ -63,10 +68,17 @@ pub(super) fn encode(
     };
     let (media, source, mapping) = match request {
         Request::Chat(chat) => {
-            let body = chat_body(
-                chat,
-                select(case, &chat.source, forward).map_err(configuration)?,
-            )?;
+            let path = chat
+                .selection()
+                .map_err(|e| Failure::terminal(Kind::Configuration, e))?;
+            let selected = select(case, path, forward).map_err(|e| {
+                if chat.messages.is_some() {
+                    configuration(&format!("messages {e}"))
+                } else {
+                    configuration(e)
+                }
+            })?;
+            let body = ChatBody::new(chat, selected)?;
             return Ok((
                 json_type.into(),
                 limits::serialize(&body, max).map_err(limit)?,
@@ -150,36 +162,117 @@ fn form_component(output: &mut limits::Body, value: &str) -> Result<(), Failure>
     Ok(())
 }
 
-/// The selected value is the complete provider input. Never infer a model,
-/// message, generation option or fallback prompt from unrelated case fields.
-fn chat_body(chat: &Chat, value: &Value) -> Result<Value, Failure> {
-    let mut messages = Vec::new();
-    if let Some(prompt) = &chat.system_prompt {
-        messages.push(json!({"role":"system","content":prompt}));
-    }
-    let text = value
-        .as_str()
-        .ok_or_else(|| configuration("source requires a chat string"))?;
-    messages.push(json!({"role":"user","content":text}));
-    let mut body = json!({"model":chat.model,"messages":messages,"stream":false});
-    macro_rules! options {
-        ($($field:ident),*) => {
-            $(if let Some(value)=&chat.$field {
-                body[stringify!($field)]=json!(value);
-            })*
+/// Borrow the selected conversation and provider options until serialization.
+/// The only allocation proportional to the outbound payload is the bounded body.
+struct ChatBody<'a> {
+    chat: &'a Chat,
+    messages: Messages<'a>,
+}
+
+struct Messages<'a> {
+    system: Option<&'a str>,
+    input: ChatInput<'a>,
+}
+
+enum ChatInput<'a> {
+    Prompt(&'a str),
+    History(&'a [Value]),
+}
+
+impl<'a> ChatBody<'a> {
+    fn new(chat: &'a Chat, value: &'a Value) -> Result<Self, Failure> {
+        let input = if chat.messages.is_some() {
+            let history = value
+                .as_array()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| configuration("messages requires a nonempty array"))?;
+            for (index, item) in history.iter().enumerate() {
+                // Only exact text pairs may be forwarded. Dropping other fields
+                // could change the task, and forwarding them could expose metadata.
+                if !item.as_object().is_some_and(|v| v.len() == 2)
+                    || !matches!(
+                        item.get("role").and_then(Value::as_str),
+                        Some("system" | "developer" | "user" | "assistant")
+                    )
+                    || !item.get("content").is_some_and(Value::is_string)
+                {
+                    return Err(configuration(&format!(
+                        "messages[{index}] requires a supported role and string content only"
+                    )));
+                }
+            }
+            ChatInput::History(history)
+        } else {
+            ChatInput::Prompt(
+                value
+                    .as_str()
+                    .ok_or_else(|| configuration("source requires a chat string"))?,
+            )
         };
+        Ok(Self {
+            chat,
+            messages: Messages {
+                system: chat.system_prompt.as_deref(),
+                input,
+            },
+        })
     }
-    options!(
-        temperature,
-        top_p,
-        min_p,
-        max_tokens,
-        stop,
-        seed,
-        response_format,
-        presence_penalty,
-        frequency_penalty,
-        repeat_penalty
-    );
-    Ok(body)
+}
+
+impl Serialize for Messages<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Message<'a> {
+            role: &'static str,
+            content: &'a str,
+        }
+        let mut seq = serializer.serialize_seq(None)?;
+        if let Some(content) = self.system {
+            seq.serialize_element(&Message {
+                role: "system",
+                content,
+            })?;
+        }
+        match self.input {
+            ChatInput::Prompt(content) => seq.serialize_element(&Message {
+                role: "user",
+                content,
+            })?,
+            ChatInput::History(history) => {
+                for message in history {
+                    seq.serialize_element(message)?;
+                }
+            }
+        }
+        seq.end()
+    }
+}
+
+impl Serialize for ChatBody<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut body = serializer.serialize_map(None)?;
+        body.serialize_entry("model", &self.chat.model)?;
+        body.serialize_entry("messages", &self.messages)?;
+        body.serialize_entry("stream", &false)?;
+        macro_rules! options {
+            ($($field:ident),*) => {
+                $(if let Some(value)=&self.chat.$field {
+                    body.serialize_entry(stringify!($field),value)?;
+                })*
+            };
+        }
+        options!(
+            temperature,
+            top_p,
+            min_p,
+            max_tokens,
+            stop,
+            seed,
+            response_format,
+            presence_penalty,
+            frequency_penalty,
+            repeat_penalty
+        );
+        body.end()
+    }
 }

@@ -80,6 +80,7 @@ sequenceDiagram
                     alt Request, destination and credential checks succeed
                         Vigilo->>Vigilo: Authenticate HTTPS connection and enforce the agent TLS minimum
                         Vigilo->>Agent: Invoke bounded request with configured credentials and optional attempt header
+                        Note over Vigilo,Agent: Only a participating recipient receives the native envelope. Native calls never follow redirects.
                         Agent-->>Vigilo: Response headers and encoded body, native trial outcomes include executed agent
                         Vigilo->>Vigilo: Bound decoded bytes and time, check evidence type and spool explicit raw media
                         Vigilo->>Vigilo: Map buffered evidence once and record attempt provenance

@@ -374,7 +374,11 @@ async fn invoke_inner(
         None
     };
     observation.start_http();
-    let response = client.execute(request, deadline).await?;
+    let response = if run_profile.harness.native() {
+        client.execute_once(request, deadline).await?
+    } else {
+        client.execute(request, deadline).await?
+    };
     let status = response.status();
     observation.data.http_status = Some(status.as_u16());
     observation.data.tls = response
@@ -662,6 +666,69 @@ case_groups: []
             json!({"prompt":[{"content":"hi"}]}),
         ] {
             assert!(encode(v).is_err());
+        }
+    }
+
+    #[test]
+    fn chat_history_requires_one_explicit_authorized_selector() {
+        let base = json!({"adapter":"openai_compatible_chat_completions","model":"model"});
+        for invalid in [
+            json!({}),
+            json!({"messages":"input","source":"input.prompt"}),
+            json!({"messages":null}),
+            json!({"messages":"expected.history"}),
+            json!({"messages":"context.history"}),
+            json!({"messages":"input","mapping":{"a":"input"}}),
+            json!({"messages":"input","max_tokens":0}),
+            json!({"messages":"input","stream":true}),
+            json!({"messages":"input","temperature":"0.2"}),
+            json!({"messages":"input","stop":[1]}),
+            json!({"messages":"input","media_type":"text/plain"}),
+        ] {
+            let mut request = base.clone();
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(invalid.as_object().unwrap().clone());
+            assert!(configured(request, false).is_err(), "{invalid}");
+        }
+        let mut request = base;
+        request["messages"] = json!("context.history");
+        let p = configured(request, true).unwrap();
+        let mut case = fixture_case(json!({"prompt":"never"}));
+        let history =
+            json!([{"role":"developer","content":"rules"},{"role":"user","content":" hi\n"}]);
+        case.context = Some(json!({"history":history,"other":"never"}));
+        let expected = json!({"model":"model","messages":history,"stream":false});
+        let size = serde_json::to_vec(&expected).unwrap().len() as u64;
+        let encode = |n| encode::encode(p.harness.request(), &case, true, n);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&encode(size).unwrap().1).unwrap(),
+            expected
+        );
+        assert_eq!(encode(size - 1).unwrap_err().kind, Kind::BodyLimit);
+    }
+
+    #[test]
+    fn chat_history_rejects_lossy_and_incomplete_messages_without_echoing_values() {
+        let p=configured(json!({"adapter":"openai_compatible_chat_completions","model":"router","messages":"input.history"}),false).unwrap();
+        for history in [
+            json!(null),
+            json!("canary"),
+            json!([]),
+            json!([null]),
+            json!([{"content":"canary"}]),
+            json!([{"role":"user","content":42}]),
+            json!([{"role":"unknown","content":"canary"}]),
+            json!([{"role":"assistant","content":"canary","tool_calls":[]}]),
+            json!([{"role":"user","content":[{"type":"text","text":"canary"}]}]),
+            json!([{"role":"user","content":"ok"},{"role":"tool","content":"canary"}]),
+        ] {
+            let case = fixture_case(json!({"history":history,"user_message":"canary"}));
+            let err = encode::encode(p.harness.request(), &case, false, 4096).unwrap_err();
+            assert_eq!(err.kind, Kind::Configuration);
+            assert!(err.to_string().contains("harness.request.messages"));
+            assert!(!err.to_string().contains("canary"));
         }
     }
 }
