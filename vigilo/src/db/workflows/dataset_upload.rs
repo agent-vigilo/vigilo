@@ -57,10 +57,27 @@ pub(crate) struct Upload {
     pub cleaned_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 impl Upload {
-    fn dataset_prefix(&self) -> String {
+    pub(crate) fn dataset_prefix(&self) -> String {
         format!(
             "tenants/{}/storage/{}/datasets/{}",
             self.tenant_id, self.binding_hash, self.identity.dataset_id
+        )
+    }
+
+    pub(crate) fn asset_key(
+        &self,
+        schema: crate::contracts::case_storage::StorageFormat,
+        digest: &str,
+    ) -> String {
+        let kind = if schema == crate::contracts::case_storage::StorageFormat::AssetPack {
+            "packs"
+        } else {
+            "pages"
+        };
+        format!(
+            "{}/assets/{}/{kind}/{digest}",
+            self.dataset_prefix(),
+            self.id
         )
     }
 
@@ -98,6 +115,9 @@ pub(crate) struct Object {
     pub range_start: Option<i32>,
     pub range_end: Option<i32>,
     pub reference: Json<ObjectRef>,
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_members: Option<Json<Vec<ObjectRef>>>,
     #[sqlx(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_case_id: Option<Uuid>,
@@ -350,6 +370,7 @@ pub(crate) async fn plan<'a>(
             .bind(object.range_start)
             .bind(object.range_end)
             .bind(&object.reference)
+            .bind(&object.asset_members)
             .execute(&mut *tx)
             .await?;
         let old: Object = sqlx::query_as(queries::SELECT_OBJECT_SLOT)
@@ -362,6 +383,7 @@ pub(crate) async fn plan<'a>(
             .await?;
         ensure!(
             old.reference.0 == object.reference.0
+                && old.asset_members == object.asset_members
                 && old.kind == object.kind
                 && old.level == object.level
                 && old.range_start == object.range_start
@@ -375,8 +397,36 @@ pub(crate) async fn plan<'a>(
     .await
 }
 /// Validate the exact owned object independently of SQL segmentation.
-fn validate_object(upload: &Upload, object: &Object) -> Result<()> {
+pub(crate) fn validate_object(upload: &Upload, object: &Object) -> Result<()> {
     object.reference.validate(&upload.limits)?;
+    if object.kind == "assets" {
+        use crate::contracts::case_storage::StorageFormat;
+        let extra = object
+            .asset_members
+            .as_ref()
+            .context("missing asset inventory")?;
+        let start = object.range_start.context("missing asset batch ordinal")?;
+        ensure!(
+            start >= 0
+                && object.range_end == start.checked_add(1)
+                && object.level == 0
+                && extra.len() < 64
+                && object.object_key == object.reference.key,
+            "invalid asset batch"
+        );
+        for member in std::iter::once(&object.reference.0).chain(extra.iter()) {
+            member.validate(&upload.limits)?;
+            ensure!(
+                matches!(
+                    member.schema,
+                    StorageFormat::AssetPack | StorageFormat::AssetIndex
+                ) && member.storage_alias == upload.storage_alias
+                    && member.key == upload.asset_key(member.schema, &member.digest),
+                "asset outside upload"
+            );
+        }
+        return Ok(());
+    }
     let expected_schema = match object.kind.as_str() {
         "segment" => crate::contracts::case_storage::StorageFormat::CaseSegment,
         "index" => crate::contracts::case_storage::StorageFormat::OrdinalIndex,
@@ -441,7 +491,7 @@ pub(crate) async fn acknowledge<'a>(
             .fetch_one(&mut *tx)
             .await?;
         ensure!(
-            old.reference.0 == object.reference.0,
+            old.reference.0 == object.reference.0 && old.asset_members == object.asset_members,
             "acknowledgement identity changed"
         );
         ensure!(old.kind == object.kind, "acknowledgement kind changed");
@@ -498,6 +548,32 @@ pub(crate) async fn pending_cleanup<'a>(
     })
     .await
 }
+/// Preserve the first reference as the ledger key. Only remove an already
+/// deleted suffix when a cleanup page ends inside a group.
+pub(crate) async fn trim_assets(
+    db: Access<'_>,
+    lease: Lease,
+    object: &Object,
+    retain: usize,
+) -> Result<()> {
+    let members = object
+        .asset_members
+        .as_ref()
+        .context("missing asset inventory")?;
+    ensure!(retain < members.len(), "empty cleanup progress");
+    bounded(async {
+        let mut tx=db.begin().await?;
+        guard(&mut tx,lease,true).await?;
+        let result=sqlx::query("UPDATE dataset_upload_objects SET asset_members=$3
+            WHERE upload_id=$1 AND object_key=$2 AND kind='assets' AND NOT cleaned AND asset_members=$4")
+            .bind(lease.id).bind(&object.object_key).bind(Json(&members[..retain])).bind(members)
+            .execute(&mut *tx).await?;
+        ensure!(result.rows_affected()==1,"asset cleanup ownership changed");
+        tx.commit().await?;
+        Ok(())
+    }).await
+}
+
 pub(crate) async fn cleaned<'a>(
     db: impl Into<Access<'a>> + Send,
     lease: Lease,
@@ -544,6 +620,7 @@ pub(crate) async fn publish<'a>(
     lease: Lease,
     manifest: &DatasetManifest,
     reference: &ObjectRef,
+    asset_revision: Option<i64>,
 ) -> Result<Catalog> {
     let db = db.into();
     bounded(async {
@@ -577,10 +654,16 @@ pub(crate) async fn publish<'a>(
             .bind(Json(reference))
             .bind(Json(&manifest.source_fields))
             .bind(Json(&manifest.segments.object))
+            .bind(asset_revision)
+            .bind(manifest.asset_root.as_ref().map(Json))
             .fetch_one(&mut *tx)
             .await?;
         ensure!(ready, "unverified upload objects remain");
-        sqlx::query(queries::INSERT_CATALOG)
+        ensure!(
+            asset_revision.is_some() == manifest.asset_root.is_some(),
+            "asset revision missing"
+        );
+        let inserted = sqlx::query(queries::INSERT_CATALOG)
             .bind(lease.id)
             .bind(&row.storage_alias)
             .bind(&row.binding_hash)
@@ -588,8 +671,19 @@ pub(crate) async fn publish<'a>(
             .bind(manifest.dataset_version_id)
             .bind(&row.limits)
             .bind(Json(reference))
+            .bind(asset_revision.map(|_| manifest.dataset_id))
+            .bind(asset_revision)
+            .bind(manifest.asset_root.as_ref().map(Json))
             .execute(&mut *tx)
             .await?;
+        if inserted.rows_affected() == 0 {
+            sqlx::query(queries::ABORT_UPLOAD)
+                .bind(lease.id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            anyhow::bail!("asset catalog advanced, upload aborted. Retry with a new upload ID");
+        }
         let finalized = sqlx::query(queries::FINALIZE_UPLOAD)
             .bind(lease.id)
             .bind(lease.owner)
@@ -749,4 +843,40 @@ pub(crate) async fn page_edges(
         Ok(rows)
     })
     .await
+}
+
+/// Read only published roots visible to this caller, binding and dataset.
+/// A unique scoped revision fences racing commits without holding a transaction
+/// during asset transfer. A losing candidate owns only its own private keys.
+pub(crate) async fn asset_head(
+    db: Access<'_>,
+    upload: &Upload,
+    lease: Lease,
+) -> Result<(i64, Option<ObjectRef>)> {
+    db.verify(upload)?;
+    bounded(async {
+        let mut tx = db.begin().await?;
+        let row = guard(&mut tx,lease,false).await?;
+        ensure!(row.id == upload.id && row.status=="finalizing","invalid asset publication");
+        let (base,root): (i64, Option<Json<ObjectRef>>) = sqlx::query_as(
+            "WITH pinned AS (
+                UPDATE dataset_uploads SET asset_base_revision=COALESCE(asset_base_revision,
+                    (SELECT max(asset_revision) FROM dataset_catalog
+                     WHERE tenant_id=$1 AND storage_alias=$2 AND binding_hash=$3 AND asset_dataset_id=$4
+                     AND asset_revision IS NOT NULL),0)
+                WHERE id=$5 RETURNING asset_base_revision
+            ) SELECT asset_base_revision,asset_root FROM pinned LEFT JOIN dataset_catalog
+            ON tenant_id=$1 AND storage_alias=$2 AND binding_hash=$3 AND asset_dataset_id=$4
+            AND asset_revision=asset_base_revision",
+        )
+        .bind(upload.tenant_id)
+        .bind(&upload.storage_alias)
+        .bind(&upload.binding_hash)
+        .bind(upload.identity.dataset_id)
+        .bind(upload.id)
+        .fetch_one(&mut *tx).await?;
+        ensure!((base==0)==root.is_none(),"missing pinned asset catalog");
+        tx.commit().await?;
+        Ok((base.checked_add(1).context("asset revision exhausted")?,root.map(|j|j.0)))
+    }).await
 }

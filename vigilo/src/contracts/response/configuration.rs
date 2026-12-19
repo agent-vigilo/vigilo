@@ -115,7 +115,8 @@ impl JsonMapping {
     }
 }
 
-pub(crate) fn valid_media_type(media: &str) -> bool {
+/// Check a concrete media type without parameters or wildcards.
+pub fn valid_media_type(media: &str) -> bool {
     media.len() <= 255
         && media.split_once('/').is_some_and(|(kind, subtype)| {
             [kind, subtype].iter().all(|token| {

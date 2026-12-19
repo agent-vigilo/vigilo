@@ -125,6 +125,7 @@ pub(crate) async fn upload(
         )
         .await?
     {
+        prepared.inner.verify_assets(cancel).await?;
         return Ok(Published {
             catalog,
             identity: DatasetIdentity::from(&prepared.inner.identity),
@@ -143,6 +144,7 @@ pub(crate) async fn upload(
         )
         .await?;
         if row.status == "finalized" {
+            prepared.inner.verify_assets(cancel).await?;
             return ledger::catalog_for(db, id)
                 .await?
                 .context("finalized upload has no catalog reference");
@@ -151,7 +153,15 @@ pub(crate) async fn upload(
         let result = async {
             let owner = client.storage(&row, DatasetStoragePurpose::Upload)?;
             let store = ingestion::connect(db, &row, lease, &owner, false, cancel).await?;
-            ingestion::ingest(db, store.as_ref(), &row, lease, &prepared.inner, cancel).await
+            Box::pin(ingestion::ingest(
+                db,
+                store.as_ref(),
+                &row,
+                lease,
+                &prepared.inner,
+                cancel,
+            ))
+            .await
         }
         .await;
         let release = ledger::release(db, lease).await;
@@ -160,9 +170,7 @@ pub(crate) async fn upload(
         Ok(catalog)
     }
     .await
-    .with_context(|| {
-        format!("dataset upload {id}; resume using this upload ID and the original input")
-    })?;
+    .with_context(|| format!("dataset upload {id}"))?;
     Ok(Published {
         catalog: result,
         identity: DatasetIdentity::from(&prepared.inner.identity),

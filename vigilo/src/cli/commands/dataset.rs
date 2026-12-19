@@ -47,6 +47,8 @@ struct Source {
 }
 #[derive(Debug, Subcommand)]
 enum Operation {
+    /// Show effective case asset publication limits without connecting to services
+    Limits,
     /// Validate and store an immutable dataset; output its finalized reference
     Upload {
         #[command(flatten)]
@@ -100,6 +102,12 @@ enum Operation {
         limit: u32,
     },
 }
+impl Command {
+    pub(super) fn is_local(&self) -> bool {
+        matches!(self.operation, Operation::Limits)
+    }
+}
+
 #[async_trait]
 impl Executable for Command {
     async fn exec(self, context: Context) -> Result<()> {
@@ -116,11 +124,14 @@ impl Executable for Command {
     }
 }
 async fn exec(operation: Operation, context: Context, cancel: &CancellationToken) -> Result<()> {
-    let db = context.dbr().await?.control().await?;
     let output = context.out().await?;
+    let db = async { context.dbr().await?.control().await };
     match operation {
+        Operation::Limits => {
+            output.write_value(&json!({"data":{"assets":context.asset_report()?}}))?
+        }
         Operation::Status { upload_id } => {
-            let (row, catalog) = workflow::inspect(db.into(), upload_id).await?;
+            let (row, catalog) = workflow::inspect(db.await?.into(), upload_id).await?;
             output.write_value(&json!({"data":row,"catalog":catalog}))?;
         }
         Operation::Sources {
@@ -130,7 +141,7 @@ async fn exec(operation: Operation, context: Context, cancel: &CancellationToken
             cursor,
         } => {
             let owner = context.run_storage_owner(Some(&storage_config)).await?;
-            let client = DatasetClient::operator(db.clone(), owner);
+            let client = DatasetClient::operator(db.await?.clone(), owner);
             let page = client
                 .list_sources(upload_id, ListSourcesRequest { page_size, cursor }, cancel)
                 .await?;
@@ -143,7 +154,7 @@ async fn exec(operation: Operation, context: Context, cancel: &CancellationToken
             output_file,
         } => {
             let owner = context.run_storage_owner(Some(&storage_config)).await?;
-            let client = DatasetClient::operator(db.clone(), owner);
+            let client = DatasetClient::operator(db.await?.clone(), owner);
             let parent = output_file
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
@@ -163,12 +174,13 @@ async fn exec(operation: Operation, context: Context, cancel: &CancellationToken
             output.write_value(&json!({"data":identity}))?;
         }
         Operation::Abort { upload_id } => {
-            ledger::abort(db, upload_id).await?;
+            ledger::abort(db.await?, upload_id).await?;
             output.write_value(&json!({"data":{"upload_id":upload_id,"status":"aborted"}}))?;
         }
         Operation::Expire => {
-            output
-                .write_value(&json!({"data":{"expired_upload_ids":ledger::expire(db).await?}}))?;
+            output.write_value(
+                &json!({"data":{"expired_upload_ids":ledger::expire(db.await?).await?}}),
+            )?;
         }
         Operation::Cleanup {
             upload_id,
@@ -176,7 +188,7 @@ async fn exec(operation: Operation, context: Context, cancel: &CancellationToken
             limit,
         } => {
             let owner = context.run_storage_owner(storage_config.as_deref()).await?;
-            let client = DatasetClient::operator(db.clone(), owner);
+            let client = DatasetClient::operator(db.await?.clone(), owner);
             let result = client.cleanup(upload_id, limit, cancel).await?;
             output.write_value(&json!({"data":result}))?;
         }
@@ -186,20 +198,20 @@ async fn exec(operation: Operation, context: Context, cancel: &CancellationToken
             segment_cases,
             segment_bytes,
         } => {
-            let mut limits = FormatLimits::default();
+            let mut limits = context.dataset_limits();
             limits.segment.max_cases = segment_cases as usize;
             limits.segment.max_bytes = segment_bytes as usize;
             limits.resident_segment_bytes = limits.segment.max_bytes * limits.resident_segments;
             let owner = context
                 .run_storage_owner(source.storage_config.as_deref())
                 .await?;
-            upload(db, output, source, owner, upload_id, limits, cancel).await?;
+            upload(db.await?, output, source, owner, upload_id, limits, cancel).await?;
         }
         Operation::Resume { upload_id, source } => {
             let owner = context
                 .run_storage_owner(source.storage_config.as_deref())
                 .await?;
-            let client = DatasetClient::operator(db.clone(), owner);
+            let client = DatasetClient::operator(db.await?.clone(), owner);
             let result = client
                 .resume_file(upload_id, source.input_file, source.input_format, cancel)
                 .await?;

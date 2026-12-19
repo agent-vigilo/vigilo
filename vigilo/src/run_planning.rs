@@ -91,6 +91,7 @@ pub(crate) async fn connect(
     );
     let key = format!("capability-probes/{}/{}", plan.run_id, Uuid::now_v7());
     let object = Object {
+        asset_members: None,
         object_key: key.clone(),
         kind: "probe".into(),
         level: 0,

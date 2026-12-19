@@ -100,7 +100,7 @@ impl App {
     pub(crate) fn database_uri(&self) -> anyhow::Result<String> {
         match &self.database_url {
             Some(url) => Ok(url.clone()),
-            None if self.command.is_evaluator_package() => Ok(String::new()),
+            None if self.command.is_local() => Ok(String::new()),
             None => anyhow::bail!("--database-url or DATABASE_URL is required for this command"),
         }
     }

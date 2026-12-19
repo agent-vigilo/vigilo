@@ -68,6 +68,25 @@ starts a new dataset. Retrying the same upload ID uses the registered dataset
 UUID and verifies the original input. Renaming a file requires a new upload
 even when the ordered cases and logical version stay the same.
 
+## Publishing case assets
+
+Vigilo resolves [asset declarations](../../configuration/dataset-format.mdx#case-assets)
+through the dataset directory or the caller’s explicit `CaseFiles` provider.
+Each distinct path is read once during preparation and again during transfer.
+A length or BLAKE3 mismatch stops publication. Resume requires the original bytes.
+
+Case records preserve the declarations and carry the verified bindings.
+The manifest pins a tree of digest pages. Each entry identifies a stored
+object and byte range. Small files share packs of up to 64 members and 1 MiB.
+Files over 256 KiB occupy individual objects.
+
+Reuse requires the same tenant, dataset UUID and storage binding. A new
+publication verifies matching packs and writes only new content and changed
+index pages. The upload reserves exact private keys in bounded groups before
+writing. Cleanup excludes inherited keys. A single transaction publishes
+the manifest and the catalog revision. If another upload wins that revision,
+the losing upload is aborted. Start a fresh upload to use the newer catalog.
+
 ## Download for Editing
 
 ```bash

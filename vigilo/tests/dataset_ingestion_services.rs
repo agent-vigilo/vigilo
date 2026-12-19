@@ -135,6 +135,7 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
     let abandoned = Uuid::now_v7();
     let revision = Uuid::now_v7();
     let inserted = Uuid::now_v7();
+    let asset_ids = std::array::from_fn(|_| Uuid::now_v7());
     let files = std::array::from_fn(|_| Uuid::now_v7());
     let client = aws_sdk_s3::Client::from_conf(
         aws_sdk_s3::config::Builder::new()
@@ -158,6 +159,7 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
             .build(),
     );
     let result:Result<()> = async {
+        asset_publications(root.path(),&config,asset_ids,&db,&client,&prefix).await?;
         editable_files(root.path(),&config,files).await?;
         // Remove only the last segment of the independently generated test
         // dataset. Failure after partial traversal must leave no output.
@@ -229,10 +231,14 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
     }.await;
     // Fixture authority is separate from application cleanup. Remove only these
     // invocation IDs' recorded keys, including deliberately published versions.
-    for upload in [id, abandoned, revision, inserted].into_iter().chain(files) {
+    for upload in [id, abandoned, revision, inserted]
+        .into_iter()
+        .chain(files)
+        .chain(asset_ids)
+    {
         let mut after = String::new();
         loop {
-            let keys:Vec<String>=sqlx::query_scalar("SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND object_key>$2 ORDER BY object_key LIMIT 128").bind(upload).bind(&after).fetch_all(&db).await?;
+            let keys:Vec<String>=sqlx::query_scalar("SELECT k FROM dataset_upload_objects CROSS JOIN LATERAL (SELECT object_key AS k UNION ALL SELECT m->>'key' FROM jsonb_array_elements(asset_members) m) keys WHERE upload_id=$1 AND k>$2 ORDER BY k LIMIT 128").bind(upload).bind(&after).fetch_all(&db).await?;
             if keys.is_empty() {
                 break;
             }
@@ -542,5 +548,188 @@ async fn shifted_pages(
         };
         ensure!(data == expected, "download changed pinned membership");
     }
+    Ok(())
+}
+
+async fn asset_publications(
+    root: &Path,
+    config: &Path,
+    [first, second, other, retry, stale, winner]: [Uuid; 6],
+    db: &sqlx::PgPool,
+    client: &aws_sdk_s3::Client,
+    prefix: &str,
+) -> Result<()> {
+    let source = root.join("assets.jsonl");
+    let file = root.join("document.pdf");
+    let dataset = Uuid::now_v7();
+    let write = |dataset_id: Uuid, path: &str| {
+        let header =
+            json!({"schema":"vigilo/dataset-upload/v1","fields":{"dataset_id":dataset_id}});
+        let asset = json!({"path":path,"media_type":"application/pdf"});
+        let case = json!({"task_type":"generation","input":{"prompt":"describe"},"assets":{"input":{"doc":asset},"expected":{"copy":asset}}});
+        std::fs::write(&source, format!("{header}\n{case}\n"))
+    };
+    let lookup = |id| {
+        sqlx::query_scalar::<_, Value>("SELECT asset_root FROM dataset_catalog WHERE id=$1")
+            .bind(id)
+            .fetch_one(db)
+    };
+    write(dataset, "document.pdf")?;
+    std::fs::write(&file, b"original")?;
+    success(&args("upload", Some(first), &source, config)).await?;
+    let index = lookup(first).await?;
+    let pack: String = sqlx::query_scalar(
+        "SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND kind='assets'",
+    )
+    .bind(first)
+    .fetch_one(db)
+    .await?;
+    let bucket = env("VIGILO_BLOB_TEST_BUCKET")?;
+    let key = format!("{prefix}/{pack}");
+    let get = || client.get_object().bucket(&bucket).key(&key).send();
+    ensure!(
+        get().await?.body.collect().await?.into_bytes() == b"original"[..],
+        "duplicate asset stored twice"
+    );
+    std::fs::rename(&file, root.join("rename.pdf"))?;
+    write(dataset, "rename.pdf")?;
+    success(&args("upload", Some(second), &source, config)).await?;
+    ensure!(index == lookup(second).await?, "renamed asset lost reuse");
+    write(Uuid::now_v7(), "rename.pdf")?;
+    success(&args("upload", Some(other), &source, config)).await?;
+    ensure!(
+        index != lookup(other).await?,
+        "asset shared across dataset scopes"
+    );
+    write(dataset, "rename.pdf")?;
+    client
+        .put_object()
+        .bucket(&bucket)
+        .key(&key)
+        .body(b"tampered".to_vec().into())
+        .send()
+        .await?;
+    ensure!(
+        !output(&args("upload", Some(retry), &source, config))
+            .await?
+            .status
+            .success(),
+        "corrupt pack accepted"
+    );
+    ensure!(
+        matches!(lookup(retry).await, Err(sqlx::Error::RowNotFound)),
+        "failed upload published"
+    );
+    // Pin a second candidate against the same damaged base. Its own new
+    // private objects must be reclaimed if the first candidate wins.
+    let original = std::fs::read_to_string(&source)?;
+    let additional = json!({"task_type":"generation","input":{"prompt":"second"},"assets":{"context":{"new":{"path":"large","media_type":"application/octet-stream"}}}});
+    std::fs::write(root.join("large"), vec![1; 262145])?;
+    let changed = format!("{original}{additional}\n");
+    std::fs::write(&source, &changed)?;
+    ensure!(
+        !output(&args("upload", Some(stale), &source, config))
+            .await?
+            .status
+            .success(),
+        "second candidate accepted corrupt base"
+    );
+    std::fs::write(&source, &original)?;
+    client
+        .put_object()
+        .bucket(&bucket)
+        .key(&key)
+        .body(b"original".to_vec().into())
+        .send()
+        .await?;
+    std::fs::write(root.join("rename.pdf"), b"modified")?;
+    ensure!(
+        !output(&args("resume", Some(retry), &source, config))
+            .await?
+            .status
+            .success(),
+        "changed assets accepted"
+    );
+    std::fs::write(root.join("rename.pdf"), b"original")?;
+    success(&args("resume", Some(retry), &source, config)).await?;
+    ensure!(index == lookup(retry).await?, "retry changed index");
+    std::fs::write(&source, &changed)?;
+    ensure!(
+        !output(&args("resume", Some(stale), &source, config))
+            .await?
+            .status
+            .success(),
+        "stale catalog won"
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM dataset_uploads WHERE id=$1")
+        .bind(stale)
+        .fetch_one(db)
+        .await?;
+    ensure!(status == "aborted", "stale candidate was not abandoned");
+    let private: String = sqlx::query_scalar(
+        "SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND kind='assets'",
+    )
+    .bind(stale)
+    .fetch_one(db)
+    .await?;
+    sqlx::query("UPDATE dataset_uploads SET cleanup_after=clock_timestamp()-interval '1 second' WHERE id=$1").bind(stale).execute(db).await?;
+    let mut complete = false;
+    for _ in 0..12 {
+        if success(&[
+            "dataset".into(),
+            "cleanup".into(),
+            stale.to_string(),
+            "--storage-config".into(),
+            config.display().to_string(),
+            "--limit".into(),
+            "1".into(),
+        ])
+        .await?["data"]["cleanup_complete"]
+            == true
+        {
+            complete = true;
+            break;
+        }
+    }
+    ensure!(complete, "asset cleanup did not finish");
+    ensure!(
+        client
+            .head_object()
+            .bucket(&bucket)
+            .key(format!("{prefix}/{private}"))
+            .send()
+            .await
+            .is_err(),
+        "stale pack retained"
+    );
+    ensure!(
+        get().await?.body.collect().await?.into_bytes() == b"original"[..],
+        "cleanup deleted inherited bytes"
+    );
+    success(&args("upload", Some(winner), &source, config)).await?;
+    ensure!(
+        index != lookup(winner).await?,
+        "new member did not advance catalog"
+    );
+    let dest = root.join("asset-export.jsonl");
+    success(&[
+        "dataset".into(),
+        "download".into(),
+        winner.to_string(),
+        "--storage-config".into(),
+        config.display().to_string(),
+        "--output-file".into(),
+        dest.display().to_string(),
+    ])
+    .await?;
+    let export = std::fs::read_to_string(dest)?;
+    let case: Value =
+        serde_json::from_str(export.lines().nth(1).context("missing exported case")?)?;
+    ensure!(
+        case["assets"]["input"]["doc"]["path"] == "rename.pdf"
+            && case["id"].is_string()
+            && case.get("bindings").is_none(),
+        "export lost authored declaration"
+    );
     Ok(())
 }

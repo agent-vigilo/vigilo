@@ -4,6 +4,15 @@
 [stack]
 tls_minimum = "classical12"
 
+# Optional publication limits. Byte values are integers.
+# [runtime.assets]
+# max_per_role = 4
+# max_per_case = 12
+# max_file_bytes = 8388608
+# max_case_bytes = 16777216
+# max_paths = 65536
+# max_dataset_bytes = 68719476736
+
 [services.database]
 url_env = "DATABASE_URL"
 

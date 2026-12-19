@@ -39,6 +39,7 @@ use crate::{
     },
 };
 
+mod assets;
 mod checkpoints;
 pub(crate) mod input;
 mod pages;
@@ -54,6 +55,7 @@ fn object(
     end: Option<i32>,
 ) -> Object {
     Object {
+        asset_members: None,
         object_key: reference.key.clone(),
         kind: kind.into(),
         level: i16::from(level),
@@ -311,7 +313,23 @@ pub(crate) async fn ingest<'a>(
         "incomplete dataset membership"
     );
     let segments = build_index(db, store, upload, lease, cancel).await?;
+    // The recursive index writer owns independent storage futures. Keep them
+    // out of the fixed ingestion frame, including for asset-free callers.
+    let (asset_root, asset_revision) = if prepared.assets.is_empty() {
+        (None, None)
+    } else {
+        Box::pin(assets::publish(
+            db,
+            store,
+            upload,
+            lease,
+            &prepared.assets,
+            cancel,
+        ))
+        .await?
+    };
     let manifest = DatasetManifest {
+        asset_root,
         schema: StorageFormat::DatasetManifest,
         dataset_id: prepared.identity.dataset_id,
         dataset_version: prepared.identity.dataset_version.clone(),
@@ -335,7 +353,7 @@ pub(crate) async fn ingest<'a>(
         &bytes,
     )?;
     put(db, store, lease, &root, bytes, cancel).await?;
-    ledger::publish(db, lease, &manifest, &root.reference).await
+    ledger::publish(db, lease, &manifest, &root.reference, asset_revision).await
 }
 
 /// Build one level at a time from bounded SQL pages. Only one encoded page and
@@ -455,7 +473,12 @@ pub(crate) async fn cleanup<'a>(
     cancel: &CancellationToken,
 ) -> Result<bool> {
     let db = db.into();
+    let mut remaining = usize::try_from(limit)?;
     for object in ledger::pending_cleanup(db, lease.id, false, limit).await? {
+        if remaining == 0 {
+            break;
+        }
+        remaining -= 1;
         let mut budget = Budget::standard();
         if object.kind == "segment" {
             // Admission records a quarantine before the only DELETE request.
@@ -467,6 +490,34 @@ pub(crate) async fn cleanup<'a>(
                     .await?;
                 ledger::segments::retired(db, lease, &object).await?;
             }
+        } else if object.kind == "assets" {
+            let upload = db.load(lease.id).await?;
+            ledger::validate_object(&upload, &object)?;
+            let mut renewal = tokio::time::Instant::now();
+            let extra = object
+                .asset_members
+                .as_ref()
+                .context("missing asset batch")?;
+            let count = (remaining + 1).min(extra.len() + 1);
+            for reference in extra
+                .iter()
+                .rev()
+                .chain(std::iter::once(&object.reference.0))
+                .take(count)
+            {
+                let budget = Budget::standard();
+                if tokio::time::Instant::now() >= renewal {
+                    renewal = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+                    ledger::renew(db, lease, true).await?;
+                }
+                store.remove_owned(reference, budget, cancel).await?;
+            }
+            if count <= extra.len() {
+                ledger::trim_assets(db, lease, &object, extra.len() - count).await?;
+                break;
+            }
+            remaining -= extra.len();
+            ledger::cleaned(db, lease, &object.object_key, true).await?;
         } else {
             ledger::renew(db, lease, true).await?;
             store

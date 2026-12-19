@@ -287,7 +287,7 @@ impl Fixture {
         .await
         .context("hosted completion deadline")?
     }
-    async fn exercise(&mut self) -> anyhow::Result<()> {
+    async fn exercise(&mut self) -> anyhow::Result<(Uuid, Uuid)> {
         self.setup_resources().await?;
         let policy = Arc::new(resources::DestinationPolicy {
             origin: self.host.origin.clone(),
@@ -421,8 +421,7 @@ impl Fixture {
             self.coordinator_handles[0].once().await,
             Err(vigilo::operations::Error::Conflict(_))
         ));
-        Box::pin(self.failure_scenarios(owners[0], uploads[&owners[0]])).await?;
-        Ok(())
+        Ok((owners[0], uploads[&owners[0]]))
     }
     async fn cleanup_objects(&self) -> anyhow::Result<()> {
         let Some(control) = self.db.admin.first() else {
@@ -515,7 +514,10 @@ async fn restricted_lifecycle_uses_injected_resources_and_shared_workers() -> an
         if let Some(config) = scenario {
             Box::pin(fixture.measurement(serde_json::from_str(&config)?)).await
         } else {
-            Box::pin(fixture.exercise()).await
+            // Finish polling the initial lifecycle before the failure scenarios
+            // enter the planner and storage SDK again on this same thread.
+            let (owner, upload) = Box::pin(fixture.exercise()).await?;
+            Box::pin(fixture.failure_scenarios(owner, upload)).await
         }
     })
     .catch_unwind()

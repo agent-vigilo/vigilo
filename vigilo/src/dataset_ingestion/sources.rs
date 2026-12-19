@@ -41,16 +41,38 @@ pub trait CaseFiles: Send + Sync {
     fn open(&self, path: &str) -> std::io::Result<Box<dyn Read + Send>>;
 }
 
+#[derive(Clone)]
 pub(crate) enum Root {
     Manifest,
     Reader(Option<Arc<dyn CaseFiles>>),
 }
-enum Opener {
+pub(super) enum Opener {
     Local(Dir, BTreeSet<(u64, u64)>),
     Host(Arc<dyn CaseFiles>),
 }
 impl Opener {
-    fn open(&mut self, path: &str) -> Result<Box<dyn Read + Send>> {
+    pub(super) fn new(root: Root, manifest: &Path) -> Result<Self> {
+        Ok(match root {
+            Root::Manifest => {
+                let parent = manifest
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                Opener::Local(
+                    Dir::open_ambient_dir(parent, cap_std::ambient_authority())?,
+                    BTreeSet::new(),
+                )
+            }
+            Root::Reader(files) => Opener::Host(
+                files.context("case files and assets require an explicit source provider")?,
+            ),
+        })
+    }
+
+    pub(super) fn open(&mut self, path: &str) -> Result<Box<dyn Read + Send>> {
+        self.read(path, true)
+    }
+    pub(super) fn read(&mut self, path: &str, check_alias: bool) -> Result<Box<dyn Read + Send>> {
         match self {
             Self::Host(files) => Ok(files.open(path)?),
             Self::Local(root, seen) => {
@@ -70,7 +92,7 @@ impl Opener {
                     let file = dir.open_with(part, &options)?;
                     let meta = file.metadata()?;
                     ensure!(
-                        meta.is_file() && seen.insert((meta.dev(), meta.ino())),
+                        meta.is_file() && (!check_alias || seen.insert((meta.dev(), meta.ino()))),
                         "not a unique regular case file"
                     );
                     return Ok(Box::new(file));
@@ -105,21 +127,7 @@ impl Rows {
             validate_source_path(path).with_context(|| format!("cases.files[{i}]"))?;
             ensure!(seen.insert(path), "duplicate case file {path}");
         }
-        let opener = match root {
-            Root::Manifest => {
-                let parent = manifest
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or(Path::new("."));
-                Opener::Local(
-                    Dir::open_ambient_dir(parent, cap_std::ambient_authority())?,
-                    BTreeSet::new(),
-                )
-            }
-            Root::Reader(files) => {
-                Opener::Host(files.context("cases.files requires an explicit source provider")?)
-            }
-        };
+        let opener = Opener::new(root, manifest)?;
         Ok(Self {
             paths: files.into_iter(),
             opener,

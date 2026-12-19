@@ -60,6 +60,10 @@ impl Reader<'_> {
         let manifest: DatasetManifest = decode(&dataset.verify(&bytes, limits)?)?;
         manifest.validate(limits)?;
         ensure!(
+            self.planning.is_none() || manifest.asset_root.is_none(),
+            "run planning cannot consume case assets"
+        );
+        ensure!(
             manifest.dataset_id == upload.identity.dataset_id
                 && manifest.dataset_version == upload.identity.dataset_version
                 && manifest.dataset_version_id == upload.identity.dataset_version_id

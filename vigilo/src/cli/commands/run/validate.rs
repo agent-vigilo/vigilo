@@ -78,9 +78,10 @@ async fn validate(
     } else {
         dataset_source
     };
-    let (coverage, inspection) = input::inspect(
+    let (coverage, inspection) = input::inspect_with_limits(
         input.path,
         input.format,
+        context.dataset_limits(),
         cancel,
         Coverage::new(profile)?,
         Coverage::observe,

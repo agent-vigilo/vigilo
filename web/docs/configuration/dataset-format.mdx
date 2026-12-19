@@ -61,12 +61,46 @@ nonempty regular file once. Absolute paths, parent traversal, links to the
 same file, symlinks and globs are rejected. The limits are 4,096 files,
 240 UTF-8 bytes per path and 8 GiB of combined input.
 
+## Case assets
+
+Use `dataset upload` to pin files to a publication. For example, keep an
+original image and the expected edit beside the dataset.
+
+```yaml title="dataset.yaml"
+cases:
+  - task_type: image_edit
+    input:
+      prompt: Rotate clockwise by 90 degrees.
+    assets:
+      input:
+        original: { path: images/source.png, media_type: image/png }
+      expected:
+        reference: { path: images/rotated.png, media_type: image/png }
+```
+
+```bash
+vigilo dataset upload --input-file dataset.yaml --input-format yaml --storage-config storage.toml
+```
+
+- Group files by `input`, `context` or `expected`. Start each name with a lowercase
+  letter and use up to 64 lowercase letters, digits, underscores or hyphens.
+- Paths start at the dataset document’s directory, even inside a nested case
+  file. Use regular, nonempty files. Absolute paths, parent traversal and
+  symlinks fail validation.
+- Declare a concrete media type consistently for each path. Upload verifies
+  bytes without decoding them. See [publication limits](./system-toml.mdx#case-asset-limits).
+- Downloads keep the declarations. Keep the files alongside your editable
+  dataset. Run planning rejects datasets with assets.
+
 ## Keep IDs stable across edits
 
 - Omit `dataset_id` to start a new dataset. Each fresh upload or run creation
   assigns a UUIDv7. Keep that UUID in subsequent versions to continue the same
   dataset. The optional `dataset_version` string labels a publication.
 - Omit a case’s `id` to derive a UUIDv8 from its task type, input and context.
+  For input and context assets, the ID also includes the role, name and
+  content digest. Renaming a file leaves the ID unchanged. Changing expected
+  bytes changes the publication version while preserving the case ID.
   Reordering cases or editing an expected answer leaves this ID unchanged.
   Cases with identical identifying fields need distinct explicit UUIDs.
 - Supplied IDs must be valid, nonzero UUIDs. A null value fails validation.
@@ -112,6 +146,7 @@ Fields:
 - <GlossaryTerm term="expected-output">`expected`</GlossaryTerm> (object/value,
   optional)
 - `context` (object/value, optional)
+- [`assets`](#case-assets) (optional)
 - <GlossaryTerm term="tags">`tags`</GlossaryTerm> (string[], optional)
 - `metadata` (object, optional)
 

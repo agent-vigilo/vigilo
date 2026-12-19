@@ -55,6 +55,29 @@ max_response_bytes = 4194304
 
 For supported values, defaults, and CLI equivalents, see [Runtime Settings](./runtime-settings.mdx). For credential providers and origin restrictions, see [Agent Credentials](./agent-credentials.mdx).
 
+## Case asset limits
+
+Set these integer fields under `[runtime.assets]` for [dataset uploads](./dataset-format.mdx#case-assets).
+All limits apply together. Each must be positive. Both byte totals must
+accommodate a single file. Check the effective values and their sources
+without connecting to any services.
+
+```bash
+vigilo --config System.toml dataset limits
+```
+
+Library callers use `operations::datasets::AssetOverrides::report` and pass
+the resolved values to `Segmentation::with_asset_limits`.
+
+| Field | Default | Maximum | Counts |
+| --- | ---: | ---: | --- |
+| `max_per_role` | 4 | 16 | Names in one role |
+| `max_per_case` | 12 | 48 | All names in a case |
+| `max_file_bytes` | 8388608 | 16777216 | Bytes per file |
+| `max_case_bytes` | 16777216 | 67108864 | Bytes across all references, including repeats |
+| `max_paths` | 65536 | 1048576 | Distinct paths in a dataset |
+| `max_dataset_bytes` | 68719476736 | 1099511627776 | Bytes counted once per distinct path |
+
 ## Post-quantum example
 
 This example uses hybrid key exchange or better with ML-DSA-87 certificates for agent, evaluator, and credential-service HTTPS. It requires strict `cnsa2` on RabbitMQ and the two storage bindings. Set `MESSAGING_URL` to an `amqps://` URL. Set `DATABASE_URL` to a PostgreSQL URL with `sslmode=verify-full` and `sslrootcert` pointing to the database CA bundle.

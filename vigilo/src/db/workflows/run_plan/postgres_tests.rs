@@ -620,6 +620,7 @@ async fn run_plan_ranges_and_owned_keys_are_immutable_and_acknowledged_contiguou
         )
         .unwrap();
         Object {
+            asset_members: None,
             object_key: reference.key.clone(),
             kind: "chunks".into(),
             level: 0,

@@ -134,6 +134,8 @@ pub(crate) struct DatasetIdentityBuilder {
     dataset_version: Option<String>,
     source: blake3::Hasher,
     membership: blake3::Hasher,
+    // Keep the optional hash state off the stack for ordinary text datasets.
+    bindings: Option<Box<blake3::Hasher>>,
     suffix: Vec<u8>,
     ordinal: i32,
 }
@@ -198,6 +200,7 @@ impl DatasetIdentityBuilder {
             dataset_version: dataset.dataset_version,
             source,
             membership,
+            bindings: None,
             suffix,
             ordinal: 0,
         })
@@ -206,8 +209,20 @@ impl DatasetIdentityBuilder {
     /// Construct and fold a fresh record together so a caller cannot supply an
     /// unchecked digest. Reuse the typed case for validation and ID sorting.
     pub(crate) fn push_source(&mut self, source: Value) -> Result<(CaseRecord, DatasetCase)> {
-        let case = CaseRecord::parse_source(&source)?;
+        ensure!(
+            source.get("assets").is_none(),
+            "unresolved asset declarations"
+        );
+        self.push_resolved(source, Vec::new())
+    }
+    pub(crate) fn push_resolved(
+        &mut self,
+        source: Value,
+        bindings: Vec<super::assets::Binding>,
+    ) -> Result<(CaseRecord, DatasetCase)> {
+        let case = CaseRecord::resolved(&source, &bindings)?;
         let record = CaseRecord {
+            bindings,
             generated_id: source.get("id").is_none().then_some(case.id),
             case_ordinal: self.ordinal,
             case_hash: case_hash(&case)?,
@@ -277,6 +292,28 @@ impl DatasetIdentityBuilder {
             self.source.update(b",");
             self.membership.update(b",");
         }
+        for binding in &record.bindings {
+            let first = self.bindings.is_none();
+            let hash = self.bindings.get_or_insert_with(|| {
+                let mut h = blake3::Hasher::new();
+                h.update(b"vigilo/asset-bindings/v1\0[");
+                Box::new(h)
+            });
+            if !first {
+                hash.update(b",");
+            }
+            serde_json::to_writer(
+                hash,
+                &(
+                    id,
+                    &binding.role,
+                    &binding.name,
+                    &binding.media_type,
+                    binding.file.byte_length,
+                    &binding.file.blake3,
+                ),
+            )?;
+        }
         self.source.update(&source);
         self.membership.update(&membership);
         self.ordinal = next;
@@ -290,7 +327,7 @@ impl DatasetIdentityBuilder {
         self.membership.update(b"]}");
         Ok((
             self.source.finalize().to_hex().to_string(),
-            uuid_from_digest(self.membership.finalize()),
+            version(self.membership.finalize(), self.bindings.as_deref_mut()),
             self.ordinal,
         ))
     }
@@ -308,6 +345,10 @@ impl DatasetIdentityBuilder {
                 && self.dataset_version == manifest.dataset_version,
             "manifest/source dataset identity mismatch"
         );
+        ensure!(
+            self.bindings.is_some() == manifest.asset_root.is_some(),
+            "asset root and membership disagree"
+        );
         let (hash, version, count) = self.finish()?;
         ensure!(
             hash == manifest.dataset_hash
@@ -317,4 +358,17 @@ impl DatasetIdentityBuilder {
         );
         Ok(())
     }
+}
+
+fn version(membership: blake3::Hash, bindings: Option<&mut blake3::Hasher>) -> Uuid {
+    let Some(bindings) = bindings else {
+        return uuid_from_digest(membership);
+    };
+    let digest = bindings.update(b"]").finalize();
+    let mut version = blake3::Hasher::new();
+    version
+        .update(b"vigilo/dataset-version/assets/v1\0")
+        .update(membership.as_bytes())
+        .update(digest.as_bytes());
+    uuid_from_digest(version.finalize())
 }

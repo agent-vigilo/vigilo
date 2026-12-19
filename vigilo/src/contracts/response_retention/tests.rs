@@ -335,7 +335,7 @@ fn unsupported_mapping_implementation_and_execution_plan_fail_closed() {
 fn projected_json_and_original_bytes_survive_storage_and_replay() {
     let reply = br#" {"reply":{"label":"ok","value":1e999},"unused":true} "#;
     let body = CapturedBody::new(reply.to_vec(), Some("application/json".into()));
-    let response: crate::invocation::payload::Response = serde_json::from_value(json!({
+    let response: vigilo::invocation::payload::Response = serde_json::from_value(json!({
         "mapping":{"answer.text":"reply.label","answer.score":"reply.value"}
     }))
     .unwrap();

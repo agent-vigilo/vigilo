@@ -357,3 +357,93 @@ async fn file_selection_requires_the_callers_provider() {
     .unwrap();
     assert_eq!(prepared.identity().case_count, 1);
 }
+
+#[tokio::test]
+async fn asset_identity_tracks_contents_independently_of_source_paths() -> anyhow::Result<()> {
+    use serde_json::json;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let cancel = CancellationToken::new();
+    let prepare = || {
+        PreparedDataset::file(
+            root.join("dataset.json"),
+            input::InputFormat::Json,
+            FormatLimits::default(),
+            &cancel,
+        )
+    };
+    let mut doc = json!({"dataset_id":Uuid::now_v7(),"cases":[{"task_type":"image_edit","input":{"prompt":"rotate"},
+        "assets":{"input":{"original":{"path":"source.png","media_type":"image/png"}},
+                  "expected":{"reference":{"path":"expected.png","media_type":"image/png"}}}}]});
+    let write = |v: &serde_json::Value| std::fs::write(root.join("dataset.json"), v.to_string());
+    write(&doc)?;
+    assert!(prepare().await.is_err());
+    std::fs::write(root.join("source.png"), b"source")?;
+    std::fs::write(root.join("expected.png"), b"expected")?;
+    let first = prepare().await?.identity();
+    std::fs::write(root.join("expected.png"), b"modified")?;
+    let edited = prepare().await?.identity();
+    assert_eq!(first.dataset_hash, edited.dataset_hash);
+    assert_ne!(first.dataset_version_id, edited.dataset_version_id);
+    std::fs::rename(root.join("source.png"), root.join("renamed.png"))?;
+    doc["cases"][0]["assets"]["input"]["original"]["path"] = json!("renamed.png");
+    write(&doc)?;
+    let renamed = prepare().await?.identity();
+    assert_ne!(renamed.dataset_hash, edited.dataset_hash);
+    assert_eq!(renamed.dataset_version_id, edited.dataset_version_id);
+    assert!(
+        PreparedDataset::prepare(
+            doc.to_string().as_bytes(),
+            InputFormat::Json,
+            Segmentation::default(),
+            &cancel
+        )
+        .await
+        .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn asset_provider_reads_once_per_pass_and_rejects_mutation() -> anyhow::Result<()> {
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
+    #[derive(Default)]
+    struct Provider(AtomicUsize);
+    impl CaseFiles for Provider {
+        fn open(&self, path: &str) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+            assert_eq!(path, "asset");
+            let count = self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(std::io::Cursor::new(if count == 0 {
+                *b"first"
+            } else {
+                *b"other"
+            })))
+        }
+    }
+    let provider = Arc::new(Provider::default());
+    let cancel = CancellationToken::new();
+    let asset = serde_json::json!({"path":"asset","media_type":"application/pdf"});
+    let source=serde_json::json!({"cases":[{"task_type":"generation","input":{},"assets":{"input":{"one":asset,"two":asset},"context":{"three":asset}}}]}).to_string();
+    let limits = AssetLimits {
+        max_paths: 1,
+        max_file_bytes: 5,
+        max_dataset_bytes: 5,
+        max_case_bytes: 15,
+        ..Default::default()
+    };
+    let prepared = PreparedDataset::prepare_with_files(
+        source.as_bytes(),
+        InputFormat::Json,
+        Segmentation::default().with_asset_limits(limits)?,
+        Some(provider.clone()),
+        &cancel,
+    )
+    .await?;
+    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+    assert!(prepared.inner.verify_assets(&cancel).await.is_err());
+    assert_eq!(provider.0.load(Ordering::SeqCst), 2);
+    Ok(())
+}

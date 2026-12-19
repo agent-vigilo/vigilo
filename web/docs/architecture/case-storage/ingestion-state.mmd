@@ -2,10 +2,10 @@ stateDiagram-v2
     [*] --> staging: validated input and admitted upload
     staging --> staging: atomic verified-prefix checkpoint / resumable failure
     staging --> finalizing: every case range acknowledged
-    finalizing --> finalizing: verify membership and publish bounded metadata
+    finalizing --> finalizing: verify membership, asset packs and index pages
     finalizing --> finalized: live generation / atomic catalog commit
     staging --> aborted: explicit abort revokes generation
-    finalizing --> aborted: explicit abort revokes generation
+    finalizing --> aborted: explicit abort or conflicting asset revision
     staging --> expired: inactivity expiry revokes generation
     finalizing --> expired: inactivity expiry revokes generation
     aborted --> cleanup: former lease plus request quarantine elapsed

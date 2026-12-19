@@ -8,7 +8,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::{
-    contracts::case_storage::FormatLimits,
     dataset_ingestion::{
         self,
         input::prepare,
@@ -39,11 +38,12 @@ pub(super) async fn exec(
     let result = async {
         let payload = create_blob::checked_profile(&context, profile, profile_file)?;
         let owner = context.run_storage_owner(storage_config.as_deref()).await?;
-        let limits = FormatLimits::default();
+        let limits = context.dataset_limits();
         owner.validate(&limits)?;
         let db = context.dbr().await?.control().await?;
         let input = DatasetInput::new(dataset, dataset_file)?;
         let mut prepared = prepare(input.path, input.format, limits, &cancel).await?;
+        prepared.require_executable()?;
         let binding = owner.binding_hash()?;
         let upload_id = identity_upload_id(id)?;
         let existing = crate::db::workflows::run_plan::load(db, id).await?;

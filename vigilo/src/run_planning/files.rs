@@ -98,6 +98,7 @@ impl<'a, 's> Writer<'a, 's> {
             self.session.limits,
         )?;
         let object = Object {
+            asset_members: None,
             object_key: reference.key.clone(),
             kind: kind.into(),
             level: i16::from(level),

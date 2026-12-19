@@ -165,6 +165,7 @@ struct CircuitBreaker {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Runtime {
+    pub(super) assets: crate::operations::datasets::AssetOverrides,
     worker: Worker,
     coordinator: Coordinator,
     run_creation: RunCreation,
@@ -282,6 +283,7 @@ impl SystemConfig {
                 "invalid services.messaging.namespace"
             );
         }
+        config.runtime.assets.resolve()?;
         config.agent_http_limits().validate()?;
         let directory = path
             .parent()
@@ -633,6 +635,28 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new()?;
         file.write_all(text.as_bytes())?;
         SystemConfig::load(file.path())
+    }
+
+    #[test]
+    fn asset_overrides_track_sources_and_effective_limits() -> anyhow::Result<()> {
+        let config = load("[runtime.assets]\nmax_per_role=4\nmax_per_case=2")?;
+        let overrides = config.runtime.assets;
+        let report = overrides.describe("System.toml")?;
+        assert_eq!(report["max_per_role"]["source"], "System.toml");
+        assert_eq!(report["max_per_role"]["effective"], 2);
+        assert_eq!(report["max_paths"]["source"], "default");
+        assert_eq!(overrides.report()?["max_per_role"]["source"], "caller");
+        assert_eq!(overrides.report()?["max_per_role"]["effective"], 2);
+        for bad in [
+            "max_paths='1'",
+            "max_per_case=49",
+            "max_file_bytes=0",
+            "max_case_bytes=1",
+            "unknown=5",
+        ] {
+            assert!(load(&format!("[runtime.assets]\n{bad}")).is_err());
+        }
+        Ok(())
     }
 
     #[test]

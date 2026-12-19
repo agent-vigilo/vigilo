@@ -106,14 +106,14 @@ pub(super) const REGISTER_OBJECT: &str = r#"
     level,
     range_start,
     range_end,
-    reference)
+    reference,asset_members)
     VALUES($1,
     $2,
     $3,
     $4,
     $5,
     $6,
-    $7)
+    $7,$8)
     ON CONFLICT DO NOTHING
 "#;
 
@@ -196,7 +196,17 @@ pub(super) const CHECK_PUBLICATION_READY: &str = r#"
         WHERE upload_id=$1 AND kind='index' AND reference=$4 AND acknowledged
     ) AND NOT EXISTS (
         SELECT 1 FROM dataset_upload_objects WHERE upload_id=$1 AND NOT acknowledged
-    )
+    ) AND ($5::bigint IS NULL OR EXISTS (
+        SELECT 1 FROM dataset_uploads u
+        WHERE u.id=$1 AND u.asset_base_revision=$5-1 AND (
+            EXISTS (SELECT 1 FROM dataset_catalog c WHERE c.tenant_id=u.tenant_id
+                AND c.storage_alias=u.storage_alias AND c.binding_hash=u.binding_hash
+                AND c.asset_dataset_id=(u.identity->>'dataset_id')::uuid
+                AND c.asset_revision=u.asset_base_revision AND c.asset_root=$6)
+            OR EXISTS (SELECT 1 FROM dataset_upload_objects WHERE upload_id=$1
+                AND kind='assets' AND acknowledged AND (reference=$6 OR asset_members @> jsonb_build_array($6::jsonb)))
+        )
+    ))
 "#;
 
 pub(super) const INSERT_CATALOG: &str = r#"
@@ -206,14 +216,16 @@ pub(super) const INSERT_CATALOG: &str = r#"
     dataset_hash,
     dataset_version_id,
     limits,
-    manifest)
+    manifest,asset_dataset_id,asset_revision,asset_root)
     VALUES($1,
     $2,
     $3,
     $4,
     $5,
     $6,
-    $7)
+    $7,$8,$9,$10)
+    ON CONFLICT (tenant_id,storage_alias,binding_hash,asset_dataset_id,asset_revision)
+    WHERE asset_revision IS NOT NULL DO NOTHING
 "#;
 
 pub(super) const FINALIZE_UPLOAD: &str = r#"

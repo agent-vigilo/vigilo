@@ -88,8 +88,11 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    /// Packaging is local and does not consume a database connection.
-    pub(crate) fn is_evaluator_package(&self) -> bool {
+    /// Local commands do not consume a database connection.
+    pub(crate) fn is_local(&self) -> bool {
+        if let Self::Dataset(dataset) = self {
+            return dataset.is_local();
+        }
         matches!(
             self,
             Self::Evaluator(evaluators::CanonicalCommand {

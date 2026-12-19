@@ -55,9 +55,27 @@ pub(crate) struct Context(
     Arc<crate::evaluator_requests::Service>,
     resources::Configuration,
     Option<crate::operations::evaluators::RegistryBinding>,
+    crate::operations::datasets::AssetOverrides,
 );
 
 impl Context {
+    pub(crate) fn with_asset_limits(
+        mut self,
+        limits: crate::operations::datasets::AssetOverrides,
+    ) -> Self {
+        self.6 = limits;
+        self
+    }
+    pub(crate) fn asset_report(&self) -> anyhow::Result<serde_json::Value> {
+        self.6.describe("System.toml")
+    }
+
+    pub(crate) fn dataset_limits(&self) -> crate::contracts::case_storage::FormatLimits {
+        crate::contracts::case_storage::FormatLimits {
+            assets: self.6.values(),
+            ..Default::default()
+        }
+    }
     pub fn new(
         database_config: database::Config,
         messaging_config: Option<crate::mq::Config>,
@@ -100,6 +118,7 @@ impl Context {
             Arc::new(crate::evaluator_requests::Service::default()),
             resources::Configuration::default(),
             None,
+            Default::default(),
         )
     }
 

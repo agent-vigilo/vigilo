@@ -163,6 +163,7 @@ fn chunk(f: &Fixture, start: i32, end: i32) -> Object {
     )
     .unwrap();
     Object {
+        asset_members: None,
         object_key: reference.key.clone(),
         kind: "chunks".into(),
         level: 0,

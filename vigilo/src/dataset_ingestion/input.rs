@@ -80,6 +80,7 @@ struct Header {
 
 pub(crate) struct Prepared {
     pub records: tempfile::NamedTempFile,
+    pub(super) assets: super::assets::PreparedAssets,
     pub(super) ids: tempfile::TempDir,
     pub fields: DatasetSourceFields,
     pub identity: DatasetIdentity,
@@ -230,6 +231,7 @@ async fn prepared(
     Ok(Prepared {
         records: output.0,
         ids: output.4,
+        assets: output.5,
         fields: output.1,
         identity: output.2,
         limits: output.3,
@@ -264,6 +266,7 @@ type Material = (
     DatasetIdentity,
     FormatLimits,
     tempfile::TempDir,
+    super::assets::PreparedAssets,
 );
 fn prepare_sync(
     path: &Path,
@@ -273,7 +276,7 @@ fn prepare_sync(
     root: Root,
 ) -> Result<Material> {
     let records = tempfile::NamedTempFile::new()?;
-    let (fields, identity, ids) = scan(
+    let (fields, identity, ids, assets) = scan(
         path,
         format,
         &limits,
@@ -282,7 +285,7 @@ fn prepare_sync(
         |_| Ok(()),
         root,
     )?;
-    Ok((records, fields, identity, limits, ids))
+    Ok((records, fields, identity, limits, ids, assets))
 }
 
 /// Inspect the same typed cases as ingestion under its preparation permit.
@@ -293,9 +296,21 @@ pub(crate) struct Inspection {
     pub identity: DatasetIdentity,
     pub supplied_id: Option<uuid::Uuid>,
 }
+#[cfg(test)]
 pub(crate) async fn inspect<T: Send + 'static>(
     path: std::path::PathBuf,
     format: InputFormat,
+    cancel: &CancellationToken,
+    state: T,
+    visit: fn(&mut T, &DatasetCase) -> Result<()>,
+) -> Result<(T, Inspection)> {
+    inspect_with_limits(path, format, FormatLimits::default(), cancel, state, visit).await
+}
+
+pub(crate) async fn inspect_with_limits<T: Send + 'static>(
+    path: std::path::PathBuf,
+    format: InputFormat,
+    limits: FormatLimits,
     cancel: &CancellationToken,
     mut state: T,
     visit: fn(&mut T, &DatasetCase) -> Result<()>,
@@ -305,15 +320,16 @@ pub(crate) async fn inspect<T: Send + 'static>(
     let _guard = token.clone().drop_guard();
     tokio::task::spawn_blocking(move || {
         let _permit = reservation;
-        let (fields, identity, _ids) = scan(
+        let (fields, identity, _ids, assets) = scan(
             &path,
             format,
-            &FormatLimits::default(),
+            &limits,
             &token,
             std::io::sink(),
             |case| visit(&mut state, case),
             Root::Manifest,
         )?;
+        assets.require_executable()?;
         Ok((
             state,
             Inspection {
@@ -342,7 +358,12 @@ fn scan(
     output: impl Write,
     mut visit: impl FnMut(&DatasetCase) -> Result<()>,
     root: Root,
-) -> Result<(DatasetSourceFields, DatasetIdentity, tempfile::TempDir)> {
+) -> Result<(
+    DatasetSourceFields,
+    DatasetIdentity,
+    tempfile::TempDir,
+    super::assets::PreparedAssets,
+)> {
     cancelled(cancel)?;
     let file = File::open(path).context("opening dataset input")?;
     ensure!(
@@ -389,7 +410,7 @@ fn scan(
                         !matches!(format, InputFormat::Inline),
                         "cases.files requires a dataset file"
                     );
-                    rows = Some(Rows::new(cases, root, path)?);
+                    rows = Some(Rows::new(cases, root.clone(), path)?);
                     (value, None)
                 }
                 _ => anyhow::bail!("dataset cases must be an array or files selection"),
@@ -419,6 +440,7 @@ fn scan(
     let mut idfile = BufWriter::new(File::create(ids.path().join("ids"))?);
     let mut quota = Quota { used: 0 };
     let mut source_bytes = header_bytes;
+    let mut assets = super::assets::PreparedAssets::default();
     loop {
         cancelled(cancel)?;
         let location = || match format {
@@ -450,7 +472,19 @@ fn scan(
             Some(files) => format!("{}:{}", files.ranges.last().unwrap().path, files.line),
             None => location(),
         };
-        let (record, case) = identity.push_source(source).with_context(location)?;
+        let (record, case) = if source.get("assets").is_some() {
+            ensure!(
+                !matches!(format, InputFormat::Inline),
+                "case assets require an explicit file source"
+            );
+            let bindings = assets
+                .resolve(&source, &root, path, limits.assets, cancel)
+                .with_context(location)?;
+            identity.push_resolved(source, bindings)
+        } else {
+            identity.push_source(source)
+        }
+        .with_context(location)?;
         let id = case.id;
         visit(&case).with_context(location)?;
         drop(case);
@@ -500,6 +534,7 @@ fn scan(
             case_count,
         },
         ids,
+        assets,
     ))
 }
 
@@ -779,7 +814,7 @@ mod tests {
             (yaml.as_slice(), InputFormat::Yaml),
             (streaming.as_slice(), InputFormat::Jsonl),
         ] {
-            let (_, _, identity, _, _) = prepare_text(bytes, format).unwrap();
+            let (_, _, identity, ..) = prepare_text(bytes, format).unwrap();
             assert_eq!(
                 identity.dataset_hash,
                 expected["dataset_hash"].as_str().unwrap()
@@ -801,7 +836,7 @@ mod tests {
         let (_, records) =
             expected.split_at(expected.iter().position(|b| *b == b'\n').unwrap() + 1);
         let before = CASE_HASH_COUNT.get();
-        let (file, _, identity, _, _) = prepare_text(json, InputFormat::Json).unwrap();
+        let (file, _, identity, ..) = prepare_text(json, InputFormat::Json).unwrap();
         assert_eq!(std::fs::read(file.path()).unwrap(), records);
         assert_eq!(CASE_HASH_COUNT.get() - before, identity.case_count as usize);
         let path = file.path().to_owned();
@@ -987,7 +1022,7 @@ mod file_tests {
         fs::write(&a, row(1))?;
         fs::write(&b, row(2) + &row(3))?;
         files("b, a")?;
-        let (records, fields, first, _, _) = local(&path)?;
+        let (records, fields, first, ..) = local(&path)?;
         assert_eq!(
             fields
                 .files
@@ -1082,7 +1117,7 @@ mod file_tests {
         let parse =
             |v: &Value| super::tests::prepare_text(&serde_json::to_vec(v)?, InputFormat::Json);
         GENERATED_COUNT.set(0);
-        let (records, fields, first, _, _) = parse(&value)?;
+        let (records, fields, first, ..) = parse(&value)?;
         assert_eq!(GENERATED_COUNT.get(), 1);
         assert_eq!(fields.generated_id, Some(first.dataset_id));
         assert_eq!(first.dataset_id.get_version_num(), 7);

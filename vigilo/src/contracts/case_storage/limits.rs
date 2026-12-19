@@ -51,6 +51,8 @@ impl SegmentLimits {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FormatLimits {
+    #[serde(default)]
+    pub(crate) assets: super::assets::AssetLimits,
     pub(crate) segment: SegmentLimits,
     pub(crate) page_bytes: usize,
     pub(crate) page_entries: usize,
@@ -65,6 +67,7 @@ pub(crate) struct FormatLimits {
 impl Default for FormatLimits {
     fn default() -> Self {
         Self {
+            assets: Default::default(),
             segment: SegmentLimits::default(),
             page_bytes: MIB,
             page_entries: 256,
@@ -82,6 +85,7 @@ impl FormatLimits {
     /// Checks finite maxima and aggregate encoded-byte reservations with checked arithmetic.
     /// Remote stream, retry, and disk-validation quotas belong to their consumers.
     pub(crate) fn validate(&self) -> Result<()> {
+        self.assets.validate()?;
         self.segment.validate()?;
         ensure!(
             (256..=8 * MIB).contains(&self.page_bytes),

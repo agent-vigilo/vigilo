@@ -33,7 +33,6 @@ use super::{
         Resolver,
     },
 };
-pub use crate::dataset_ingestion::sources::CaseFiles;
 use crate::{
     blob_storage::config::OwnerConfig,
     contracts::case_storage::FormatLimits,
@@ -43,6 +42,79 @@ use crate::{
         access::Access,
     },
 };
+pub use crate::{
+    contracts::case_storage::assets::AssetLimits,
+    dataset_ingestion::sources::CaseFiles,
+};
+
+/// Sparse publication settings. An explicit value equal to the default is
+/// still attributed to its caller in the effective limits report.
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetOverrides {
+    pub max_per_role: Option<usize>,
+    pub max_per_case: Option<usize>,
+    pub max_file_bytes: Option<u64>,
+    pub max_case_bytes: Option<u64>,
+    pub max_paths: Option<usize>,
+    pub max_dataset_bytes: Option<u64>,
+}
+
+impl AssetOverrides {
+    pub(crate) fn values(self) -> AssetLimits {
+        let defaults = AssetLimits::default();
+        AssetLimits {
+            max_per_role: self.max_per_role.unwrap_or(defaults.max_per_role),
+            max_per_case: self.max_per_case.unwrap_or(defaults.max_per_case),
+            max_file_bytes: self.max_file_bytes.unwrap_or(defaults.max_file_bytes),
+            max_case_bytes: self.max_case_bytes.unwrap_or(defaults.max_case_bytes),
+            max_paths: self.max_paths.unwrap_or(defaults.max_paths),
+            max_dataset_bytes: self.max_dataset_bytes.unwrap_or(defaults.max_dataset_bytes),
+        }
+    }
+
+    /// Validate the same settings that apply to a prepared dataset.
+    pub fn resolve(self) -> anyhow::Result<AssetLimits> {
+        let limits = self.values();
+        limits.validate()?;
+        Ok(limits)
+    }
+
+    /// Read effective publication limits without opening storage or a database.
+    pub fn report(self) -> anyhow::Result<serde_json::Value> {
+        self.describe("caller")
+    }
+
+    pub(crate) fn describe(self, source: &str) -> anyhow::Result<serde_json::Value> {
+        let limits = self.resolve()?;
+        let configured = serde_json::to_value(self)?;
+        let defaults = serde_json::to_value(AssetLimits::default())?;
+        let hard = serde_json::to_value(AssetLimits::MAX)?;
+        let effective = serde_json::to_value(limits)?;
+        let mut report = serde_json::Map::new();
+        for (key, value) in effective
+            .as_object()
+            .expect("asset limits serialize as named fields")
+        {
+            let ceiling = match key.as_str() {
+                "max_per_role" => limits.max_per_case as u64,
+                "max_per_case" => (3 * limits.max_per_role) as u64,
+                "max_case_bytes" => {
+                    limits.max_file_bytes * limits.max_per_case.min(3 * limits.max_per_role) as u64
+                }
+                "max_dataset_bytes" => limits.max_file_bytes * limits.max_paths as u64,
+                _ => u64::MAX,
+            };
+            report.insert(key.clone(),serde_json::json!({
+                "configured":configured[key],
+                "source":if configured[key].is_null(){"default"}else{source},
+                "default":defaults[key],"maximum":hard[key],
+                "effective":value.as_u64().expect("asset limits are unsigned integers").min(ceiling)
+            }));
+        }
+        Ok(serde_json::Value::Object(report))
+    }
+}
 
 /// Explicit input encoding. JSONL uses the documented versioned source header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -64,12 +136,14 @@ impl InputFormat {
 /// Physical file segmentation, independent of logical identity and execution chunks.
 #[derive(Clone, Copy, Debug)]
 pub struct Segmentation {
+    assets: AssetLimits,
     cases: u32,
     bytes: u32,
 }
 impl Default for Segmentation {
     fn default() -> Self {
         Self {
+            assets: Default::default(),
             cases: 100,
             bytes: 8 * 1024 * 1024,
         }
@@ -78,12 +152,32 @@ impl Default for Segmentation {
 impl Segmentation {
     /// Accepts 1–65,536 cases and 256 bytes–64 MiB per stored segment.
     pub fn new(cases: u32, bytes: u32) -> Result<Self, Error> {
-        let value = Self { cases, bytes };
+        let value = Self {
+            cases,
+            bytes,
+            ..Self::default()
+        };
         value.limits()?;
         Ok(value)
     }
+    /// Override asset admission for this publication. Resume uses its registered limits.
+    pub fn with_asset_limits(mut self, assets: AssetLimits) -> Result<Self, Error> {
+        assets
+            .validate()
+            .map_err(|_| Error::InvalidInput("invalid case asset limits"))?;
+        self.assets = assets;
+        Ok(self)
+    }
+
+    pub fn asset_limits(self) -> AssetLimits {
+        self.assets
+    }
+
     fn limits(self) -> Result<FormatLimits, Error> {
-        let mut limits = FormatLimits::default();
+        let mut limits = FormatLimits {
+            assets: self.assets,
+            ..Default::default()
+        };
         limits.segment.max_cases = self.cases as usize;
         limits.segment.max_bytes = self.bytes as usize;
         limits.resident_segment_bytes = limits

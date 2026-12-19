@@ -206,6 +206,7 @@ struct State {
     creates: HashMap<String, u32>,
     segment_puts: Vec<String>,
     stop_after_segment: bool,
+    stop_after_pack: bool,
     idle_pool: Option<PgPool>,
     stop_after_index: bool,
     fail_delete: bool,
@@ -282,6 +283,9 @@ impl Transport for Memory {
         }
         s.objects.insert(r.key.clone(), bytes);
         *s.creates.entry(r.key.clone()).or_default() += 1;
+        if r.schema == StorageFormat::AssetPack && std::mem::take(&mut s.stop_after_pack) {
+            return Err(error(ErrorKind::Cancelled));
+        }
         if r.key.contains("/segments/")
             && s.stop_at_segment == Some(s.registrations_at_segment_put.len())
         {
@@ -694,5 +698,144 @@ async fn concurrent_generated_ids_converge_before_claim_and_replay(db: PgPool) -
             .is_err()
     );
     assert_eq!(load(&db, id).await?.identity, a.identity);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn interrupted_asset_group_recovers_and_reuses_multiple_index_pages(
+    db: PgPool,
+) -> Result<()> {
+    struct Files;
+    impl ingestion::sources::CaseFiles for Files {
+        fn open(&self, path: &str) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+            Ok(Box::new(std::io::Cursor::new(path.as_bytes().to_vec())))
+        }
+    }
+    let dataset = Uuid::now_v7();
+    let cases:Vec<_>=(0..1025).map(|i|serde_json::json!({"task_type":"generation","input":{"prompt":"read"},"assets":{"input":{"data":{"path":format!("file-{i}"),"media_type":"application/octet-stream"}}}})).collect();
+    let source = serde_json::json!({"dataset_id":dataset,"cases":cases}).to_string();
+    let cancel = CancellationToken::new();
+    let limits = FormatLimits::default();
+    let prepared = ingestion::input::prepare_reader(
+        source.as_bytes(),
+        Some(Arc::new(Files)),
+        InputFormat::Json,
+        limits.clone(),
+        &cancel,
+    )
+    .await?;
+    let memory = Memory::default();
+    let store = Store::connect(
+        memory.clone(),
+        "cases".into(),
+        limits.clone(),
+        Resources::standard(),
+        Budget::standard(),
+        &cancel,
+        "capability-probes/fixture".into(),
+    )
+    .await?;
+    let register = |id| {
+        begin(
+            &db,
+            id,
+            "cases",
+            "2222222222222222222222222222222222222222222222222222222222222222",
+            &prepared.identity,
+            &limits,
+        )
+    };
+    let row = register(Uuid::now_v7()).await?;
+    memory.0.lock().unwrap().stop_after_pack = true;
+    let lease = claim(&db, row.id, false).await?;
+    assert!(
+        ingestion::ingest(&db, &store, &row, lease, &prepared, &cancel)
+            .await
+            .is_err()
+    );
+    assert!(!memory.0.lock().unwrap().stop_after_pack);
+    assert!(catalog(&db, row.id).await?.is_none());
+    release(&db, lease).await?;
+    let resumed = claim(&db, row.id, false).await?;
+    ingestion::ingest(&db, &store, &row, resumed, &prepared, &cancel).await?;
+    let next = register(Uuid::now_v7()).await?;
+    let lease = claim(&db, next.id, false).await?;
+    ingestion::ingest(&db, &store, &next, lease, &prepared, &cancel).await?;
+    let state = memory.0.lock().unwrap();
+    assert!(
+        state
+            .objects
+            .keys()
+            .filter(|k| k.contains("/pages/"))
+            .count()
+            > 1
+    );
+    assert!(
+        state
+            .creates
+            .iter()
+            .filter(|(k, _)| k.contains("/assets/"))
+            .all(|(k, n)| *n == 1 && k.contains(&row.id.to_string()))
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn abandoned_asset_batch_fences_late_writes_and_competing_cleaners(db: PgPool) -> Result<()> {
+    let (row, lease) = fixture(&db).await;
+    let memory = Memory::default();
+    let cancel = CancellationToken::new();
+    let store = Store::connect(
+        memory.clone(),
+        "cases".into(),
+        row.limits.0.clone(),
+        Resources::standard(),
+        Budget::standard(),
+        &cancel,
+        "capability-probes/fixture".into(),
+    )
+    .await?;
+    let mut batch = ingestion::reference(&row, "assets", 0, 0, 1, StorageFormat::AssetPack, b"a")?;
+    batch.object_key = row.asset_key(StorageFormat::AssetPack, &batch.reference.digest);
+    batch.reference.key.clone_from(&batch.object_key);
+    let mut second = batch.reference.0.clone();
+    second.digest = blake3::hash(b"b").to_hex().to_string();
+    second.key = row.asset_key(second.schema, &second.digest);
+    let mut foreign = second.clone();
+    foreign.key = foreign
+        .key
+        .replace(&row.id.to_string(), &Uuid::now_v7().to_string());
+    batch.asset_members = Some(Json(vec![foreign.clone()]));
+    assert!(plan(&db, lease, &batch, false).await.is_err());
+    batch.asset_members = Some(Json(vec![second.clone()]));
+    assert!(!plan(&db, lease, &batch, false).await?);
+    abort(&db, row.id).await?;
+    assert!(claim(&db, row.id, true).await.is_err());
+    // Simulate delayed completion after revocation, inside the quarantine.
+    {
+        let mut state = memory.0.lock().unwrap();
+        state.objects.insert(batch.object_key.clone(), vec![b'a']);
+        state.objects.insert(second.key.clone(), vec![b'b']);
+        state.objects.insert(foreign.key.clone(), vec![b'b']);
+    }
+    assert!(acknowledge(&db, lease, &batch, false).await.is_err());
+    sqlx::query("UPDATE dataset_uploads SET cleanup_after=clock_timestamp()-interval '1 second' WHERE id=$1").bind(row.id).execute(&db).await?;
+    let cleaner = claim(&db, row.id, true).await?;
+    assert!(claim(&db, row.id, true).await.is_err());
+    assert!(!ingestion::cleanup(&db, &store, cleaner, 1, &cancel).await?);
+    assert_eq!(memory.0.lock().unwrap().objects.len(), 2);
+    release(&db, cleaner).await?;
+    let replacement = claim(&db, row.id, true).await?;
+    assert!(
+        ingestion::cleanup(&db, &store, cleaner, 1, &cancel)
+            .await
+            .is_err()
+    );
+    assert!(ingestion::cleanup(&db, &store, replacement, 1, &cancel).await?);
+    let state = memory.0.lock().unwrap();
+    assert_eq!(state.objects.len(), 1);
+    assert!(state.objects.contains_key(&foreign.key));
     Ok(())
 }

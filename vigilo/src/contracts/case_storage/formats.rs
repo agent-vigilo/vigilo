@@ -29,6 +29,10 @@ use super::FormatLimits;
 pub(crate) enum StorageFormat {
     #[serde(rename = "vigilo/case-segment/v1")]
     CaseSegment,
+    #[serde(rename = "vigilo/asset-pack/v1")]
+    AssetPack,
+    #[serde(rename = "vigilo/asset-index/v1")]
+    AssetIndex,
     #[serde(rename = "vigilo/dataset-source-fields/v1")]
     DatasetSourceFields,
     #[serde(rename = "vigilo/dataset-manifest/v1")]
@@ -53,6 +57,8 @@ impl StorageFormat {
     pub(crate) fn byte_limit(self, limits: &FormatLimits) -> usize {
         match self {
             Self::CaseSegment => limits.segment.max_bytes,
+            Self::AssetPack => 16 * 1024 * 1024,
+            Self::AssetIndex => 1024 * 1024,
             Self::DatasetSourceFields | Self::RunConfiguration => limits.source_bytes,
             Self::DatasetManifest | Self::RunPlanManifest => limits.root_bytes,
             Self::OrdinalIndex | Self::RunChunks | Self::GateCounts => limits.page_bytes,
@@ -555,6 +561,8 @@ pub(crate) struct DatasetManifest {
     pub(crate) segment_limits: super::SegmentLimits,
     pub(crate) source_fields: ObjectRef,
     pub(crate) segments: IndexDescriptor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) asset_root: Option<ObjectRef>,
 }
 
 impl StorageDocument for DatasetManifest {
@@ -577,6 +585,13 @@ impl StorageDocument for DatasetManifest {
         self.source_fields
             .require(StorageFormat::DatasetSourceFields, limits)?;
         self.segments.validate(limits)?;
+        if let Some(root) = &self.asset_root {
+            root.require(StorageFormat::AssetIndex, limits)?;
+            ensure!(
+                root.storage_alias == self.source_fields.storage_alias,
+                "asset catalog owner mismatch"
+            );
+        }
         ensure!(
             self.source_fields.storage_alias == self.segments.object.storage_alias,
             "dataset references disagree on storage owner"
@@ -598,6 +613,8 @@ pub(crate) struct CaseSegmentHeader {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CaseRecord {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) bindings: Vec<super::assets::Binding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) generated_id: Option<Uuid>,
     pub(crate) case_ordinal: i32,
@@ -609,10 +626,21 @@ impl CaseRecord {
     /// Check the same source fields when creating a record or verifying stored bytes.
     pub(super) fn parse_source(source: &Value) -> Result<super::super::run::DatasetCase> {
         ensure!(
-            source.is_object() && source.get("assets").is_none(),
-            "expected a case object without unsupported asset declarations"
+            source.get("assets").is_none(),
+            "unresolved asset declarations"
         );
+        Self::resolved(source, &[])
+    }
+
+    pub(super) fn resolved(
+        source: &Value,
+        bindings: &[super::assets::Binding],
+    ) -> Result<super::super::run::DatasetCase> {
         let mut value = source.clone();
+        value
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("expected a case object"))?
+            .remove("assets");
         if source.get("id").is_none() {
             let task = source
                 .get("task_type")
@@ -625,7 +653,13 @@ impl CaseRecord {
                 task,
                 input,
                 source.get("context"),
-                &serde_json::json!([])
+                &serde_json::json!(
+                    bindings
+                        .iter()
+                        .filter(|b| b.role != "expected")
+                        .map(|b| (&b.role, &b.name, &b.file.blake3))
+                        .collect::<Vec<_>>()
+                )
             )?);
         }
         let case: super::super::run::DatasetCase = serde_json::from_value(value)?;
@@ -638,7 +672,22 @@ impl CaseRecord {
     pub(crate) fn validate(&self) -> Result<super::super::run::DatasetCase> {
         ensure!(self.case_ordinal >= 0, "negative case ordinal");
         validate_digest(&self.case_hash)?;
-        let case = Self::parse_source(&self.source)?;
+        if !self.bindings.is_empty() || self.source.get("assets").is_some() {
+            let mut bindings = self.bindings.iter();
+            let checked =
+                super::assets::resolve(&self.source, super::assets::AssetLimits::MAX, |_, _| {
+                    Ok(bindings
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("missing asset binding"))?
+                        .file
+                        .clone())
+                })?;
+            ensure!(
+                checked == self.bindings,
+                "asset bindings disagree with declarations"
+            );
+        }
+        let case = Self::resolved(&self.source, &self.bindings)?;
         ensure!(
             self.generated_id == self.source.get("id").is_none().then_some(case.id),
             "resolved case ID mismatch"

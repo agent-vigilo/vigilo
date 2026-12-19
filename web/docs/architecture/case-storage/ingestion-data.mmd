@@ -5,6 +5,7 @@ erDiagram
     dataset_uploads {
         uuid id PK
         uuid base_upload_id
+        bigint asset_base_revision
         timestamptz finalized_at
         text status
         text storage_alias
@@ -30,6 +31,7 @@ erDiagram
         uuid first_case_id
         uuid end_case_id
         jsonb reference
+        jsonb asset_members
         boolean acknowledged
         boolean cleaned
     }
@@ -49,4 +51,7 @@ erDiagram
         uuid dataset_version_id
         jsonb limits
         jsonb manifest
+        uuid asset_dataset_id
+        bigint asset_revision
+        jsonb asset_root
     }

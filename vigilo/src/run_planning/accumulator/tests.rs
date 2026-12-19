@@ -15,6 +15,7 @@ fn record(ordinal: i32) -> CaseRecord {
     let source = json!({"id":Uuid::from_u128(ordinal as u128+1),"task_type":"classification","tags":if ordinal%2==0{vec!["selected"]}else{vec![]},"input":{"text":"hello"}});
     let case = serde_json::from_value(source.clone()).unwrap();
     CaseRecord {
+        bindings: vec![],
         generated_id: None,
         case_ordinal: ordinal,
         case_hash: case_hash(&case).unwrap(),

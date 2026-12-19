@@ -34,6 +34,7 @@ placement owns.
 | 0050 | Placement-local response upload reservations and cleanup claims |
 | 0051 | Completed-run storage locations, transfer checkpoints and response pack inventory |
 | 0052 | Pinned dataset base publications and ordered page boundaries |
+| 0053 | Batched case asset reservations and scoped immutable catalog revisions |
 
 Each table has one `create_<table>.sql` file containing its definition,
 partitions, initial indexes, comments, and associated integrity functions/triggers.
