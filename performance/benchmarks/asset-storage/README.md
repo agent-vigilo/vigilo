@@ -41,3 +41,9 @@ reads. See peak memory, request counts and the CLI creation query budgets.
 [Measure dataset uploads](scale.md) with 30,000 distinct 2 MiB files,
 over a million paths, repeated edits and interrupted uploads. Compare
 the cost of exact reuse with publishing a changed dataset.
+
+## Retention extensions
+
+[Measure Ceph Object Lock extensions](retention.md) on 30,000 pinned
+versions with one, four and eight requests in flight. Compare the cost of
+updating retention with the additional cost of verifying every deadline.

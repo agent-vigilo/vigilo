@@ -1,4 +1,4 @@
-# Only the full publication transfer needs more than the normal 8 GiB.
+# Full publication and retention workloads each store 58.6 GiB of payload.
 # An isolated sparse block file leaves headroom for the catalog and edits.
 services:
   ceph:

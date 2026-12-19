@@ -42,6 +42,8 @@ use super::{
     service::ServiceHarness,
 };
 
+pub(super) mod retention;
+
 pub(super) const PARALLEL: usize = 4;
 
 /// Fetch independent objects with a fixed concurrency bound and preserve input order.
