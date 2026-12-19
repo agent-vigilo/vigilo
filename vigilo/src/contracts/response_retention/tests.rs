@@ -17,9 +17,9 @@ pub(crate) fn packet(
         Some("application/json".into()),
     );
     let configuration:ResponseConfiguration=serde_json::from_value(json!({"schema_version":"1.0.0","interpretation":{"format":"json","mapping":{"items":[{"mode":"single","item":{"type":"message","content":[
-        {"media_type":"text/plain","source":{"representation":"inline_text","selection":{"pointer":"/answer"}}},
-        {"media_type":"image/png","source":{"representation":"base64","selection":{"pointer":"/image"}}},
-        {"media_type":"image/png","source":{"representation":"base64","selection":{"pointer":"/image"}}}
+        {"media_type":"text/plain","source":{"representation":"inline_text","selection":{"source": "answer"}}},
+        {"media_type":"image/png","source":{"representation":"base64","selection":{"source": "image"}}},
+        {"media_type":"image/png","source":{"representation":"base64","selection":{"source": "image"}}}
     ]}}]}}})).unwrap();
     let mapped = map_response(&body, Some(&configuration), Limits::default()).unwrap();
     RetainedResponse::capture(
@@ -329,4 +329,37 @@ fn unsupported_mapping_implementation_and_execution_plan_fail_closed() {
             .to_string()
             .contains("unsupported evaluator execution plan")
     );
+}
+
+#[test]
+fn projected_json_and_original_bytes_survive_storage_and_replay() {
+    let reply = br#" {"reply":{"label":"ok","value":1e999},"unused":true} "#;
+    let body = CapturedBody::new(reply.to_vec(), Some("application/json".into()));
+    let response: crate::invocation::payload::Response = serde_json::from_value(json!({
+        "mapping":{"answer.text":"reply.label","answer.score":"reply.value"}
+    }))
+    .unwrap();
+    let configuration = response.configuration();
+    let mapped = map_response(&body, Some(configuration), Limits::default()).unwrap();
+    let packet = RetainedResponse::capture(
+        provenance(Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()),
+        PersistenceMode::Full,
+        Some(&body),
+        Some(configuration),
+        Some(Ok(&mapped)),
+    )
+    .unwrap();
+    let stored =
+        RetainedResponse::from_storage(packet.metadata_json().unwrap(), packet.payload.to_vec())
+            .unwrap();
+    let restored = stored.reconstruct().unwrap();
+    assert_eq!(restored.original.bytes(), reply);
+    let OutputItem::Message { content, .. } = &restored.items.unwrap()[0] else {
+        panic!()
+    };
+    assert_eq!(content[0].media_type, "application/json");
+    let MappedSource::Resource { body } = &content[0].source else {
+        panic!()
+    };
+    assert_eq!(body.bytes(), br#"{"answer":{"score":1e999,"text":"ok"}}"#);
 }

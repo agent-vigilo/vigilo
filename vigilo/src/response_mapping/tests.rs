@@ -9,7 +9,7 @@ fn config(source: Value) -> ResponseConfiguration {
     serde_json::from_value(json!({"schema_version":"1.0.0","interpretation":{"format":"json","mapping":{"items":[{"mode":"single","item":{"type":"message","content":[{"media_type":"application/json","source":source}]}}]}}})).unwrap()
 }
 fn source(representation: &str, pointer: &str) -> Value {
-    json!({"representation":representation,"selection":{"pointer":pointer}})
+    json!({"representation":representation,"selection":{"source":pointer}})
 }
 fn run(bytes: &[u8], configuration: &ResponseConfiguration) -> Result<MappedResponse> {
     map_response(
@@ -33,9 +33,9 @@ fn raw_is_uninterpreted_and_shared() {
     assert_eq!(body.bytes(), mapped.original.bytes());
 }
 #[test]
-fn fragments_preserve_exact_numbers_whitespace_and_pointer_escapes() {
+fn fragments_preserve_exact_numbers_whitespace_and_quoted_keys() {
     let body = br#" {"a/b":{"~key":[ 123456789012345678901234567890, { "n": 1e999 } ]}} "#;
-    let result = run(body, &config(source("json_value", "/a~1b/~0key/1"))).unwrap();
+    let result = run(body, &config(source("json_value", r#"["a/b"]["~key"][1]"#))).unwrap();
     let MappedSource::BodyRange {
         offset,
         byte_length,
@@ -47,14 +47,15 @@ fn fragments_preserve_exact_numbers_whitespace_and_pointer_escapes() {
         &body[*offset as usize..(*offset + byte_length) as usize],
         br#"{ "n": 1e999 }"#
     );
-    for pointer in ["/a~1b/~0key/01", "/a~1b/~0key/+1", "/a~1b/~0key/-"] {
-        assert_eq!(
-            run(body, &config(source("json_value", pointer)))
-                .unwrap_err()
-                .kind,
-            ErrorKind::MissingField
-        );
-    }
+    assert_eq!(
+        run(
+            body,
+            &config(source("json_value", r#"["a/b"]["~key"]["1"]"#))
+        )
+        .unwrap_err()
+        .kind,
+        ErrorKind::WrongType
+    );
 }
 #[test]
 fn strict_json_rejects_duplicates_and_invalid_documents() {
@@ -90,7 +91,7 @@ fn strict_json_rejects_duplicates_and_invalid_documents() {
 }
 #[test]
 fn optional_absence_is_distinct_from_null_wrong_type_and_empty() {
-    let mut selection = source("inline_text", "/text");
+    let mut selection = source("inline_text", "text");
     selection["selection"]["required"] = json!(false);
     let configuration = config(selection);
     let result = run(b"{}", &configuration).unwrap();
@@ -109,7 +110,7 @@ fn optional_absence_is_distinct_from_null_wrong_type_and_empty() {
 }
 #[test]
 fn explicit_decoding_validates_and_preserves_bytes() {
-    let result = run(br#"{"data":"AP8="}"#, &config(source("base64", "/data"))).unwrap();
+    let result = run(br#"{"data":"AP8="}"#, &config(source("base64", "data"))).unwrap();
     assert!(matches!(part(&result), MappedSource::Resource {body} if body.bytes() == [0,255]));
     for value in ["AP8", "AP9=", "AP8=\n", "https://example.com"] {
         assert!(
@@ -117,14 +118,14 @@ fn explicit_decoding_validates_and_preserves_bytes() {
                 serde_json::to_vec(&json!({"data":value}))
                     .unwrap()
                     .as_slice(),
-                &config(source("base64", "/data"))
+                &config(source("base64", "data"))
             )
             .is_err()
         );
     }
     let result = run(
         br#"{"data":"{ \"number\": 1e999 }"}"#,
-        &config(source("json_string", "/data")),
+        &config(source("json_string", "data")),
     )
     .unwrap();
     assert!(
@@ -133,7 +134,7 @@ fn explicit_decoding_validates_and_preserves_bytes() {
     assert_eq!(
         run(
             br#"{"data":"{} trailing"}"#,
-            &config(source("json_string", "/data"))
+            &config(source("json_string", "data"))
         )
         .unwrap_err()
         .kind,
@@ -142,7 +143,7 @@ fn explicit_decoding_validates_and_preserves_bytes() {
 }
 #[test]
 fn ordered_array_mapping_and_atomic_failure() {
-    let configuration: ResponseConfiguration = serde_json::from_value(json!({"schema_version":"1.0.0","interpretation":{"format":"json","mapping":{"items":[{"mode":"each","source":{"pointer":"/choices"},"item":{"type":"message","role":{"source":"literal","value":"assistant"},"content":[{"media_type":"text/plain","source":{"representation":"inline_text","selection":{"pointer":"/message/content"}}}]}}]}}})).unwrap();
+    let configuration: ResponseConfiguration = serde_json::from_value(json!({"schema_version":"1.0.0","interpretation":{"format":"json","mapping":{"items":[{"mode":"each","source":{"source": "choices"},"item":{"type":"message","role":{"source":"literal","value":"assistant"},"content":[{"media_type":"text/plain","source":{"representation":"inline_text","selection":{"source": "message.content"}}}]}}]}}})).unwrap();
     let result = run(
         br#"{"choices":[{"message":{"content":"first"}},{"message":{"content":"second"}}]}"#,
         &configuration,
@@ -183,7 +184,7 @@ fn ordered_array_mapping_and_atomic_failure() {
 }
 #[test]
 fn budgets_bound_all_expansion_dimensions() {
-    let configuration = config(source("base64", "/data"));
+    let configuration = config(source("base64", "data"));
     let body = CapturedBody::new(br#"{"data":"AP8="}"#.to_vec(), None);
     let cases = [
         Limits {
@@ -255,14 +256,14 @@ fn completion_values_are_explicit_and_refusal_is_evidence() {
     };
     mapping.status = Some(ValueMapping {
         selection: Selection {
-            pointer: JsonPointer::new("/status".into()).unwrap(),
+            source: crate::invocation::selector::Selector::relative("status".into()).unwrap(),
             required: true,
         },
         values: [("done".into(), CompletionStatus::Completed)].into(),
     });
     mapping.stop_reason = Some(ValueMapping {
         selection: Selection {
-            pointer: JsonPointer::new("/reason".into()).unwrap(),
+            source: crate::invocation::selector::Selector::relative("reason".into()).unwrap(),
             required: true,
         },
         values: [("refusal".into(), StopCategory::Refusal)].into(),
@@ -284,8 +285,8 @@ fn completion_values_are_explicit_and_refusal_is_evidence() {
 #[test]
 fn tool_items_and_content_order_use_only_explicit_fields() {
     let configuration: ResponseConfiguration = serde_json::from_value(json!({"schema_version":"1.0.0","interpretation":{"format":"json","mapping":{"items":[
-        {"mode":"single","item":{"type":"tool_call","call_id":{"pointer":"/id"},"name":{"source":"field","selection":{"pointer":"/name"}},"arguments":{"media_type":"application/json","source":{"representation":"json_string","selection":{"pointer":"/arguments"}}}}},
-        {"mode":"single","item":{"type":"tool_result","call_id":{"pointer":"/id"},"is_error":{"pointer":"/error"},"content":[{"media_type":"text/plain","source":{"representation":"inline_text","selection":{"pointer":"/answer"}}},{"media_type":"application/json","source":{"representation":"original_body"}}]}}
+        {"mode":"single","item":{"type":"tool_call","call_id":{"source": "id"},"name":{"source":"field","selection":{"source": "name"}},"arguments":{"media_type":"application/json","source":{"representation":"json_string","selection":{"source": "arguments"}}}}},
+        {"mode":"single","item":{"type":"tool_result","call_id":{"source": "id"},"is_error":{"source": "error"},"content":[{"media_type":"text/plain","source":{"representation":"inline_text","selection":{"source": "answer"}}},{"media_type":"application/json","source":{"representation":"original_body"}}]}}
     ]}}})).unwrap();
     let bytes =
         br#"{"id":"c1","name":"lookup","arguments":"{\"id\":1}","error":false,"answer":"done"}"#;
@@ -325,7 +326,7 @@ fn empty_array_is_present_empty_and_empty_text_is_not_trimmed() {
     };
     mapping.items.push(ItemMapping::Each {
         source: Selection {
-            pointer: JsonPointer::new("".into()).unwrap(),
+            source: crate::invocation::selector::Selector::relative("".into()).unwrap(),
             required: true,
         },
         item,
@@ -348,7 +349,7 @@ fn empty_array_is_present_empty_and_empty_text_is_not_trimmed() {
 
 #[test]
 fn optional_selection_does_not_hide_invalid_parent_types() {
-    let mut selection = source("inline_text", "/message/content");
+    let mut selection = source("inline_text", "message.content");
     selection["selection"]["required"] = json!(false);
     let configuration = config(selection);
     for bytes in [
@@ -447,5 +448,111 @@ fn heterogeneous_provider_blocks_fail_without_partial_mapping() {
         )
         .unwrap();
         assert!(run(&body, &configuration).is_err());
+    }
+}
+
+fn authored(settings: Value) -> crate::invocation::payload::Response {
+    let profile: crate::invocation::payload::Response = serde_json::from_value(settings).unwrap();
+    let snapshot = serde_json::to_value(&profile).unwrap();
+    assert_eq!(profile, serde_json::from_value(snapshot).unwrap());
+    profile
+}
+
+#[test]
+fn profile_selects_typed_messages_and_preserves_exact_original_evidence() {
+    let bytes = br#" {"choices":[{"a.b":"hi\n"}],"n":1e999,"values":[null,false],"nothing":null} "#;
+    let config = authored(json!({"source":r#"choices[0]["a.b"]"#}));
+    let result = run(bytes, config.configuration()).unwrap();
+    assert_eq!(result.original.bytes(), bytes);
+    assert!(matches!(part(&result),MappedSource::InlineText{text} if text=="hi\n"));
+    for (key, expected) in [
+        ("nothing", "null"),
+        ("n", "1e999"),
+        ("values", "[null,false]"),
+    ] {
+        let config = authored(json!({"source":key}));
+        let result = run(bytes, config.configuration()).unwrap();
+        let MappedSource::BodyRange {
+            offset,
+            byte_length,
+        } = part(&result)
+        else {
+            panic!()
+        };
+        assert_eq!(
+            &bytes[*offset as usize..(*offset + *byte_length) as usize],
+            expected.as_bytes()
+        );
+    }
+    let config =
+        authored(json!({"mapping":{"result.number":"n","items":"values","empty":"nothing"}}));
+    let result = run(bytes, config.configuration()).unwrap();
+    assert_eq!(result.original.bytes(), bytes);
+    let MappedSource::Resource { body } = part(&result) else {
+        panic!()
+    };
+    assert_eq!(
+        body.bytes(),
+        br#"{"empty":null,"items":[null,false],"result":{"number":1e999}}"#
+    );
+    let max = body.bytes().len() + "application/json".len();
+    for (limit, success) in [(max, true), (max - 1, false)] {
+        assert_eq!(
+            map_response(
+                &result.original,
+                Some(config.configuration()),
+                Limits {
+                    max_output_bytes: limit,
+                    ..Limits::default()
+                }
+            )
+            .is_ok(),
+            success
+        );
+    }
+    let failure = run(br#"{"n":"secret","values":[]}"#, config.configuration()).unwrap_err();
+    assert_eq!(failure.kind, ErrorKind::MissingField);
+    assert!(!failure.to_string().contains("secret"));
+}
+
+#[test]
+fn profile_orders_messages_and_tools_and_checks_success_media() {
+    let profile = authored(json!({"media_type":"application/json","items":[
+        {"type":"message","source":"answer"},
+        {"type":"tool_call","each":"calls","mapping":{"id":"id","name":"name","arguments":"arguments"}}
+    ]}));
+    for ty in [
+        None,
+        Some("text/plain"),
+        Some("application/json; charset=latin1"),
+        Some("application/json; charset=utf-8; charset=utf-8"),
+    ] {
+        assert!(!profile.accepts(ty));
+    }
+    assert!(profile.accepts(Some("Application/JSON; charset=\"UTF-8\"")));
+    let result = run(
+        br#"{"answer":"ok","calls":[{"id":"1","name":"lookup","arguments":{"x":1}}]}"#,
+        profile.configuration(),
+    )
+    .unwrap();
+    let items = result.items.unwrap();
+    assert!(
+        matches!(items.as_slice(),[OutputItem::Message{..},OutputItem::ToolCall{call_id:Some(id),name,..}] if id=="1"&&name=="lookup")
+    );
+    for bad in [
+        json!({"source":"x","mapping":{"y":"x"}}),
+        json!({"source":"x","items":[]}),
+        json!({"mapping":{"x":"a","x.y":"b"}}),
+        json!({"source":"/x"}),
+        json!({"source":"x","media_type":"text/plain"}),
+        json!({"items":[{"type":"message","source":"a","content":[]}]}),
+        json!({"items":[{"type":"message","each":"x[-1]","source":"a"}]}),
+        json!({"media_type":"text/plain; charset=utf-8"}),
+        json!({"unknown":true}),
+    ] {
+        assert!(
+            serde_json::from_value::<crate::invocation::payload::Response>(bad.clone()).is_err(),
+            "{bad}"
+        )
     }
 }

@@ -266,8 +266,8 @@ fn failed_outcomes_and_cancellation_reject_untrusted_fields() {
 }
 
 #[test]
-fn provider_reported_identity_is_only_read_from_the_explicit_pointer() {
-    let pointer = crate::response::JsonPointer::new("/reported".into()).unwrap();
+fn provider_reported_identity_is_only_read_from_the_explicit_selector() {
+    let pointer = super::selector::Selector::new("reported".into()).unwrap();
     let check = |body: &Value, required| {
         super::wire::validate_reported_agent(&bytes(body), &pointer, &agent(), required)
     };
@@ -303,4 +303,36 @@ fn provider_references_are_encoded_as_data_in_the_admitted_slot() {
         [("ref".into(), "a&next=evil".into())]
     );
     assert!(poll_url("https://provider.example/status/{provider_reference}", "..").is_err());
+}
+
+#[test]
+fn profile_rejects_conflicting_payload_and_protocol_settings() {
+    let base = json!({"agent":agent(),"harness":{"kind":"direct_probe","http":{"url":"https://example.test/ask"},"completion":{"kind":"inline"}}});
+    let validate = |value| {
+        serde_json::from_value::<Profile>(value)
+            .unwrap()
+            .validate(true)
+    };
+    for name in [
+        "Content-Type",
+        "content-length",
+        "TRANSFER-Encoding",
+        "Content-Encoding",
+    ] {
+        let mut value = base.clone();
+        value["harness"]["http"]["headers"][name] = json!("canary");
+        let error = validate(value).unwrap_err();
+        assert!(!error.to_string().contains("canary"));
+    }
+    for key in ["request", "response"] {
+        let mut value = base.clone();
+        value["harness"][key] = Value::Null;
+        assert!(serde_json::from_value::<Profile>(value).is_err());
+    }
+    let mut value = base;
+    value["harness"]["kind"] = json!("delegated_trial");
+    value["harness"]["request"] = json!({"source":"input"});
+    assert!(validate(value.clone()).is_err());
+    value["harness"]["request"] = json!({"adapter":"native"});
+    validate(value).unwrap();
 }

@@ -154,13 +154,18 @@ async fn routed_response_query_matrix() -> anyhow::Result<()> {
                     })
                     .collect::<Vec<_>>()
             );
-            let parts=profile["agent"]["response"]["interpretation"]["mapping"]["items"][0]["item"]["content"].as_array_mut().unwrap();
+            let parts = profile["harness"]["response"]["items"][0]["content"]
+                .as_array_mut()
+                .unwrap();
             for _ in 0..2 {
-                parts.push(json!({"media_type":"image/png","source":{"representation":"base64","selection":{"pointer":"/data"}}}));
+                parts.push(json!({"media_type":"image/png","source":{"representation":"base64","selection":{"source": "data"}}}));
             }
         }
         if !mapped {
-            profile["agent"].as_object_mut().unwrap().remove("response");
+            profile["harness"]
+                .as_object_mut()
+                .unwrap()
+                .remove("response");
         }
         fs::write(&files.profile, serde_yaml::to_string(&profile)?)?;
         let created = invoke(

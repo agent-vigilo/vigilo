@@ -131,7 +131,7 @@ fn quickstart_profile_scores_the_response_with_the_official_evaluator() {
         br#"{"choices":[{"message":{"content":"Great support"}}]}"#.to_vec(),
         Some("application/json".into()),
     );
-    let mapped = map_response(&body, profile.agent.response.as_ref(), Default::default()).unwrap();
+    let mapped = map_response(&body, profile.harness.configuration(), Default::default()).unwrap();
     let (runtime, evaluator) = sentiment_component(&sentiment_wasm());
     let output = evaluator.execute(&runtime, input(mapped)).unwrap();
     assert!(

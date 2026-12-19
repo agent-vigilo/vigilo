@@ -71,7 +71,7 @@ sequenceDiagram
                 end
                 Vigilo->>Queue: Hold delivery unacked while chunk is owned
                 opt Inline harness invocation
-                    Vigilo->>Vigilo: Validate profile byte limits against worker ceilings
+                    Vigilo->>Vigilo: Select authorized fields and encode the request within profile and worker limits
                     Vigilo->>Vigilo: Authorize and pin socket addresses when host policy is configured
                     opt Profile references a credential
                         Vigilo->>Credentials: Resolve trusted binding with runtime IDs and destination
@@ -81,7 +81,7 @@ sequenceDiagram
                         Vigilo->>Vigilo: Authenticate HTTPS connection and enforce the agent TLS minimum
                         Vigilo->>Agent: Invoke bounded request with configured credentials and optional attempt header
                         Agent-->>Vigilo: Response headers and encoded body, native trial outcomes include executed agent
-                        Vigilo->>Vigilo: Bound decoded bytes and time, spool explicit raw media
+                        Vigilo->>Vigilo: Bound decoded bytes and time, check evidence type and spool explicit raw media
                         Vigilo->>Vigilo: Map buffered evidence once and record attempt provenance
                         Vigilo->>Vigilo: Retain status, HTTP latency, TLS negotiation, supported usage and Retry-After
                     else A preflight check fails

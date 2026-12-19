@@ -726,14 +726,11 @@ mod tests {
             },
             scorecard: Default::default(),
             agent: AgentProfile {
-                response: None,
                 provider: "example".to_string(),
                 name: "test-agent".to_string(),
                 version: Some("1.0.0".to_string()),
-                model: Some("test-model".to_string()),
                 prompt_config_id: Some("test-prompt".to_string()),
                 prompt_config_version: Some("1.0.0".to_string()),
-                config: serde_json::json!({}),
             },
             harness: crate::invocation::profile::Harness::DirectProbe {
                 http: HttpEndpoint {
@@ -750,7 +747,9 @@ mod tests {
                 completion: crate::invocation::profile::Completion::Inline {},
                 capabilities: None,
                 require_executed_agent: false,
-                executed_agent_pointer: None,
+                executed_agent_source: None,
+                request: None,
+                response: None,
                 forward_case_context: false,
             },
             case_groups: vec![CaseGroupProfile {
@@ -902,15 +901,15 @@ mod tests {
     #[test]
     fn response_configuration_is_preserved_and_supported_for_execution() {
         let mut configured = profile();
-        configured.agent.response = Some(
-            serde_json::from_value(serde_json::json!({
-                "schema_version": "1.0.0", "interpretation": {"format": "raw"}
-            }))
-            .unwrap(),
-        );
+        let crate::invocation::profile::Harness::DirectProbe { response, .. } =
+            &mut configured.harness
+        else {
+            unreachable!()
+        };
+        *response = Some(serde_json::from_value(serde_json::json!({"source":"answer"})).unwrap());
         let round_trip: RunProfile =
             serde_json::from_value(serde_json::to_value(&configured).unwrap()).unwrap();
-        assert_eq!(configured.agent.response, round_trip.agent.response);
+        assert_eq!(configured.harness.response(), round_trip.harness.response());
         let issues = super::collect_static_profile_config_issues(&round_trip);
         assert!(issues.is_empty(), "{issues:?}");
         crate::agent_client::validate_request_format(&round_trip).unwrap();

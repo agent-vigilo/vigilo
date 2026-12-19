@@ -4,13 +4,16 @@ use std::collections::BTreeMap;
 
 use serde::{
     Deserialize,
-    Deserializer,
     Serialize,
 };
 
 use super::{
     CompletionStatus,
     StopCategory,
+};
+use crate::invocation::selector::{
+    Fields,
+    Selector,
 };
 
 /// Supported configuration contract, independent of profile revision and ABI.
@@ -83,21 +86,21 @@ impl JsonMapping {
                 ItemTemplate::Message { content, .. }
                 | ItemTemplate::ToolResult { content, .. } => content.as_slice(),
                 ItemTemplate::ToolCall { arguments, .. } => std::slice::from_ref(arguments),
+                ItemTemplate::Selected { .. } => {
+                    parts += 1;
+                    continue;
+                }
+                ItemTemplate::Projected { fields } => {
+                    fields
+                        .validate_object()
+                        .map_err(|e| format!("harness.response.mapping {e}"))?;
+                    parts += 1;
+                    continue;
+                }
             };
             parts += content.len();
             for part in content {
-                let valid = part
-                    .media_type
-                    .split_once('/')
-                    .is_some_and(|(kind, subtype)| {
-                        [kind, subtype].iter().all(|token| {
-                            !token.is_empty()
-                                && token
-                                    .bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
-                        })
-                    });
-                if part.media_type.len() > 255 || !valid {
+                if !valid_media_type(&part.media_type) {
                     return Err(
                         "content media_type must be a bounded type/subtype without parameters"
                             .into(),
@@ -112,42 +115,29 @@ impl JsonMapping {
     }
 }
 
-/// Exact RFC 6901 JSON Pointer. Empty points to the selected root, not a missing
-/// field. URI fragments and malformed tilde escapes are rejected.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct JsonPointer(String);
-
-impl JsonPointer {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-    pub fn new(value: String) -> Result<Self, String> {
-        if value.len() > 4096 || (!value.is_empty() && !value.starts_with('/')) {
-            return Err("JSON pointer must be empty or start with '/', at most 4096 bytes".into());
-        }
-        let mut bytes = value.bytes();
-        while let Some(b) = bytes.next() {
-            if b == b'~' && !matches!(bytes.next(), Some(b'0' | b'1')) {
-                return Err("JSON pointer contains an invalid '~' escape".into());
-            }
-        }
-        Ok(Self(value))
-    }
-}
-impl<'de> Deserialize<'de> for JsonPointer {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::new(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
-    }
+pub(crate) fn valid_media_type(media: &str) -> bool {
+    media.len() <= 255
+        && media.split_once('/').is_some_and(|(kind, subtype)| {
+            [kind, subtype].iter().all(|token| {
+                !token.is_empty()
+                    && token
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
+            })
+        })
 }
 
 /// Selected values are required by default; optional absence is not JSON null.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
-    pub pointer: JsonPointer,
+    #[serde(deserialize_with = "relative")]
+    pub source: Selector,
     #[serde(default = "required")]
     pub required: bool,
+}
+fn relative<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Selector, D::Error> {
+    Selector::relative(String::deserialize(d)?).map_err(serde::de::Error::custom)
 }
 fn required() -> bool {
     true
@@ -166,11 +156,19 @@ pub enum ItemMapping {
     },
 }
 
-/// Item field pointers are relative to the current element for `each`, and the
+/// Item selectors are relative to the current element for `each`, and the
 /// response root for `single`. Omitted optional selectors produce no evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ItemTemplate {
+    Selected {
+        source: Selector,
+        id: Option<Selection>,
+        role: Option<StringMapping>,
+    },
+    Projected {
+        fields: Fields,
+    },
     Message {
         id: Option<Selection>,
         role: Option<StringMapping>,

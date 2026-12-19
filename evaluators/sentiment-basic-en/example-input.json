@@ -45,7 +45,7 @@
                     "source": {
                       "representation": "inline_text",
                       "selection": {
-                        "pointer": "/text"
+                        "source": "text"
                       }
                     }
                   }

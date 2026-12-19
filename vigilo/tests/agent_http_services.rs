@@ -375,7 +375,12 @@ async fn invoke_media(
         .insert("private".into(), serde_json::json!("metadata"));
     let expected_body = probe.input.clone();
     if let Some(media) = media {
-        target.agent.config = serde_json::json!({ "response_media_type": media});
+        let vigilo::invocation::profile::Harness::DirectProbe { response, .. } =
+            &mut target.harness
+        else {
+            unreachable!()
+        };
+        *response = Some(serde_json::from_value(serde_json::json!({"media_type":media})).unwrap());
         target.harness.http_mut().max_response_bytes = Some(limit);
     }
     let response = response.to_owned();
@@ -1006,7 +1011,8 @@ async fn timeout_after_remote_acceptance_can_repeat_effects_with_distinct_attemp
             let mut p = profile(&format!("http://{}", listener.local_addr().unwrap()));
             p.harness.http_mut().timeout_secs = Some(1);
             if chat {
-                p.agent.config = json!({"request_format":"openai_compatible_chat_completions"});
+                let vigilo::invocation::profile::Harness::DirectProbe{request,..}=&mut p.harness else{unreachable!()};
+                *request=Some(serde_json::from_value(serde_json::json!({"adapter":"openai_compatible_chat_completions","model":"fixture","source":"input"})).unwrap());
             }
             let (release, wait_for_timeout) = tokio::sync::oneshot::channel();
             let mut release = Some(release);

@@ -79,7 +79,7 @@ impl Limits {
         self,
         profile: &crate::contracts::run::RunProfile,
     ) -> anyhow::Result<()> {
-        if profile.agent.config.get("response_media_type").is_none() {
+        if profile.harness.streamed_media().is_none() {
             self.resolve_response(profile.harness.http())?;
         } else {
             self.stream_limit(profile)?;
@@ -105,7 +105,7 @@ impl Limits {
         profile: &crate::contracts::run::RunProfile,
     ) -> anyhow::Result<Self> {
         let http = profile.harness.http();
-        if profile.agent.config.get("response_media_type").is_none() {
+        if profile.harness.streamed_media().is_none() {
             return self.resolve(http);
         }
         self.validate_request()?;

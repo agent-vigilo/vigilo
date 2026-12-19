@@ -20,8 +20,8 @@ separated by newlines before lexicon scoring. Other media and tool events are no
 scored. Missing, empty, or whitespace-only mapped text is an evaluation error;
 the case prompt and `actual.text` are never substitutes.
 
-Configure the agent profile to select the answer, for example `/text` for
-`{"text":"Great service"}` or `/choices/0/message/content` for a chat response.
+Set `harness.response.source` to select the answer, for example `text` for
+`{"text":"Great service"}` or `choices[0].message.content` for a chat response.
 See [Response Mapping](https://agentvigilo.com/docs/configuration/run-profile#explicit-response-contracts).
 
 ## Limitations

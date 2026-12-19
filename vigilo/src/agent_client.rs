@@ -17,7 +17,7 @@
 //! - `openai_compatible_chat_completions`: an adapter for OpenAI-compatible
 //!   `/v1/chat/completions` servers such as llama.cpp. It sends `model`,
 //!   `messages`, `stream: false`, and selected generation options from
-//!   `agent.config`.
+//!   `harness.request`.
 
 #[path = "agent_client/failure.rs"]
 pub(crate) mod failure;
@@ -91,119 +91,12 @@ use crate::contracts::{
     run::RunProfile,
 };
 
-const REQUEST_FORMAT_OPENAI_COMPATIBLE_CHAT_COMPLETIONS: &str =
-    "openai_compatible_chat_completions";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AgentRequestFormat {
-    Native,
-    /// The target accepts the user-supplied input as its entire JSON body.
-    Input,
-
-    /// OpenAI-compatible Chat Completions payload.
-    ///
-    /// This is intended for endpoints that implement the OpenAI
-    /// `/v1/chat/completions` wire shape, including local llama.cpp server
-    /// instances. The provider is still the configured agent; this name only
-    /// describes the request body format.
-    OpenAiCompatibleChatCompletions,
-}
-
-impl AgentRequestFormat {
-    fn from_profile(run_profile: &RunProfile) -> anyhow::Result<Self> {
-        if !run_profile.harness.is_inline() {
-            anyhow::ensure!(
-                run_profile
-                    .agent
-                    .config
-                    .get("request_format")
-                    .is_none_or(|format| format.as_str() == Some("native")),
-                "deferred invocation uses the native request format"
-            );
-            return Ok(Self::Native);
-        }
-        if matches!(run_profile.harness, Harness::DelegatedTrial { .. }) {
-            anyhow::ensure!(
-                run_profile.agent.config.get("request_format").is_none(),
-                "delegated_trial uses the native invocation contract"
-            );
-            return Ok(Self::Native);
-        }
-        let Some(format_value) = run_profile.agent.config.get("request_format") else {
-            return Ok(Self::Input);
-        };
-        let Some(format) = format_value.as_str() else {
-            anyhow::bail!("agent.config.request_format must be a string");
-        };
-
-        match format {
-            "native" => Ok(Self::Native),
-            REQUEST_FORMAT_OPENAI_COMPATIBLE_CHAT_COMPLETIONS => {
-                Ok(Self::OpenAiCompatibleChatCompletions)
-            }
-            other => anyhow::bail!(
-                "unsupported agent.config.request_format '{}'; omit it for JSON input or use 'native' or '{}'",
-                other,
-                REQUEST_FORMAT_OPENAI_COMPATIBLE_CHAT_COMPLETIONS
-            ),
-        }
-    }
-}
+#[path = "agent_client/encode.rs"]
+mod encode;
 
 pub(crate) fn validate_request_format(run_profile: &RunProfile) -> anyhow::Result<()> {
     requested_agent(run_profile)?;
-    if let Some(response) = &run_profile.agent.response
-        && let vigilo::response::Interpretation::Json { mapping } = &response.interpretation
-    {
-        mapping.validate().map_err(anyhow::Error::msg)?;
-    }
-    let format = AgentRequestFormat::from_profile(run_profile)?;
-    if let Harness::DirectProbe {
-        forward_case_context: true,
-        ..
-    } = &run_profile.harness
-    {
-        anyhow::ensure!(
-            format == AgentRequestFormat::Native,
-            "forward_case_context requires the native request format"
-        );
-    }
-    if let Some(media) = run_profile.agent.config.get("response_media_type") {
-        anyhow::ensure!(
-            matches!(media.as_str(), Some("image/png" | "video/mp4")),
-            "unsupported agent.config.response_media_type"
-        );
-        anyhow::ensure!(
-            format == AgentRequestFormat::Input
-                && run_profile.agent.response.as_ref().is_none_or(|c| matches!(
-                    c.interpretation,
-                    vigilo::response::Interpretation::Raw {}
-                )),
-            "raw media requires an inline Direct Probe with the default JSON request without JSON mapping or identity pointers"
-        );
-        run_profile.harness.validate_streamed_media()?;
-    } else {
-        run_profile.harness.validate(true)?;
-    }
-    if let Harness::DirectProbe {
-        require_executed_agent,
-        executed_agent_pointer,
-        ..
-    } = &run_profile.harness
-    {
-        if format == AgentRequestFormat::Native {
-            anyhow::ensure!(
-                executed_agent_pointer.is_none(),
-                "native outcomes have a fixed executed_agent field"
-            );
-        } else {
-            anyhow::ensure!(
-                !require_executed_agent || executed_agent_pointer.is_some(),
-                "required executed_agent needs an explicit response pointer"
-            );
-        }
-    }
-    Ok(())
+    run_profile.harness.validate(true)
 }
 
 pub(crate) fn requested_agent(profile: &RunProfile) -> anyhow::Result<AgentIdentity> {
@@ -220,130 +113,18 @@ pub(crate) fn requested_agent(profile: &RunProfile) -> anyhow::Result<AgentIdent
     Ok(identity)
 }
 
-fn input_text_for_chat(test_case: &TestCase) -> anyhow::Result<String> {
-    if let Some(message) = test_case.input.get("user_message").and_then(Value::as_str) {
-        return Ok(message.to_string());
-    }
-
-    if let Some(prompt) = test_case.input.get("prompt").and_then(Value::as_str) {
-        return Ok(prompt.to_string());
-    }
-
-    serde_json::to_string(&test_case.input)
-        .map_err(|err| anyhow::anyhow!("failed to serialize case input for chat request: {}", err))
-}
-
-fn build_openai_compatible_chat_messages(
-    run_profile: &RunProfile,
-    test_case: &TestCase,
-) -> anyhow::Result<Value> {
-    let mut messages = Vec::new();
-    if let Some(system_prompt) = run_profile
-        .agent
-        .config
-        .get("system_prompt")
-        .and_then(Value::as_str)
-        && !system_prompt.trim().is_empty()
+pub(crate) fn check_media(profile: &RunProfile, actual: Option<&str>) -> Result<(), Failure> {
+    if profile
+        .harness
+        .response()
+        .is_some_and(|response| !response.accepts(actual))
     {
-        messages.push(json!({
-            "role": "system",
-            "content": system_prompt,
-        }));
+        return Err(Failure::terminal(
+            Kind::InvalidResponse,
+            "harness.response.media_type does not match successful evidence",
+        ));
     }
-
-    if let Some(input_messages) = test_case.input.get("messages") {
-        let input_messages = input_messages
-            .as_array()
-            .ok_or_else(|| anyhow::anyhow!("input.messages must be an array"))?;
-        for message in input_messages {
-            let message = message
-                .as_object()
-                .ok_or_else(|| anyhow::anyhow!("input.messages entries must be objects"))?;
-            // This adapter only represents text messages. Silently discarding tool
-            // identities or multimodal fields would change the task being evaluated.
-            if message.keys().any(|key| key != "role" && key != "content") {
-                anyhow::bail!("input.messages entries support only role and string content");
-            }
-            let role = match message.get("role") {
-                None => "user",
-                Some(value) => value
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("input.messages role must be a string"))?,
-            };
-            let content = message
-                .get("content")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("input.messages entries must include string content")
-                })?;
-            messages.push(json!({
-                "role": role,
-                "content": content,
-            }));
-        }
-    } else {
-        messages.push(json!({
-            "role": "user",
-            "content": input_text_for_chat(test_case)?,
-        }));
-    }
-
-    Ok(Value::Array(messages))
-}
-
-fn copy_chat_completion_option(
-    body: &mut serde_json::Map<String, Value>,
-    config: &Value,
-    key: &str,
-) {
-    if let Some(value) = config.get(key) {
-        body.insert(key.to_string(), value.clone());
-    }
-}
-
-fn build_openai_compatible_chat_completions_request_body(
-    run_profile: &RunProfile,
-    test_case: &TestCase,
-) -> anyhow::Result<Value> {
-    // This adapter intentionally builds only the OpenAI-compatible chat
-    // completions body. Vigilo execution ids and oracle fields are omitted
-    // because generic model servers should not need Vigilo-specific context.
-    let model = run_profile
-        .agent
-        .model
-        .as_deref()
-        .unwrap_or(&run_profile.agent.name);
-    let mut body = serde_json::Map::new();
-    body.insert("model".to_string(), Value::String(model.to_string()));
-    body.insert(
-        "messages".to_string(),
-        build_openai_compatible_chat_messages(run_profile, test_case)?,
-    );
-    body.insert("stream".to_string(), Value::Bool(false));
-
-    let config = &run_profile.agent.config;
-    for key in [
-        "temperature",
-        "top_p",
-        "min_p",
-        "max_tokens",
-        "stop",
-        "seed",
-        "response_format",
-        "presence_penalty",
-        "frequency_penalty",
-        "repeat_penalty",
-    ] {
-        copy_chat_completion_option(&mut body, config, key);
-    }
-
-    if !body.contains_key("temperature") {
-        body.insert("temperature".to_string(), json!(0.0));
-    } else if body.get("temperature").and_then(Value::as_f64).is_none() {
-        anyhow::bail!("agent.config.temperature must be numeric when provided");
-    }
-
-    Ok(Value::Object(body))
+    Ok(())
 }
 
 fn response_body_excerpt(body: &str) -> String {
@@ -422,7 +203,7 @@ async fn invoke_inner(
     validate_request_format(run_profile)
         .map_err(|err| Failure::terminal(Kind::Configuration, err))?;
     let http = run_profile.harness.http();
-    let format = AgentRequestFormat::from_profile(run_profile)?;
+
     if http
         .headers
         .keys()
@@ -468,42 +249,42 @@ async fn invoke_inner(
 
     // Resolve only after the request is serialized and bounded. Credentials are
     // added to transport headers, never the profile or evaluator payload.
-    let request_body = match format {
-        AgentRequestFormat::Input => limits::serialize(&test_case.input, limits.max_request_bytes),
-        AgentRequestFormat::OpenAiCompatibleChatCompletions => {
-            let request =
-                build_openai_compatible_chat_completions_request_body(run_profile, test_case)
-                    .map_err(|err| Failure::terminal(Kind::Configuration, err))?;
-            limits::serialize(&request, limits.max_request_bytes)
+    let forward_context = match &run_profile.harness {
+        Harness::DirectProbe {
+            forward_case_context,
+            ..
         }
-        AgentRequestFormat::Native => {
-            let forward_context = match &run_profile.harness {
-                Harness::DirectProbe {
-                    forward_case_context,
-                    ..
-                }
-                | Harness::DelegatedTrial {
-                    forward_case_context,
-                    ..
-                } => *forward_case_context,
-            };
-            let submission = Submission {
-                schema_version: wire::SCHEMA_VERSION.into(),
-                invocation_id: attempt_id,
-                requested_agent: requested_agent(run_profile)?,
-                deadline_at: (chrono::Utc::now()
-                    + chrono::TimeDelta::seconds(i64::from(timeout_secs)))
+        | Harness::DelegatedTrial {
+            forward_case_context,
+            ..
+        } => *forward_case_context,
+    };
+    let (content_type, request_body) = if run_profile.harness.native() {
+        let submission = Submission {
+            schema_version: wire::SCHEMA_VERSION.into(),
+            invocation_id: attempt_id,
+            requested_agent: requested_agent(run_profile)?,
+            deadline_at: (chrono::Utc::now() + chrono::TimeDelta::seconds(i64::from(timeout_secs)))
                 .fixed_offset(),
-                case: CaseInput {
-                    input: test_case.input.clone(),
-                    context: test_case.context.clone().filter(|_| forward_context),
-                },
-                callback: None,
-            };
+            case: CaseInput {
+                input: test_case.input.clone(),
+                context: test_case.context.clone().filter(|_| forward_context),
+            },
+            callback: None,
+        };
+        (
+            "application/json".to_string(),
             limits::serialize(&submission, limits.max_request_bytes)
-        }
-    }
-    .map_err(|err| Failure::terminal(Kind::BodyLimit, err))?;
+                .map_err(|err| Failure::terminal(Kind::BodyLimit, err))?,
+        )
+    } else {
+        encode::encode(
+            run_profile.harness.request(),
+            test_case,
+            forward_context,
+            limits.max_request_bytes,
+        )?
+    };
     let timeout = Duration::from_secs(u64::from(timeout_secs));
     let checked_deadline = tokio::time::Instant::now() + timeout;
     let mut request = services.client.request(method, &http.url)?;
@@ -555,7 +336,7 @@ async fn invoke_inner(
     } else {
         now + timeout
     };
-    request = request.header(http::header::CONTENT_TYPE, "application/json");
+    request = request.header(http::header::CONTENT_TYPE, content_type);
     for (name, value) in &http.headers {
         request = request.header(name, value);
     }
@@ -577,12 +358,7 @@ async fn invoke_inner(
     let request = request
         .body(transport::Body::from(bytes::Bytes::from(request_body)))
         .map_err(|_| Failure::terminal(Kind::Configuration, "invalid agent HTTP request"))?;
-    let writer = if let Some(media) = run_profile
-        .agent
-        .config
-        .get("response_media_type")
-        .and_then(Value::as_str)
-    {
+    let writer = if let Some(media) = run_profile.harness.streamed_media() {
         let limit = limits
             .max_streamed_response_bytes
             .ok_or_else(|| Failure::terminal(Kind::Configuration, "media capture is disabled"))?;
@@ -625,7 +401,7 @@ async fn invoke_inner(
         output.streamed_body = Some(body);
         return Ok(output);
     }
-    let capture_limit = if format == AgentRequestFormat::Native && status.is_success() {
+    let capture_limit = if run_profile.harness.native() && status.is_success() {
         wire::MAX_OUTCOME_BYTES as u64
     } else {
         limits.max_response_bytes
@@ -653,7 +429,7 @@ async fn invoke_inner(
         .into());
     }
 
-    if format == AgentRequestFormat::Native {
+    if run_profile.harness.native() {
         let require_agent = match &run_profile.harness {
             Harness::DelegatedTrial { .. } => true,
             Harness::DirectProbe {
@@ -679,6 +455,8 @@ async fn invoke_inner(
                     .with_status(status.as_u16())
                     .into());
                 }
+                check_media(run_profile, Some(&evidence.content_type))
+                    .map_err(|e| e.with_status(status.as_u16()))?;
                 Ok(captured_output(vigilo::response::CapturedBody::new(
                     evidence.bytes,
                     Some(evidence.content_type),
@@ -692,8 +470,10 @@ async fn invoke_inner(
             .into()),
         };
     }
+    check_media(run_profile, captured.content_type())
+        .map_err(|e| e.with_status(status.as_u16()))?;
     if let Harness::DirectProbe {
-        executed_agent_pointer: Some(pointer),
+        executed_agent_source: Some(pointer),
         require_executed_agent,
         ..
     } = &run_profile.harness
@@ -710,8 +490,10 @@ async fn invoke_inner(
     }
 
     // Provider usage is independent of the evidence contract.
-    if format == AgentRequestFormat::OpenAiCompatibleChatCompletions
-        && let Ok(value) = serde_json::from_slice::<Value>(captured.bytes())
+    if matches!(
+        run_profile.harness.request(),
+        Some(vigilo::invocation::payload::Request::Chat(_))
+    ) && let Ok(value) = serde_json::from_slice::<Value>(captured.bytes())
     {
         observation.data.usage = diagnostics::chat_usage(&value);
     }
@@ -740,145 +522,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn validate_request_format_rejects_unknown_value() {
-        let profile: RunProfile = serde_yaml::from_str(
-            r#"
-profile_id: p
-profile_version: 1
-description: d
-defaults:
-  max_attempts: 1
-  request_timeout_secs: 30
-  fail_on_any_blocking_failure: true
-  min_execution_score: 0.5
-persistence:
-  mode: full
-  persist_raw_outputs: all
-  persist_evaluator_evidence: true
-agent:
-  provider: example
-  name: agent
-  config:
-    request_format: unsupported
-  version: "1.0.0"
-harness:
-  kind: direct_probe
-  completion:
-    kind: inline
-  http:
-    url: http://agent_vigilo_agent:8080/v1/chat/completions
-case_groups: []
-"#,
-        )
-        .unwrap();
-
-        let err = validate_request_format(&profile).unwrap_err();
-        assert!(err.to_string().contains(
-            "omit it for JSON input or use 'native' or 'openai_compatible_chat_completions'"
-        ));
-    }
-
-    #[test]
-    fn validate_request_format_rejects_non_string_value() {
-        let profile: RunProfile = serde_yaml::from_str(
-            r#"
-profile_id: p
-profile_version: 1
-description: d
-defaults:
-  max_attempts: 1
-  request_timeout_secs: 30
-  fail_on_any_blocking_failure: true
-  min_execution_score: 0.5
-persistence:
-  mode: full
-  persist_raw_outputs: all
-  persist_evaluator_evidence: true
-agent:
-  provider: example
-  name: agent
-  config:
-    request_format: 12
-  version: "1.0.0"
-harness:
-  kind: direct_probe
-  completion:
-    kind: inline
-  http:
-    url: http://agent_vigilo_agent:8080/v1/chat/completions
-case_groups: []
-"#,
-        )
-        .unwrap();
-
-        let err = validate_request_format(&profile).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "agent.config.request_format must be a string"
-        );
-    }
-
-    #[test]
-    fn openai_compatible_chat_request_uses_model_and_input_message() {
-        let profile: RunProfile = serde_yaml::from_str(
-            r#"
-profile_id: p
-profile_version: 1
-description: d
-defaults:
-  max_attempts: 1
-  request_timeout_secs: 30
-  fail_on_any_blocking_failure: true
-  min_execution_score: 0.5
-persistence:
-  mode: full
-  persist_raw_outputs: all
-  persist_evaluator_evidence: true
-agent:
-  provider: llama.cpp
-  name: qwen
-  model: qwen2.5-0.5b-instruct-q4_k_m.gguf
-  config:
-    request_format: openai_compatible_chat_completions
-    system_prompt: classify sentiment
-    max_tokens: 64
-  version: "1.0.0"
-harness:
-  kind: direct_probe
-  completion:
-    kind: inline
-  http:
-    url: http://agent_vigilo_agent:8080/v1/chat/completions
-case_groups: []
-"#,
-        )
-        .unwrap();
-        let test_case = TestCase {
-            id: "case-1".to_string(),
-            task_type: "classification".to_string(),
-            case_group: None,
-            input: json!({"user_message": "I love this product."}),
-            expected: Some(json!({"label": "positive"})),
-            context: None,
-            tags: Vec::new(),
-            metadata: Default::default(),
-        };
-
-        let body =
-            build_openai_compatible_chat_completions_request_body(&profile, &test_case).unwrap();
-
-        assert_eq!(
-            body.get("model").and_then(Value::as_str),
-            Some("qwen2.5-0.5b-instruct-q4_k_m.gguf")
-        );
-        assert_eq!(
-            body.pointer("/messages/1/content").and_then(Value::as_str),
-            Some("I love this product.")
-        );
-        assert!(body.get("case").is_none());
-        assert_eq!(body.get("stream").and_then(Value::as_bool), Some(false));
-    }
     fn fixture_profile() -> RunProfile {
         serde_yaml::from_str(
             r#"
@@ -923,74 +566,102 @@ case_groups: []
         }
     }
 
+    fn configured(request: Value, forward: bool) -> anyhow::Result<RunProfile> {
+        let mut profile = serde_json::to_value(fixture_profile())?;
+        profile["harness"]["request"] = request;
+        profile["harness"]["forward_case_context"] = json!(forward);
+        let profile = serde_json::from_value(profile)?;
+        validate_request_format(&profile)?;
+        Ok(profile)
+    }
+
     #[test]
-    fn chat_messages_reject_lossy_or_malformed_inputs() {
-        let profile = fixture_profile();
-        for input in [
-            json!({"messages":"wrong"}),
-            json!({"messages":null}),
-            json!({"messages":[{"role":42,"content":"hello"}]}),
-            json!({"messages":[{"role":"assistant","content":"hello","tool_calls":[]}]}),
-            json!({"messages":[{"role":"tool","content":"hello","tool_call_id":"call-1"}]}),
-            json!({"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}),
+    fn request_configuration_rejects_ambiguous_or_inaccessible_fields() {
+        for request in [
+            json!({"source":null}),
+            json!({"mapping":null}),
+            json!({"adapter":"unsupported"}),
+            json!({"guess":true}),
+            json!({"source":"expected.answer"}),
+            json!({"source":"[\"metadata\"]"}),
+            json!({"source":"assets.input.file"}),
+            json!({"source":"input","mapping":{"x":"input"}}),
+            json!({"mapping":{"x":"input","x.y":"input"}}),
+            json!({"mapping":{"x":"input","[\"x\"]":"input"}}),
+            json!({"mapping":{"x[0]":"input"}}),
+            json!({"mapping":{}}),
+            json!({"media_type":"application/xml"}),
+            json!({"media_type":"multipart/form-data","mapping":{"x\r":"input"}}),
+            json!({"source":"context.secret"}),
+            json!({"adapter":"openai_compatible_chat_completions","source":"input"}),
         ] {
-            assert!(
-                build_openai_compatible_chat_messages(&profile, &fixture_case(input.clone()))
-                    .is_err(),
-                "{input}"
+            assert!(configured(request.clone(), false).is_err(), "{request}")
+        }
+        assert!(configured(json!({}), true).is_err());
+        assert!(configured(json!({"adapter":"native"}), true).is_ok());
+        for key in ["model", "config", "response"] {
+            let mut p = serde_json::to_value(fixture_profile()).unwrap();
+            p["agent"][key] = json!({});
+            assert!(serde_json::from_value::<RunProfile>(p).is_err());
+        }
+    }
+    #[test]
+    fn encoders_select_only_authorized_fields_and_charge_wire_bytes() {
+        let mut case =
+            fixture_case(json!({"a.b":[null,true,{"x":42}],"prompt":" é+&\n","secret":"never"}));
+        case.context = Some(json!({"tag":"safe","secret":"never"}));
+        for (request, forward, expected) in [
+            (
+                json!({"mapping":{"msg.data":"input[\"a.b\"]","tag":"context.tag"}}),
+                true,
+                r#"{"msg":{"data":[null,true,{"x":42}]},"tag":"safe"}"#,
+            ),
+            (json!({"source":"input[\"a.b\"][0]"}), false, "null"),
+            (
+                json!({"source":"input.prompt","media_type":"text/plain"}),
+                false,
+                " é+&\n",
+            ),
+            (
+                json!({"mapping":{"q.text":"input.prompt"},"media_type":"application/x-www-form-urlencoded"}),
+                false,
+                "q.text=+%C3%A9%2B%26%0A",
+            ),
+        ] {
+            let p = configured(request, forward).unwrap();
+            let encode = |n| encode::encode(p.harness.request(), &case, forward, n);
+            assert_eq!(
+                encode(expected.len() as u64).unwrap().1,
+                expected.as_bytes()
             );
+            assert!(encode(expected.len() as u64 - 1).is_err());
         }
-    }
-
-    #[test]
-    fn direct_probe_requires_a_contract_for_context() {
-        let mut profile = fixture_profile();
-        let Harness::DirectProbe {
-            forward_case_context,
-            ..
-        } = &mut profile.harness
-        else {
-            unreachable!()
-        };
-        *forward_case_context = true;
-        for config in [
-            json!({}),
-            json!({"request_format": "openai_compatible_chat_completions"}),
+        for source in [
+            "input.missing",
+            "input[\"a.b\"][3]",
+            "input[\"a.b\"][0]",
+            "input.prompt.key",
         ] {
-            profile.agent.config = config;
-            let error = validate_request_format(&profile).unwrap_err();
-            assert!(error.to_string().contains("forward_case_context"));
+            let p = configured(json!({"source":source,"media_type":"text/plain"}), false).unwrap();
+            let e = encode::encode(p.harness.request(), &case, false, 500).unwrap_err();
+            assert!(!e.to_string().contains("never"));
         }
-        profile.agent.config = json!({"request_format":"native"});
-        validate_request_format(&profile).unwrap();
     }
-
     #[test]
-    fn chat_request_preserves_text_order_and_selected_options() {
-        let mut profile = fixture_profile();
-        profile.agent.config = json!({"request_format":"openai_compatible_chat_completions","system_prompt":"system","temperature":0.3,"top_p":0.8,"min_p":0.1,"max_tokens":64,"stop":["END"],"seed":42,"response_format":{"type":"json_object"},"presence_penalty":0.2,"frequency_penalty":0.1,"repeat_penalty":1.1});
-        let case = fixture_case(
-            json!({"messages":[{"role":"assistant","content":"prior"},{"content":"next"}]}),
-        );
-        let body = build_openai_compatible_chat_completions_request_body(&profile, &case).unwrap();
+    fn chat_requires_a_selected_string_and_explicit_model() {
+        let p=configured(json!({"adapter":"openai_compatible_chat_completions","model":"requested","source":"input.prompt","system_prompt":"system","max_tokens":42}),false).unwrap();
+        let encode = |v| encode::encode(p.harness.request(), &fixture_case(v), false, 2048);
+        let (_, body) = encode(json!({"prompt":"hi","user_message":"ignored"})).unwrap();
         assert_eq!(
-            body["messages"],
-            json!([{"role":"system","content":"system"},{"role":"assistant","content":"prior"},{"role":"user","content":"next"}])
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"model":"requested","stream":false,"max_tokens":42,"messages":[{"role":"system","content":"system"},{"role":"user","content":"hi"}]})
         );
-        assert_eq!(body["model"], "model");
-        assert_eq!(body["stream"], false);
-        for (key, value) in profile.agent.config.as_object().unwrap() {
-            if key != "request_format" && key != "system_prompt" {
-                assert_eq!(&body[key], value);
-            }
-        }
-        assert!(!body.to_string().contains("must not reach the agent"));
-        for (input, text) in [
-            (json!({"user_message":"hello","prompt":"ignored"}), "hello"),
-            (json!({"prompt":"prompt"}), "prompt"),
-            (json!({"x":1}), "{\"x\":1}"),
+        for v in [
+            json!({"user_message":"ignored"}),
+            json!({"prompt":42}),
+            json!({"prompt":[{"content":"hi"}]}),
         ] {
-            assert_eq!(input_text_for_chat(&fixture_case(input)).unwrap(), text);
+            assert!(encode(v).is_err());
         }
     }
 }

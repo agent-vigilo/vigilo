@@ -309,7 +309,7 @@ mod tests {
             ("base64", "//8=".into(), false),
             ("inline_text", "".into(), false),
         ] {
-            let config = serde_json::from_value(json!({"schema_version":"1.0.0","interpretation":{"format":"json","mapping":{"items":[{"mode":"single","item":{"type":"message","content":[{"media_type":"text/plain","source":{"representation":representation,"selection":{"pointer":"/text"}}}]}}]}}})).unwrap();
+            let config = serde_json::from_value(json!({"schema_version":"1.0.0","interpretation":{"format":"json","mapping":{"items":[{"mode":"single","item":{"type":"message","content":[{"media_type":"text/plain","source":{"representation":representation,"selection":{"source": "text"}}}]}}]}}})).unwrap();
             let body = vigilo::response::CapturedBody::new(
                 serde_json::to_vec(&json!({"text":text})).unwrap(),
                 None,
@@ -345,8 +345,8 @@ mod tests {
         .unwrap();
         let evaluator = PreparedEvaluator::compile(&runtime, &bytes, &current_identity()).unwrap();
         let config = serde_json::from_value(json!({"schema_version":"1.0.0","interpretation":{"format":"json","mapping":{"items":[
-            {"mode":"single","item":{"type":"message","content":[{"media_type":"text/plain","source":{"representation":"inline_text","selection":{"pointer":"/text"}}}]}},
-            {"mode":"single","item":{"type":"tool_call","name":{"source":"literal","value":"tool"},"arguments":{"media_type":"application/octet-stream","source":{"representation":"base64","selection":{"pointer":"/data"}}}}}
+            {"mode":"single","item":{"type":"message","content":[{"media_type":"text/plain","source":{"representation":"inline_text","selection":{"source": "text"}}}]}},
+            {"mode":"single","item":{"type":"tool_call","name":{"source":"literal","value":"tool"},"arguments":{"media_type":"application/octet-stream","source":{"representation":"base64","selection":{"source": "data"}}}}}
         ]}}})).unwrap();
         for (body, mapped) in [
             (br#"{"text":"hello","data":"AP8qCg=="}"#.to_vec(), true),

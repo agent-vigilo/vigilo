@@ -254,7 +254,7 @@ fn select<'a, 'data>(
     node: &'a Node<'data>,
     selection: &Selection,
 ) -> Result<Option<&'a Node<'data>>> {
-    let selected = node.pointer(selection.pointer.as_str())?;
+    let selected = node.select(&selection.source)?;
     if selected.is_none() && selection.required {
         Err(MappingError::new(ErrorKind::MissingField))
     } else {
@@ -319,6 +319,61 @@ fn map_item(
     budget: &mut Budget,
 ) -> Result<OutputItem<MappedSource>> {
     Ok(match template {
+        ItemTemplate::Selected { source, id, role } => {
+            let selected = root
+                .select(source)?
+                .ok_or_else(|| MappingError::new(ErrorKind::MissingField))?;
+            Budget::add(&mut budget.parts, 1, budget.limits.max_parts)?;
+            let (media_type, source) = match &selected.kind {
+                Kind::String(value) => (
+                    "text/plain",
+                    MappedSource::InlineText {
+                        text: budget.text(value)?,
+                    },
+                ),
+                _ => ("application/json", fragment(selected, original, budget)?),
+            };
+            OutputItem::Message {
+                id: optional_string(root, id.as_ref(), budget)?,
+                role: role
+                    .as_ref()
+                    .map(|s| map_string(root, s, budget))
+                    .transpose()?
+                    .flatten(),
+                content: vec![ContentPart {
+                    media_type: budget.text(media_type)?,
+                    source,
+                }],
+            }
+        }
+        ItemTemplate::Projected { fields } => {
+            Budget::add(&mut budget.parts, 1, budget.limits.max_parts)?;
+            Budget::add(&mut budget.resources, 1, budget.limits.max_resources)?;
+            let projection = fields.project(
+                MappingError::new(ErrorKind::InvalidConfiguration),
+                |_, selector| {
+                    root.select(selector)?
+                        .map(|v| v.raw)
+                        .ok_or_else(|| MappingError::new(ErrorKind::MissingField))
+                },
+            )?;
+            let media_type = budget.text("application/json")?;
+            let mut writer = ProjectionWriter {
+                budget,
+                bytes: Vec::new(),
+            };
+            serde_json::to_writer(&mut writer, &projection)
+                .map_err(|_| MappingError::new(ErrorKind::LimitExceeded))?;
+            let body = CapturedBody::new(writer.bytes, Some(media_type.clone()));
+            OutputItem::Message {
+                id: None,
+                role: None,
+                content: vec![ContentPart {
+                    media_type,
+                    source: MappedSource::Resource { body },
+                }],
+            }
+        }
         ItemTemplate::Message { id, role, content } => OutputItem::Message {
             id: optional_string(root, id.as_ref(), budget)?,
             role: role
@@ -414,21 +469,7 @@ fn map_part(
         (ContentMappingSource::InlineText { .. }, Some(node)) => MappedSource::InlineText {
             text: budget.text(string(node)?)?,
         },
-        (ContentMappingSource::JsonValue { .. }, Some(node)) => {
-            budget.output(node.raw.get().len())?;
-            let offset = (node.raw.get().as_ptr() as usize)
-                .checked_sub(original.bytes().as_ptr() as usize)
-                .filter(|offset| {
-                    offset
-                        .checked_add(node.raw.get().len())
-                        .is_some_and(|end| end <= original.bytes().len())
-                })
-                .ok_or_else(|| MappingError::new(ErrorKind::InvalidJson))?;
-            MappedSource::BodyRange {
-                offset: offset as u64,
-                byte_length: node.raw.get().len() as u64,
-            }
-        }
+        (ContentMappingSource::JsonValue { .. }, Some(node)) => fragment(node, original, budget)?,
         (ContentMappingSource::JsonString { .. }, Some(node)) => {
             let value = string(node)?;
             json::parse(value.as_bytes(), budget)?;
@@ -471,4 +512,38 @@ fn map_part(
         _ => unreachable!("selected content always has a node"),
     };
     Ok(Some(ContentPart { media_type, source }))
+}
+
+fn fragment(node: &Node<'_>, original: &CapturedBody, budget: &mut Budget) -> Result<MappedSource> {
+    budget.output(node.raw.get().len())?;
+    let offset = (node.raw.get().as_ptr() as usize)
+        .checked_sub(original.bytes().as_ptr() as usize)
+        .filter(|offset| {
+            offset
+                .checked_add(node.raw.get().len())
+                .is_some_and(|end| end <= original.bytes().len())
+        })
+        .ok_or_else(|| MappingError::new(ErrorKind::InvalidJson))?;
+    Ok(MappedSource::BodyRange {
+        offset: offset as u64,
+        byte_length: node.raw.get().len() as u64,
+    })
+}
+
+/// Charge the complete serialized object, including keys, escaping and separators.
+struct ProjectionWriter<'a> {
+    budget: &'a mut Budget,
+    bytes: Vec<u8>,
+}
+impl std::io::Write for ProjectionWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.budget
+            .output(buf.len())
+            .map_err(std::io::Error::other)?;
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }

@@ -61,6 +61,7 @@ serde_json = { version = "1.0.149", features = ["raw_value"] }
 serde_yaml = "0.9"
 tar = "0.4"
 flate2 = "1"
+url = "2.5.8"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 percent-encoding = "2.3.2"
 http = "1"
@@ -83,7 +84,6 @@ cargo_metadata = "0.23.1"
 anstream = { version = "1.0.0", default-features = false }
 h2 = "0.4.20"
 sha2 = "0.10"
-url = "2.5.8"
 
 [features]
 default = []

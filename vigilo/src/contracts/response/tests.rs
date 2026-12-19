@@ -21,28 +21,56 @@ fn raw_and_json_are_explicit_and_versions_fail_closed() {
 }
 
 #[test]
-fn pointers_preserve_literal_meaning_and_validate_escapes() {
-    for value in ["", "/", "/answer", "/a~1b/~0/0", "/雪", "/a b"] {
-        assert_eq!(JsonPointer::new(value.into()).unwrap().as_str(), value);
+fn selectors_are_typed_and_bounded() {
+    use crate::invocation::selector::Selector;
+    for value in [
+        "input",
+        "a[0].text",
+        r#"["雪"]["a.b"]"#,
+        r#"x["a\"b"]"#,
+        "[999999]",
+    ] {
+        let path = Selector::new(value.into()).unwrap();
+        assert_eq!(serde_json::to_value(path).unwrap(), value);
     }
-    for value in ["answer", "#/answer", "/~", "/~2", "/~~0"] {
-        assert!(JsonPointer::new(value.into()).is_err(), "{value}");
+    for value in [
+        "",
+        "/answer",
+        "x.",
+        "x..y",
+        "x.[1]",
+        "x[-1]",
+        "x[+1]",
+        "x[01]",
+        "x[1000000]",
+        "x[1]y",
+        "x[*]",
+        "x[]",
+        "x['a']",
+        "x[",
+        "x[1",
+        "x.*",
+        "$.key",
+    ] {
+        assert!(Selector::new(value.into()).is_err(), "{value}");
     }
-    assert!(JsonPointer::new(format!("/{}", "x".repeat(4095))).is_ok());
-    assert!(JsonPointer::new(format!("/{}", "x".repeat(4096))).is_err());
+    assert!(Selector::new("a".repeat(4096)).is_ok());
+    assert!(Selector::new("a".repeat(4097)).is_err());
+    assert!(Selector::new("[0]".repeat(64)).is_ok());
+    assert!(Selector::new("[0]".repeat(65)).is_err());
 }
 
 fn message() -> serde_json::Value {
     json!({"mode":"single","item":{"type":"message","content":[{
         "media_type":"text/plain", "source":{"representation":"inline_text",
-        "selection":{"pointer":"/answer"}}}]}})
+        "selection":{"source": "answer"}}}]}})
 }
 
 #[test]
 fn mappings_keep_declared_order_types_and_required_defaults() {
-    let value = json!({"items":[message(), {"mode":"each", "source":{"pointer":"/results"},
-        "item":{"type":"tool_result", "call_id":{"pointer":"/id", "required":false},
-        "content":[], "is_error":{"pointer":"/failed"}}}]});
+    let value = json!({"items":[message(), {"mode":"each", "source":{"source": "results"},
+        "item":{"type":"tool_result", "call_id":{"source": "id", "required":false},
+        "content":[], "is_error":{"source": "failed"}}}]});
     let mapping: JsonMapping = serde_json::from_value(value).unwrap();
     assert!(matches!(mapping.items[0], ItemMapping::Single { .. }));
     let ItemMapping::Each { source, .. } = &mapping.items[1] else {
@@ -57,7 +85,7 @@ fn mappings_keep_declared_order_types_and_required_defaults() {
     );
     for wrong in [json!(null), json!(123), json!(true)] {
         let mut invalid = message();
-        invalid["item"]["content"][0]["source"]["selection"]["pointer"] = wrong;
+        invalid["item"]["content"][0]["source"]["selection"]["source"] = wrong;
         assert!(serde_json::from_value::<JsonMapping>(json!({"items":[invalid]})).is_err());
     }
     let mut invalid = message();

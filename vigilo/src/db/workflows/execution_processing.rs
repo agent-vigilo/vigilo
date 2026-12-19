@@ -956,14 +956,20 @@ async fn evaluate_case_execution(
                 provenance.clone(),
                 run_profile.persistence.mode.clone(),
                 None,
-                run_profile.agent.response.as_ref(),
+                run_profile.harness.configuration(),
                 None,
             )?,
         );
         response::validate_limits(context.agent_http_limits(), run_profile)?;
         let test_case = make_test_case(case)?;
         let output = match &allocation.deferred_output {
-            Some(input) => input.output()?,
+            Some(input) => {
+                let output = input.output()?;
+                if let Some(body) = &output.captured_body {
+                    agent_client::check_media(run_profile, body.content_type())?;
+                }
+                output
+            }
             None => {
                 anyhow::ensure!(
                     run_profile.harness.is_inline(),
@@ -2179,14 +2185,11 @@ mod tests {
             },
             scorecard: Default::default(),
             agent: AgentProfile {
-                response: None,
                 provider: "example".to_string(),
                 name: "agent".to_string(),
                 version: Some("1.0.0".into()),
-                model: None,
                 prompt_config_id: None,
                 prompt_config_version: None,
-                config: json!({}),
             },
             harness: crate::invocation::profile::Harness::DirectProbe {
                 http: HttpEndpoint {
@@ -2203,7 +2206,9 @@ mod tests {
                 completion: crate::invocation::profile::Completion::Inline {},
                 capabilities: None,
                 require_executed_agent: false,
-                executed_agent_pointer: None,
+                executed_agent_source: None,
+                request: None,
+                response: None,
                 forward_case_context: false,
             },
             case_groups: groups,

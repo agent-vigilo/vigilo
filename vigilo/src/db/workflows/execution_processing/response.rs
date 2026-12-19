@@ -70,18 +70,13 @@ pub(crate) async fn prepare(
     profile: &RunProfile,
     provenance: Provenance,
 ) -> anyhow::Result<(AgentOutput, RetainedResponse)> {
-    let configuration = profile.agent.response.clone();
+    let configuration = profile.harness.configuration().cloned();
     let retention = profile.persistence.mode.clone();
     if let Some(stream) = &output.streamed_body {
         anyhow::ensure!(
             output.captured_body.is_none()
                 && output.mapping.is_none()
-                && profile
-                    .agent
-                    .config
-                    .get("response_media_type")
-                    .and_then(|v| v.as_str())
-                    == Some(stream.media()),
+                && profile.harness.streamed_media() == Some(stream.media()),
             "streamed response identity mismatch"
         );
         let packet = RetainedResponse::capture_stream(
@@ -146,8 +141,8 @@ mod tests {
         let mut profile: RunProfile = serde_json::from_value(json!({
             "profile_id":"test","profile_version":"1","description":"",
             "defaults":{"max_attempts":1,"request_timeout_secs":2,"fail_on_any_blocking_failure":true,"min_execution_score":0.5},
-            "harness":{"kind":"direct_probe","http":{"url":"http://localhost"},"completion":{"kind":"inline"}},
-            "agent":{"provider":"test","name":"test","version":"1.0.0","response":{"schema_version":"1.0.0","interpretation":{"format":"json","mapping":{"items":[{"mode":"single","item":{"type":"message","content":[{"media_type":"text/plain","source":{"representation":"inline_text","selection":{"pointer":"/text"}}}]}}]}}}},
+            "harness":{"kind":"direct_probe","response":{"source":"text"},"http":{"url":"http://localhost"},"completion":{"kind":"inline"}},
+            "agent":{"provider":"test","name":"test","version":"1.0.0"},
             "case_groups":[]
         })).unwrap();
         let ceilings = crate::agent_client::limits::Limits {
@@ -168,8 +163,15 @@ mod tests {
         assert!(validate_limits(Default::default(), &profile).is_err());
         profile.harness.http_mut().max_response_bytes = None;
         validate_limits(Default::default(), &profile).unwrap();
-        profile.agent.config = serde_json::json!({"response_media_type":"image/png"});
-        let saved_response = profile.agent.response.take();
+        let saved = profile.clone();
+        let set_response = |p: &mut RunProfile, v: serde_json::Value| {
+            let crate::invocation::profile::Harness::DirectProbe { response, .. } = &mut p.harness
+            else {
+                unreachable!()
+            };
+            *response = Some(serde_json::from_value(v).unwrap());
+        };
+        set_response(&mut profile, json!({"media_type":"image/png"}));
         let media = crate::agent_client::limits::Limits {
             max_streamed_response_bytes: Some(16_777_216),
             ..Default::default()
@@ -180,9 +182,13 @@ mod tests {
         profile.harness.http_mut().max_response_bytes = Some(16_777_217);
         assert!(validate_limits(media, &profile).is_err());
         profile.harness.http_mut().max_response_bytes = None;
-        profile.agent.response = saved_response;
-        assert!(validate_limits(media, &profile).is_err());
-        profile.agent.config = serde_json::json!({});
+        profile = saved;
+        assert!(
+            serde_json::from_value::<crate::invocation::payload::Response>(
+                json!({"media_type":"image/png","source":"text"})
+            )
+            .is_err()
+        );
         let provenance = Provenance {
             run_id: uuid::Uuid::new_v4(),
             execution_id: uuid::Uuid::new_v4(),
@@ -220,9 +226,10 @@ mod tests {
         }
         // A small body can expand into too much retained metadata. Reject the
         // mapping atomically, while retaining the exact original for raw consumers.
-        profile.agent.response = Some(serde_json::from_value(json!({"schema_version":"1.0.0","interpretation":{"format":"json","mapping":{"items":[{
-            "mode":"each","source":{"pointer":"/rows"},"item":{"type":"message","id":{"pointer":"/id"},"content":[]}
-        }]}}})).unwrap());
+        set_response(
+            &mut profile,
+            json!({"items":[{"type":"message","each":"rows","id":{"source":"id"},"content":[]}]}),
+        );
         let bytes =
             serde_json::to_vec(&json!({"rows": vec![json!({"id": "x".repeat(1024)}); 2048]}))
                 .unwrap();

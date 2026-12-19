@@ -593,18 +593,17 @@ to accept up to 16 MiB, set this in `System.toml`.
 max_streamed_response_bytes = 16777216
 ```
 
-Declare the exact successful response type in the profile's `agent` section.
+Declare the successful response type under `harness` in the profile.
 
 ```yaml
-config:
-  response_media_type: image/png
+response:
+  media_type: image/png
 ```
 
-Use `image/png` or `video/mp4` with an inline Direct Probe. Leave
-`request_format` unset to send the case input as JSON. The worker
+Use `image/png` or `video/mp4` with a non-native inline Direct Probe. The worker
 checks the response Content-Type and streams the decoded bytes. It does
 not infer the type or validate the media codec. Use an evaluator that
-reads the original body. Omit JSON mapping and executed-agent pointers.
+reads the original body. Omit JSON mapping and executed-agent selectors.
 A profile can lower the media ceiling with `harness.http.max_response_bytes`.
 Error responses remain subject to the buffered limit.
 

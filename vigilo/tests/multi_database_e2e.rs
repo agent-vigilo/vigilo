@@ -706,7 +706,7 @@ async fn inline_harnesses_score_only_evidence_from_the_requested_target() -> any
         profile["agent"]["name"] = json!(name);
         profile["harness"]["kind"] = json!(kind);
         if kind == "direct_probe" {
-            profile["agent"]["config"]["request_format"] = json!("native");
+            profile["harness"]["request"]["adapter"] = json!("native");
         }
         fs::write(&profile_path, serde_json::to_vec(&profile)?)?;
         fs::write(&dataset_path, dataset_yaml(1, CaseMode::Passing))?;
@@ -1135,6 +1135,43 @@ async fn exhausted_shard_preserves_healthy_results_and_finalizes_partial_report(
     Ok(())
 }
 
+/// Check both public authoring paths against the same published evaluator.
+/// Validation and evidence replay never contact the example model endpoint.
+fn check_example_mappings(config: &IntegrationConfig) -> anyhow::Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let validated = run_vigilo_json(
+        config,
+        PRIMARY_ALIAS,
+        "single-default",
+        [
+            "run",
+            "validate",
+            "--profile-file",
+            path_arg(&root.join("example/profile.yaml"))?,
+            "--dataset-file",
+            path_arg(&root.join("example/dataset.yaml"))?,
+        ],
+    )?;
+    assert_eq!(validated["data"]["valid"], true);
+    let scored = run_vigilo_json(
+        config,
+        PRIMARY_ALIAS,
+        "single-default",
+        [
+            "evaluator",
+            "test",
+            SENTIMENT_EVALUATOR_REF,
+            "--input-file",
+            path_arg(&root.join("evaluators/sentiment-basic-en/example-input.json"))?,
+        ],
+    )?;
+    assert_eq!(
+        scored["data"]["output"]["outcome"],
+        json!({"kind":"completed","value":{"kind":"ordinal","value":"positive"}})
+    );
+    Ok(())
+}
+
 /// The document cap must stop parsing before schema checks. A larger
 /// versioned JSONL source should still yield a compact, content-free result.
 fn check_validation_files(config: &IntegrationConfig, profile: &str) -> anyhow::Result<()> {
@@ -1235,6 +1272,7 @@ async fn unpublished_evaluator_is_rejected() -> anyhow::Result<()> {
         1
     );
     check_validation_files(&fixture.config, &valid_profile)?;
+    check_example_mappings(&fixture.config)?;
     assert_eq!(validated["meta"]["dataset_cases"], 1);
     assert_eq!(
         validated["meta"]["executability"]["expected_evaluator_execution_count"],
@@ -2533,24 +2571,18 @@ persistence:
 agent:
   provider: integration
   name: mock-agent
-  response:
-    schema_version: 1.0.0
-    interpretation:
-      format: json
-      mapping:
-        items:
-          - mode: single
-            item:
-              type: message
-              content:
-                - media_type: text/plain
-                  source:
-                    representation: inline_text
-                    selection:
-                      pointer: /text
   version: "1.0.0"
 harness:
   kind: direct_probe
+  response:
+    items:
+      - type: message
+        content:
+          - media_type: text/plain
+            source:
+              representation: inline_text
+              selection:
+                source: text
   completion:
     kind: inline
   http:

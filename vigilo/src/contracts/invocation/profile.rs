@@ -11,6 +11,11 @@ use serde::{
     Serialize,
 };
 
+use super::payload::{
+    Request,
+    Response,
+};
+
 /// Maximum decoded size of an explicitly streamed inline media response.
 pub const MAX_STREAMED_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -58,16 +63,40 @@ impl Profile {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Harness {
     DirectProbe {
+        #[serde(
+            default,
+            deserialize_with = "super::payload::present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        request: Option<Request>,
+        #[serde(
+            default,
+            deserialize_with = "super::payload::present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        response: Option<Response>,
         http: HttpEndpoint,
         completion: Completion,
         capabilities: Option<Capabilities>,
         #[serde(default)]
         require_executed_agent: bool,
-        executed_agent_pointer: Option<crate::response::JsonPointer>,
+        executed_agent_source: Option<super::selector::Selector>,
         #[serde(default)]
         forward_case_context: bool,
     },
     DelegatedTrial {
+        #[serde(
+            default,
+            deserialize_with = "super::payload::present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        request: Option<Request>,
+        #[serde(
+            default,
+            deserialize_with = "super::payload::present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        response: Option<Response>,
         http: HttpEndpoint,
         completion: Completion,
         capabilities: Option<Capabilities>,
@@ -77,6 +106,39 @@ pub enum Harness {
 }
 
 impl Harness {
+    pub fn request(&self) -> Option<&Request> {
+        match self {
+            Self::DirectProbe { request, .. } | Self::DelegatedTrial { request, .. } => {
+                request.as_ref()
+            }
+        }
+    }
+    pub fn response(&self) -> Option<&Response> {
+        match self {
+            Self::DirectProbe { response, .. } | Self::DelegatedTrial { response, .. } => {
+                response.as_ref()
+            }
+        }
+    }
+    pub fn configuration(&self) -> Option<&crate::response::ResponseConfiguration> {
+        self.response().map(Response::configuration)
+    }
+    pub fn native(&self) -> bool {
+        !self.is_inline()
+            || matches!(self, Self::DelegatedTrial { .. })
+            || matches!(self.request(), Some(Request::Native { .. }))
+    }
+    pub fn streamed_media(&self) -> Option<&str> {
+        if self.native() {
+            return None;
+        }
+        match self.response()?.media_type()? {
+            m if m.eq_ignore_ascii_case("image/png") => Some("image/png"),
+            m if m.eq_ignore_ascii_case("video/mp4") => Some("video/mp4"),
+            _ => None,
+        }
+    }
+
     /// Endpoint and limits for the initial invocation request.
     pub fn http(&self) -> &HttpEndpoint {
         match self {
@@ -111,19 +173,22 @@ impl Harness {
 
     /// Checks the harness destinations and the selected completion requirements.
     pub fn validate(&self, callback_available: bool) -> Result<()> {
+        if self.streamed_media().is_some() {
+            return self.validate_streamed_media();
+        }
         self.validate_endpoint(callback_available, super::wire::MAX_EVIDENCE_BYTES as u64)
     }
 
     /// Check an explicitly selected raw media harness. The caller also validates
     /// the request format, media type and deployment's streaming ceiling.
-    pub fn validate_streamed_media(&self) -> Result<()> {
+    fn validate_streamed_media(&self) -> Result<()> {
         ensure!(
             matches!(
                 self,
                 Self::DirectProbe {
                     completion: Completion::Inline {},
                     require_executed_agent: false,
-                    executed_agent_pointer: None,
+                    executed_agent_source: None,
                     ..
                 }
             ),
@@ -148,6 +213,55 @@ impl Harness {
             } => (http, completion, capabilities),
         };
         http.validate(ceiling)?;
+        if let Self::DirectProbe {
+            require_executed_agent,
+            executed_agent_source,
+            ..
+        } = self
+        {
+            if self.native() {
+                anyhow::ensure!(
+                    executed_agent_source.is_none(),
+                    "native outcomes have a fixed executed_agent field"
+                );
+            } else {
+                anyhow::ensure!(
+                    !require_executed_agent || executed_agent_source.is_some(),
+                    "required executed_agent needs an explicit response source"
+                );
+            }
+        }
+
+        ensure!(
+            !http.headers.keys().any(|h| [
+                "content-type",
+                "content-length",
+                "content-encoding",
+                "transfer-encoding"
+            ]
+            .iter()
+            .any(|name| h.eq_ignore_ascii_case(name))),
+            "harness.http.headers cannot override body encoding or framing"
+        );
+        if self.native() {
+            ensure!(
+                matches!(self.request(), None | Some(Request::Native { .. })),
+                "harness.request requires the native protocol for deferred or delegated calls"
+            );
+        } else if let Self::DirectProbe {
+            forward_case_context,
+            ..
+        } = self
+        {
+            if let Some(request) = self.request() {
+                request.validate(*forward_case_context)?
+            } else {
+                ensure!(
+                    !forward_case_context,
+                    "forward_case_context requires explicit context selection"
+                )
+            }
+        }
         match completion {
             Completion::Inline {} => {
                 ensure!(

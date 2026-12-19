@@ -203,9 +203,9 @@ pub fn write_run_inputs_with_payload(
     let mut dataset = directory.join("dataset.yaml");
     let mut profile_value = profile_value(fixture, identity, agent_url, evaluator_count);
     if !fixture.response_mapping {
-        profile_value["agent"]
+        profile_value["harness"]
             .as_object_mut()
-            .expect("agent object")
+            .expect("harness object")
             .remove("response");
     }
     let dataset_value = dataset_value(identity, case_count, payload_bytes);
@@ -278,16 +278,9 @@ fn profile_value(
             "provider": "vigilo-performance",
             "name": "deterministic-agent",
             "version": "1.0.0",
-            "response": {
-                "schema_version": "1.0.0",
-                "interpretation": {"format": "json", "mapping": {"items": [{
-                    "mode": "single", "item": {"type": "message", "content": [{
-                        "media_type": "text/plain", "source": {"representation": "inline_text", "selection": {"pointer": "/text"}}
-                    }]}
-                }]}}
-            }
         },
         "harness": {
+            "response": {"source": "text"},
             "kind": "direct_probe",
             "completion": {"kind": "inline"},
             "http": {"url": agent_url}
@@ -462,7 +455,11 @@ mod response_fixture_tests {
             .unwrap();
             let profile: serde_json::Value =
                 serde_yaml::from_str(&std::fs::read_to_string(inputs.profile).unwrap()).unwrap();
-            assert_eq!(profile["agent"].get("response").is_some(), enabled);
+            assert_eq!(profile["harness"].get("response").is_some(), enabled);
+            assert!(profile["agent"].get("response").is_none());
+            if enabled {
+                assert_eq!(profile["harness"]["response"]["source"], "text");
+            }
         }
     }
 }

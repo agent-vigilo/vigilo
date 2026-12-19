@@ -8,6 +8,6 @@ The [quickstart](https://agentvigilo.com/docs/guides/getting-started) runs this 
 | [dataset.yaml](dataset.yaml) | Two classification cases with the `sentiment_classification` case group. |
 | `models/qwen2.5-0.5b-instruct-q4_k_m.gguf` | The model file you supply at this path relative to the repository root. |
 
-The Direct Probe worker sends each case to `http://agent:8080/v1/chat/completions` on the Compose network. The agent rewrites the message. The profile maps `/choices/0/message/content` to the text that the official `vigilo/sentiment-basic-en:0.1.0` evaluator scores.
+The Direct Probe worker sends each case to `http://agent:8080/v1/chat/completions` on the Compose network. The agent rewrites the message. The profile maps `choices[0].message.content` to the text that the official `vigilo/sentiment-basic-en:0.1.0` evaluator scores.
 
 The evaluator returns an ordinal label. The profile maps positive to 1, neutral to 0.5, and negative to 0. Each execution needs a score of at least 0.85. The `quality_release` gate also requires complete coverage, no errors or abstentions, and a mean quality score of at least 0.85. See the [normalization reference](../web/docs/configuration/measurement-normalization.mdx) for other measurement types.

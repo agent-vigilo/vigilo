@@ -3,7 +3,7 @@
 //! Syntax validation precedes bounded tree construction. Every nested fragment
 //! consumes the shared parsing budget, including JSON decoded from strings.
 //! Objects reject duplicate decoded keys; numbers remain borrowed tokens instead
-//! of floating-point values. Pointer traversal distinguishes absent members from
+//! of floating-point values. Selector traversal distinguishes absent members from
 //! invalid parent types. This module owns no response resources or host handles.
 
 use std::collections::BTreeMap;
@@ -38,28 +38,16 @@ pub(super) enum Kind<'a> {
 }
 impl Node<'_> {
     /// Missing members may be optional; traversing a scalar is always a shape error.
-    pub fn pointer(&self, pointer: &str) -> Result<Option<&Self>> {
-        if pointer.is_empty() {
-            return Ok(Some(self));
-        }
+    pub fn select(
+        &self,
+        selector: &crate::invocation::selector::Selector,
+    ) -> Result<Option<&Self>> {
+        use crate::invocation::selector::Segment;
         let mut node = self;
-        for token in pointer[1..].split('/') {
-            let token = token.replace("~1", "/").replace("~0", "~");
-            let selected = match &node.kind {
-                Kind::Object(values) => values.get(&token),
-                Kind::Array(values) => {
-                    if token != "0"
-                        && (token.starts_with('0')
-                            || token.is_empty()
-                            || !token.bytes().all(|b| b.is_ascii_digit()))
-                    {
-                        return Ok(None);
-                    }
-                    token
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|index| values.get(index))
-                }
+        for token in selector.segments() {
+            let selected = match (&node.kind, token) {
+                (Kind::Object(values), Segment::Key(key)) => values.get(key),
+                (Kind::Array(values), Segment::Index(index)) => values.get(*index),
                 _ => return Err(MappingError::new(ErrorKind::WrongType)),
             };
             let Some(selected) = selected else {

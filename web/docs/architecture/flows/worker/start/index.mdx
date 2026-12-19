@@ -33,6 +33,8 @@ for that worker.
 
 Both worker modes use the same [chunk processing and settlement rules](../index.mdx#processing-a-chunk).
 
+The worker [selects and encodes the request](/docs/configuration/run-profile/#request-format-support) before resolving credentials. A missing request field prevents the call. A failed response mapping preserves original evidence and never triggers another call.
+
 With full retention, the worker reserves and verifies [response objects](/docs/architecture/state/response-evidence/)
 before it commits their references. Summary retention skips the upload.
 

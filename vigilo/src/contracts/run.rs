@@ -27,6 +27,7 @@ fn default_true() -> bool {
 
 /// Run profile used by `vigilo run validate`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RunProfile {
     /// Stable profile identifier (for example, `mixed_agent_release`).
     ///
@@ -125,10 +126,6 @@ pub(crate) struct AgentProfile {
     #[serde(default)]
     pub(crate) version: Option<String>,
 
-    /// Optional provider-specific model identifier used by the target.
-    #[serde(default)]
-    pub(crate) model: Option<String>,
-
     /// Prompt/config identity associated with the agent call.
     #[serde(default)]
     pub(crate) prompt_config_id: Option<String>,
@@ -136,14 +133,6 @@ pub(crate) struct AgentProfile {
     /// Prompt/config version associated with the agent call.
     #[serde(default)]
     pub(crate) prompt_config_version: Option<String>,
-
-    /// Explicit response interpretation; omission means original-body evidence only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) response: Option<vigilo::response::ResponseConfiguration>,
-
-    /// Agent-specific configuration used to construct the invocation request.
-    #[serde(default = "default_json_object")]
-    pub(crate) config: Value,
 }
 
 /// Default execution policy for run processing.
@@ -439,7 +428,6 @@ agent:
   provider: example
   name: sentiment-demo-agent
   version: 1.0.0
-  model: demo-classifier-v1
   prompt_config_id: sentiment-demo
   prompt_config_version: 1.0.0
 harness:
@@ -481,7 +469,10 @@ case_groups:
         assert_eq!(profile.profile_id, "mixed_agent_release");
         assert_eq!(profile.agent.provider, "example");
         assert_eq!(profile.agent.name, "sentiment-demo-agent");
-        assert_eq!(profile.agent.model.as_deref(), Some("demo-classifier-v1"));
+        assert_eq!(
+            profile.agent.prompt_config_id.as_deref(),
+            Some("sentiment-demo")
+        );
         assert_eq!(profile.harness.http().method, "POST");
         assert_eq!(profile.case_groups.len(), 1);
         assert_eq!(

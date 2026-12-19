@@ -129,7 +129,7 @@ async fn decode(
             .is_some_and(|ty| ty.eq_ignore_ascii_case(writer.media()))
     {
         return Err(invalid(
-            "agent response Content-Type differs from configured response_media_type",
+            "agent response Content-Type differs from harness.response.media_type",
         ));
     }
     let encodings = response.headers().get_all(http::header::CONTENT_ENCODING);

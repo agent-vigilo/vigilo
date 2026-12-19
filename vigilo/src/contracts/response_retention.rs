@@ -133,7 +133,7 @@ pub(crate) fn policy_identity(
 ) -> anyhow::Result<serde_json::Value> {
     Ok(serde_json::json!({
         "retention": profile.persistence.mode,
-        "configuration_hash": configuration_hash(profile.agent.response.as_ref())?,
+        "configuration_hash": configuration_hash(profile.harness.configuration())?,
     }))
 }
 

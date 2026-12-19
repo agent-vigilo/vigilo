@@ -203,10 +203,12 @@ fn submit(
     let mut profile: Value =
         serde_yaml::from_str(&profile_yaml(name, url, "fixture/response-resource:0.1.0"))?;
     profile["defaults"]["request_timeout_secs"] = json!(60);
-    profile["agent"].as_object_mut().unwrap().remove("response");
-    profile["agent"]["config"] = json!({});
+    profile["harness"]
+        .as_object_mut()
+        .unwrap()
+        .remove("response");
     if streamed {
-        profile["agent"]["config"]["response_media_type"] = json!(media);
+        profile["harness"]["response"]["media_type"] = json!(media);
         profile["harness"]["http"]["max_response_bytes"] = json!(5_242_880);
     }
     let binding = &mut profile["case_groups"][0]["evaluators"][0];

@@ -518,9 +518,11 @@ async fn usage_is_adapter_specific_and_attempt_ids_stay_internal_by_default() {
         .await;
         let mut p = profile(&server.url);
         if chat {
-            p.agent.model = Some("fixture".into());
-            p.agent.config =
-                serde_json::json!({"request_format":"openai_compatible_chat_completions"});
+            let vigilo::invocation::profile::Harness::DirectProbe { request, .. } = &mut p.harness
+            else {
+                unreachable!()
+            };
+            *request=Some(serde_json::from_value(serde_json::json!({"adapter":"openai_compatible_chat_completions","model":"fixture","source":"input"})).unwrap());
         }
         let invocation = agent_client::invoke(
             agent_client::Services {
@@ -728,6 +730,116 @@ async fn strict_tls_rejects_a_plaintext_credential_service_at_configuration() {
     }
     assert!(
         tokio::time::timeout(Duration::from_millis(25), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn direct_probe_encodes_only_selected_fields_and_checks_reply_type() {
+    use serde_json::json;
+    for (media, selection, expected) in [
+        (
+            "application/json",
+            json!({"mapping":{"message.text":"input"}}),
+            r#"{"message":{"text":"hello"}}"#,
+        ),
+        ("text/plain", json!({"source":"input"}), "hello"),
+        (
+            "application/x-www-form-urlencoded",
+            json!({"mapping":{"q.text":"input"}}),
+            "q.text=hello",
+        ),
+        (
+            "multipart/form-data",
+            json!({"mapping":{"q.text":"input"}}),
+            "",
+        ),
+    ] {
+        let mut server = Server::new(
+            200,
+            "answer".into(),
+            "Content-Type: text/plain; charset=UTF-8\r\n",
+            false,
+        )
+        .await;
+        let mut p = serde_json::to_value(profile(&server.url)).unwrap();
+        p["harness"]["request"] = selection;
+        p["harness"]["request"]["media_type"] = json!(media);
+        p["harness"]["response"] = json!({"media_type":"text/plain"});
+        let p = serde_json::from_value(p).unwrap();
+        let output = invoke(&Provider::default(), &p).await.unwrap();
+        assert_eq!(output.captured_body.unwrap().bytes(), b"answer");
+        let request = server.request().await;
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        assert_no_agent_trace(head);
+        let content_type = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-type: "))
+            .unwrap();
+        if media == "multipart/form-data" {
+            let boundary = content_type
+                .strip_prefix("multipart/form-data; boundary=")
+                .unwrap();
+            assert_eq!(
+                body,
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"q.text\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--{boundary}--\r\n"
+                )
+            );
+        } else {
+            assert_eq!(content_type, media);
+            assert_eq!(body, expected);
+        }
+    }
+    for header in [
+        "",
+        "Content-Type: application/json\r\n",
+        "Content-Type: text/plain; charset=latin1\r\n",
+    ] {
+        let mut server = Server::new(200, "answer".into(), header, false).await;
+        let mut p = serde_json::to_value(profile(&server.url)).unwrap();
+        p["harness"]["response"] = json!({"media_type":"text/plain"});
+        let failure = invoke(&Provider::default(), &serde_json::from_value(p).unwrap())
+            .await
+            .unwrap_err();
+        let failure = failure
+            .downcast_ref::<agent_client::failure::Failure>()
+            .unwrap();
+        assert_eq!(failure.kind, agent_client::failure::Kind::InvalidResponse);
+        assert!(!failure.retryable);
+        server.request().await;
+    }
+}
+
+#[tokio::test]
+async fn invalid_selection_and_oversized_framing_never_connect() {
+    use serde_json::json;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    for request in [
+        json!({"source":"input.missing"}),
+        json!({"mapping":{"a":"expected"}}),
+        json!({"mapping":{"a":"input","a.b":"input"}}),
+        json!({"media_type":"multipart/form-data","mapping":{"name":"input"}}),
+    ] {
+        let mut p = serde_json::to_value(profile(&url)).unwrap();
+        p["harness"]["request"] = request;
+        p["harness"]["http"]["max_request_bytes"] = json!(64);
+        let failure = invoke(&Provider::default(), &serde_json::from_value(p).unwrap())
+            .await
+            .unwrap_err();
+        let failure = failure
+            .downcast_ref::<agent_client::failure::Failure>()
+            .unwrap();
+        assert!(matches!(
+            failure.kind,
+            agent_client::failure::Kind::Configuration | agent_client::failure::Kind::BodyLimit
+        ));
+        assert!(!failure.retryable);
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), listener.accept())
             .await
             .is_err()
     );

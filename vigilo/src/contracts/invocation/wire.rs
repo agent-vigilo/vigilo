@@ -34,16 +34,18 @@ pub const MAX_RECEIPT_BYTES: usize = 8 * 1024;
 pub const MAX_REFERENCE_BYTES: usize = 256;
 const MAX_EVIDENCE_CONTENT_TYPE_BYTES: usize = 1024;
 
-/// Checks a provider-specific identity at an explicitly configured JSON pointer.
+/// Checks a provider-specific identity at an explicitly configured selector.
 /// Callers first bound the response body under their transport policy.
 pub fn validate_reported_agent(
     body: &[u8],
-    pointer: &crate::response::JsonPointer,
+    selector: &super::selector::Selector,
     expected: &AgentIdentity,
     required: bool,
 ) -> Result<()> {
     let value = parse(body, MAX_EVIDENCE_BYTES)?;
-    let Some(reported) = value.pointer(pointer.as_str()) else {
+    let Some(reported) = super::selector::Selector::lookup(&value, selector.segments())
+        .map_err(anyhow::Error::msg)?
+    else {
         ensure!(!required, "executed agent is required");
         return Ok(());
     };

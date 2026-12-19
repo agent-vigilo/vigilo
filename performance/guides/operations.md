@@ -144,7 +144,7 @@ Malformed/truncated traffic invalidates the observation. Its sockets and threads
 are closed and joined on normal completion or failure. Timing includes proxy
 forwarding overhead; compare timings only between equally instrumented samples.
 
-Fixture catalogs default `response_mapping` to true, selecting `/text` explicitly.
+Fixture catalogs default `response_mapping` to true, selecting `text` explicitly.
 A preserved build that predates response mapping uses an explicitly separate
 catalog snapshot with `response_mapping = false`. Record both catalog identities;
 keep case bytes, agent responses, evaluator counts, and correctness expectations

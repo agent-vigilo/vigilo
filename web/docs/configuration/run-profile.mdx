@@ -34,8 +34,8 @@ vigilo run validate --profile-file example/profile.yaml --dataset-file example/d
 | --- | --- |
 | `profile_id`, `profile_version`, `description` | The identity, version, and purpose of this profile. |
 | [`defaults`](#defaults) | Required attempt limit, request timeout, blocking policy, and minimum execution score. |
-| [`agent`](#agent) | The target identity, request format, and response interpretation. |
-| [`harness`](#harness) | Who owns the target session, which HTTP endpoint to call, and how completion arrives. |
+| [`agent`](#agent) | The identity of the target under evaluation. |
+| [`harness`](#harness) | The endpoint, request body, response evidence and completion method. |
 | [`case_groups`](#case_groups) | Which evaluators apply to each case and how their measurements combine. |
 | [`scorecard`](#scorecardgates) | Optional run-level gates over dimensions or evaluator bindings. |
 | [`persistence`](#persistence) | How much case data, raw evaluator output, and diagnostic evidence to retain. |
@@ -87,37 +87,21 @@ See [Agent Credentials](./agent-credentials.mdx) for standalone and service prov
 
 ```yaml
 agent:
-  provider: llama.cpp
-  name: qwen2.5-0.5b-instruct
-  version: 1.0.0
-  model: qwen2.5-0.5b-instruct-q4_k_m.gguf
-  prompt_config_id: qwen-sentiment-json
-  prompt_config_version: 1.0.0
-  config:
-    request_format: openai_compatible_chat_completions
-    temperature: 0.0
-    max_tokens: 96
-    response_format:
-      type: json_object
-    system_prompt: |
-      Return only JSON with this exact shape: {"label":"<label>"}.
+  provider: example
+  name: geography
+  version: "1.0.0"
 harness:
   kind: direct_probe
-  completion:
-    kind: inline
+  completion: {kind: inline}
   http:
-    method: POST
-    url: http://agent:8080/v1/chat/completions
-    timeout_secs: 120
+    url: https://agent.example/ask
 ```
 
 - `provider` (string): provider or platform for the evaluated target.
 - `name` (string): logical agent name.
 - `version` (string): exact deployment or release version.
-- `model` (string, optional): provider-specific model identifier.
 - `prompt_config_id` (string, optional): prompt/config identity persisted with the run.
 - `prompt_config_version` (string, optional): prompt/config version persisted with the run.
-- `config` (object, optional): request adapter settings. The default request body contains only the case input. Set `request_format: openai_compatible_chat_completions` for OpenAI-compatible servers such as llama.cpp.
 
 Agent HTTP body limits are optional positive byte counts:
 
@@ -184,8 +168,8 @@ invocation ID. A successful Delegated Trial requires `executed_agent` with match
 
 For Direct Probe, `require_executed_agent: true` requires the returned identity.
 With a native outcome it is read from `executed_agent`. With a provider-specific
-response, use `executed_agent_pointer` to select the identity object. Vigilo checks
-any identity selected by that pointer, including when its presence is optional.
+response, use `executed_agent_source` to select the identity object. Vigilo checks
+any identity selected by that selector, including when its presence is optional.
 
 Native submissions honor the worker and profile request limits. The outcome
 envelope is capped at 8 MiB. Decoded evidence is capped at 4 MiB and honors the
@@ -390,37 +374,77 @@ configure [explicit response mapping](#explicit-response-contracts).
 
 ### Request format support
 
-| Request format | Supported input | Boundary |
-| --- | --- | --- |
-| Omitted (default for inline Direct Probe) | The case's `input` value as JSON | Sends the value once, without a wrapper |
-| `openai_compatible_chat_completions` | Ordered string-content messages, optional system prompt, model, and selected options | Text-only request adapter; always sends `stream: false` |
-| `native` | Case input as JSON, optional context, and the requested agent identity | Uses the [native invocation contract](#harness) for the request and final outcome |
+An inline Direct Probe sends only the case's `input` as JSON by default.
+For example, `input: {prompt: "Hello"}` sends `{"prompt":"Hello"}`. Everything
+inside `input` reaches the endpoint. A string includes JSON quotes.
 
-For example, a case with `input: {prompt: "Hello"}` sends `{"prompt":"Hello"}`.
-A string input sends a JSON string, including the quotes. Vigilo adds no case
-metadata, expected answer, agent configuration or execution IDs to the default
-body. Everything you put inside `input` reaches the endpoint.
+To send a plain text prompt, add these settings under `harness`.
 
-Only native invocation supports `forward_case_context: true`. The default
-and Chat Completions formats reject that setting during validation.
+```yaml
+request:
+  media_type: text/plain
+  source: input.prompt
+response:
+  media_type: text/plain
+```
 
-For Chat Completions, `input.messages` must be an array of objects containing only
-`role` and string `content`. Omitted `role` defaults to `user`; malformed roles,
-content arrays, and additional message fields are rejected rather than discarded.
-This adapter does not send tool history or multimodal request blocks. Without
-`messages`, it uses string `user_message`, then string `prompt`, then serialized
-input JSON. A nonempty `agent.config.system_prompt` precedes those messages.
-`agent.model` defaults to `agent.name`.
+The body is exactly `Hello` in UTF-8, without quotes or a trailing newline.
+The optional response check is independent of the request encoding.
 
-The forwarded configuration keys are `temperature`, `top_p`, `min_p`, `max_tokens`,
-`stop`, `seed`, `response_format`, `presence_penalty`, `frequency_penalty`, and
-`repeat_penalty`. Temperature defaults to `0.0` and must be numeric. Other forwarded
-values are validated by the endpoint; provider support varies. Other config keys
-are not forwarded as request options. In particular, setting `stream`, `tools`, or
-`max_completion_tokens` does not enable those options.
+To build JSON for a different API, put the destination on the left and the
+source on the right. For the same case, this sends `{"message":{"text":"Hello"}}`.
 
-There are no native OpenAI Responses or Anthropic Messages request adapters.
-You can map either response shape independently of the request format.
+```yaml
+request:
+  mapping:
+    message.text: input.prompt
+response:
+  source: result.text
+```
+
+Choose one whole-body `source` or a field `mapping`. Use dots for fields,
+zero-based indexes for arrays and bracketed JSON strings for literal keys.
+For example, `input.turns[0].text` reads the first turn and
+`'input["a.b"]'` reads one key containing a dot. Quote selectors starting
+with brackets in YAML. Selectors allow up to 4096 UTF-8 bytes, 64 segments
+and indexes from 0 through 999999. Missing values, invalid indexes and
+incompatible types fail the request before it reaches the endpoint.
+
+| `request.media_type` | What to select |
+| --- | --- |
+| `application/json` (default) | A typed value or up to 128 mapped fields. Objects, arrays, numbers, booleans and null keep their types. Destinations build objects only. Duplicate or overlapping paths are invalid. |
+| `text/plain` | A single string. Omit `source` if the input itself is a string. |
+| `application/x-www-form-urlencoded` | Map literal field names to strings. Spaces encode as `+`. |
+| `multipart/form-data` | Map literal field names to UTF-8 strings. Vigilo generates the boundary. Use printable ASCII names without spaces, quotes or backslashes. |
+
+Vigilo sets Content-Type and counts the encoded body, including escaping and
+multipart framing, against `http.max_request_bytes`. Selectors cannot read
+files, fetch URLs or expose case IDs, metadata or expected answers.
+To send context, set `harness.forward_case_context: true` and explicitly
+select the fields you need, such as `context.locale`. Native submissions
+include the full context when enabled.
+
+For Chat Completions, supply the requested model and select a string.
+The target's identity stays the same if it routes requests to different models.
+
+```yaml
+request:
+  adapter: openai_compatible_chat_completions
+  model: example-model
+  source: input.prompt
+response:
+  source: choices[0].message.content
+```
+
+The adapter sends one user message and `stream: false`. An optional
+`system_prompt` adds a preceding system message. Only configured options
+are sent, including `temperature`, `top_p`, `min_p`, `max_tokens`, `stop`,
+`seed`, `response_format`, `presence_penalty`, `frequency_penalty` and
+`repeat_penalty`.
+
+For a participating inline endpoint, `request: {adapter: native}` selects the
+[native contract](#harness). Delegated Trials and deferred submissions always
+use that contract, including its invocation ID and deadline.
 
 ## `case_groups`
 
@@ -591,44 +615,61 @@ The resolved plan is snapshotted on the execution through `evaluator_manifest`, 
 
 ## Explicit Response Contracts
 
-The `vigilo::response` library module defines independently versioned response
-configuration and evidence schemas. Both accept the exact schema identity `1.0.0`;
-unknown versions and unknown configuration fields are rejected. `profile_version`
-is an author-supplied profile revision, not a response-schema selector.
+Omit `harness.response` to capture only the original bytes. Set
+`harness.response.media_type` to require a matching successful Content-Type.
+For native outcomes the check applies to decoded evidence. Text and JSON
+accept an optional UTF-8 charset. The setting does not add an Accept header
+or choose a mapping. See [streamed media](./runtime-settings.mdx#streamed-media)
+for PNG and MP4 capture.
 
-`agent.response` explicitly selects response interpretation. Profiles without it,
-or with `interpretation.format: raw`, expose only original bytes. JSON mapping runs
-once per attempt after successful body capture. It never guesses fields or falls
-back to another response shape. Mapping failures preserve original evidence and
-fail evaluators requiring mapped evidence, without retrying the agent.
+To interpret JSON, choose one mode. Selectors start at the reply and use
+the same [field syntax](#request-format-support) as requests.
 
-A JSON mapping describes explicit producers in declaration order:
+| Setting | Evidence for evaluators |
+| --- | --- |
+| `source: result.text` | One message. Strings become plain text. Other values, including null, preserve the original JSON fragment. |
+| `mapping: {answer: result.text, score: result.score}` | One JSON message containing the selected fields. |
+| `items` | Ordered messages, tool calls and tool results. |
+
+For example, the following settings under `harness` turn the answer into
+a message followed by one tool call per entry in `calls`. Inside `each`,
+selectors read from the current element.
 
 ```yaml
 response:
-  schema_version: 1.0.0
-  interpretation:
-    format: json
-    mapping:
-      items:
-        - mode: single
-          item:
-            type: message
-            content:
-              - media_type: text/plain
-                source:
-                  representation: inline_text
-                  selection:
-                    pointer: /answer
-                    required: true
+  media_type: application/json
+  items:
+    - type: message
+      source: answer
+    - type: tool_call
+      each: calls
+      mapping:
+        id: id
+        name: name
+        arguments: arguments
 ```
 
-`format: raw` has no mapping. For JSON interpretation, `single` selects one item
-from the response root; `each` requires a `source` selection and applies its item
-template relative to each array element in order. JSON Pointer uses RFC 6901 syntax:
-empty selects the current root, `~0` escapes `~`, and `~1` escapes `/`. URI fragments
-are rejected. Selectors are required by default. Optional absence differs from a
-present null or wrong-type value.
+Vigilo maps a captured reply once per attempt. If a required selection fails,
+the original evidence remains available under the retention policy.
+Evaluators that need mapped evidence fail without another agent call.
+The host compiles these settings into the versioned `1.0.0` response
+configuration used for evidence and replay.
+
+For explicit representations, use `content` instead of a message's `source`.
+
+```yaml
+response:
+  items:
+    - type: message
+      content:
+        - media_type: text/plain
+          source:
+            representation: inline_text
+            selection: {source: answer, required: true}
+```
+
+Inside `selection`, an empty source selects the current value. Set
+`required: false` to omit a missing selection. A present null is still a value.
 
 Item templates are `message`, `tool_call`, or `tool_result`. Message `role` and tool
 `name` use explicit `literal` or `field` string mappings. Content representations
@@ -644,7 +685,7 @@ Completion `status` and `stop_reason` mappings use a selection plus an explicit
 string-to-category `values` table. Unlisted values have no implicit fallback.
 
 Authoring limits are 128 item producers, 256 content templates, 4096 UTF-8 bytes
-per pointer, and 255 bytes per media type. Configured media types use bare
+per selector, and 255 bytes per media type. Configured media types use bare
 `type/subtype` syntax without parameters; the server-declared Content-Type is a
 separate value. These authoring limits do not authorize unbounded response expansion.
 
@@ -664,14 +705,14 @@ These shapes follow the [OpenAI response reference](https://developers.openai.co
 and [Anthropic tool-call reference](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls).
 The mappings are examples for fixed shapes, not automatic provider adapters.
 
-For example, Chat Completions text uses `/choices/0/message/content` with
-`inline_text`. Its `/choices/0/message/tool_calls` array can use `each`, selecting
-`/id`, `/function/name`, and `/function/arguments` with `json_string` relative to
+For example, Chat Completions text uses `choices[0].message.content` with
+`inline_text`. Its `choices[0].message.tool_calls` array can use `each`, selecting
+`id`, `function.name`, and `function.arguments` with `json_string` relative to
 each call. Anthropic tool input uses `json_value`, not `json_string`.
 
 One `each` template cannot dispatch on heterogeneous block types. Fixed-position
 selectors can describe a known mixed layout, but cannot adapt when that layout
-changes. Missing required fields, null or wrong-type values, and unexpected mapped
+changes. Missing required fields, values of the wrong type, and unexpected mapped
 stop reasons fail mapping. A refusal remains response evidence, not an invocation
 failure. Unselected fields remain in the original body. Selecting only the first
 choice does not evaluate other choices. Tool evidence does not execute tools.
