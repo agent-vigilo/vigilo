@@ -81,7 +81,7 @@ pub(super) fn parallel(
 pub(super) fn asset_campaign(
     name: &str,
     sources: &[&[u8]],
-    campaign: fn(&mut ServiceHarness) -> Result<Value>,
+    campaign: impl FnOnce(&mut ServiceHarness) -> Result<Value>,
 ) -> Result<u8> {
     let root = artifact::workspace_root()?;
     let _lease = artifact::CampaignLease::acquire(&root)?;
@@ -327,7 +327,7 @@ impl Reader {
             .collect()
     }
 
-    fn read(&self, reference: &Value) -> Result<Vec<u8>> {
+    pub(super) fn read(&self, reference: &Value) -> Result<Vec<u8>> {
         ensure!(
             reference["storage_alias"] == "cases" && reference["hash_scheme"] == "blake3-256",
             "unexpected fixture storage reference"

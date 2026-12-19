@@ -135,7 +135,10 @@ impl RunningProcess {
         Self::spawn_with_environment(spec, false)
     }
 
-    fn spawn_with_environment(spec: &ProcessSpec<'_>, clear_environment: bool) -> Result<Self> {
+    pub(super) fn spawn_with_environment(
+        spec: &ProcessSpec<'_>,
+        clear_environment: bool,
+    ) -> Result<Self> {
         let mut command = Command::new(spec.program);
         if clear_environment {
             command.env_clear();
@@ -217,7 +220,7 @@ impl RunningProcess {
         self.finish(false)
     }
 
-    fn wait(mut self, timeout: Duration) -> Result<ProcessOutcome> {
+    pub(super) fn wait(mut self, timeout: Duration) -> Result<ProcessOutcome> {
         loop {
             self.observe()?;
             if self.status.is_some() {

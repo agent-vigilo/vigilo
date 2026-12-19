@@ -36,6 +36,7 @@
 mod artifact;
 mod asset_catalog;
 mod asset_packs;
+mod asset_scale;
 mod asset_storage;
 mod build;
 mod calibration;
@@ -94,6 +95,8 @@ enum PerfCommand {
     AssetCatalog,
     /// Measure publication, catalog routing and pinned asset replay on PostgreSQL and Ceph.
     AssetPublication,
+    /// Verify the production dataset CLI on disposable PostgreSQL and Ceph.
+    AssetScale(asset_scale::Args),
     /// Race asset publishers and verify recovery and exact staging cleanup.
     AssetContention,
     /// Compare chunk-scoped asset retrieval on pinned Ceph publications.
@@ -169,6 +172,7 @@ pub fn run(args: PerfArgs) -> Result<u8> {
         PerfCommand::AssetWorkers => asset_catalog::publication::workers::execute(),
         PerfCommand::AssetWorkerTrial(args) => asset_catalog::publication::workers::trial(args),
         PerfCommand::AssetContention => asset_catalog::publication::contention::execute(),
+        PerfCommand::AssetScale(args) => asset_scale::execute(args),
         PerfCommand::AssetPublication => asset_catalog::publication::execute(),
         PerfCommand::AssetPacks => asset_packs::execute(),
         PerfCommand::AssetStorage => asset_storage::execute(),

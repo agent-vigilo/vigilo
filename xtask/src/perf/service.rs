@@ -417,6 +417,14 @@ impl ServiceHarness {
             &format!("VIGILO_PERF_PROJECT={project}\nVIGILO_PERF_RUN_ID={run_id}\n"),
         )?;
         let mut compose_args = compose_args(&compose_file, &environment_file, &project);
+        if run_id.starts_with("asset-scale-transfer-") {
+            compose_args.extend([
+                "--file".into(),
+                root.join("infra/performance/asset-scale.yml")
+                    .display()
+                    .to_string(),
+            ]);
+        }
         let rabbit_tls_ca = rabbitmq_tls.then(|| {
             compose_args.extend([
                 "--file".into(),

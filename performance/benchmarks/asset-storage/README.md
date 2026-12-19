@@ -35,3 +35,9 @@ happens when an upload stops, a lease expires or cleanup has to restart.
 
 [Compare whole packs and ranges](workers.md) for dense, edited and sparse
 reads. See peak memory, request counts and the CLI creation query budgets.
+
+## CLI publication
+
+[Measure dataset uploads](scale.md) with 30,000 distinct 2 MiB files,
+over a million paths, repeated edits and interrupted uploads. Compare
+the cost of exact reuse with publishing a changed dataset.
