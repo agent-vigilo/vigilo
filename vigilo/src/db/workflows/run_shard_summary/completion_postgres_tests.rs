@@ -75,24 +75,26 @@ async fn worker_settlement_preserves_mixed_outcomes_and_stored_chunk_identity(po
                 },
             )
             .await;
-            sqlx::query("UPDATE execution_attempts SET status=$2::attempt_status WHERE id=$1")
-                .bind(attempt)
-                .bind(attempt_status)
-                .execute(&pool)
-                .await
-                .unwrap();
+            crate::db::test_support::rewrite_fixture(
+                &pool,
+                "execution_attempts",
+                sqlx::query("UPDATE execution_attempts SET status=$2::attempt_status WHERE id=$1")
+                    .bind(attempt)
+                    .bind(attempt_status),
+            )
+            .await
+            .unwrap();
         }
-        sqlx::query("UPDATE execution_aggregates SET aggregate_score=0.5,dimension_scores='{\"quality\":0.5}' WHERE run_id=$1")
-            .bind(run).execute(&pool).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&pool,"execution_aggregates",sqlx::query("UPDATE execution_aggregates SET aggregate_score=0.5,dimension_scores='{\"quality\":0.5}' WHERE run_id=$1")
+            .bind(run)).await.unwrap();
         let entries = if gates {
-            sqlx::query(
+            crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query(
                 "UPDATE run_snapshots SET config_snapshot=config_snapshot || $2 WHERE run_id=$1",
             )
             .bind(run)
             .bind(profile_snapshot(json!([
                 {"id":"quality", "dimension":"quality", "min_coverage":1.0, "score_threshold":0.5}
-            ])))
-            .execute(&pool)
+            ]))))
             .await
             .unwrap();
             freeze_plan(&pool, run, 4).await;
@@ -205,12 +207,6 @@ async fn worker_settlement_observes_a_writer_committed_while_waiting_for_chunk(p
             async move { mark_chunk_completed_and_settle(&completion_pool, &chunk).await },
         );
     crate::db::test_support::wait_for_blocked_transaction(&pool, &mut writer).await;
-    sqlx::query("UPDATE executions SET status='completed' WHERE run_id=$1 AND id=$2")
-        .bind(run)
-        .bind(execution)
-        .execute(&mut *writer)
-        .await
-        .unwrap();
     sqlx::query(
         "UPDATE execution_aggregates SET aggregate_score=0.75 WHERE run_id=$1 AND execution_id=$2",
     )
@@ -219,6 +215,12 @@ async fn worker_settlement_observes_a_writer_committed_while_waiting_for_chunk(p
     .execute(&mut *writer)
     .await
     .unwrap();
+    sqlx::query("UPDATE executions SET status='completed' WHERE run_id=$1 AND id=$2")
+        .bind(run)
+        .bind(execution)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
     writer.commit().await.unwrap();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), completion)
@@ -251,8 +253,8 @@ async fn settlement_replay_checks_policy_and_preserves_evidence(pool: PgPool) {
         .unwrap();
     replay.commit().await.unwrap();
     assert_eq!(receipt(&pool, run, chunk_id).await, expected);
-    sqlx::query("UPDATE run_snapshots SET aggregation_policy_hash='conflicting-policy' WHERE run_id=$1 AND run_shard=4")
-        .bind(run).execute(&pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query("UPDATE run_snapshots SET aggregation_policy_hash='conflicting-policy' WHERE run_id=$1 AND run_shard=4")
+        .bind(run)).await.unwrap();
     let mut conflict = pool.begin().await.unwrap();
     let error = super::settle_chunk_with(&mut conflict, run, 4, chunk_id)
         .await
@@ -321,11 +323,13 @@ async fn worker_settlement_rolls_back_when_local_snapshot_is_missing(pool: PgPoo
         let (run, dataset) = fixture(&pool, 1).await;
         let chunk_id = ranged_chunk(&pool, run, dataset, 0, 1, "pending").await;
         let chunk = lease(&pool, chunk_id).await;
-        sqlx::query("DELETE FROM run_snapshots WHERE run_id=$1 AND run_shard=4")
-            .bind(run)
-            .execute(&pool)
-            .await
-            .unwrap();
+        crate::db::test_support::remove_fixture(
+            &pool,
+            "run_snapshots",
+            sqlx::query("DELETE FROM run_snapshots WHERE run_id=$1 AND run_shard=4").bind(run),
+        )
+        .await
+        .unwrap();
         assert!(settle(&pool, &chunk, failed).await.is_err());
         let (status, token): (String, Option<Uuid>) =
             sqlx::query_as("SELECT status,lease_token FROM run_chunks WHERE run_id=$1 AND id=$2")
@@ -358,19 +362,26 @@ async fn missing_gate_counts_roll_back_worker_and_attempt_retirement(pool: PgPoo
     let attempt = Uuid::now_v7();
     seed_execution(&pool, run, 4, chunk_id, execution, attempt, "running").await;
     seed_aggregate(&pool, run, 4, execution, attempt, "passed").await;
-    sqlx::query("UPDATE execution_attempts SET status='running' WHERE id=$1")
-        .bind(attempt)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot || $2 WHERE run_id=$1")
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "execution_attempts",
+        sqlx::query("UPDATE execution_attempts SET status='running' WHERE id=$1").bind(attempt),
+    )
+    .await
+    .unwrap();
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "run_snapshots",
+        sqlx::query(
+            "UPDATE run_snapshots SET config_snapshot=config_snapshot || $2 WHERE run_id=$1",
+        )
         .bind(run)
         .bind(profile_snapshot(json!([
             {"id":"quality", "dimension":"quality", "min_coverage":1.0}
-        ])))
-        .execute(&pool)
-        .await
-        .unwrap();
+        ]))),
+    )
+    .await
+    .unwrap();
     let chunk = lease(&pool, chunk_id).await;
     let error = mark_chunk_failed_and_settle(&pool, &chunk)
         .await

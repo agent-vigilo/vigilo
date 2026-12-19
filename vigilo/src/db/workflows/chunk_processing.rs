@@ -299,8 +299,8 @@ mod identity_postgres_tests {
     ) {
         let (run, dataset) = fixture(&pool, 10).await;
         let chunk = ranged_chunk(&pool, run, dataset, 0, 10, "pending").await;
-        sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot || '{\"run_plan\":{\"digest\":\"accepted-root\"}}'::jsonb WHERE run_id=$1")
-            .bind(run).execute(&pool).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot || '{\"run_plan\":{\"digest\":\"accepted-root\"}}'::jsonb WHERE run_id=$1")
+            .bind(run)).await.unwrap();
         for identity in [
             AcceptedWork {
                 tenant_id: Uuid::now_v7(),

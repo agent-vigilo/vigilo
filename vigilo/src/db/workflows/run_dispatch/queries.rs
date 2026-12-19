@@ -290,8 +290,8 @@ pub(super) async fn recover_expired_chunks(
     // expired         - recoverable leased chunks whose lease is past due.
     //                   A draining shard still owns its expired leases.
     // recovered       - clear lease, increment recovery_count, return rows.
-    // stale_recovered_attempts
-    //                 - mark current running attempts stale before requeue.
+    // recovered_attempts
+    //                 - resume deferred scoring or retire the previous worker attempt.
     // recovery_events - insert a fresh, recovery-scoped chunk-ready outbox record.
     let recovered = sqlx::query_scalar::<_, i64>(
         r#"
@@ -332,14 +332,15 @@ pub(super) async fn recover_expired_chunks(
               AND rc.id = expired.id
             RETURNING rc.run_id, rc.run_shard, rc.id, rc.recovery_count
         ),
-        stale_recovered_attempts AS (
+        recovered_attempts AS (
             UPDATE execution_attempts ea
-            SET status = 'stale'::attempt_status,
-                error_message = COALESCE(
-                    ea.error_message,
-                    'attempt lease expired with recovered chunk'
-                ),
-                completed_at = COALESCE(ea.completed_at, now()),
+            -- Recover the scoring lease without retiring the durable invocation.
+            SET status = CASE WHEN e.status='awaiting_evaluators' AND ea.invocation_id IS NOT NULL
+                              THEN 'ready_to_score' ELSE 'stale' END::attempt_status,
+                error_message = CASE WHEN e.status='awaiting_evaluators' AND ea.invocation_id IS NOT NULL
+                    THEN ea.error_message ELSE COALESCE(ea.error_message, 'attempt lease expired with recovered chunk') END,
+                completed_at = CASE WHEN e.status='awaiting_evaluators' AND ea.invocation_id IS NOT NULL
+                    THEN ea.completed_at ELSE COALESCE(ea.completed_at, now()) END,
                 leased_until = NULL,
                 updated_at = now()
             FROM recovered

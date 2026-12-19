@@ -12,7 +12,7 @@ CREATE TABLE run_scorecards (
         jsonb_typeof(scorecard) = 'object'
         AND jsonb_typeof(scorecard->'gates') = 'array'
     ),
-    CONSTRAINT fk_run_scorecards_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+    CONSTRAINT fk_run_scorecards_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 );
 
 COMMENT ON TABLE run_scorecards IS

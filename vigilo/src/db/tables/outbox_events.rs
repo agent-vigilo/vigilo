@@ -283,21 +283,6 @@ pub(crate) async fn update_outbox_event_status(
     select_outbox_event_by_id(db, id).await
 }
 
-/// Deletes an outbox event by primary key.
-pub(crate) async fn delete_outbox_event_by_id(db: &PgPool, id: Uuid) -> anyhow::Result<u64> {
-    let result = sqlx::query(
-        r#"
-        DELETE FROM outbox_events
-        WHERE id = $1::uuid
-        "#,
-    )
-    .bind(id)
-    .execute(db)
-    .await?;
-
-    Ok(result.rows_affected())
-}
-
 #[cfg(test)]
 mod tests {
     use sqlx::PgPool;
@@ -323,16 +308,10 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     #[ignore = "requires PostgreSQL"]
     async fn restricted_outbox_claim_preserves_locks_payloads_and_rollback(pool: PgPool) {
-        let event = insert_outbox_event(&pool, &draft("restricted"))
-            .await
-            .unwrap();
         let payload = serde_json::json!({"run_id":"opaque","nested":{"value":42}});
-        sqlx::query("UPDATE outbox_events SET payload=$2 WHERE id=$1")
-            .bind(event.id)
-            .bind(&payload)
-            .execute(&pool)
-            .await
-            .unwrap();
+        let id:Uuid=sqlx::query_scalar("INSERT INTO outbox_events(event_type,aggregate_type,aggregate_id,dedupe_key,payload) VALUES ('test.event','test',gen_random_uuid(),'test:restricted',$1) RETURNING id")
+            .bind(&payload).fetch_one(&pool).await.unwrap();
+        let event = select_outbox_event_by_id(&pool, id).await.unwrap().unwrap();
         let role = format!("outbox_caller_{}", Uuid::new_v4().simple());
         let owner = format!("outbox_owner_{}", Uuid::new_v4().simple());
         let mut tx = pool.begin().await.unwrap();

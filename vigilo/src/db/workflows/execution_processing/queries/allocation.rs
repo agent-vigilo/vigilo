@@ -222,7 +222,9 @@ pub(in crate::db::workflows::execution_processing) async fn allocate_execution_a
                 evaluation_profile_version = EXCLUDED.evaluation_profile_version,
                 evaluator_manifest = EXCLUDED.evaluator_manifest,
                 expected_evaluator_count = EXCLUDED.expected_evaluator_count,
-                updated_at = now()
+                -- A replay can include settled cases. Keep the original timestamp.
+                updated_at = CASE WHEN executions.status IN ('completed','failed','cancelled','timed_out')
+                    THEN executions.updated_at ELSE now() END
         "#,
     );
 

@@ -1,6 +1,6 @@
 CREATE TABLE shard_rebalance_items (
     tenant_id UUID NOT NULL DEFAULT NULLIF(current_setting('vigilo.tenant_id', true), '')::uuid,
-    operation_id UUID NOT NULL REFERENCES shard_rebalance_operations(id) ON DELETE CASCADE,
+    operation_id UUID NOT NULL REFERENCES shard_rebalance_operations(id) ON DELETE RESTRICT,
     sequence_no INTEGER NOT NULL CHECK (sequence_no >= 0),
 
     run_id UUID NOT NULL,
@@ -38,7 +38,7 @@ CREATE TABLE shard_rebalance_items (
             AND claimed_until IS NULL
         )
     ),
-    CONSTRAINT fk_shard_rebalance_items_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+    CONSTRAINT fk_shard_rebalance_items_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 );
 
 CREATE INDEX idx_shard_rebalance_items_operation_status_sequence

@@ -20,15 +20,15 @@ CREATE TABLE execution_aggregates (
     CONSTRAINT fk_execution_aggregates_execution
         FOREIGN KEY (run_id, run_shard, execution_id)
         REFERENCES executions(run_id, run_shard, id)
-        ON DELETE CASCADE,
+        ON DELETE RESTRICT,
     CONSTRAINT fk_execution_aggregates_attempt
         FOREIGN KEY (run_id, run_shard, attempt_id)
         REFERENCES execution_attempts(run_id, run_shard, id)
-        ON DELETE CASCADE,
+        ON DELETE RESTRICT,
     CONSTRAINT uq_execution_aggregates_run_attempt UNIQUE (run_id, run_shard, attempt_id),
     CONSTRAINT chk_execution_aggregate_score_range
       CHECK (aggregate_score IS NULL OR (aggregate_score >= 0.0 AND aggregate_score <= 1.0)),
-    CONSTRAINT fk_execution_aggregates_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+    CONSTRAINT fk_execution_aggregates_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 ) PARTITION BY LIST (run_shard);
 
 DO $$

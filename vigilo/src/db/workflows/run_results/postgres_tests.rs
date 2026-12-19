@@ -71,11 +71,13 @@ async fn results_batch_preserves_partial_unscored_and_unavailable_route_behavior
             "sealed_shards":0,"missing_executions":0,"unresolved_executions":0,
         })
     );
-    sqlx::query("DELETE FROM run_shard_summaries WHERE run_id=$1")
-        .bind(run)
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::db::test_support::remove_fixture(
+        &pool,
+        "run_shard_summaries",
+        sqlx::query("DELETE FROM run_shard_summaries WHERE run_id=$1").bind(run),
+    )
+    .await
+    .unwrap();
     for id in [run, Uuid::now_v7()] {
         let empty = select_run_results_summary(&router, id).await.unwrap();
         assert_eq!(
@@ -193,12 +195,15 @@ async fn typed_results_preserve_batched_queries_coverage_and_lifecycle(pool: PgP
         queries.len()
     );
     for status in ["creating", "running", "failed", "cancelled", "completed"] {
-        sqlx::query("UPDATE runs SET status=$2::run_status WHERE id=$1")
-            .bind(run)
-            .bind(status)
-            .execute(&pool)
-            .await
-            .unwrap();
+        crate::db::test_support::rewrite_fixture(
+            &pool,
+            "runs",
+            sqlx::query("UPDATE runs SET status=$2::run_status WHERE id=$1")
+                .bind(run)
+                .bind(status),
+        )
+        .await
+        .unwrap();
         let result = client.run_results(run).await.unwrap();
         assert_eq!(result.details.status, status);
         assert_eq!(result.summary, first.summary);
@@ -210,19 +215,23 @@ async fn typed_results_preserve_batched_queries_coverage_and_lifecycle(pool: PgP
         .unwrap();
     // The summary set is still incomplete; equal counts are not confused with seals.
     assert!(!client.run_results(run).await.unwrap().summary_complete);
-    sqlx::query("DELETE FROM shard_placements WHERE run_id=$1 AND run_shard=126")
-        .bind(run)
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::db::test_support::remove_fixture(
+        &pool,
+        "shard_placements",
+        sqlx::query("DELETE FROM shard_placements WHERE run_id=$1 AND run_shard=126").bind(run),
+    )
+    .await
+    .unwrap();
     let full = client.run_results(run).await.unwrap();
     assert!(full.summary_complete);
     assert_eq!(full.summary.sealed_shard_count, 0);
-    sqlx::query("DELETE FROM shard_placements WHERE run_id=$1")
-        .bind(run)
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::db::test_support::remove_fixture(
+        &pool,
+        "shard_placements",
+        sqlx::query("DELETE FROM shard_placements WHERE run_id=$1").bind(run),
+    )
+    .await
+    .unwrap();
     let empty = client.run_results(run).await.unwrap();
     assert_eq!(empty.summary.execution_count, 0);
     assert_eq!(empty.summary.average_score, None);

@@ -178,11 +178,10 @@ mod tests {
 
         assert_eq!(selected.execution_plan_hash, execution_plan_hash);
 
-        sqlx::query(
+        crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query(
             "UPDATE run_snapshots SET config_snapshot = jsonb_set(config_snapshot, '{execution_plan_hash}', '\"tampered\"'::jsonb) WHERE run_id = $1 AND run_shard = 7",
         )
-        .bind(run_id)
-        .execute(&pool)
+        .bind(run_id))
         .await
         .unwrap();
         assert!(select_worker_run_snapshot(&pool, run_id, 7).await.is_err());

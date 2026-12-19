@@ -170,9 +170,8 @@ async fn unavailable_ready_shards_rotate_without_starving_progress(pool: PgPool)
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot-'settlement_plan' WHERE run_id=$1")
-        .bind(invalid)
-        .execute(&pool)
+    crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot-'settlement_plan' WHERE run_id=$1")
+        .bind(invalid))
         .await
         .unwrap();
     let mut claim = pool.begin().await.unwrap();
@@ -283,13 +282,12 @@ async fn compact_receipts_use_bounded_256_row_pages_for_both_folds(pool: PgPool)
 #[ignore = "requires PostgreSQL"]
 async fn gated_receipts_keep_64_row_pages_and_exact_missing_case_populations(pool: PgPool) {
     let (run, dataset) = fixture(&pool, 65).await;
-    sqlx::query(
+    crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query(
         "UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot,'{profile,scorecard,gates}',
          '[{\"id\":\"quality_release\",\"dimension\":\"quality\",\"case_group\":\"sentiment\",\"tags_all\":[\"release\"],\"min_mean_score\":0.9,\"min_coverage\":1.0}]'::jsonb)
          WHERE run_id=$1",
     )
-    .bind(run)
-    .execute(&pool)
+    .bind(run))
     .await
     .unwrap();
     for ordinal in 0..65 {

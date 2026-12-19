@@ -31,7 +31,7 @@ CREATE TABLE shard_move_operations (
             (claim_token IS NULL AND claimed_until IS NULL)
             OR (claim_token IS NOT NULL AND claimed_until IS NOT NULL)
         ),
-    CONSTRAINT fk_shard_move_operations_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE,
+    CONSTRAINT fk_shard_move_operations_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT,
     UNIQUE (tenant_id, id)
 );
 

@@ -22,14 +22,14 @@ CREATE TABLE run_chunks (
     CONSTRAINT fk_run_chunks_run_dataset
         FOREIGN KEY (run_id, dataset_version_id)
         REFERENCES runs(id, dataset_version_id)
-        ON DELETE CASCADE,
+        ON DELETE RESTRICT,
 
     CONSTRAINT chk_run_chunks_lease_state CHECK (
         (status = 'leased' AND lease_token IS NOT NULL AND leased_until IS NOT NULL)
         OR (status <> 'leased' AND lease_token IS NULL AND leased_until IS NULL)
     ),
     CONSTRAINT pk_run_chunks PRIMARY KEY (run_id, run_shard, id),
-    CONSTRAINT fk_run_chunks_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+    CONSTRAINT fk_run_chunks_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 ) PARTITION BY LIST (run_shard);
 
 DO $$

@@ -229,12 +229,15 @@ async fn failed_evaluation_waits_for_live_work_then_finalizes_missing_results(po
     ] {
         let (run, dataset) = fixture(&pool, 2).await;
         route(&pool, run).await;
-        sqlx::query("UPDATE run_snapshots SET config_snapshot=$2 WHERE run_id=$1")
-            .bind(run)
-            .bind(profile_snapshot(gates.clone()))
-            .execute(&pool)
-            .await
-            .unwrap();
+        crate::db::test_support::rewrite_fixture(
+            &pool,
+            "run_snapshots",
+            sqlx::query("UPDATE run_snapshots SET config_snapshot=$2 WHERE run_id=$1")
+                .bind(run)
+                .bind(profile_snapshot(gates.clone())),
+        )
+        .await
+        .unwrap();
         let done = ranged_chunk(&pool, run, dataset, 0, 1, "completed").await;
         let open = ranged_chunk(&pool, run, dataset, 1, 2, "pending").await;
         sqlx::query("UPDATE run_chunks SET status='leased', lease_token=gen_random_uuid(), leased_until=now()+interval '1 hour', recovery_count=3 WHERE id=$1")
@@ -337,11 +340,16 @@ async fn invalid_candidate_does_not_block_a_healthy_run(pool: PgPool) {
     route(&pool, invalid).await;
     ranged_chunk(&pool, invalid, dataset, 0, 1, "failed").await;
     // A locally sealed report must still match the control policy.
-    sqlx::query("UPDATE run_snapshots SET aggregation_policy_hash='wrong-policy' WHERE run_id=$1")
-        .bind(invalid)
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "run_snapshots",
+        sqlx::query(
+            "UPDATE run_snapshots SET aggregation_policy_hash='wrong-policy' WHERE run_id=$1",
+        )
+        .bind(invalid),
+    )
+    .await
+    .unwrap();
     run_shard_summary::refresh_run_shard_summary(&pool, invalid, 4)
         .await
         .unwrap();

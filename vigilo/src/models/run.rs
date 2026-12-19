@@ -59,17 +59,6 @@ pub(crate) struct RunDraft {
     pub(crate) expected_execution_count: i32,
 }
 
-/// Mutable run status fields.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct RunPatch {
-    /// New run lifecycle status.
-    pub(crate) status: String,
-    /// New gate status derived from aggregate results.
-    pub(crate) gate_status: String,
-    /// Optional error associated with the latest state transition.
-    pub(crate) error_message: Option<String>,
-}
-
 /// Persisted run row.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub(crate) struct Run {

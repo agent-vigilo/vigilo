@@ -3457,6 +3457,12 @@ async fn validate_target_move_write(
         fence.move_fence,
     )
     .await?;
+    // Only the transaction holding the validated destination fence can
+    // replace historical rows during reset and dirty-key replay.
+    sqlx::query("SELECT set_config('vigilo.move_claim', $1, true)")
+        .bind(fence.move_fence.claim_token.to_string())
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 

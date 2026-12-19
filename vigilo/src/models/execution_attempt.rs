@@ -35,15 +35,6 @@ pub(crate) struct ExecutionAttemptDraft {
     pub(crate) broker_message_id: Option<String>,
 }
 
-/// Mutable attempt status fields.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ExecutionAttemptPatch {
-    /// New attempt lifecycle status.
-    pub(crate) status: String,
-    /// Optional error associated with the latest state transition.
-    pub(crate) error_message: Option<String>,
-}
-
 /// Persisted execution attempt row.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub(crate) struct ExecutionAttempt {

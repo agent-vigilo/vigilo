@@ -10,7 +10,6 @@ use uuid::Uuid;
 use crate::models::execution::{
     Execution,
     ExecutionDraft,
-    ExecutionPatch,
 };
 
 /// Inserts a new execution row.
@@ -161,88 +160,4 @@ pub(crate) async fn list_executions_by_run_id(
     .await?;
 
     Ok(executions)
-}
-
-/// Updates status and current-attempt fields for an execution.
-pub(crate) async fn update_execution_status(
-    db: &PgPool,
-    run_id: Uuid,
-    run_shard: i16,
-    id: Uuid,
-    patch: &ExecutionPatch,
-) -> anyhow::Result<Option<Execution>> {
-    let execution = sqlx::query_as::<_, Execution>(
-        r#"
-        UPDATE executions
-        SET status = $3::execution_status,
-            current_attempt_no = $4,
-            current_attempt_id = $5::uuid,
-            last_error_message = $6,
-            updated_at = now()
-        WHERE run_id = $1::uuid
-          AND run_shard = $2
-          AND id = $7::uuid
-        RETURNING
-            id,
-            run_id,
-            run_shard,
-            chunk_id,
-            case_id,
-            task_type,
-            tags,
-            input_payload,
-            expected_output,
-            case_metadata,
-            evaluation_profile_id,
-            evaluation_profile_version,
-            evaluator_manifest,
-            expected_evaluator_count,
-            status::text as status,
-            current_attempt_no,
-            current_attempt_id,
-            last_error_message,
-            retry_after,
-            retry_count,
-            last_attempt_completed_at,
-            created_at,
-            started_at,
-            completed_at,
-            updated_at
-        "#,
-    )
-    .bind(run_id)
-    .bind(run_shard)
-    .bind(&patch.status)
-    .bind(patch.current_attempt_no)
-    .bind(patch.current_attempt_id)
-    .bind(&patch.error_message)
-    .bind(id)
-    .fetch_optional(db)
-    .await?;
-
-    Ok(execution)
-}
-
-/// Deletes an execution by run and shard-local primary key.
-pub(crate) async fn delete_execution_by_id(
-    db: &PgPool,
-    run_id: Uuid,
-    run_shard: i16,
-    id: Uuid,
-) -> anyhow::Result<u64> {
-    let result = sqlx::query(
-        r#"
-        DELETE FROM executions
-        WHERE run_id = $1::uuid
-          AND run_shard = $2
-          AND id = $3::uuid
-        "#,
-    )
-    .bind(run_id)
-    .bind(run_shard)
-    .bind(id)
-    .execute(db)
-    .await?;
-
-    Ok(result.rows_affected())
 }

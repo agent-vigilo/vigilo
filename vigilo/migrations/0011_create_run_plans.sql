@@ -18,7 +18,7 @@ CREATE TABLE run_plans (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK ((status = 'ready') = (manifest IS NOT NULL)),
     CHECK (accepted_manifest IS NULL OR (status = 'ready' AND accepted_manifest = manifest AND execution_requested)),
-    CONSTRAINT fk_run_plans_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE,
+    CONSTRAINT fk_run_plans_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (tenant_id, dataset_upload_id) REFERENCES dataset_catalog(tenant_id, id)
 );
 

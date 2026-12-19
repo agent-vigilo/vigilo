@@ -40,10 +40,10 @@ CREATE TABLE evaluator_results (
     CONSTRAINT pk_evaluator_results PRIMARY KEY (run_id, run_shard, id),
     CONSTRAINT fk_evaluator_results_execution
         FOREIGN KEY (run_id, run_shard, execution_id)
-        REFERENCES executions(run_id, run_shard, id) ON DELETE CASCADE,
+        REFERENCES executions(run_id, run_shard, id) ON DELETE RESTRICT,
     CONSTRAINT fk_evaluator_results_attempt
         FOREIGN KEY (run_id, run_shard, attempt_id)
-        REFERENCES execution_attempts(run_id, run_shard, id) ON DELETE CASCADE,
+        REFERENCES execution_attempts(run_id, run_shard, id) ON DELETE RESTRICT,
     CONSTRAINT chk_evaluator_result_normalized_score
         CHECK (normalized_score IS NULL OR (normalized_score >= 0.0 AND normalized_score <= 1.0)),
     CONSTRAINT chk_evaluator_result_raw_numeric
@@ -78,7 +78,7 @@ CREATE TABLE evaluator_results (
     ),
     CONSTRAINT uq_attempt_evaluator_binding
         UNIQUE (run_id, run_shard, attempt_id, binding_id),
-    CONSTRAINT fk_evaluator_results_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+    CONSTRAINT fk_evaluator_results_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 ) PARTITION BY LIST (run_shard);
 
 DO $$

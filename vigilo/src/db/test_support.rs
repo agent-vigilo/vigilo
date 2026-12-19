@@ -67,3 +67,40 @@ pub(crate) async fn wait_for_lease_expiry(
     .expect("PostgreSQL did not reach the lease deadline")
     .unwrap();
 }
+
+/// Construct otherwise unreachable corruption or historical states in an
+/// isolated SQLx database. Only the named retention trigger is suspended.
+/// DDL and the fixture mutation commit together under the table lock, so
+/// application code never observes a disabled guard. Keep foreign keys live.
+pub(crate) async fn rewrite_fixture(
+    pool: &PgPool,
+    table: &'static str,
+    mutation: sqlx::query::Query<'_, Postgres, sqlx::postgres::PgArguments>,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    mutate_fixture(pool, table, mutation, "retain_facts").await
+}
+
+/// Simulate missing history in an isolated database for corruption tests.
+pub(crate) async fn remove_fixture(
+    pool: &PgPool,
+    table: &'static str,
+    mutation: sqlx::query::Query<'_, Postgres, sqlx::postgres::PgArguments>,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    mutate_fixture(pool, table, mutation, "retain_record").await
+}
+
+async fn mutate_fixture(
+    pool: &PgPool,
+    table: &'static str,
+    mutation: sqlx::query::Query<'_, Postgres, sqlx::postgres::PgArguments>,
+    trigger: &'static str,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let alter =
+        |mode: &str| sqlx::AssertSqlSafe(format!("ALTER TABLE {table} {mode} TRIGGER {trigger}"));
+    sqlx::query(alter("DISABLE")).execute(&mut *tx).await?;
+    let outcome = mutation.execute(&mut *tx).await?;
+    sqlx::query(alter("ENABLE")).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(outcome)
+}

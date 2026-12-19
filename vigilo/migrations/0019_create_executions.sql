@@ -44,9 +44,9 @@ CREATE TABLE executions (
     CONSTRAINT fk_executions_chunk
         FOREIGN KEY (run_id, run_shard, chunk_id)
         REFERENCES run_chunks(run_id, run_shard, id)
-        ON DELETE CASCADE,
+        ON DELETE RESTRICT,
     CONSTRAINT uq_execution_run_shard_case UNIQUE (run_id, run_shard, case_id),
-    CONSTRAINT fk_executions_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+    CONSTRAINT fk_executions_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 ) PARTITION BY LIST (run_shard);
 
 DO $$

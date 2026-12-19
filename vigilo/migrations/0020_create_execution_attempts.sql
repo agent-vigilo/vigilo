@@ -95,9 +95,9 @@ CREATE TABLE execution_attempts (
     CONSTRAINT fk_execution_attempts_execution
         FOREIGN KEY (run_id, run_shard, execution_id)
         REFERENCES executions(run_id, run_shard, id)
-        ON DELETE CASCADE,
+        ON DELETE RESTRICT,
     CONSTRAINT uq_execution_attempt_no UNIQUE (run_id, run_shard, execution_id, attempt_no),
-    CONSTRAINT fk_execution_attempts_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+    CONSTRAINT fk_execution_attempts_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 ) PARTITION BY LIST (run_shard);
 
 DO $$

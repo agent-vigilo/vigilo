@@ -19,7 +19,7 @@ CREATE TABLE shard_placements (
             AND move_target_database_alias <> database_alias
         )
     ),
-    CONSTRAINT fk_shard_placements_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+    CONSTRAINT fk_shard_placements_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 );
 
 CREATE INDEX idx_shard_placements_database_alias_status

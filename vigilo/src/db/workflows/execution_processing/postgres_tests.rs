@@ -138,6 +138,16 @@ async fn evaluator_invocation_and_diagnostics_persist_as_separate_rows(pool: PgP
         0
     );
     tx.commit().await.unwrap();
+    assert_history_protected(
+        &pool,
+        &[
+            "DELETE FROM evaluator_results",
+            "DELETE FROM evaluator_diagnostics",
+            "UPDATE evaluator_diagnostics SET category='tampered'",
+            "UPDATE evaluator_results SET binding_id='tampered'",
+        ],
+    )
+    .await;
 
     let persisted: (
         String,
@@ -1230,7 +1240,7 @@ async fn bind_evidence_snapshot(
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE run_snapshots SET profile_hash=$3, config_snapshot=$4 WHERE run_id=$1 AND run_shard=$2").bind(seed.run_id).bind(seed.run_shard).bind(metadata["provenance"]["profile_hash"].as_str().unwrap()).bind(json!({"storage_binding_hash":"d".repeat(64),"run_plan":{"storage_alias":"tests"},"execution_plan_hash":metadata["provenance"]["execution_plan_hash"],"response_policy":{"retention":metadata["retention"],"configuration_hash":metadata["configuration_hash"]}})).execute(pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(pool,"run_snapshots",sqlx::query("UPDATE run_snapshots SET profile_hash=$3, config_snapshot=$4 WHERE run_id=$1 AND run_shard=$2").bind(seed.run_id).bind(seed.run_shard).bind(metadata["provenance"]["profile_hash"].as_str().unwrap()).bind(json!({"storage_binding_hash":"d".repeat(64),"run_plan":{"storage_alias":"tests"},"execution_plan_hash":metadata["provenance"]["execution_plan_hash"],"response_policy":{"retention":metadata["retention"],"configuration_hash":metadata["configuration_hash"]}}))).await.unwrap();
 }
 
 fn terminal(seed: &SeededAttempt) -> ExecutionTerminalTransition {
@@ -1420,7 +1430,7 @@ async fn attempt_transition_query_observations(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires a PostgreSQL DATABASE_URL"]
-async fn retained_response_rejects_stale_or_mismatched_evidence_and_cascades_on_delete(
+async fn retained_response_rejects_stale_or_mismatched_evidence_and_survives_destructive_writes(
     pool: PgPool,
 ) {
     let seed = seed_running_attempt(&pool, 120, 120).await;
@@ -1495,8 +1505,8 @@ async fn retained_response_rejects_stale_or_mismatched_evidence_and_cascades_on_
         "{response_policy,retention}",
         "{response_policy,configuration_hash}",
     ] {
-        sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot, $3::text[], '\"wrong\"'::jsonb) WHERE run_id=$1 AND run_shard=$2")
-            .bind(seed.run_id).bind(seed.run_shard).bind(field).execute(&pool).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot, $3::text[], '\"wrong\"'::jsonb) WHERE run_id=$1 AND run_shard=$2")
+            .bind(seed.run_id).bind(seed.run_shard).bind(field)).await.unwrap();
         assert!(
             finalize_execution_terminal_transitions(
                 &pool,
@@ -1561,22 +1571,46 @@ async fn retained_response_rejects_stale_or_mismatched_evidence_and_cascades_on_
         .unwrap()
         .is_none()
     );
-    sqlx::query("DELETE FROM runs WHERE id=$1")
+    sqlx::query(r#"INSERT INTO run_scorecards(run_id,schema_version,aggregation_policy_hash,shard_count,passed,scorecard) VALUES ($1,1,'hash',1,true,'{"gates":[]}')"#)
+        .bind(seed.run_id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE runs SET status='completed' WHERE id=$1")
         .bind(seed.run_id)
         .execute(&pool)
         .await
         .unwrap();
-    assert!(
-        crate::db::tables::execution_attempts::select_response_evidence(
-            &pool,
-            &seed.storage,
-            seed.execution_id,
-            seed.attempt_id
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
+    assert_history_protected(
+        &pool,
+        &[
+            "UPDATE runs SET status='pending' WHERE status='completed'",
+            "UPDATE runs SET summary='{\"tampered\":true}' WHERE status='completed'",
+            "DELETE FROM dataset_versions",
+            "DELETE FROM run_snapshots",
+            "UPDATE run_chunks SET profile_group_id='tampered'",
+            "UPDATE execution_attempts SET attempt_no=attempt_no+100",
+            "UPDATE execution_attempts SET status='running' WHERE status='failed_evaluation'",
+            "TRUNCATE runs CASCADE",
+            "ALTER TABLE runs DISABLE TRIGGER retain_record",
+            "TRUNCATE evaluator_diagnostics_p000",
+            "DELETE FROM runs",
+            "DELETE FROM executions",
+            "DELETE FROM execution_attempts",
+            "UPDATE execution_attempts SET response_evidence=NULL",
+            "UPDATE executions SET status='pending'",
+            "UPDATE run_scorecards SET passed=false",
+            "TRUNCATE run_scorecards",
+        ],
+    )
+    .await;
+    let retained = crate::db::tables::execution_attempts::select_response_evidence(
+        &pool,
+        &seed.storage,
+        seed.execution_id,
+        seed.attempt_id,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(retained.payload(), restored.payload());
 }
 
 #[cfg(feature = "evaluator-abi-fixtures")]
@@ -1880,4 +1914,36 @@ async fn response_upload_cleanup_fences_late_settlement_and_resumes(
         assert!(pending.location().is_none());
     }
     Ok(())
+}
+
+async fn assert_history_protected(pool: &PgPool, statements: &[&'static str]) {
+    let mut allowed = Vec::new();
+    for &statement in statements {
+        // A transactional role and rollback isolate each probe, even before protection.
+        let mut tx = pool.begin().await.unwrap();
+        let role = format!("record_{}", Uuid::now_v7().simple());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {role}; GRANT USAGE ON SCHEMA public TO {role};
+             GRANT SELECT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public TO {role};
+             SET LOCAL ROLE {role}; SET LOCAL vigilo.move_claim='forged'"
+        )))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        match sqlx::query(statement).execute(&mut *tx).await {
+            Ok(_) => allowed.push(statement),
+            Err(e) => assert!(
+                matches!(
+                    e.as_database_error().and_then(|e| e.code()).as_deref(),
+                    Some("42501" | "23503")
+                ),
+                "{statement}: {e}"
+            ),
+        }
+        tx.rollback().await.unwrap();
+    }
+    assert!(
+        allowed.is_empty(),
+        "destructive writes succeeded: {allowed:?}"
+    );
 }

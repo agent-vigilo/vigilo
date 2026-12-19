@@ -12,7 +12,7 @@ CREATE TABLE run_control_deliveries (
     claimed_until TIMESTAMPTZ,
     last_error TEXT CHECK (octet_length(last_error) <= 4096),
     PRIMARY KEY (tenant_id,run_id,database_alias),
-    FOREIGN KEY (tenant_id,run_id) REFERENCES runs(tenant_id,id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id,run_id) REFERENCES runs(tenant_id,id) ON DELETE RESTRICT,
     CHECK ((claim_token IS NULL) = (claimed_until IS NULL))
 );
 CREATE INDEX idx_run_control_delivery_pending

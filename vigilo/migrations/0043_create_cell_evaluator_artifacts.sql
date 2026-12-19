@@ -24,7 +24,7 @@ CREATE TABLE cell_evaluator_pins (
     run_id uuid NOT NULL,
     artifact_id uuid NOT NULL,
     PRIMARY KEY (tenant_id, run_id, artifact_id),
-    FOREIGN KEY (tenant_id, run_id) REFERENCES runs (tenant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, run_id) REFERENCES runs (tenant_id, id) ON DELETE RESTRICT,
     FOREIGN KEY (tenant_id, artifact_id) REFERENCES cell_evaluator_artifacts (tenant_id, id)
 );
 

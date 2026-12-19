@@ -974,10 +974,19 @@ async fn admission_rejects_changed_local_membership_after_acknowledgement(db: Pg
             .await
             .unwrap()
     );
-    sqlx::query("UPDATE run_chunks SET id=$2 WHERE run_id=$1 AND run_shard=0")
-        .bind(plan.run_id)
-        .bind(Uuid::now_v7())
-        .execute(&db)
+    let replacement = Uuid::now_v7();
+    let change = || {
+        sqlx::query("UPDATE run_chunks SET id=$2 WHERE run_id=$1 AND run_shard=0")
+            .bind(plan.run_id)
+            .bind(replacement)
+    };
+    let error = change().execute(&db).await.unwrap_err();
+    assert_eq!(
+        error.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("42501")
+    );
+    // Also verify the independent admission check against already damaged storage.
+    crate::db::test_support::rewrite_fixture(&db, "run_chunks", change())
         .await
         .unwrap();
     assert!(

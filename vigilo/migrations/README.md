@@ -35,6 +35,28 @@ placement owns.
 | 0051 | Completed-run storage locations, transfer checkpoints and response pack inventory |
 | 0052 | Pinned dataset base publications and ordered page boundaries |
 | 0053 | Batched case asset reservations and scoped immutable catalog revisions |
+| 0054 | Record retention, terminal evidence and fenced replica replacement |
+
+## Record protection
+
+Apply the schema on every placement. Restrictive foreign keys protect parent
+records. Row guards reject direct deletion and changes to committed evidence.
+Statement guards reject truncation on both partitioned tables and their
+partitions. Install the same statement guards when adding partitions.
+
+Use separate non-owner runtime roles. Withhold DDL, trigger management,
+replication privileges, admission management and direct partition grants.
+Grant writes only for the columns each workflow needs. Keep cleanup of
+temporary uploads separate from access to published records.
+
+Only the move role needs execution of
+`vigilo_prepared_replica(uuid, uuid, smallint)` and permission to replace
+replica rows. The check requires a prepared local admission with a matching
+transaction claim for the same tenant, run and shard. The schema owner and
+superusers can change these protections. Database guards do not protect
+objects in external storage.
+
+## Schema layout
 
 Each table has one `create_<table>.sql` file containing its definition,
 partitions, initial indexes, comments, and associated integrity functions/triggers.

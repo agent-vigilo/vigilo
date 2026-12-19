@@ -73,11 +73,9 @@ async fn reused_finalized_dataset_and_plan_inputs_preserve_publication_and_repla
     let upload = dataset_upload::load(&db, f.upload.id).await.unwrap();
     assert_eq!(upload.status, "finalized");
     assert!(dataset_upload::abort(&db, upload.id).await.is_err());
-    sqlx::query(
+    crate::db::test_support::rewrite_fixture(&db,"dataset_uploads",sqlx::query(
         "UPDATE dataset_uploads SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",
-    )
-    .bind(upload.id)
-    .execute(&db)
+    ).bind(upload.id))
     .await
     .unwrap();
     assert!(
@@ -90,6 +88,21 @@ async fn reused_finalized_dataset_and_plan_inputs_preserve_publication_and_repla
     replay_loaded_inputs(&db, &f, &loaded).await.unwrap();
     let lease = claim(&db, loaded.run_id).await.unwrap();
     let root = f.prepare(&db, lease).await.unwrap();
+    for statement in [
+        "DELETE FROM dataset_catalog",
+        "DELETE FROM dataset_uploads",
+        "UPDATE dataset_uploads SET status='staging'",
+        "UPDATE run_plans SET manifest=NULL,status='preparing'",
+        "UPDATE run_plan_objects SET acknowledged=false WHERE acknowledged",
+        "DELETE FROM run_plan_shards",
+    ] {
+        let error = sqlx::query(statement).execute(&db).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("42501"),
+            "{statement}: {error}"
+        );
+    }
     // The caller's old snapshot still says preparing; begin returns live state.
     assert_eq!(loaded.status, "preparing");
     let replay = replay_loaded_inputs(&db, &f, &loaded).await.unwrap();
@@ -137,9 +150,9 @@ async fn creation_state_reports_current_progress_and_missing_plan_defaults(db: P
         select_creation_progress(&db, id).await.unwrap()
     );
     // Runs without blob plans retain the existing empty-progress contract.
-    sqlx::query("DELETE FROM run_plans WHERE run_id=$1")
+    let id:Uuid=sqlx::query_scalar("INSERT INTO runs SELECT (jsonb_populate_record(r,jsonb_build_object('id',gen_random_uuid(),'run_key',gen_random_uuid()))).* FROM runs r WHERE id=$1 RETURNING id")
         .bind(id)
-        .execute(&db)
+        .fetch_one(&db)
         .await
         .unwrap();
     let state = select_creation_state(&db, id).await.unwrap().unwrap();

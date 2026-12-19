@@ -421,7 +421,7 @@ async fn bounded_pages_preserve_records_and_reject_oversized_content(pool: PgPoo
         .unwrap();
     assert_eq!(one.records.len(), 1);
     assert!(one.next.is_some());
-    sqlx::query("UPDATE executions SET input_payload=jsonb_build_object('large',repeat('雪',20000)) WHERE run_id=$1").bind(run).execute(&pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"executions",sqlx::query("UPDATE executions SET input_payload=jsonb_build_object('large',repeat('雪',20000)) WHERE run_id=$1").bind(run)).await.unwrap();
     assert!(
         client
             .export_page(run, ExportCollection::ExecutionContent, limits, None)
@@ -447,7 +447,7 @@ async fn bounded_pages_preserve_records_and_reject_oversized_content(pool: PgPoo
     let attempt = Uuid::now_v7();
     let result = Uuid::now_v7();
     sqlx::query("INSERT INTO execution_attempts(tenant_id,id,run_id,run_shard,execution_id,attempt_no,status,outcome_summary) VALUES($1,$2,$3,0,$4,1,'completed',$5)").bind(tenant).bind(attempt).bind(run).bind(execution).bind(serde_json::json!({"private":"PRIVATE-CANARY"})).execute(&pool).await.unwrap();
-    sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=1,status='completed' WHERE id=$1 AND run_id=$3").bind(execution).bind(attempt).bind(run).execute(&pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"executions",sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=1,status='completed' WHERE id=$1 AND run_id=$3").bind(execution).bind(attempt).bind(run)).await.unwrap();
     sqlx::query("INSERT INTO execution_aggregates(tenant_id,run_id,run_shard,execution_id,attempt_id,overall_status,aggregate_score,evaluator_result_count) VALUES($1,$2,0,$3,$4,'passed',1,1)").bind(tenant).bind(run).bind(execution).bind(attempt).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO evaluator_results(tenant_id,id,run_id,run_shard,execution_id,attempt_id,binding_id,evaluator_id,evaluator_ref,evaluator_version,evaluator_profile_id,evaluator_profile_version,dimension,outcome,judgment,measurement_kind,raw_boolean,normalized_score,normalization_policy_hash,pass_threshold,raw_evaluator_output) VALUES($1,$2,$3,0,$4,$5,'test',$6,'test/score:1','1','profile','1','quality','completed','passed','binary',true,1,'hash',0.5,$7)").bind(tenant).bind(result).bind(run).bind(execution).bind(attempt).bind(Uuid::now_v7()).bind(serde_json::json!({"private":"PRIVATE-CANARY"})).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO evaluator_diagnostics(tenant_id,run_id,run_shard,evaluator_result_id,diagnostic_index,severity,category,evidence) VALUES($1,$2,0,$3,0,'low','test',$4)").bind(tenant).bind(run).bind(result).bind(serde_json::json!({"private":"PRIVATE-CANARY"})).execute(&pool).await.unwrap();
@@ -466,7 +466,7 @@ async fn bounded_pages_preserve_records_and_reject_oversized_content(pool: PgPoo
             .unwrap();
         assert_eq!(page.records.len(), 1);
     }
-    sqlx::query("UPDATE executions SET status='completed',current_attempt_id=$2,current_attempt_no=1 WHERE id=$1").bind(execution).bind(attempt).execute(&pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"executions",sqlx::query("UPDATE executions SET status='completed',current_attempt_id=$2,current_attempt_no=1 WHERE id=$1").bind(execution).bind(attempt)).await.unwrap();
     let page = client
         .export_page(run, ExportCollection::Attempts, limits, None)
         .await
@@ -479,11 +479,13 @@ async fn bounded_pages_preserve_records_and_reject_oversized_content(pool: PgPoo
         .await
         .unwrap();
     assert!(matches!(&page.records[0],ExportRecord::AggregateMetadata(row) if row.authoritative));
-    sqlx::query("UPDATE execution_attempts SET status='stale' WHERE id=$1")
-        .bind(attempt)
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "execution_attempts",
+        sqlx::query("UPDATE execution_attempts SET status='stale' WHERE id=$1").bind(attempt),
+    )
+    .await
+    .unwrap();
     let page = client
         .export_page(run, ExportCollection::Attempts, limits, None)
         .await
@@ -491,16 +493,20 @@ async fn bounded_pages_preserve_records_and_reject_oversized_content(pool: PgPoo
     assert!(
         matches!(&page.records[0],ExportRecord::AttemptMetadata(row) if row.evidence_state=="stale")
     );
-    sqlx::query("UPDATE execution_attempts SET status='completed' WHERE id=$1")
-        .bind(attempt)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE executions SET status='running' WHERE id=$1")
-        .bind(execution)
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "execution_attempts",
+        sqlx::query("UPDATE execution_attempts SET status='completed' WHERE id=$1").bind(attempt),
+    )
+    .await
+    .unwrap();
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "executions",
+        sqlx::query("UPDATE executions SET status='running' WHERE id=$1").bind(execution),
+    )
+    .await
+    .unwrap();
     let page = client
         .export_page(run, ExportCollection::EvaluatorResults, limits, None)
         .await
@@ -1044,8 +1050,8 @@ async fn execution_detail_reports_only_the_visible_current_outcome(pool: PgPool)
         let retry = Uuid::now_v7();
         sqlx::query("INSERT INTO execution_attempts(tenant_id,id,run_id,run_shard,execution_id,attempt_no,status) VALUES($1,$2,$4,0,$5,1,'completed'),($1,$3,$4,0,$5,2,'completed')")
             .bind(tenant).bind(first).bind(retry).bind(run).bind(execution_id).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=1,status='completed' WHERE run_id=$1 AND run_shard=0 AND id=$3")
-            .bind(run).bind(first).bind(execution_id).execute(&pool).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&pool,"executions",sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=1,status='completed' WHERE run_id=$1 AND run_shard=0 AND id=$3")
+            .bind(run).bind(first).bind(execution_id)).await.unwrap();
         sqlx::query("INSERT INTO execution_aggregates(tenant_id,run_id,run_shard,execution_id,attempt_id,overall_status,aggregate_score,evaluator_result_count) VALUES($1,$2,0,$3,$4,'failed',0.25,1)")
             .bind(tenant).bind(run).bind(execution_id).bind(first).execute(&pool).await.unwrap();
 
@@ -1061,14 +1067,14 @@ async fn execution_detail_reports_only_the_visible_current_outcome(pool: PgPool)
             assert!(matches!(client.read_execution(context, reference, budget).await, Err(Error::InvalidInput(_))));
         }
 
-        sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=2 WHERE run_id=$1 AND run_shard=0 AND id=$3")
-            .bind(run).bind(retry).bind(execution_id).execute(&pool).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&pool,"executions",sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=2 WHERE run_id=$1 AND run_shard=0 AND id=$3")
+            .bind(run).bind(retry).bind(execution_id)).await.unwrap();
         let detail = client.read_execution(context, reference, 4096).await.unwrap();
         assert_eq!(detail.execution.current_attempt_id, Some(retry));
         assert_eq!(detail.outcome, None, "the first attempt still owns the stored aggregate");
 
-        sqlx::query("UPDATE execution_aggregates SET attempt_id=$2,aggregate_score=0.75 WHERE run_id=$1 AND run_shard=0 AND execution_id=$3")
-            .bind(run).bind(retry).bind(execution_id).execute(&pool).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&pool,"execution_aggregates",sqlx::query("UPDATE execution_aggregates SET attempt_id=$2,aggregate_score=0.75 WHERE run_id=$1 AND run_shard=0 AND execution_id=$3")
+            .bind(run).bind(retry).bind(execution_id)).await.unwrap();
         let detail = client.read_execution(context, reference, 4096).await.unwrap();
         assert_eq!(detail.outcome.unwrap().aggregate_score, Some(0.75));
 
@@ -1142,12 +1148,12 @@ async fn attempt_pages_preserve_retry_history_and_enforce_cursor_scope(pool: PgP
              VALUES($1,$2,$3,0,$4,1,'completed'),($1,$5,$3,0,$6,1,'completed')",
         ).bind(tenant).bind(first).bind(run).bind(reference.execution_id)
             .bind(sibling_attempt).bind(sibling.execution_id).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=1,status='completed' WHERE run_id=$1 AND run_shard=0 AND id=$3")
-            .bind(run).bind(first).bind(reference.execution_id).execute(&pool).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&pool,"executions",sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=1,status='completed' WHERE run_id=$1 AND run_shard=0 AND id=$3")
+            .bind(run).bind(first).bind(reference.execution_id)).await.unwrap();
         sqlx::query("INSERT INTO execution_aggregates(tenant_id,run_id,run_shard,execution_id,attempt_id,overall_status,aggregate_score,evaluator_result_count) VALUES($1,$2,0,$3,$4,'failed',0.25,1)")
             .bind(tenant).bind(run).bind(reference.execution_id).bind(first).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE execution_attempts SET agent_latency_ms=12,total_latency_ms=35 WHERE run_id=$1 AND run_shard=0 AND id=$2")
-            .bind(run).bind(first).execute(&pool).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&pool,"execution_attempts",sqlx::query("UPDATE execution_attempts SET agent_latency_ms=12,total_latency_ms=35 WHERE run_id=$1 AND run_shard=0 AND id=$2")
+            .bind(run).bind(first)).await.unwrap();
         let initial = client.list_attempts(caller, reference, one, None).await.unwrap();
         assert_eq!(initial.items[0].evidence_state, "authoritative");
         assert!(initial.next.is_none());
@@ -1168,8 +1174,8 @@ async fn attempt_pages_preserve_retry_history_and_enforce_cursor_scope(pool: PgP
 
         sqlx::query("INSERT INTO execution_attempts(tenant_id,id,run_id,run_shard,execution_id,attempt_no,status) VALUES($1,$2,$3,0,$4,2,'completed')")
             .bind(tenant).bind(retry).bind(run).bind(reference.execution_id).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=2 WHERE run_id=$1 AND run_shard=0 AND id=$3")
-            .bind(run).bind(retry).bind(reference.execution_id).execute(&pool).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&pool,"executions",sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=2 WHERE run_id=$1 AND run_shard=0 AND id=$3")
+            .bind(run).bind(retry).bind(reference.execution_id)).await.unwrap();
         let (page, queries) = record_queries(client.list_attempts(caller, reference, one, None)).await;
         let page = page.unwrap();
         assert_eq!(page.items.len(), 1);
@@ -1313,8 +1319,8 @@ async fn evaluator_result_pages_enforce_attempt_scope_and_budgets(pool: PgPool) 
         // The separate foreign keys allow this inconsistent pair; the read must reject it.
         let wrong_execution_result = Uuid::now_v7();
         seed_result(&pool, tenant, sibling, attempt, wrong_execution_result, "wrong-execution", "test/score:1").await;
-        sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=2 WHERE run_id=$1 AND run_shard=0 AND id=$3")
-            .bind(run).bind(retry).bind(reference.execution_id).execute(&pool).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&pool,"executions",sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=2 WHERE run_id=$1 AND run_shard=0 AND id=$3")
+            .bind(run).bind(retry).bind(reference.execution_id)).await.unwrap();
 
         let (page, queries) = record_queries(client.list_evaluator_results(caller, reference, attempt, None, one, None)).await;
         let page = page.unwrap();
@@ -1475,9 +1481,9 @@ async fn hosted_export_uses_fixed_remote_binding_and_rechecks_placement(pool: Pg
             let rows:serde_json::Value=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_agg(t) FROM {table} t"))).fetch_one(&pool).await.unwrap();
             sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table} SELECT * FROM jsonb_populate_recordset(NULL::{table},$1::jsonb)"))).bind(rows).execute(&remote).await.unwrap();
         }
-        sqlx::query("UPDATE executions SET input_payload=jsonb_build_object('source','REMOTE')").execute(&remote).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&remote,"executions",sqlx::query("UPDATE executions SET input_payload=jsonb_build_object('source','REMOTE')")).await.unwrap();
         // Ordinary records also carry a distinguishing label, without exposing content.
-        sqlx::query("UPDATE executions SET task_type='remote'").execute(&remote).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&remote,"executions",sqlx::query("UPDATE executions SET task_type='remote'")).await.unwrap();
         sqlx::query("INSERT INTO database_placements(alias,database_url_env,role,status) VALUES('execution','UNUSED_FIXED_EXPORT_BINDING','shard','active')").execute(&pool).await.unwrap();
         sqlx::query("UPDATE shard_placements SET database_alias='execution' WHERE run_id=$1").bind(run).execute(&pool).await.unwrap();
         sqlx::query("UPDATE local_shard_admissions SET database_alias='execution' WHERE run_id=$1").bind(run).execute(&remote).await.unwrap();

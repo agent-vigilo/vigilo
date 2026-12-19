@@ -305,12 +305,12 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
         host.seen.lock().unwrap().clear();
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER POLICY caller ON evaluators USING (current_setting('vigilo.actor_id',true)='{}' AND current_setting('vigilo.tenant_id',true)='{}')",actor.actor_id(),actor.tenant_id()))).execute(&pool).await?;
         let before=host.seen.lock().unwrap().len();
-        sqlx::query("UPDATE evaluators SET content_hash=$2 WHERE id=$1").bind(publication.evaluator.id).bind("f".repeat(64)).execute(&pool).await?;
+        corrupt_artifact(&pool,sqlx::query("UPDATE evaluators SET content_hash=$2 WHERE id=$1").bind(publication.evaluator.id).bind("f".repeat(64))).await?;
         ensure!(client.test(&id,input(json!([])),&cancel).await.is_err(),"corrupt stored artifact was executed");
-        sqlx::query("UPDATE evaluators SET content_hash=$2,interface_version='9.0.0' WHERE id=$1").bind(publication.evaluator.id).bind(&hash).execute(&pool).await?;
+        corrupt_artifact(&pool,sqlx::query("UPDATE evaluators SET content_hash=$2,interface_version='9.0.0' WHERE id=$1").bind(publication.evaluator.id).bind(&hash)).await?;
         ensure!(client.test(&id,input(json!([])),&cancel).await.is_err(),"unsupported ABI was executed");
         ensure!(host.seen.lock().unwrap().len()==before,"unverified artifact reached host authority");
-        sqlx::query("UPDATE evaluators SET interface_version='1.0.0' WHERE id=$1").bind(publication.evaluator.id).execute(&pool).await?;
+        corrupt_artifact(&pool,sqlx::query("UPDATE evaluators SET interface_version='1.0.0' WHERE id=$1").bind(publication.evaluator.id)).await?;
         let held=client.prepare_package(package.as_slice(),&cancel).await?;
         let official_caller=service.for_namespace("vigilo")?.user(actor);
         ensure!(tokio::time::timeout(Duration::from_millis(20),official_caller.prepare_package(official_package.as_slice(),&cancel)).await.is_err(),"namespace factory lost shared preparation admission");
@@ -561,5 +561,22 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
             "search leaked descriptor-only fields"
         );
     }
+    Ok(())
+}
+
+// Reproduce damaged storage while leaving the guard enabled for every operation.
+async fn corrupt_artifact(
+    pool: &PgPool,
+    query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("ALTER TABLE evaluators DISABLE TRIGGER retain_facts")
+        .execute(&mut *tx)
+        .await?;
+    query.execute(&mut *tx).await?;
+    sqlx::query("ALTER TABLE evaluators ENABLE TRIGGER retain_facts")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }

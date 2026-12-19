@@ -23,11 +23,16 @@ impl EventPublisher for Publisher {
             .fetch_one(&self.restricted)
             .await?;
         anyhow::ensure!(visible == 0, "publication leaked pooled authority");
-        self.seen.lock().unwrap().push(event.id);
-        if event.event_type == "fail" {
+        let first_delivery = {
+            let mut seen = self.seen.lock().unwrap();
+            let first = !seen.contains(&event.id);
+            seen.push(event.id);
+            first
+        };
+        if first_delivery && event.event_type == "fail" {
             anyhow::bail!("broker failure with 'quotes' and Unicode λ");
         }
-        if event.event_type == "stale" {
+        if first_delivery && event.event_type == "stale" {
             sqlx::query(
                 "UPDATE outbox_delivery_queue SET claim_token=gen_random_uuid() WHERE event_id=$1",
             )
@@ -184,7 +189,6 @@ async fn publication_preserves_claimed_ownership_and_retry_fencing(pool: PgPool)
         let (retried,calls)=crate::db::workflows::run_shard_summary::test_support::record_queries(
             outbox_events::reschedule_outbox_event(&restricted,other,other.claim_token.unwrap(),0,"retry")).await;
         assert_eq!(retried.unwrap(),1); assert_eq!(calls.len(),2);
-        sqlx::query("UPDATE outbox_events SET event_type='ok' WHERE id=$1").bind(other.id).execute(&pool).await.unwrap();
         let retried=publish_pending_events(&restricted,&publisher,&config).await.unwrap();
         assert_eq!(retried.claimed_events,1); assert_eq!(retried.published_events,1);
         assert_eq!(publish_pending_events(&restricted,&publisher,&config).await.unwrap().claimed_events,0);

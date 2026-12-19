@@ -125,16 +125,22 @@ async fn original_response_follows_recovery_and_never_returns_decoded_or_adjacen
     sqlx::query("INSERT INTO run_plans(tenant_id,run_id,dataset_upload_id,storage_binding_hash,limits,execution_plan,assignments,status,manifest,accepted_manifest,execution_requested)
         VALUES($1,$2,$3,$4,'{}','{}','[{}]','ready','{}','{}',true)")
         .bind(tenant).bind(run).bind(upload).bind(&original).execute(&pool).await?;
-    sqlx::query("UPDATE runs SET status='completed',profile_hash=$2 WHERE id=$1")
-        .bind(run)
-        .bind(&full.owner().profile_hash)
-        .execute(&pool)
-        .await?;
-    sqlx::query("UPDATE executions SET case_hash=$2 WHERE id=$1")
-        .bind(execution)
-        .bind(&full.owner().case_hash)
-        .execute(&pool)
-        .await?;
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "runs",
+        sqlx::query("UPDATE runs SET status='completed',profile_hash=$2 WHERE id=$1")
+            .bind(run)
+            .bind(&full.owner().profile_hash),
+    )
+    .await?;
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "executions",
+        sqlx::query("UPDATE executions SET case_hash=$2 WHERE id=$1")
+            .bind(execution)
+            .bind(&full.owner().case_hash),
+    )
+    .await?;
     sqlx::query("INSERT INTO execution_attempts(tenant_id,run_id,run_shard,execution_id,id,attempt_no,status)
         VALUES($1,$2,0,$3,$4,1,'completed')")
         .bind(tenant).bind(run).bind(execution).bind(attempt).execute(&pool).await?;
@@ -159,8 +165,8 @@ async fn original_response_follows_recovery_and_never_returns_decoded_or_adjacen
     };
     assert_eq!(read(&mut output).await?, OriginalResponse::Absent);
     let set = async |packet: &RetainedResponse| -> anyhow::Result<()> {
-        sqlx::query("UPDATE execution_attempts SET response_evidence=$2 WHERE id=$1 AND run_id=$3 AND run_shard=0")
-            .bind(attempt).bind(packet.settlement_metadata(tenant,0)?).bind(run).execute(&pool).await?;
+        crate::db::test_support::rewrite_fixture(&pool,"execution_attempts",sqlx::query("UPDATE execution_attempts SET response_evidence=$2 WHERE id=$1 AND run_id=$3 AND run_shard=0")
+            .bind(attempt).bind(packet.settlement_metadata(tenant,0)?).bind(run)).await?;
         Ok(())
     };
     set(&packet(run, execution, attempt, PersistenceMode::Summary)).await?;

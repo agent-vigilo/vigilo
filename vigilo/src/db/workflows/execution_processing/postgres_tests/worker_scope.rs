@@ -463,11 +463,13 @@ fn sqlstate(error: &anyhow::Error) -> Option<std::borrow::Cow<'_, str>> {
 #[ignore = "requires PostgreSQL"]
 async fn heartbeat_and_terminal_settlement_complete_on_the_original_attempts(pool: PgPool) {
     let mut first = seed_running_attempt(&pool, 60, 60).await;
-    sqlx::query("UPDATE run_chunks SET ordinal_end=2 WHERE id=$1")
-        .bind(first.chunk_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "run_chunks",
+        sqlx::query("UPDATE run_chunks SET ordinal_end=2 WHERE id=$1").bind(first.chunk_id),
+    )
+    .await
+    .unwrap();
     first.chunk.ordinal_end = 2;
     let second = add_running_case(&pool, first.chunk.clone(), first.worker_id).await;
     let cases = [&first, &second];

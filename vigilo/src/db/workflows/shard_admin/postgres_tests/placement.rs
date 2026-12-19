@@ -363,7 +363,7 @@ async fn disable_requires_draining_placement_without_owned_routes(pool: PgPool) 
         .await
         .unwrap_err();
     assert!(owned_error.to_string().contains("still owns 1 shard route"));
-    sqlx::query("DELETE FROM shard_placements WHERE database_alias = 'shard_001'")
+    sqlx::query("UPDATE shard_placements SET database_alias='primary',route_version=route_version+1 WHERE database_alias = 'shard_001'")
         .execute(&pool)
         .await
         .unwrap();

@@ -39,8 +39,8 @@ CREATE TABLE run_shard_summaries (
     CONSTRAINT fk_run_shard_summaries_snapshot
         FOREIGN KEY (run_id, run_shard)
         REFERENCES run_snapshots(run_id, run_shard)
-        ON DELETE CASCADE,
-    CONSTRAINT fk_run_shard_summaries_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+        ON DELETE RESTRICT,
+    CONSTRAINT fk_run_shard_summaries_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 );
 
 CREATE INDEX idx_run_shard_summaries_run_status

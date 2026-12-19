@@ -127,8 +127,8 @@ async fn closed_shards_leave_discovery_room_for_healthy_polls(pool: PgPool) {
             "deadline_secs":600,"submit_timeout_secs":10,
             "forward_context":false,"require_agent":true,"deduplicates":false
         });
-        sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot,'{invocation_transport}',$2) WHERE run_id=$1")
-            .bind(seed.run_id).bind(route).execute(&pool).await.unwrap();
+        crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot,'{invocation_transport}',$2) WHERE run_id=$1")
+            .bind(seed.run_id).bind(route)).await.unwrap();
         if index < DISCOVERY_LIMIT {
             sqlx::query("UPDATE local_shard_admissions SET state='closed',write_epoch=write_epoch+1 WHERE run_id=$1")
                 .bind(seed.run_id).execute(&pool).await.unwrap();
@@ -348,9 +348,8 @@ async fn completion_and_release_are_durable_and_scoring_reuses_the_attempt(pool:
                     .await
                     .unwrap();
                 let actual = retained.metadata_json().unwrap();
-                sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot, '{response_policy,configuration_hash}', $3) WHERE run_id=$1 AND run_shard=$2")
-                    .bind(seed.run_id).bind(seed.run_shard).bind(&actual["configuration_hash"])
-                    .execute(&pool).await.unwrap();
+                crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot, '{response_policy,configuration_hash}', $3) WHERE run_id=$1 AND run_shard=$2")
+                    .bind(seed.run_id).bind(seed.run_shard).bind(&actual["configuration_hash"])).await.unwrap();
                 let mut transition = terminal(&seed);
                 transition.response_evidence = Some(retained);
                 finalize_execution_terminal_transitions(
@@ -403,6 +402,14 @@ async fn completion_and_release_are_durable_and_scoring_reuses_the_attempt(pool:
                     .recovered_chunks,
                 1
             );
+            let recovered: (String, bool) = sqlx::query_as(
+                "SELECT status::text,completed_at IS NULL FROM execution_attempts WHERE id=$1",
+            )
+            .bind(seed.attempt_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(recovered, ("ready_to_score".into(), true));
         }
         let count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM execution_attempts WHERE execution_id=$1")
@@ -636,4 +643,43 @@ async fn cooldown_delays_an_unsent_nonidempotent_invocation_without_losing_it(po
             .await
             .unwrap();
     assert_eq!(state, "submission_unknown");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn cancellation_delivery_preserves_the_terminal_attempt(pool: PgPool) {
+    use crate::db::workflows::execution_processing::deferred_jobs;
+    let seed = seed_running_attempt(&pool, 60, 120).await;
+    let key = deferred::Attempt::from_chunk(&seed.chunk, seed.attempt_id);
+    start(&pool, &seed, false).await;
+    sqlx::query(
+        "UPDATE execution_attempts SET status='cancelled',invocation_status='cancelled',
+        invocation_claim=NULL,invocation_claim_until=NULL,invocation_cancel_at=now(),
+        invocation_cancel_until=now()+interval '1 minute',completed_at=now() WHERE id=$1",
+    )
+    .bind(seed.attempt_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let claim = deferred_jobs::claim_cancellation(&pool, key)
+        .await
+        .unwrap()
+        .unwrap();
+    let err=sqlx::query("UPDATE execution_attempts SET status='running',invocation_cancel_result='accepted' WHERE id=$1")
+        .bind(seed.attempt_id).execute(&pool).await.unwrap_err();
+    assert_eq!(
+        err.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("42501")
+    );
+    deferred_jobs::finish_cancellation(&pool, key, claim.token, Some("accepted"), 0.0)
+        .await
+        .unwrap();
+    let outcome: (String, String) = sqlx::query_as(
+        "SELECT status::text,invocation_cancel_result FROM execution_attempts WHERE id=$1",
+    )
+    .bind(seed.attempt_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(outcome, ("cancelled".into(), "accepted".into()));
 }

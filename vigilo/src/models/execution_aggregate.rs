@@ -33,17 +33,6 @@ pub(crate) struct ExecutionAggregateDraft {
     pub(crate) evaluator_result_count: i32,
 }
 
-/// Mutable aggregate fields recomputed from evaluator results.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ExecutionAggregatePatch {
-    /// Overall status derived from evaluator results.
-    pub(crate) overall_status: String,
-    /// Weighted aggregate score for the execution, when scoreable.
-    pub(crate) aggregate_score: Option<f64>,
-    /// Number of evaluator results included in the aggregate.
-    pub(crate) evaluator_result_count: i32,
-}
-
 /// Persisted execution aggregate row.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub(crate) struct ExecutionAggregate {

@@ -1,7 +1,7 @@
 CREATE TABLE evaluator_http_policies (
     tenant_id UUID NOT NULL DEFAULT NULLIF(current_setting('vigilo.tenant_id', true), '')::uuid,
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    evaluator_id UUID NOT NULL REFERENCES evaluators(id) ON DELETE CASCADE,
+    evaluator_id UUID NOT NULL REFERENCES evaluators(id) ON DELETE RESTRICT,
     uri TEXT NOT NULL,
     action evaluator_http_policy_action NOT NULL,
     method TEXT NOT NULL CHECK (method ~ '^[A-Z-]{1,32}$'),

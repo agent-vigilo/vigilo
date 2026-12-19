@@ -45,6 +45,7 @@ flowchart TD
     Accept -- Stale or conflicting --> Reject
     AwaitAgent -- Deadline elapsed --> Awaiting
     Awaiting --> Resume --> DeferredOutcome
+    Resume -- Lease expires and chunk is requeued --> ReadyAgain[Same attempt ready_to_score] --> Awaiting
     DeferredOutcome -- Evidence --> ScoreSaved[Score saved evidence] --> TerminalGuard
     DeferredOutcome -- Failure or timeout --> TerminalGuard
     AwaitAgent --> Cancel

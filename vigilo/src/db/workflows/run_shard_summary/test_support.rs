@@ -146,15 +146,7 @@ pub(crate) async fn ranged_chunk(
     end: i32,
     status: &str,
 ) -> Uuid {
-    let id = seed_chunk(pool, run, 4, dataset, status).await;
-    sqlx::query("UPDATE run_chunks SET ordinal_start=$3,ordinal_end=$4 WHERE run_id=$1 AND id=$2")
-        .bind(run)
-        .bind(id)
-        .bind(start)
-        .bind(end)
-        .execute(pool)
-        .await
-        .unwrap();
+    let id = seed_chunk_range(pool, run, 4, dataset, status, start, Some(end)).await;
     freeze_plan(pool, run, 4).await;
     id
 }
@@ -169,13 +161,13 @@ pub(crate) async fn freeze_plan(pool: &PgPool, run: Uuid, shard: i16) {
         manifest.push(&chunk).unwrap();
     }
     let plan = json!({"version": 1, "shards": {shard.to_string(): manifest}});
-    sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot || jsonb_build_object('gate_planned_counts',COALESCE((SELECT jsonb_object_agg(g->>'id',expected_execution_count) FROM jsonb_array_elements(COALESCE(config_snapshot #> '{profile,scorecard,gates}','[]')) g),'{}'::jsonb)) WHERE run_id=$1 AND run_shard=$2")
-        .bind(run).bind(shard).execute(pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(pool,"run_snapshots",sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot || jsonb_build_object('gate_planned_counts',COALESCE((SELECT jsonb_object_agg(g->>'id',expected_execution_count) FROM jsonb_array_elements(COALESCE(config_snapshot #> '{profile,scorecard,gates}','[]')) g),'{}'::jsonb)) WHERE run_id=$1 AND run_shard=$2")
+        .bind(run).bind(shard)).await.unwrap();
 
-    sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot,'{settlement_plan}',$3) WHERE run_id=$1 AND run_shard=$2")
-        .bind(run).bind(shard).bind(&plan).execute(pool).await.unwrap();
-    sqlx::query("UPDATE runs SET config_snapshot=jsonb_set(config_snapshot,'{settlement_plan}',$2) WHERE id=$1")
-        .bind(run).bind(plan).execute(pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(pool,"run_snapshots",sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot,'{settlement_plan}',$3) WHERE run_id=$1 AND run_shard=$2")
+        .bind(run).bind(shard).bind(&plan)).await.unwrap();
+    crate::db::test_support::rewrite_fixture(pool,"runs",sqlx::query("UPDATE runs SET config_snapshot=jsonb_set(config_snapshot,'{settlement_plan}',$2) WHERE id=$1")
+        .bind(run).bind(plan)).await.unwrap();
 }
 
 pub(crate) async fn seed_control_run(
@@ -310,13 +302,16 @@ pub(crate) async fn seed_run_snapshot(
     .unwrap();
     sqlx::query("INSERT INTO local_shard_admissions (run_id, run_shard, database_alias, write_epoch, state) VALUES ($1,$2,'primary',1,'open')")
         .bind(run_id).bind(run_shard).execute(pool).await.unwrap();
-    sqlx::query(
-        "UPDATE run_snapshots SET config_snapshot = $3 WHERE run_id = $1 AND run_shard = $2",
+    crate::db::test_support::rewrite_fixture(
+        pool,
+        "run_snapshots",
+        sqlx::query(
+            "UPDATE run_snapshots SET config_snapshot = $3 WHERE run_id = $1 AND run_shard = $2",
+        )
+        .bind(run_id)
+        .bind(run_shard)
+        .bind(profile_snapshot(json!([]))),
     )
-    .bind(run_id)
-    .bind(run_shard)
-    .bind(profile_snapshot(json!([])))
-    .execute(pool)
     .await
     .unwrap();
 }
@@ -327,6 +322,18 @@ pub(crate) async fn seed_chunk(
     run_shard: i16,
     dataset_version_id: Uuid,
     status: &str,
+) -> Uuid {
+    seed_chunk_range(pool, run_id, run_shard, dataset_version_id, status, 0, None).await
+}
+
+async fn seed_chunk_range(
+    pool: &PgPool,
+    run_id: Uuid,
+    run_shard: i16,
+    dataset_version_id: Uuid,
+    status: &str,
+    start: i32,
+    end: Option<i32>,
 ) -> Uuid {
     let chunk_id = Uuid::now_v7();
     sqlx::query(
@@ -342,14 +349,14 @@ pub(crate) async fn seed_chunk(
                 status,
                 dispatched_at
             )
-            VALUES ($1::uuid, $2::uuid, $3, $4::uuid, 'default', 0, (SELECT expected_execution_count FROM run_snapshots WHERE run_id = $2 AND run_shard = $3), $5, now())
+            VALUES ($1::uuid, $2::uuid, $3, $4::uuid, 'default', $6, COALESCE($7,(SELECT expected_execution_count FROM run_snapshots WHERE run_id = $2 AND run_shard = $3)), $5, now())
             "#,
     )
     .bind(chunk_id)
     .bind(run_id)
     .bind(run_shard)
     .bind(dataset_version_id)
-    .bind(status)
+    .bind(status).bind(start).bind(end)
     .execute(pool)
     .await
     .unwrap();

@@ -74,11 +74,14 @@ async fn grouped_replay_rejects_changed_snapshots_and_closed_or_moved_admissions
             .is_err()
         );
         allow_ack(&db).await;
-        sqlx::query(mutation)
-            .bind(plan.run_id)
-            .execute(&db)
-            .await
-            .unwrap();
+        let query = sqlx::query(mutation).bind(plan.run_id);
+        if mutation.starts_with("UPDATE run_snapshots") {
+            crate::db::test_support::rewrite_fixture(&db, "run_snapshots", query)
+                .await
+                .unwrap();
+        } else {
+            query.execute(&db).await.unwrap();
+        }
         assert!(
             crate::run_admission::resume(&context, &plan, store, Default::default(), &f.cancel)
                 .await
@@ -434,11 +437,14 @@ async fn activation_rechecks_published_shard_totals_before_installing_exact_rout
     let expected = serde_json::from_value(fresh.admission_state.0).unwrap();
     let lease = admission::claim(&db, plan.run_id).await.unwrap();
     for field in ["case_count", "chunk_count"] {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE run_plan_shards SET {field}={field}+1 WHERE run_id=$1 AND run_shard=0"
-        )))
-        .bind(plan.run_id)
-        .execute(&db)
+        crate::db::test_support::rewrite_fixture(
+            &db,
+            "run_plan_shards",
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE run_plan_shards SET {field}={field}+1 WHERE run_id=$1 AND run_shard=0"
+            )))
+            .bind(plan.run_id),
+        )
         .await
         .unwrap();
         let error = admission::activate(&db, lease, &expected)
@@ -446,11 +452,14 @@ async fn activation_rechecks_published_shard_totals_before_installing_exact_rout
             .unwrap_err();
         assert!(format!("{error:#}").contains("admission differs from published plan"));
         assert_eq!(progress(&db, plan.run_id).await, (3, 3, 0));
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE run_plan_shards SET {field}={field}-1 WHERE run_id=$1 AND run_shard=0"
-        )))
-        .bind(plan.run_id)
-        .execute(&db)
+        crate::db::test_support::rewrite_fixture(
+            &db,
+            "run_plan_shards",
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE run_plan_shards SET {field}={field}-1 WHERE run_id=$1 AND run_shard=0"
+            )))
+            .bind(plan.run_id),
+        )
         .await
         .unwrap();
     }
@@ -461,23 +470,31 @@ async fn activation_rechecks_published_shard_totals_before_installing_exact_rout
     .fetch_one(&db)
     .await
     .unwrap();
-    sqlx::query(
-        "UPDATE run_plan_shards SET planned_chunk_hash='wrong' WHERE run_id=$1 AND run_shard=0",
+    crate::db::test_support::rewrite_fixture(
+        &db,
+        "run_plan_shards",
+        sqlx::query(
+            "UPDATE run_plan_shards SET planned_chunk_hash='wrong' WHERE run_id=$1 AND run_shard=0",
+        )
+        .bind(plan.run_id),
     )
-    .bind(plan.run_id)
-    .execute(&db)
     .await
     .unwrap();
     let error = admission::activate(&db, lease, &expected)
         .await
         .unwrap_err();
     assert!(format!("{error:#}").contains("admission differs from published plan"));
-    sqlx::query("UPDATE run_plan_shards SET planned_chunk_hash=$2 WHERE run_id=$1 AND run_shard=0")
+    crate::db::test_support::rewrite_fixture(
+        &db,
+        "run_plan_shards",
+        sqlx::query(
+            "UPDATE run_plan_shards SET planned_chunk_hash=$2 WHERE run_id=$1 AND run_shard=0",
+        )
         .bind(plan.run_id)
-        .bind(hash)
-        .execute(&db)
-        .await
-        .unwrap();
+        .bind(hash),
+    )
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO run_plan_shards(tenant_id,run_id,run_shard,database_alias,case_count,chunk_count,planned_chunk_hash,case_projection_hash) SELECT tenant_id,run_id,127,database_alias,case_count,chunk_count,planned_chunk_hash,case_projection_hash FROM run_plan_shards WHERE run_id=$1 AND run_shard=0")
         .bind(plan.run_id).execute(&db).await.unwrap();
     let error = admission::activate(&db, lease, &expected)
@@ -485,11 +502,14 @@ async fn activation_rechecks_published_shard_totals_before_installing_exact_rout
         .unwrap_err();
     assert!(format!("{error:#}").contains("admission differs from published plan"));
     assert_eq!(progress(&db, plan.run_id).await, (3, 3, 0));
-    sqlx::query("DELETE FROM run_plan_shards WHERE run_id=$1 AND run_shard=127")
-        .bind(plan.run_id)
-        .execute(&db)
-        .await
-        .unwrap();
+    crate::db::test_support::remove_fixture(
+        &db,
+        "run_plan_shards",
+        sqlx::query("DELETE FROM run_plan_shards WHERE run_id=$1 AND run_shard=127")
+            .bind(plan.run_id),
+    )
+    .await
+    .unwrap();
     admission::activate(&db, lease, &expected).await.unwrap();
     let assignments: Vec<(i16, String)> = sqlx::query_as(
         "SELECT run_shard,database_alias FROM shard_placements WHERE run_id=$1 ORDER BY run_shard",

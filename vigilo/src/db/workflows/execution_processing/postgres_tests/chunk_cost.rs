@@ -114,8 +114,8 @@ async fn dispatch(db: &PgPool, widths: &[i32], sample: &mut Sample) -> (Uuid, Ve
         .map(|i| (run_shard_for_chunk_index(i), 1))
         .collect();
     let run = fixture::seed_chunk_ranges(db, &shards, widths).await;
-    sqlx::query("UPDATE runs SET config_snapshot = '{\"run_plan\":{\"digest\":\"accepted-root\"}}' WHERE id=$1")
-        .bind(run).execute(db).await.unwrap();
+    crate::db::test_support::rewrite_fixture(db,"runs",sqlx::query("UPDATE runs SET config_snapshot = '{\"run_plan\":{\"digest\":\"accepted-root\"}}' WHERE id=$1")
+        .bind(run)).await.unwrap();
     let router = fixture::fixed_dispatch_router(db, 1);
     let start = Instant::now();
     for _ in widths {

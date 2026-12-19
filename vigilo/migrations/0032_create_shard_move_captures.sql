@@ -6,7 +6,7 @@ CREATE TABLE shard_move_captures (
     active BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (run_id, run_shard),
-    CONSTRAINT fk_shard_move_captures_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE,
+    CONSTRAINT fk_shard_move_captures_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT,
     UNIQUE (tenant_id, move_id)
 );
 

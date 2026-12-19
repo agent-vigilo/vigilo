@@ -33,8 +33,28 @@ use uuid::Uuid;
 fn env(name: &str) -> Result<String> {
     std::env::var(name).with_context(|| format!("missing service-test variable {name}"))
 }
+// Scope every child to its SQLx-owned database without changing process
+// environment shared with concurrent tests. Drop the database as a unit.
+tokio::task_local! {
+    static FIXTURE_DATABASE: String;
+}
+
+fn fixture_url(db: &sqlx::PgPool) -> Result<String> {
+    let mut url = url::Url::parse(&env("DATABASE_URL")?)?;
+    let database: String = db
+        .connect_options()
+        .get_database()
+        .context("missing fixture database")?
+        .into();
+    url.set_path(&database);
+    Ok(url.into())
+}
+
 fn command() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_vigilo"));
+    FIXTURE_DATABASE.with(|url| {
+        c.env("DATABASE_URL", url);
+    });
     c.arg("-q")
         .kill_on_drop(true)
         .stdout(Stdio::piped())
@@ -101,13 +121,16 @@ async fn kill_after_progress(db: &sqlx::PgPool, id: Uuid, child: &mut Child) -> 
     .await??;
     Ok(())
 }
-#[tokio::test]
-async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_keys() -> Result<()>
-{
-    let db = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(3)
-        .connect(&env("DATABASE_URL")?)
-        .await?;
+#[sqlx::test(migrations = "./migrations")]
+async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_keys(
+    db: sqlx::PgPool,
+) -> Result<()> {
+    FIXTURE_DATABASE
+        .scope(fixture_url(&db)?, upload_scenario(db))
+        .await
+}
+
+async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
     let endpoint = env("VIGILO_BLOB_TEST_ENDPOINT")?;
     ensure!(
         endpoint.starts_with("http://127.0.0.1:"),
@@ -252,21 +275,7 @@ async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_k
                     .map_err(|_| anyhow::anyhow!("exact fixture deletion failed: {key}"))?;
                 after.clone_from(key);
             }
-            sqlx::query("DELETE FROM dataset_segments s USING dataset_uploads u WHERE u.id=$1 AND s.tenant_id=u.tenant_id AND s.object_key=ANY($2)")
-                .bind(upload).bind(&keys).execute(&db).await?;
         }
-        sqlx::query("DELETE FROM dataset_catalog WHERE id=$1")
-            .bind(upload)
-            .execute(&db)
-            .await?;
-        sqlx::query("DELETE FROM dataset_upload_objects WHERE upload_id=$1")
-            .bind(upload)
-            .execute(&db)
-            .await?;
-        sqlx::query("DELETE FROM dataset_uploads WHERE id=$1")
-            .bind(upload)
-            .execute(&db)
-            .await?;
     }
     result
 }

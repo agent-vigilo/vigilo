@@ -44,6 +44,15 @@ async fn publication_rejects_each_incomplete_ledger_condition_without_exposing_r
             "manifest object not acknowledged",
         ),
     ];
+    // This isolated database exercises the publication validator even if
+    // the storage ledger was corrupted outside normal database permissions.
+    sqlx::raw_sql(
+        "ALTER TABLE run_plan_objects DISABLE TRIGGER retain_facts;
+                   ALTER TABLE run_plan_objects DISABLE TRIGGER retain_record",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
     for (mutation, expected) in cases {
         let f = Fixture::with_size(&db, 2, 2, 2).await;
         let lease = claim(&db, f.plan.run_id).await.unwrap();
@@ -77,6 +86,13 @@ async fn publication_rejects_each_incomplete_ledger_condition_without_exposing_r
             .await
             .unwrap();
     }
+    sqlx::raw_sql(
+        "ALTER TABLE run_plan_objects ENABLE TRIGGER retain_facts;
+                   ALTER TABLE run_plan_objects ENABLE TRIGGER retain_record",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
     let healthy = Fixture::with_size(&db, 2, 2, 2).await;
     let lease = claim(&db, healthy.plan.run_id).await.unwrap();
     let root = healthy.prepare(&db, lease).await.unwrap();

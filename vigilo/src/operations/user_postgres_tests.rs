@@ -60,15 +60,11 @@ async fn ownership_constraints_preserve_global_runs_and_scoped_natural_keys(pool
         error.as_database_error().unwrap().code().as_deref(),
         Some("23503")
     );
-    // Exercise the actual replay workflow, with no competing natural-key row.
+    // A third tenant has no competing natural key. Keep both seeded runs.
+    let b = Uuid::now_v7();
     let draft: crate::models::run::RunDraft = sqlx::query_as("SELECT * FROM runs WHERE id=$1")
         .bind(run)
         .fetch_one(&pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM runs WHERE tenant_id=$1")
-        .bind(b)
-        .execute(&pool)
         .await
         .unwrap();
     let mut tx = scope::begin(&pool, UserContext::new(a, Uuid::now_v7()).unwrap(), run)
@@ -527,11 +523,13 @@ async fn routed_status_requires_explicit_protected_execution_binding(pool: PgPoo
         Err(Error::NotFound(_))
     ));
     assert!(client.run_results(context, run).await.is_ok());
-    sqlx::query("DELETE FROM run_shard_summaries WHERE run_id=$1")
-        .bind(run)
-        .execute(&execution)
-        .await
-        .unwrap();
+    crate::db::test_support::remove_fixture(
+        &execution,
+        "run_shard_summaries",
+        sqlx::query("DELETE FROM run_shard_summaries WHERE run_id=$1").bind(run),
+    )
+    .await
+    .unwrap();
     let partial = client.run_results(context, run).await.unwrap();
     assert_eq!(partial.summary.execution_count, 0);
     assert_eq!(partial.summary.average_score, None);

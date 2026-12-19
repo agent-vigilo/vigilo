@@ -27,7 +27,7 @@ CREATE TABLE dataset_upload_objects (
     UNIQUE (upload_id, kind, level, range_start),
     CHECK ((range_start IS NULL AND range_end IS NULL AND kind = 'probe') OR
            (range_start IS NOT NULL AND range_end > range_start AND kind <> 'probe')),
-    FOREIGN KEY (tenant_id, upload_id) REFERENCES dataset_uploads(tenant_id, id) ON DELETE CASCADE
+    FOREIGN KEY (tenant_id, upload_id) REFERENCES dataset_uploads(tenant_id, id) ON DELETE RESTRICT
 );
 
 CREATE INDEX dataset_upload_pending_cleanup ON dataset_upload_objects (upload_id, object_key)

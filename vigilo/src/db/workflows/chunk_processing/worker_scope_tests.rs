@@ -30,8 +30,8 @@ async fn worker_bootstrap_verifies_local_identity_before_protected_admission(poo
         .unwrap();
     let (run, dataset) = fixture(&owned, 1).await;
     let id = ranged_chunk(&owned, run, dataset, 0, 1, "pending").await;
-    sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot || '{\"run_plan\":{\"digest\":\"accepted-root\"}}'::jsonb WHERE run_id=$1")
-        .bind(run).execute(&owned).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&owned,"run_snapshots",sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot || '{\"run_plan\":{\"digest\":\"accepted-root\"}}'::jsonb WHERE run_id=$1")
+        .bind(run)).await.unwrap();
     owned.close().await;
     let role = format!("worker_scope_{}", Uuid::now_v7().simple());
     let owner = format!("worker_lookup_{}", Uuid::now_v7().simple());

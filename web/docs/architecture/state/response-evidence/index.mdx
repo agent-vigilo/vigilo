@@ -144,9 +144,10 @@ uses private files with up to four active captures per process. Each body
 can hold up to 16 MiB. Evaluators read at most 64 KiB per call. The last
 handle releases the file. Incomplete transfers cannot produce handles.
 
-The attempt owns its metadata. Deleting its run removes the database
-references. Vigilo keeps retained objects. Never delete objects by prefix
-or grant a client a pack URL for one response.
+The attempt owns the reference to its retained response. Database guards
+protect committed attempts and their references from deletion, including
+through a parent run. Storage operators must preserve the referenced bytes.
+Never delete objects by prefix or grant a client a pack URL for one response.
 
 Operators retain the exact Vigilo binary or immutable container image identified
 by the packet. Workers hash the executable once per process using streaming I/O;

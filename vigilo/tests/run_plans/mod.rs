@@ -16,9 +16,16 @@ use vigilo::operations::{
 mod publisher_fixture;
 
 use super::*;
-#[tokio::test]
-async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -> Result<()> {
-    let db = sqlx::PgPool::connect(&env("DATABASE_URL")?).await?;
+#[sqlx::test(migrations = "./migrations")]
+async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches(
+    db: sqlx::PgPool,
+) -> Result<()> {
+    FIXTURE_DATABASE
+        .scope(fixture_url(&db)?, plan_scenario(db))
+        .await
+}
+
+async fn plan_scenario(db: sqlx::PgPool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let source = root.path().join("dataset.json");
     let config = root.path().join("storage.toml");
@@ -43,7 +50,7 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
     let registry_prefix = registry_toml["prefix"]
         .as_str()
         .context("registry prefix")?;
-    let root_client = Client::new(Config::new(env("DATABASE_URL")?))?
+    let root_client = Client::new(Config::new(fixture_url(&db)?))?
         .with_evaluator_registry(RegistryBinding::new(&registry_owner)?);
     let publisher = root_client.evaluators(&namespace, Options::default())?;
     let archive = evaluator_package::fixture("sentiment-basic-en", "sentiment_basic_en.wasm")?;
@@ -259,7 +266,8 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
                 after = key;
             }
         }
-        sqlx::query("DELETE FROM runs WHERE id=$1")
+        // Release live cell pins without deleting the evidence graph.
+        sqlx::query("UPDATE runs SET status='cancelled' WHERE id=$1 AND status NOT IN ('completed','failed','cancelled')")
             .bind(id)
             .execute(&db)
             .await?;
@@ -291,25 +299,7 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
                 .map_err(|_| anyhow::anyhow!("exact dataset fixture deletion failed"))?;
             after.clone_from(key);
         }
-        sqlx::query("DELETE FROM dataset_segments s USING dataset_uploads u WHERE u.id=$1 AND s.tenant_id=u.tenant_id AND s.object_key=ANY($2)")
-            .bind(upload).bind(&keys).execute(&db).await?;
     }
-    sqlx::query("DELETE FROM dataset_catalog WHERE id=$1")
-        .bind(upload)
-        .execute(&db)
-        .await?;
-    sqlx::query("DELETE FROM dataset_upload_objects WHERE upload_id=$1")
-        .bind(upload)
-        .execute(&db)
-        .await?;
-    sqlx::query("DELETE FROM dataset_uploads WHERE id=$1")
-        .bind(upload)
-        .execute(&db)
-        .await?;
-    sqlx::query("DELETE FROM dataset_versions WHERE dataset_id=$1")
-        .bind(dataset)
-        .execute(&db)
-        .await?;
     for reference in [&descriptor["archive"], &descriptor["wasm"]] {
         let key = reference["key"]
             .as_str()
@@ -321,22 +311,6 @@ async fn cli_plan_recovers_process_death_freezes_inputs_and_never_dispatches() -
             .send()
             .await?;
     }
-    sqlx::query("DELETE FROM evaluator_package_retirements WHERE attempt_id=$1")
-        .bind(evaluator)
-        .execute(&db)
-        .await?;
-    sqlx::query("DELETE FROM evaluator_package_releases WHERE attempt_id=$1")
-        .bind(evaluator)
-        .execute(&db)
-        .await?;
-    sqlx::query("DELETE FROM evaluator_package_claims WHERE attempt_id=$1")
-        .bind(evaluator)
-        .execute(&db)
-        .await?;
-    sqlx::query("DELETE FROM evaluators WHERE id=$1")
-        .bind(evaluator)
-        .execute(&db)
-        .await?;
     result
 }
 

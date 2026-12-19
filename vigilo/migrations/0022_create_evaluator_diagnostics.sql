@@ -15,10 +15,10 @@ CREATE TABLE evaluator_diagnostics (
     CONSTRAINT pk_evaluator_diagnostics PRIMARY KEY (run_id, run_shard, id),
     CONSTRAINT fk_evaluator_diagnostics_result
         FOREIGN KEY (run_id, run_shard, evaluator_result_id)
-        REFERENCES evaluator_results(run_id, run_shard, id) ON DELETE CASCADE,
+        REFERENCES evaluator_results(run_id, run_shard, id) ON DELETE RESTRICT,
     CONSTRAINT uq_evaluator_diagnostic_index
         UNIQUE (run_id, run_shard, evaluator_result_id, diagnostic_index),
-    CONSTRAINT fk_evaluator_diagnostics_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+    CONSTRAINT fk_evaluator_diagnostics_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 ) PARTITION BY LIST (run_shard);
 
 DO $$

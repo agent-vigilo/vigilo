@@ -400,6 +400,12 @@ async fn shard_move_replays_cross_database_updates_and_deletes() -> anyhow::Resu
         (SHARD_ALIAS.to_string(), 2, "prepared".to_string(), None)
     );
 
+    let (_, _, token) = local_admission_move_fence(&shard, run_id, 0)
+        .await?
+        .unwrap();
+    // Even a leaked token cannot authorize an ordinary writer on a prepared target.
+    assert_chunk_retained(&shard, run_id, token, true).await?;
+    assert_chunk_retained(&primary, run_id, token, false).await?;
     for source_state in ["open", "draining"] {
         simulate_before_control_draining(&primary, run_id, 0, source_state).await?;
         let retry_error = run_vigilo_failure(
@@ -472,6 +478,8 @@ async fn shard_move_replays_cross_database_updates_and_deletes() -> anyhow::Resu
         (SHARD_ALIAS.to_string(), 2, "open".to_string(), None)
     );
 
+    assert_chunk_retained(&primary, run_id, token, false).await?;
+    assert_chunk_retained(&shard, run_id, token, false).await?;
     let expected_move_fence =
         simulate_control_activated_before_target_open(&primary, &shard, run_id, 0).await?;
     assert_eq!(
@@ -1177,14 +1185,62 @@ async fn insert_extra_run_chunk(db: &PgPool, run_id: Uuid, run_shard: i16) -> an
     Ok(())
 }
 
+async fn assert_chunk_retained(
+    db: &PgPool,
+    run: Uuid,
+    token: Uuid,
+    restricted: bool,
+) -> anyhow::Result<()> {
+    let before = run_shard_chunk_count(db, run, 0).await?;
+    assert!(before > 0);
+    let mut tx = db.begin().await?;
+    if restricted {
+        let role = format!("ordinary_{}", Uuid::now_v7().simple());
+        let schema: String = sqlx::query_scalar("SELECT quote_ident(current_schema())")
+            .fetch_one(&mut *tx)
+            .await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {role}; GRANT USAGE ON SCHEMA {schema} TO {role};
+            GRANT SELECT,UPDATE,DELETE ON run_chunks,local_shard_admissions TO {role}; SET LOCAL ROLE {role}"
+        ))).execute(&mut *tx).await?;
+    }
+    sqlx::query("SELECT set_config('vigilo.move_claim',$1,true)")
+        .bind(token.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let err = sqlx::query("DELETE FROM run_chunks WHERE run_id=$1 AND run_shard=0")
+        .bind(run)
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("42501"),
+        "{err}"
+    );
+    tx.rollback().await?;
+    assert_eq!(run_shard_chunk_count(db, run, 0).await?, before);
+    Ok(())
+}
+
 async fn delete_extra_run_chunk(db: &PgPool, run_id: Uuid, run_shard: i16) -> anyhow::Result<()> {
+    // Simulate a vanished source row for dirty-key replay in the isolated
+    // fixture. Leave change capture and all foreign keys enabled.
+    let mut tx = db.begin().await?;
+    sqlx::query("ALTER TABLE run_chunks DISABLE TRIGGER retain_record")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "DELETE FROM run_chunks WHERE run_id = $1::uuid AND run_shard = $2 AND profile_group_id = 'dirty-delete'",
     )
     .bind(run_id)
     .bind(run_shard)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query("ALTER TABLE run_chunks ENABLE TRIGGER retain_record")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 

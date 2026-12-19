@@ -14,8 +14,8 @@ use super::{
 async fn aggregation_rejects_missing_frozen_plan(pool: PgPool) {
     let (run, dataset) = fixture(&pool, 1).await;
     ranged_chunk(&pool, run, dataset, 0, 1, "failed").await;
-    sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot-'settlement_plan' WHERE run_id=$1")
-        .bind(run).execute(&pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot-'settlement_plan' WHERE run_id=$1")
+        .bind(run)).await.unwrap();
     let error = advance_shard_summary(&pool, run, 4, 1).await.unwrap_err();
     assert!(error.to_string().contains("missing settlement plan"));
     assert!(
@@ -81,22 +81,27 @@ async fn failed_chunk_retains_scores_and_fences_unfinished_evidence(pool: PgPool
     seed_aggregate(&pool, run, 4, good, good_attempt, "passed").await;
     seed_execution(&pool, run, 4, chunk, partial, partial_attempt, "running").await;
     seed_aggregate(&pool, run, 4, partial, partial_attempt, "passed").await;
-    sqlx::query("UPDATE execution_aggregates SET aggregate_score = 0.8, dimension_scores = '{\"quality\":0.8}' WHERE run_id=$1")
-        .bind(run).execute(&pool).await.unwrap();
-    sqlx::query("UPDATE execution_attempts SET status='running', worker_id=$3, leased_until=now()+interval '1 hour' WHERE run_id=$1 AND id=$2")
-        .bind(run).bind(partial_attempt).bind(Uuid::now_v7()).execute(&pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"execution_aggregates",sqlx::query("UPDATE execution_aggregates SET aggregate_score = 0.8, dimension_scores = '{\"quality\":0.8}' WHERE run_id=$1")
+        .bind(run)).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"execution_attempts",sqlx::query("UPDATE execution_attempts SET status='running', worker_id=$3, leased_until=now()+interval '1 hour' WHERE run_id=$1 AND id=$2")
+        .bind(run).bind(partial_attempt).bind(Uuid::now_v7())).await.unwrap();
     let gates = json!([
         {"id":"dimension", "dimension":"quality", "min_coverage":1.0},
         {"id":"binding", "dimension":"quality", "binding_id":"quality_eval", "min_coverage":1.0},
         {"id":"group", "dimension":"quality", "case_group":"sentiment", "min_coverage":1.0},
         {"id":"tags", "dimension":"quality", "tags_all":["release"], "min_coverage":1.0}
     ]);
-    sqlx::query("UPDATE run_snapshots SET config_snapshot=config_snapshot || $2 WHERE run_id=$1")
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "run_snapshots",
+        sqlx::query(
+            "UPDATE run_snapshots SET config_snapshot=config_snapshot || $2 WHERE run_id=$1",
+        )
         .bind(run)
-        .bind(profile_snapshot(gates))
-        .execute(&pool)
-        .await
-        .unwrap();
+        .bind(profile_snapshot(gates)),
+    )
+    .await
+    .unwrap();
     freeze_plan(&pool, run, 4).await;
     let summary = refresh_run_shard_summary(&pool, run, 4)
         .await
@@ -331,8 +336,8 @@ async fn changed_membership_and_stale_ownership_cannot_seal(pool: PgPool) {
         ordinal_start: 0,
         ordinal_end: 1,
     };
-    sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot,'{settlement_plan}',$2) WHERE run_id=$1")
-        .bind(run).bind(chunk_plan_manifests(&[wrong]).unwrap()).execute(&pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query("UPDATE run_snapshots SET config_snapshot=jsonb_set(config_snapshot,'{settlement_plan}',$2) WHERE run_id=$1")
+        .bind(run).bind(chunk_plan_manifests(&[wrong]).unwrap())).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
     super::settle_chunk_with(&mut tx, run, 4, id).await.unwrap();
     tx.commit().await.unwrap();
@@ -385,15 +390,18 @@ async fn failed_evaluation_does_not_settle_a_shard_with_leased_work(pool: PgPool
     seed_control_run(&pool, run_id, dataset_id, dataset_version_id).await;
     seed_run_snapshot(&pool, run_id, shard, dataset_id, dataset_version_id, 3).await;
     let completed = seed_chunk(&pool, run_id, shard, dataset_version_id, "completed").await;
-    sqlx::query("UPDATE run_chunks SET ordinal_end = 2 WHERE run_id = $1 AND id = $2")
-        .bind(run_id)
-        .bind(completed)
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "run_chunks",
+        sqlx::query("UPDATE run_chunks SET ordinal_end = 2 WHERE run_id = $1 AND id = $2")
+            .bind(run_id)
+            .bind(completed),
+    )
+    .await
+    .unwrap();
     let leased = seed_chunk(&pool, run_id, shard, dataset_version_id, "pending").await;
-    sqlx::query("UPDATE run_chunks SET ordinal_start = 2, ordinal_end = 3, status = 'leased', lease_token = gen_random_uuid(), leased_until = now() + interval '1 hour' WHERE run_id = $1 AND id = $2")
-        .bind(run_id).bind(leased).execute(&pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"run_chunks",sqlx::query("UPDATE run_chunks SET ordinal_start = 2, ordinal_end = 3, status = 'leased', lease_token = gen_random_uuid(), leased_until = now() + interval '1 hour' WHERE run_id = $1 AND id = $2")
+        .bind(run_id).bind(leased)).await.unwrap();
     let execution = Uuid::now_v7();
     let attempt = Uuid::now_v7();
     seed_execution(
@@ -431,15 +439,18 @@ async fn settled_missing_executions_keep_configured_scorecard_gates(pool: PgPool
     seed_control_run(&pool, run_id, dataset_id, dataset_version_id).await;
     seed_run_snapshot(&pool, run_id, shard, dataset_id, dataset_version_id, 2).await;
     seed_chunk(&pool, run_id, shard, dataset_version_id, "failed").await;
-    sqlx::query(
-        "UPDATE run_snapshots SET config_snapshot = $3 WHERE run_id = $1 AND run_shard = $2",
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "run_snapshots",
+        sqlx::query(
+            "UPDATE run_snapshots SET config_snapshot = $3 WHERE run_id = $1 AND run_shard = $2",
+        )
+        .bind(run_id)
+        .bind(shard)
+        .bind(profile_snapshot(
+            json!([{"id": "quality", "dimension": "quality", "min_coverage": 1.0}]),
+        )),
     )
-    .bind(run_id)
-    .bind(shard)
-    .bind(profile_snapshot(
-        json!([{"id": "quality", "dimension": "quality", "min_coverage": 1.0}]),
-    ))
-    .execute(&pool)
     .await
     .unwrap();
 
@@ -544,7 +555,7 @@ async fn refresh_run_shard_summary_builds_bounded_scorecard_gate(pool: PgPool) {
 
     seed_control_run(&pool, run_id, dataset_id, dataset_version_id).await;
     seed_run_snapshot(&pool, run_id, run_shard, dataset_id, dataset_version_id, 1).await;
-    sqlx::query(
+    crate::db::test_support::rewrite_fixture(&pool,"run_snapshots",sqlx::query(
         r#"
         UPDATE run_snapshots
         SET config_snapshot = jsonb_set(config_snapshot, '{profile,scorecard,gates}',
@@ -553,8 +564,7 @@ async fn refresh_run_shard_summary_builds_bounded_scorecard_gate(pool: PgPool) {
         "#,
     )
     .bind(run_id)
-    .bind(run_shard)
-    .execute(&pool)
+    .bind(run_shard))
     .await
     .unwrap();
     let chunk_id = seed_chunk(&pool, run_id, run_shard, dataset_version_id, "completed").await;
@@ -568,7 +578,7 @@ async fn refresh_run_shard_summary_builds_bounded_scorecard_gate(pool: PgPool) {
         "completed",
     )
     .await;
-    sqlx::query(
+    crate::db::test_support::rewrite_fixture(&pool,"executions",sqlx::query(
         r#"
         UPDATE executions
         SET profile_group_id = 'sentiment',
@@ -579,18 +589,16 @@ async fn refresh_run_shard_summary_builds_bounded_scorecard_gate(pool: PgPool) {
     )
     .bind(run_id)
     .bind(run_shard)
-    .bind(execution_id)
-    .execute(&pool)
+    .bind(execution_id))
     .await
     .unwrap();
     seed_aggregate(&pool, run_id, run_shard, execution_id, attempt_id, "passed").await;
-    sqlx::query(
+    crate::db::test_support::rewrite_fixture(&pool,"execution_aggregates",sqlx::query(
         "UPDATE execution_aggregates SET dimension_scores = '{\"quality\":0.8}'::jsonb WHERE run_id = $1::uuid AND run_shard = $2 AND execution_id = $3::uuid",
     )
     .bind(run_id)
     .bind(run_shard)
-    .bind(execution_id)
-    .execute(&pool)
+    .bind(execution_id))
     .await
     .unwrap();
 
@@ -626,7 +634,7 @@ async fn terminal_failure_serializes_with_a_waiting_result_writer(pool: PgPool) 
     seed_execution(&pool, run, 4, chunk, execution, attempt, "running").await;
     seed_aggregate(&pool, run, 4, execution, attempt, "passed").await;
     sqlx::query("UPDATE run_chunks SET status='leased',lease_token=gen_random_uuid(),leased_until=now()+interval '1 hour' WHERE id=$1").bind(chunk).execute(&pool).await.unwrap();
-    sqlx::query("UPDATE execution_attempts SET status='running',worker_id=$2,leased_until=now()+interval '1 hour' WHERE id=$1").bind(attempt).bind(worker).execute(&pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"execution_attempts",sqlx::query("UPDATE execution_attempts SET status='running',worker_id=$2,leased_until=now()+interval '1 hour' WHERE id=$1").bind(attempt).bind(worker)).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(
         "UPDATE run_chunks SET status='failed',lease_token=NULL,leased_until=NULL WHERE id=$1",
@@ -752,16 +760,20 @@ async fn undispatched_cancellation_settles_without_promoting_unfinished_evidence
     let attempt = Uuid::now_v7();
     seed_execution(&pool, run, 4, chunk, execution, attempt, "running").await;
     seed_aggregate(&pool, run, 4, execution, attempt, "passed").await;
-    sqlx::query("UPDATE execution_attempts SET status='running' WHERE id=$1")
-        .bind(attempt)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM run_snapshots WHERE run_id=$1")
-        .bind(run)
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::db::test_support::rewrite_fixture(
+        &pool,
+        "execution_attempts",
+        sqlx::query("UPDATE execution_attempts SET status='running' WHERE id=$1").bind(attempt),
+    )
+    .await
+    .unwrap();
+    crate::db::test_support::remove_fixture(
+        &pool,
+        "run_snapshots",
+        sqlx::query("DELETE FROM run_snapshots WHERE run_id=$1").bind(run),
+    )
+    .await
+    .unwrap();
     sqlx::query("UPDATE run_chunks SET dispatched_at=NULL WHERE run_id=$1")
         .bind(run)
         .execute(&pool)

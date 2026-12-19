@@ -73,6 +73,9 @@ flowchart TD
     Execute --> GuardAttempt
     Execute --> GuardChunk
 
+    Finalize --> History[Protect committed results and terminal records]
+    Execute --> History
+    History --> DB
     GuardCreation --> DB
     GuardRun --> DB
     GuardDispatch --> DB

@@ -159,11 +159,13 @@ async fn status_batches_same_database_shards_and_preserves_partial_progress(pool
         "same-database status summary reads: {summary_reads}"
     );
 
-    sqlx::query("DELETE FROM run_shard_summaries WHERE run_id=$1")
-        .bind(run)
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::db::test_support::remove_fixture(
+        &pool,
+        "run_shard_summaries",
+        sqlx::query("DELETE FROM run_shard_summaries WHERE run_id=$1").bind(run),
+    )
+    .await
+    .unwrap();
     let empty = select_run_status(&router, run).await.unwrap().unwrap();
     assert_eq!(empty.progress_source(), "control_run");
     assert_eq!(empty.execution_route_count, 127);

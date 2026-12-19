@@ -33,6 +33,19 @@ validate the <GlossaryTerm term="write-epoch">write epoch</GlossaryTerm>.
 Prepared shard-move targets additionally validate the move ID, monotonic claim
 generation, and opaque claim token in the target mutation transaction.
 
+## Retained records
+
+PostgreSQL protects run history on both control and execution placements.
+Cancellation records an outcome and keeps the attempts and results already
+committed. A worker can advance a live attempt. It cannot rewrite a terminal
+attempt or replace an attached response. Final scorecards and evaluator
+results remain available after settlement.
+
+The move process can replace replica rows on a prepared destination while
+holding its current claim. Keep admission management and schema ownership
+separate from ordinary runtime roles. Database owners can alter these
+guards. Preserve the referenced storage objects and backups independently.
+
 ## Notes
 
 - The create command owns input validation and the first durable `creating`

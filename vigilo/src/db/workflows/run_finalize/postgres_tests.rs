@@ -29,8 +29,8 @@ async fn finalization_rejects_missing_frozen_plan(pool: PgPool) {
     seed_run(&pool, run, Uuid::now_v7(), Uuid::now_v7(), "finalizing").await;
     seed_dispatch_cursor(&pool, run, 0, "drained").await;
     set_finalization_lease(&pool, run, owner, "60 seconds").await;
-    sqlx::query("UPDATE runs SET expected_execution_count=1,config_snapshot=config_snapshot-'settlement_plan' WHERE id=$1")
-        .bind(run).execute(&pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"runs",sqlx::query("UPDATE runs SET expected_execution_count=1,config_snapshot=config_snapshot-'settlement_plan' WHERE id=$1")
+        .bind(run)).await.unwrap();
     assert!(
         finalize_claimed_run_from_summaries(
             &pool,
@@ -71,8 +71,8 @@ async fn finalize_claimed_run_from_summaries_combines_terminal_shards(pool: PgPo
     let mut second_summary = terminal_summary(run_id, 7, "failed");
     second_summary.failed_execution_count = 1;
 
-    sqlx::query("UPDATE runs SET config_snapshot=jsonb_set(config_snapshot,'{settlement_plan,shards,3,case_count}','2') WHERE id=$1")
-        .bind(run_id).execute(&pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"runs",sqlx::query("UPDATE runs SET config_snapshot=jsonb_set(config_snapshot,'{settlement_plan,shards,3,case_count}','2') WHERE id=$1")
+        .bind(run_id)).await.unwrap();
     let summaries = vec![first_summary, second_summary];
 
     let finalized = finalize_claimed_run_from_summaries(
@@ -538,8 +538,8 @@ async fn seed_run(
 }
 
 async fn seed_dispatch_cursor(pool: &PgPool, run_id: Uuid, run_shard: i16, status: &str) {
-    sqlx::query("UPDATE runs SET config_snapshot=jsonb_set(config_snapshot,'{settlement_plan}',jsonb_build_object('version',1,'shards',COALESCE(config_snapshot #> '{settlement_plan,shards}','{}'::jsonb) || jsonb_build_object($2::text,jsonb_build_object('hash',$3::text,'case_count',1,'chunk_count',1)))) WHERE id=$1")
-        .bind(run_id).bind(run_shard.to_string()).bind(format!("planned-{run_shard}")).execute(pool).await.unwrap();
+    crate::db::test_support::rewrite_fixture(pool,"runs",sqlx::query("UPDATE runs SET config_snapshot=jsonb_set(config_snapshot,'{settlement_plan}',jsonb_build_object('version',1,'shards',COALESCE(config_snapshot #> '{settlement_plan,shards}','{}'::jsonb) || jsonb_build_object($2::text,jsonb_build_object('hash',$3::text,'case_count',1,'chunk_count',1)))) WHERE id=$1")
+        .bind(run_id).bind(run_shard.to_string()).bind(format!("planned-{run_shard}"))).await.unwrap();
     sqlx::query("INSERT INTO shard_placements (run_id,run_shard,database_alias,status) VALUES ($1,$2,'primary','active')")
         .bind(run_id).bind(run_shard).execute(pool).await.unwrap();
     sqlx::query(
@@ -586,9 +586,9 @@ async fn finalization_requires_exact_control_membership_and_frozen_plan(pool: Pg
     seed_run(&pool, run, Uuid::now_v7(), Uuid::now_v7(), "finalizing").await;
     set_finalization_lease(&pool, run, owner, "60 seconds").await;
     seed_dispatch_cursor(&pool, run, 0, "open").await;
-    sqlx::query("UPDATE runs SET expected_execution_count=1,config_snapshot=$2 WHERE id=$1")
+    crate::db::test_support::rewrite_fixture(&pool,"runs",sqlx::query("UPDATE runs SET expected_execution_count=1,config_snapshot=$2 WHERE id=$1")
         .bind(run).bind(serde_json::json!({"settlement_plan":{"version":1,"shards":{"0":{"hash":"expected-plan","case_count":1,"chunk_count":1}}}}))
-        .execute(&pool).await.unwrap();
+        ).await.unwrap();
     let mut summary = terminal_summary(run, 0, "completed");
     summary.planned_chunk_hash = "expected-plan".into();
     assert!(

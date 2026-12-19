@@ -112,12 +112,15 @@ async fn move_capture_coalesces_repeated_shard_mutations(pool: PgPool) {
     .unwrap();
     assert_eq!(settled_count, 0);
     sqlx::query(             "UPDATE run_chunks SET recovery_count = recovery_count + 1 WHERE run_id = $1 AND run_shard = 3 AND id = $2",         )         .bind(run_id)         .bind(chunk_id)         .execute(&pool)         .await         .unwrap();
-    sqlx::query("DELETE FROM run_chunks WHERE run_id = $1 AND run_shard = 3 AND id = $2")
-        .bind(run_id)
-        .bind(chunk_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::db::test_support::remove_fixture(
+        &pool,
+        "run_chunks",
+        sqlx::query("DELETE FROM run_chunks WHERE run_id = $1 AND run_shard = 3 AND id = $2")
+            .bind(run_id)
+            .bind(chunk_id),
+    )
+    .await
+    .unwrap();
     let existing = select_dirty_shard_keys_for_table(&pool, move_id, "run_chunks", false, 10)
         .await
         .unwrap();
@@ -559,7 +562,7 @@ async fn prerequisite_fingerprints_ignore_local_timestamps_and_run_lifecycle(poo
     let dataset_version_id = Uuid::now_v7();
     seed_run(&pool, run_id, dataset_id, dataset_version_id).await;
     let before = prerequisite_fingerprints(&pool, run_id).await;
-    sqlx::query(         r#"             UPDATE dataset_versions             SET created_at = created_at + interval '1 second',                 updated_at = updated_at + interval '1 second'             WHERE dataset_version_id = $1::uuid             "#,     )     .bind(dataset_version_id)     .execute(&pool)     .await     .unwrap();
+    crate::db::test_support::rewrite_fixture(&pool,"dataset_versions",sqlx::query(         r#"             UPDATE dataset_versions             SET created_at = created_at + interval '1 second',                 updated_at = updated_at + interval '1 second'             WHERE dataset_version_id = $1::uuid             "#,     )     .bind(dataset_version_id))     .await     .unwrap();
     sqlx::query(         r#"             UPDATE runs             SET status = 'completed'::run_status,                 gate_status = 'pass'::gate_status,                 terminal_execution_count = 1,                 passed_execution_count = 1,                 summary = '{"local":"changed"}'::jsonb,                 completed_at = now(),                 updated_at = now()             WHERE id = $1::uuid             "#,     )     .bind(run_id)     .execute(&pool)     .await     .unwrap();
     let after = prerequisite_fingerprints(&pool, run_id).await;
     assert_eq!(before, after);

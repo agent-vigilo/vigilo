@@ -36,19 +36,6 @@ pub(crate) struct ExecutionDraft {
     pub(crate) expected_evaluator_count: i32,
 }
 
-/// Mutable execution state and current-attempt pointer.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ExecutionPatch {
-    /// New execution lifecycle status.
-    pub(crate) status: String,
-    /// Attempt number currently considered active or authoritative.
-    pub(crate) current_attempt_no: i32,
-    /// Attempt id currently considered active or authoritative.
-    pub(crate) current_attempt_id: Option<Uuid>,
-    /// Optional error associated with the latest state transition.
-    pub(crate) error_message: Option<String>,
-}
-
 /// Persisted execution row.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub(crate) struct Execution {

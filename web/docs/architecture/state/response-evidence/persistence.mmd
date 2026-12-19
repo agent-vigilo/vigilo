@@ -41,7 +41,7 @@ flowchart TD
     integrity -->|Yes| verify{Original bytes verified at active location?}
     verify -->|No| unavailable
     verify -->|Yes| restore[Write original bytes in bounded blocks]
-    commit --> deletion[Owner deletion removes SQL references only]
+    commit --> retained[Preserve attempt and response reference]
     commit --> completed[Completed run with active shard routes]
     completed --> inventory[Page dataset, plan and committed pack members]
     inventory --> copy[Copy conditionally or verify existing archive]

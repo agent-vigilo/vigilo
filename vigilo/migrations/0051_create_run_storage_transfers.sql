@@ -11,7 +11,7 @@ CREATE TABLE run_storage_transfers (
     intent JSONB NOT NULL CHECK (octet_length(intent::text) <= 4096),
     checkpoint JSONB NOT NULL CHECK (octet_length(checkpoint::text) <= 16384),
     PRIMARY KEY (tenant_id, run_id, operation_id),
-    FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+    FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 );
 
 -- Walk members in pack order without sorting or materializing the run.

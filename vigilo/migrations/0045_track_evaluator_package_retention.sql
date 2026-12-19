@@ -1,6 +1,6 @@
 -- A preparing run needs its canonical release until it has a verified cell copy.
 CREATE TABLE evaluator_package_preparations (
-    run_id uuid NOT NULL REFERENCES run_plans(run_id) ON DELETE CASCADE,
+    run_id uuid NOT NULL REFERENCES run_plans(run_id) ON DELETE RESTRICT,
     evaluator_id uuid NOT NULL REFERENCES evaluators(id),
     PRIMARY KEY (run_id, evaluator_id)
 );

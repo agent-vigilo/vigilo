@@ -11,9 +11,9 @@ CREATE TABLE run_chunk_settlements (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (run_id, run_shard, chunk_id),
     FOREIGN KEY (run_id, run_shard, chunk_id)
-        REFERENCES run_chunks(run_id, run_shard, id) ON DELETE CASCADE,
+        REFERENCES run_chunks(run_id, run_shard, id) ON DELETE RESTRICT,
     CHECK (octet_length(summary::text) <= 1048576),
-    CONSTRAINT fk_run_chunk_settlements_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE CASCADE
+    CONSTRAINT fk_run_chunk_settlements_owner FOREIGN KEY (tenant_id, run_id) REFERENCES runs(tenant_id, id) ON DELETE RESTRICT
 );
 
 CREATE INDEX idx_chunk_settlements_order
