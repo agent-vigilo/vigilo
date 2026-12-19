@@ -353,9 +353,16 @@ async fn invoke_media(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     let mut target = profile(&url);
+    let mut probe = case();
+    probe.input = serde_json::json!({"prompt":"hello","nested":[false,42,null]});
+    probe.context = Some(serde_json::json!({"private":"context"}));
+    probe.expected = Some(serde_json::json!({"answer":"private"}));
+    probe
+        .metadata
+        .insert("private".into(), serde_json::json!("metadata"));
+    let expected_body = probe.input.clone();
     if let Some(media) = media {
-        target.agent.config =
-            serde_json::json!({"request_format":"vigilo_case", "response_media_type": media});
+        target.agent.config = serde_json::json!({ "response_media_type": media});
         target.harness.http_mut().max_response_bytes = Some(limit);
     }
     let response = response.to_owned();
@@ -382,8 +389,10 @@ async fn invoke_media(
                     assert!(header.contains(&format!("x-vigilo-attempt-id: {}", Uuid::nil())));
                     let body: serde_json::Value =
                         serde_json::from_slice(&request[end + 4..]).unwrap();
-                    assert_eq!(body["input"], "hello");
-                    assert!(body["case"].get("expected").is_none());
+                    assert_eq!(
+                        body, expected_body,
+                        "Direct Probe must send only the case input"
+                    );
                     break;
                 }
             }
@@ -407,7 +416,7 @@ async fn invoke_media(
         Uuid::nil(),
         Uuid::nil(),
         &target,
-        &case(),
+        &probe,
     )
     .await;
     if result.is_err() && media.is_some() {
@@ -424,6 +433,13 @@ async fn invoke_media(
         }
     }
     result
+}
+
+#[tokio::test]
+async fn default_direct_probe_sends_only_the_case_input() {
+    call("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", 2)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1058,9 +1074,7 @@ async fn timeout_after_remote_acceptance_can_repeat_effects_with_distinct_attemp
                     assert!(body.get("execution_id").is_none());
                     assert!(body.get("attempt_id").is_none());
                 } else {
-                    assert_eq!(body["run_id"], run.to_string());
-                    assert_eq!(body["execution_id"], execution.to_string());
-                    assert_eq!(body["attempt_id"], attempts[index].to_string());
+                    assert_eq!(body, &case().input);
                 }
             }
         }).await.expect("bounded remote-acceptance fixture");

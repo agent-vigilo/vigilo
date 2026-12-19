@@ -105,7 +105,7 @@ impl Agent {
                                     return anyhow::Ok(());
                                 }
                                 let native = body["callback"].is_object();
-                                let input = if native { &body["case"]["input"] } else { &body["input"] };
+                                let input = if native { &body["case"]["input"] } else { &body };
                                 let expected=format!("authorization: bearer {}",input["owner"].as_str().context("owner input")?);
                                 let authorized=header.lines().any(|h|h.to_ascii_lowercase()==expected);
                                 let call = count.fetch_add(1,Ordering::SeqCst) + 1;
@@ -225,7 +225,7 @@ async fn agent_accepts_work_after_a_partial_request_disconnects() -> anyhow::Res
         let response = client
             .post(&agent.url)
             .bearer_auth(owner)
-            .json(&json!({"input": {"owner": owner}}))
+            .json(&json!({"owner": owner}))
             .send()
             .await?;
         assert_eq!(response.status(), reqwest::StatusCode::OK);

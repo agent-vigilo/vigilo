@@ -117,7 +117,7 @@ harness:
 - `model` (string, optional): provider-specific model identifier.
 - `prompt_config_id` (string, optional): prompt/config identity persisted with the run.
 - `prompt_config_version` (string, optional): prompt/config version persisted with the run.
-- `config` (object, optional): unstructured agent configuration included in invocation metadata. Set `request_format: openai_compatible_chat_completions` for OpenAI-compatible servers such as llama.cpp.
+- `config` (object, optional): request adapter settings. The default request body contains only the case input. Set `request_format: openai_compatible_chat_completions` for OpenAI-compatible servers such as llama.cpp.
 
 Agent HTTP body limits are optional positive byte counts:
 
@@ -155,7 +155,7 @@ or `false` to match the harness's behavior. Inline completion omits `capabilitie
 
 | Harness kind | HTTP endpoint and response |
 | --- | --- |
-| `direct_probe` | Invokes the target directly. Select the Vigilo case or Chat Completions request format, or set `agent.config.request_format: native` for the native invocation envelope. |
+| `direct_probe` | Invokes the target directly. Inline completion sends the case input as JSON by default. See [request formats](#request-format-support) for Chat Completions and native invocation. |
 | `delegated_trial` | Invokes a separate harness that drives a session with the requested agent. It uses the native invocation envelope. |
 
 ```yaml
@@ -357,32 +357,19 @@ inline agent execution. Polling profiles can configure remote cancellation.
 
 | Identity | Across retries of one execution | Visible to endpoint |
 | --- | --- | --- |
-| `run_id`, `execution_id` | Remain stable | `vigilo_case` body |
-| `attempt_id` | Changes for each allocated attempt | `vigilo_case` body, inline native `invocation_id`, and `X-Vigilo-Attempt-Id` header |
+| `run_id`, `execution_id` | Remain stable | Internal diagnostics only |
+| `attempt_id` | Changes for each allocated attempt | `X-Vigilo-Attempt-Id` header and inline native `invocation_id` |
 | Deferred `invocation_id` | Stable across safe resubmission of the same invocation | Native submission, receipt, outcome, and cancellation |
 
-Chat Completions requests omit Vigilo execution identifiers from the body. Their
-attempt header identifies one invocation, not the logical execution. All three
-identifiers remain in Vigilo's invocation diagnostics when those diagnostics are
-persisted. Creating a new run creates separate logical executions; it is not a
-retry of the original execution.
+The default and Chat Completions request bodies omit Vigilo execution IDs.
+The attempt header identifies a single attempt. Vigilo keeps all three IDs
+in persisted invocation diagnostics.
 
-The HTTP client does not retry invocation failures internally; the worker workflow
-schedules eligible retries using the durable attempt budget. Retries are recovery attempts,
-not independent evaluation samples. Database ownership checks reject stale worker
-writes, but cannot undo an external action or deduplicate an agent request.
-
-Vigilo does not synthesize an `Idempotency-Key` or implement provider-specific
-remote deduplication. A custom endpoint accepting the Vigilo case request can use
-`run_id` plus `execution_id` within its own authenticated namespace as a logical
-key, but must define atomic acceptance, concurrent duplicate handling, payload
-conflict detection, stored-result reuse, and retention covering the entire retry
-and recovery window. Attempt IDs must not be used as stable deduplication keys.
-Neither a correlation header nor a static profile header establishes those
-properties. Use isolated test environments for agents with external side effects
-unless the endpoint's deduplication contract is independently verified.
-
-By default, workers send a Vigilo case request containing `run_id`, `execution_id`, `attempt_id`, `agent`, `input`, and non-oracle case metadata. With `request_format: openai_compatible_chat_completions`, workers send an OpenAI-compatible `model` and `messages` payload.
+The worker schedules retries within the attempt budget. Database ownership
+checks reject stale worker writes but cannot undo an external action. Vigilo
+does not generate an `Idempotency-Key`. For targets with side effects, use an
+isolated environment unless you have verified the endpoint's own deduplication
+contract. A new attempt gets a new ID, so that ID cannot deduplicate retries.
 
 Responses are captured as bounded original bytes. Vigilo does not automatically
 unwrap `actual`, `output`, or provider-specific fields. Select raw evidence or
@@ -392,9 +379,17 @@ configure [explicit response mapping](#explicit-response-contracts).
 
 | Request format | Supported input | Boundary |
 | --- | --- | --- |
-| `vigilo_case` (default) | Case input as JSON, context, tags, metadata, and execution identifiers | Sends the Vigilo envelope, not an arbitrary provider request; excludes `expected` |
+| Omitted (default for inline Direct Probe) | The case's `input` value as JSON | Sends the value once, without a wrapper |
 | `openai_compatible_chat_completions` | Ordered string-content messages, optional system prompt, model, and selected options | Text-only request adapter; always sends `stream: false` |
 | `native` | Case input as JSON, optional context, and the requested agent identity | Uses the [native invocation contract](#harness) for the request and final outcome |
+
+For example, a case with `input: {prompt: "Hello"}` sends `{"prompt":"Hello"}`.
+A string input sends a JSON string, including the quotes. Vigilo adds no case
+metadata, expected answer, agent configuration or execution IDs to the default
+body. Everything you put inside `input` reaches the endpoint.
+
+Only native invocation supports `forward_case_context: true`. The default
+and Chat Completions formats reject that setting during validation.
 
 For Chat Completions, `input.messages` must be an array of objects containing only
 `role` and string `content`. Omitted `role` defaults to `user`; malformed roles,
@@ -412,8 +407,7 @@ are not forwarded as request options. In particular, setting `stream`, `tools`, 
 `max_completion_tokens` does not enable those options.
 
 There are no native OpenAI Responses or Anthropic Messages request adapters.
-An endpoint accepting the Vigilo envelope can return those response shapes;
-response mapping is independent of request format.
+You can map either response shape independently of the request format.
 
 ## `case_groups`
 

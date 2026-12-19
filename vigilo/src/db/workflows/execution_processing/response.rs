@@ -168,8 +168,7 @@ mod tests {
         assert!(validate_limits(Default::default(), &profile).is_err());
         profile.harness.http_mut().max_response_bytes = None;
         validate_limits(Default::default(), &profile).unwrap();
-        profile.agent.config =
-            serde_json::json!({"request_format":"vigilo_case","response_media_type":"image/png"});
+        profile.agent.config = serde_json::json!({"response_media_type":"image/png"});
         let saved_response = profile.agent.response.take();
         let media = crate::agent_client::limits::Limits {
             max_streamed_response_bytes: Some(16_777_216),

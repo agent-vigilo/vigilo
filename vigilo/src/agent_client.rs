@@ -10,10 +10,10 @@
 //!
 //! Supported request formats:
 //!
-//! - `vigilo_case`: the default Agent Vigilo request envelope for first-party
-//!   or custom agent endpoints. It includes run/execution/attempt ids, agent
-//!   identity, the case `input`, and non-oracle case metadata. It deliberately
-//!   omits the expected output so agent endpoints cannot see evaluator answers.
+//! - Inline Direct Probes serialize only the case input by default. Execution
+//!   identity, evaluator answers, context and metadata stay outside that body.
+//! - `native` uses the invocation contract for participating endpoints and
+//!   harnesses, including explicitly enabled case context.
 //! - `openai_compatible_chat_completions`: an adapter for OpenAI-compatible
 //!   `/v1/chat/completions` servers such as llama.cpp. It sends `model`,
 //!   `messages`, `stream: false`, and selected generation options from
@@ -91,19 +91,14 @@ use crate::contracts::{
     run::RunProfile,
 };
 
-const REQUEST_FORMAT_VIGILO_CASE: &str = "vigilo_case";
 const REQUEST_FORMAT_OPENAI_COMPATIBLE_CHAT_COMPLETIONS: &str =
     "openai_compatible_chat_completions";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AgentRequestFormat {
     Native,
-    /// The Vigilo case request format for custom agent endpoints.
-    ///
-    /// This is the default when `agent.config.request_format` is absent. The
-    /// payload carries Vigilo execution metadata and case input, but not the
-    /// case's expected output.
-    VigiloCase,
+    /// The target accepts the user-supplied input as its entire JSON body.
+    Input,
 
     /// OpenAI-compatible Chat Completions payload.
     ///
@@ -135,7 +130,7 @@ impl AgentRequestFormat {
             return Ok(Self::Native);
         }
         let Some(format_value) = run_profile.agent.config.get("request_format") else {
-            return Ok(Self::VigiloCase);
+            return Ok(Self::Input);
         };
         let Some(format) = format_value.as_str() else {
             anyhow::bail!("agent.config.request_format must be a string");
@@ -143,14 +138,12 @@ impl AgentRequestFormat {
 
         match format {
             "native" => Ok(Self::Native),
-            REQUEST_FORMAT_VIGILO_CASE => Ok(Self::VigiloCase),
             REQUEST_FORMAT_OPENAI_COMPATIBLE_CHAT_COMPLETIONS => {
                 Ok(Self::OpenAiCompatibleChatCompletions)
             }
             other => anyhow::bail!(
-                "unsupported agent.config.request_format '{}'; expected 'native', '{}' or '{}'",
+                "unsupported agent.config.request_format '{}'; omit it for JSON input or use 'native' or '{}'",
                 other,
-                REQUEST_FORMAT_VIGILO_CASE,
                 REQUEST_FORMAT_OPENAI_COMPATIBLE_CHAT_COMPLETIONS
             ),
         }
@@ -165,18 +158,28 @@ pub(crate) fn validate_request_format(run_profile: &RunProfile) -> anyhow::Resul
         mapping.validate().map_err(anyhow::Error::msg)?;
     }
     let format = AgentRequestFormat::from_profile(run_profile)?;
+    if let Harness::DirectProbe {
+        forward_case_context: true,
+        ..
+    } = &run_profile.harness
+    {
+        anyhow::ensure!(
+            format == AgentRequestFormat::Native,
+            "forward_case_context requires the native request format"
+        );
+    }
     if let Some(media) = run_profile.agent.config.get("response_media_type") {
         anyhow::ensure!(
             matches!(media.as_str(), Some("image/png" | "video/mp4")),
             "unsupported agent.config.response_media_type"
         );
         anyhow::ensure!(
-            format == AgentRequestFormat::VigiloCase
+            format == AgentRequestFormat::Input
                 && run_profile.agent.response.as_ref().is_none_or(|c| matches!(
                     c.interpretation,
                     vigilo::response::Interpretation::Raw {}
                 )),
-            "raw media requires inline vigilo_case Direct Probe without JSON mapping or identity pointers"
+            "raw media requires an inline Direct Probe with the default JSON request without JSON mapping or identity pointers"
         );
         run_profile.harness.validate_streamed_media()?;
     } else {
@@ -215,61 +218,6 @@ pub(crate) fn requested_agent(profile: &RunProfile) -> anyhow::Result<AgentIdent
     };
     identity.validate()?;
     Ok(identity)
-}
-
-fn build_request_body(
-    run_id: Uuid,
-    execution_id: Uuid,
-    attempt_id: Uuid,
-    run_profile: &RunProfile,
-    test_case: &TestCase,
-) -> anyhow::Result<Value> {
-    match AgentRequestFormat::from_profile(run_profile)? {
-        AgentRequestFormat::Native => anyhow::bail!("native request requires a deadline"),
-        AgentRequestFormat::VigiloCase => Ok(build_vigilo_case_request_body(
-            run_id,
-            execution_id,
-            attempt_id,
-            run_profile,
-            test_case,
-        )),
-        AgentRequestFormat::OpenAiCompatibleChatCompletions => {
-            build_openai_compatible_chat_completions_request_body(run_profile, test_case)
-        }
-    }
-}
-
-fn build_vigilo_case_request_body(
-    run_id: Uuid,
-    execution_id: Uuid,
-    attempt_id: Uuid,
-    run_profile: &RunProfile,
-    test_case: &TestCase,
-) -> Value {
-    // Keep the default request format evaluator-safe: the case envelope mirrors
-    // useful identifying metadata but excludes `expected`.
-    json!({
-        "run_id": run_id,
-        "execution_id": execution_id,
-        "attempt_id": attempt_id,
-        "agent": {
-            "provider": &run_profile.agent.provider,
-            "name": &run_profile.agent.name,
-            "version": &run_profile.agent.version,
-            "model": &run_profile.agent.model,
-            "config": &run_profile.agent.config,
-        },
-        "input": &test_case.input,
-        "case": {
-            "id": &test_case.id,
-            "task_type": &test_case.task_type,
-            "case_group": &test_case.case_group,
-            "input": &test_case.input,
-            "context": &test_case.context,
-            "tags": &test_case.tags,
-            "metadata": &test_case.metadata,
-        },
-    })
 }
 
 fn input_text_for_chat(test_case: &TestCase) -> anyhow::Result<String> {
@@ -520,34 +468,40 @@ async fn invoke_inner(
 
     // Resolve only after the request is serialized and bounded. Credentials are
     // added to transport headers, never the profile or evaluator payload.
-    let request_body = if format == AgentRequestFormat::Native {
-        let forward_context = match &run_profile.harness {
-            Harness::DirectProbe {
-                forward_case_context,
-                ..
-            }
-            | Harness::DelegatedTrial {
-                forward_case_context,
-                ..
-            } => *forward_case_context,
-        };
-        let submission = Submission {
-            schema_version: wire::SCHEMA_VERSION.into(),
-            invocation_id: attempt_id,
-            requested_agent: requested_agent(run_profile)?,
-            deadline_at: (chrono::Utc::now() + chrono::TimeDelta::seconds(i64::from(timeout_secs)))
+    let request_body = match format {
+        AgentRequestFormat::Input => limits::serialize(&test_case.input, limits.max_request_bytes),
+        AgentRequestFormat::OpenAiCompatibleChatCompletions => {
+            let request =
+                build_openai_compatible_chat_completions_request_body(run_profile, test_case)
+                    .map_err(|err| Failure::terminal(Kind::Configuration, err))?;
+            limits::serialize(&request, limits.max_request_bytes)
+        }
+        AgentRequestFormat::Native => {
+            let forward_context = match &run_profile.harness {
+                Harness::DirectProbe {
+                    forward_case_context,
+                    ..
+                }
+                | Harness::DelegatedTrial {
+                    forward_case_context,
+                    ..
+                } => *forward_case_context,
+            };
+            let submission = Submission {
+                schema_version: wire::SCHEMA_VERSION.into(),
+                invocation_id: attempt_id,
+                requested_agent: requested_agent(run_profile)?,
+                deadline_at: (chrono::Utc::now()
+                    + chrono::TimeDelta::seconds(i64::from(timeout_secs)))
                 .fixed_offset(),
-            case: CaseInput {
-                input: test_case.input.clone(),
-                context: test_case.context.clone().filter(|_| forward_context),
-            },
-            callback: None,
-        };
-        limits::serialize(&submission, limits.max_request_bytes)
-    } else {
-        let request = build_request_body(run_id, execution_id, attempt_id, run_profile, test_case)
-            .map_err(|err| Failure::terminal(Kind::Configuration, err))?;
-        limits::serialize(&request, limits.max_request_bytes)
+                case: CaseInput {
+                    input: test_case.input.clone(),
+                    context: test_case.context.clone().filter(|_| forward_context),
+                },
+                callback: None,
+            };
+            limits::serialize(&submission, limits.max_request_bytes)
+        }
     }
     .map_err(|err| Failure::terminal(Kind::BodyLimit, err))?;
     let timeout = Duration::from_secs(u64::from(timeout_secs));
@@ -818,11 +772,9 @@ case_groups: []
         .unwrap();
 
         let err = validate_request_format(&profile).unwrap_err();
-        assert!(
-            err.to_string().contains(
-                "expected 'native', 'vigilo_case' or 'openai_compatible_chat_completions'"
-            )
-        );
+        assert!(err.to_string().contains(
+            "omit it for JSON input or use 'native' or 'openai_compatible_chat_completions'"
+        ));
     }
 
     #[test]
@@ -911,14 +863,8 @@ case_groups: []
             metadata: Default::default(),
         };
 
-        let body = build_request_body(
-            Uuid::now_v7(),
-            Uuid::now_v7(),
-            Uuid::now_v7(),
-            &profile,
-            &test_case,
-        )
-        .unwrap();
+        let body =
+            build_openai_compatible_chat_completions_request_body(&profile, &test_case).unwrap();
 
         assert_eq!(
             body.get("model").and_then(Value::as_str),
@@ -995,20 +941,26 @@ case_groups: []
     }
 
     #[test]
-    fn native_request_preserves_case_input_and_context_without_oracle() {
-        let case = fixture_case(
-            json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/image"}}]}]}),
-        );
-        let ids = [Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3)];
-        let body = build_request_body(ids[0], ids[1], ids[2], &fixture_profile(), &case).unwrap();
-        assert_eq!(body["input"], case.input);
-        assert_eq!(body["case"]["input"], case.input);
-        assert_eq!(body["case"]["context"], json!({"history":[1,2]}));
-        assert_eq!(body["run_id"], ids[0].to_string());
-        assert_eq!(body["execution_id"], ids[1].to_string());
-        assert_eq!(body["attempt_id"], ids[2].to_string());
-        assert!(body["case"].get("expected").is_none());
-        assert!(!body.to_string().contains("must not reach the agent"));
+    fn direct_probe_requires_a_contract_for_context() {
+        let mut profile = fixture_profile();
+        let Harness::DirectProbe {
+            forward_case_context,
+            ..
+        } = &mut profile.harness
+        else {
+            unreachable!()
+        };
+        *forward_case_context = true;
+        for config in [
+            json!({}),
+            json!({"request_format": "openai_compatible_chat_completions"}),
+        ] {
+            profile.agent.config = config;
+            let error = validate_request_format(&profile).unwrap_err();
+            assert!(error.to_string().contains("forward_case_context"));
+        }
+        profile.agent.config = json!({"request_format":"native"});
+        validate_request_format(&profile).unwrap();
     }
 
     #[test]
