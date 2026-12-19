@@ -287,10 +287,23 @@ An HTTP status of 200 can accompany a body-limit or response-validation failure.
 Preflight and credential-resolution failures have no HTTP status or latency.
 Evaluator failures and low scores do not change a successful agent call's category.
 
-Workers send `X-Vigilo-Attempt-Id` with the allocated attempt UUID so agent logs can
-correlate the request. Profiles and credential bindings cannot override this header.
-It is a correlation identifier, not an idempotency guarantee. Arbitrary response
-request-ID headers are not copied into operational diagnostics.
+Workers correlate calls internally by default. Leave `harness.http.send_attempt_id`
+off for black-box evaluation. Enabling it identifies Vigilo to the recipient
+and exposes the attempt UUID, which can affect how the target handles the call.
+
+To match a request with the target's logs, set this option under `harness`.
+
+```yaml
+http:
+  url: https://agent.example/chat
+  send_attempt_id: true
+```
+
+The worker adds `X-Vigilo-Attempt-Id` to inline calls and deferred submissions
+to the configured endpoint. It omits the header on redirects, status polls and
+cancellations. Native requests still include the protocol's required invocation
+ID. Static headers and credential bindings cannot supply the reserved header.
+Vigilo ignores response request IDs when recording diagnostics.
 
 Only `openai_compatible_chat_completions` interprets response `usage.prompt_tokens`,
 `usage.completion_tokens`, and `usage.total_tokens`. Counters must be unsigned
@@ -358,12 +371,12 @@ inline agent execution. Polling profiles can configure remote cancellation.
 | Identity | Across retries of one execution | Visible to endpoint |
 | --- | --- | --- |
 | `run_id`, `execution_id` | Remain stable | Internal diagnostics only |
-| `attempt_id` | Changes for each allocated attempt | `X-Vigilo-Attempt-Id` header and inline native `invocation_id` |
+| `attempt_id` | Changes for each allocated attempt | `X-Vigilo-Attempt-Id` header when enabled, and inline native `invocation_id` |
 | Deferred `invocation_id` | Stable across safe resubmission of the same invocation | Native submission, receipt, outcome, and cancellation |
 
 The default and Chat Completions request bodies omit Vigilo execution IDs.
-The attempt header identifies a single attempt. Vigilo keeps all three IDs
-in persisted invocation diagnostics.
+Vigilo keeps all three IDs in persisted invocation diagnostics regardless of
+the [attempt header setting](#agent-invocation-diagnostics).
 
 The worker schedules retries within the attempt budget. Database ownership
 checks reject stale worker writes but cannot undo an external action. Vigilo

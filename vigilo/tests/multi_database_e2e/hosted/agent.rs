@@ -89,6 +89,7 @@ impl Agent {
                                     }
                                 };
                                 let header=String::from_utf8(raw[..split].to_vec())?;
+                                anyhow::ensure!(!header.to_ascii_lowercase().contains("x-vigilo-attempt-id:"), "unexpected attempt header");
                                 let length=header.lines().find_map(|l|l.to_ascii_lowercase().strip_prefix("content-length:").map(str::trim).and_then(|n|n.parse::<usize>().ok())).context("body length")?;
                                 anyhow::ensure!(length<32768,"body too large");
                                 while raw.len() < split + length {

@@ -571,7 +571,9 @@ async fn invoke_inner(
         }
         request = request.header(resolved.name, resolved.value);
     }
-    request = request.header(diagnostics::REQUEST_ID_HEADER, attempt_id.to_string());
+    if http.send_attempt_id {
+        request = request.header(diagnostics::REQUEST_ID_HEADER, attempt_id.to_string());
+    }
     let request = request
         .body(transport::Body::from(bytes::Bytes::from(request_body)))
         .map_err(|_| Failure::terminal(Kind::Configuration, "invalid agent HTTP request"))?;

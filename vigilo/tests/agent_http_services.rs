@@ -30,6 +30,17 @@ use tokio::io::{
 };
 use uuid::Uuid;
 
+fn assert_no_agent_trace(headers: &str) {
+    for line in headers.lines().skip(1) {
+        let name = line.split_once(':').unwrap().0.to_ascii_lowercase();
+        assert!(
+            !name.starts_with("x-vigilo-")
+                && !matches!(name.as_str(), "traceparent" | "tracestate"),
+            "unexpected tracing header {name}"
+        );
+    }
+}
+
 fn profile(url: &str) -> RunProfile {
     serde_json::from_value(serde_json::json!({
         "profile_id":"test", "profile_version":"1", "description":"",
@@ -121,6 +132,7 @@ async fn changed_dns_answer_is_checked_before_a_retry_or_credential_lookup() {
                 method: reqwest::Method::GET,
                 url: &url,
                 headers: &headers,
+                send_attempt_id: false,
                 credential,
                 body: None,
                 timeout: Duration::from_secs(2),
@@ -138,6 +150,7 @@ async fn changed_dns_answer_is_checked_before_a_retry_or_credential_lookup() {
             request.push(stream.read_u8().await.unwrap());
         }
         let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+        assert_no_agent_trace(request.trim_end());
         assert!(request.starts_with("get /invoke http/1.1\r\n"));
         assert!(request.contains(&format!("\r\nhost: agent.invalid:{port}\r\n")));
         stream
@@ -386,7 +399,7 @@ async fn invoke_media(
                     .unwrap();
                 if request.len() >= end + 4 + length {
                     assert!(header.contains("content-type: application/json"));
-                    assert!(header.contains(&format!("x-vigilo-attempt-id: {}", Uuid::nil())));
+                    assert_no_agent_trace(&header);
                     let body: serde_json::Value =
                         serde_json::from_slice(&request[end + 4..]).unwrap();
                     assert_eq!(
@@ -1015,10 +1028,10 @@ async fn timeout_after_remote_acceptance_can_repeat_effects_with_distinct_attemp
                             let length: usize = header.lines().find_map(|line| line.strip_prefix("content-length: ")).unwrap().parse().unwrap();
                             if request.len() >= end + 4 + length {
                                 let body: Value = serde_json::from_slice(&request[end+4..end+4+length]).unwrap();
-                                let attempt = header.lines().find_map(|line| line.strip_prefix("x-vigilo-attempt-id: ")).unwrap().to_owned();
+                                assert_no_agent_trace(&header);
                                 assert!(!header.contains("idempotency-key:"));
                                 // Recording acceptance represents an irreversible remote effect.
-                                accepted.push((attempt, body));
+                                accepted.push(body);
                                 break;
                             }
                         }
@@ -1068,8 +1081,7 @@ async fn timeout_after_remote_acceptance_can_repeat_effects_with_distinct_attemp
             }
             let accepted = servers.join_next().await.unwrap().unwrap();
             assert_eq!(accepted.len(), 2);
-            for (index, (attempt, body)) in accepted.iter().enumerate() {
-                assert_eq!(attempt, &attempts[index].to_string());
+            for body in &accepted {
                 if chat {
                     assert!(body.get("execution_id").is_none());
                     assert!(body.get("attempt_id").is_none());

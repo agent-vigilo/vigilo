@@ -216,6 +216,10 @@ pub struct HttpEndpoint {
     pub credential: Option<String>,
     #[serde(default)]
     pub headers: std::collections::BTreeMap<String, String>,
+    /// Expose the attempt UUID to the invocation endpoint for log correlation.
+    /// Off by default so ordinary requests do not identify the evaluation client.
+    #[serde(default)]
+    pub send_attempt_id: bool,
     pub timeout_secs: Option<u32>,
     pub max_request_bytes: Option<u64>,
     pub max_response_bytes: Option<u64>,

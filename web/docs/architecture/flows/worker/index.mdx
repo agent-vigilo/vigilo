@@ -30,6 +30,10 @@ settlement also locks the chunk before updating attempts.
 
 Workers verify cached case segments and exact chunk membership before writing execution evidence. A cache miss reads immutable objects through the storage adapter. [Run preparation and storage ownership](/docs/architecture/case-storage/run-preparation).
 
+Workers track attempts internally. The [optional attempt header](/docs/configuration/run-profile#agent-invocation-diagnostics)
+applies only to inline calls and deferred submissions at the configured endpoint.
+Native invocation IDs still correlate receipts, outcomes and cancellations.
+
 Before an agent call, the worker checks any host destination policy and resolves credentials. Credential-bearing requests disable redirects. The worker enforces its TLS policy and body limits, including on HTTP error responses. Transient failures can schedule a bounded retry with Retry-After advice. Evaluator HTTP uses the attempt's frozen permission snapshot, host credential bindings, and limits on bytes, time, and request count. [Agent HTTP limits](/docs/configuration/runtime-settings#agent-http-bodies), [destination policy](/docs/configuration/runtime-settings#agent-http-destination-policy), [credential handling](/docs/configuration/agent-credentials).
 
 The worker acknowledges a terminal chunk after its local settlement receipt commits. The coordinator aggregates receipts and finalizes the run asynchronously. [Settlement and partial results](/docs/architecture/state/run-lifecycle/#settlement-and-partial-results).

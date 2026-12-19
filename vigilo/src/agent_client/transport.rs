@@ -220,6 +220,8 @@ impl Policy<Body, Failure> for Redirects {
             let downgrade =
                 previous.scheme_str() == Some("https") && next.scheme_str() == Some("http");
             let headers = request.headers_mut();
+            // Opt-in covers only the configured endpoint, even on same-origin redirects.
+            headers.remove(super::diagnostics::REQUEST_ID_HEADER);
             if origin_changes {
                 headers.remove(header::AUTHORIZATION);
                 headers.remove(header::COOKIE);

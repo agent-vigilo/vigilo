@@ -235,6 +235,7 @@ fn origins_headers_and_expiration_fail_closed() {
         "Proxy-Authorization",
         "X-Forwarded-Host",
         "X-Http-Method-Override",
+        "X-Vigilo-Attempt-Id",
     ] {
         assert!(header(name).is_err());
     }

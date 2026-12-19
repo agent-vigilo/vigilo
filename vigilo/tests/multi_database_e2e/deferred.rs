@@ -247,6 +247,10 @@ fn reply(
 ) -> anyhow::Result<()> {
     let request = read_agent_request(stream)?;
     let (head, body) = request.split_once("\r\n\r\n").unwrap();
+    anyhow::ensure!(
+        !head.to_ascii_lowercase().contains("x-vigilo-attempt-id:"),
+        "unexpected attempt header on deferred exchange"
+    );
     let path = head
         .lines()
         .next()

@@ -79,7 +79,7 @@ sequenceDiagram
                     end
                     alt Request, destination and credential checks succeed
                         Vigilo->>Vigilo: Authenticate HTTPS connection and enforce the agent TLS minimum
-                        Vigilo->>Agent: Invoke bounded request with attempt correlation and authorized credential
+                        Vigilo->>Agent: Invoke bounded request with configured credentials and optional attempt header
                         Agent-->>Vigilo: Response headers and encoded body, native trial outcomes include executed agent
                         Vigilo->>Vigilo: Bound decoded bytes and time, spool explicit raw media
                         Vigilo->>Vigilo: Map buffered evidence once and record attempt provenance
@@ -93,7 +93,7 @@ sequenceDiagram
                     opt New deferred invocation
                         Vigilo->>Vigilo: Check destination and resolve any credential
                         alt Preflight succeeds
-                            Vigilo->>Agent: Submit native request with deadline and callback when configured
+                            Vigilo->>Agent: Submit native request with deadline, optional callback and optional attempt header
                             Agent-->>Vigilo: Acceptance receipt
                             Vigilo->>ExecutionDB: Save receipt and schedule first status check for polling
                         else Destination check fails

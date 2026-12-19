@@ -205,6 +205,7 @@ async fn service_protocol_resolves_for_runtime_scope_without_enterprise_dependen
         serde_json::json!({"version":1,"authority":{"kind":"agent"},"credential":"agent-api","destination":format!("{}/", agent.url),"run_plan_digest":null,"run_id":Uuid::nil(),"execution_id":Uuid::from_u128(1),"attempt_id":Uuid::from_u128(2),"grant":"grant-canary"})
     );
     let sent = agent.request().await;
+    assert_no_agent_trace(sent.split_once("\r\n\r\n").unwrap().0);
     assert!(sent.contains("authorization: Bearer agent-canary"));
     assert!(sent.contains("x-request-label: ordinary"));
     assert!(!sent.contains("grant-canary"));
@@ -442,8 +443,70 @@ async fn service_resolution_bounds_concurrency_and_cancellation_releases_capacit
     while calls.join_next().await.is_some() {}
 }
 
+fn assert_attempt_header(request: &str, expected: Uuid) {
+    let headers = request.split_once("\r\n\r\n").unwrap().0;
+    let values: Vec<_> = headers
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("x-vigilo-attempt-id")
+                .then(|| value.trim())
+        })
+        .collect();
+    assert_eq!(values, [expected.to_string()]);
+}
+
 #[tokio::test]
-async fn usage_is_adapter_specific_and_correlation_cannot_be_overridden() {
+async fn attempt_header_requires_opt_in_and_stops_at_redirects() {
+    let mut target = Server::new(200, "ok".into(), "", false).await;
+    let location = format!("Location: {}\r\n", target.url);
+    let mut agent = Server::new(307, String::new(), &location, false).await;
+    let mut config = serde_json::to_value(profile(&agent.url)).unwrap();
+    config["harness"]["http"]["send_attempt_id"] = true.into();
+    let p: RunProfile = serde_json::from_value(config).unwrap();
+    invoke(&Provider::default(), &p).await.unwrap();
+    assert_attempt_header(&agent.request().await, execution().attempt_id);
+    assert_no_agent_trace(target.request().await.split_once("\r\n\r\n").unwrap().0);
+}
+
+#[tokio::test]
+async fn deferred_submission_sends_attempt_header_only_when_requested() {
+    use agent_client::deferred;
+    for enabled in [false, true] {
+        let mut agent = Server::new(202, "ok".into(), "", false).await;
+        let scope = execution();
+        let attempt_id = scope.attempt_id;
+        deferred::send(
+            &client(),
+            &Provider::default(),
+            None,
+            Uuid::nil(),
+            scope,
+            deferred::Message {
+                method: reqwest::Method::POST,
+                url: &agent.url,
+                headers: &BTreeMap::new(),
+                send_attempt_id: enabled,
+                credential: None,
+                body: Some(b"{}".to_vec()),
+                timeout: Duration::from_secs(2),
+                max_bytes: 2,
+                expected_status: reqwest::StatusCode::ACCEPTED,
+            },
+        )
+        .await
+        .unwrap();
+        let request = agent.request().await;
+        if enabled {
+            assert_attempt_header(&request, attempt_id);
+        } else {
+            assert_no_agent_trace(request.split_once("\r\n\r\n").unwrap().0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn usage_is_adapter_specific_and_attempt_ids_stay_internal_by_default() {
     let body = serde_json::json!({"choices":[{"message":{"content":"hello"}}],"usage":{"prompt_tokens":2,"completion_tokens":0,"total_tokens":2},"secret":"response-canary"}).to_string();
     for chat in [false, true] {
         let mut server = Server::new(
@@ -482,7 +545,7 @@ async fn usage_is_adapter_specific_and_correlation_cannot_be_overridden() {
         let safe = serde_json::to_string(&invocation.diagnostics).unwrap();
         assert!(!safe.contains("canary"));
         assert!(safe.len() < 1024);
-        assert!(server.request().await.contains("x-vigilo-attempt-id:"));
+        assert_no_agent_trace(server.request().await.split_once("\r\n\r\n").unwrap().0);
     }
     let mut p = profile("http://127.0.0.1:1");
     p.harness

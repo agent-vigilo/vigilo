@@ -2194,6 +2194,7 @@ mod tests {
                     url: "http://127.0.0.1:8787/v1/agent/invoke".to_string(),
                     method: "POST".to_string(),
                     headers: Default::default(),
+                    send_attempt_id: false,
                     timeout_secs: None,
                     max_request_bytes: None,
                     max_response_bytes: None,

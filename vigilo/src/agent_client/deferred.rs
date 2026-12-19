@@ -109,6 +109,7 @@ pub(crate) struct Message<'a> {
     pub method: Method,
     pub url: &'a str,
     pub headers: &'a BTreeMap<String, String>,
+    pub send_attempt_id: bool,
     pub credential: Option<&'a str>,
     pub body: Option<Vec<u8>>,
     pub timeout: Duration,
@@ -177,8 +178,10 @@ pub(crate) async fn send(
         if tokio::time::Instant::now() >= deadline {
             return Err(Failure::timeout("deferred HTTP deadline exceeded"));
         }
+        if message.send_attempt_id {
+            request = request.header(diagnostics::REQUEST_ID_HEADER, attempt_id.to_string());
+        }
         let request = request
-            .header(diagnostics::REQUEST_ID_HEADER, attempt_id.to_string())
             .body(transport::Body::from(bytes::Bytes::from(
                 message.body.unwrap_or_default(),
             )))
