@@ -232,6 +232,8 @@ impl RunClient {
         }
         let profile = serde_json::from_value::<RunProfile>(input.profile.clone())
             .map_err(|_| Error::InvalidInput("invalid run profile"))?;
+        crate::agent_client::validate_profile(&profile, self.context.callback_issuer().is_some())
+            .map_err(|_| Error::InvalidInput("invalid agent identity or harness configuration"))?;
         self.context
             .agent_http_limits()
             .check_response(&profile)
@@ -484,6 +486,25 @@ mod tests {
         super::super::Client::new(super::super::Config::new("postgresql://localhost:1/vigilo".into())).unwrap()
             .runs("adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='tests'\nregion='us-east-1'\n[credential_variables]\naccess_key='TEST_ACCESS'\nsecret_key='TEST_SECRET'\n").unwrap()
     }
+    #[tokio::test]
+    async fn unauthorized_agent_mapping_fails_before_dataset_lookup() {
+        let mut profile: serde_json::Value =
+            serde_yaml::from_str(crate::contracts::run::PROFILE_FIXTURE).unwrap();
+        profile["harness"]["request"] = serde_json::json!({"source":"expected.private_answer"});
+        let input = PrepareRun {
+            run_id: Uuid::now_v7(),
+            dataset_upload_id: Uuid::now_v7(),
+            profile,
+        };
+        let error = client()
+            .prepare_run(input, &CancellationToken::new())
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(error, Error::InvalidInput(_)), "{error}");
+        assert!(!error.to_string().contains("private_answer"));
+    }
+
     #[tokio::test]
     async fn response_limit_rejects_profile_before_dataset_lookup() {
         let mut client = client();

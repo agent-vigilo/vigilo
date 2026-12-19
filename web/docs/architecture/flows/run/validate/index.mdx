@@ -19,7 +19,9 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 Run `vigilo run validate` to check a dataset against a profile before creating
 a run. It reads evaluator metadata and HTTP policies from the control database.
-It makes no agent calls and creates no uploads, datasets or runs.
+It checks the target identity and mapping configuration before scanning cases.
+The worker resolves the selected values when it builds each request.
+Validation makes no agent calls and creates no uploads, datasets or runs.
 
 ```bash
 vigilo run validate --profile-file example/profile.yaml --dataset-file example/dataset.yaml

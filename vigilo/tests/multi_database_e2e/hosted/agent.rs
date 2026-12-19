@@ -89,7 +89,6 @@ impl Agent {
                                     }
                                 };
                                 let header=String::from_utf8(raw[..split].to_vec())?;
-                                anyhow::ensure!(!header.to_ascii_lowercase().contains("x-vigilo-attempt-id:"), "unexpected attempt header");
                                 let length=header.lines().find_map(|l|l.to_ascii_lowercase().strip_prefix("content-length:").map(str::trim).and_then(|n|n.parse::<usize>().ok())).context("body length")?;
                                 anyhow::ensure!(length<32768,"body too large");
                                 while raw.len() < split + length {
@@ -97,6 +96,9 @@ impl Agent {
                                     if n == 0 { return Ok(()); }
                                     raw.extend_from_slice(&buf[..n]);
                                 }
+                                // Disconnected clients can leave a partial request. Only
+                                // complete messages must satisfy the agent contract.
+                                check_agent_headers(&header, false)?;
                                 let body:Value=serde_json::from_slice(&raw[split..split+length])?;
                                 if header.starts_with("POST /cancel ") {
                                     anyhow::ensure!(body["invocation_id"].as_str().and_then(|s| Uuid::parse_str(s).ok()).is_some(), "cancellation identity");
@@ -106,6 +108,10 @@ impl Agent {
                                     return anyhow::Ok(());
                                 }
                                 let native = body["callback"].is_object();
+                                if native {
+                                    let submission = vigilo::invocation::wire::Submission::decode(&raw[split..split+length], 32768, true)?;
+                                    anyhow::ensure!(submission.case.context.is_none(), "unexpected case context");
+                                }
                                 let input = if native { &body["case"]["input"] } else { &body };
                                 let expected=format!("authorization: bearer {}",input["owner"].as_str().context("owner input")?);
                                 let authorized=header.lines().any(|h|h.to_ascii_lowercase()==expected);

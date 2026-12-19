@@ -10,7 +10,7 @@ flowchart TD
     Start([vigilo run validate])
 
     Sources{Exactly one source per input?}
-    Parse{Bounded profile valid?}
+    Parse{Profile size, target identity and payload mappings valid?}
     Completion{Standalone completion supported?}
     Executable{Sizes, unique IDs, routes and gates valid?}
     Ready{Evaluator versions and policies valid?}

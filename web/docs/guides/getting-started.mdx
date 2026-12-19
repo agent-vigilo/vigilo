@@ -39,11 +39,44 @@ cargo run --locked -p vigilo -- evaluator test 'vigilo/sentiment-basic-en:0.1.0'
 exit
 ```
 
-The command loads the evaluator from the cluster registry and prints its measurement for the sample input. From here, [create your own evaluator](./creating-evaluators.mdx), continue with a full run against a local agent, or [stop the stack](#stop-the-stack).
+The command loads the evaluator from the cluster registry and prints its measurement for the sample input. From here, [create your own evaluator](./creating-evaluators.mdx), [try HTTP without a model](#try-an-http-endpoint), or [stop the stack](#stop-the-stack).
+
+## Try an HTTP endpoint
+
+After setup, run the two sample cases against a small Python server. It
+echoes each message so you can check the full evaluation path without a
+model or an SDK. From the host, use the Compose overlay for this example.
+
+```shell
+docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml -f infra/dev/docker-compose.echo.yml up -d
+docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml exec coordinator bash
+```
+
+In the coordinator shell, validate the profile and submit the run.
+
+```bash
+cargo run --locked -p vigilo -- run validate --profile-file example/http/profile.yaml --dataset-file example/dataset.yaml
+cargo run --locked -p vigilo -- run create --profile-file example/http/profile.yaml --dataset-file example/dataset.yaml
+```
+
+Replace `RUN_ID` with the returned `run_id`.
+
+```bash
+cargo run --locked -p vigilo -- run watch RUN_ID --timeout-seconds 900
+cargo run --locked -p vigilo -- run results RUN_ID
+exit
+```
+
+Expect two passed executions. The worker posts only `input` to
+`http://agent:8080/echo`. The profile selects `text` from the reply for
+the sentiment evaluator. Both example messages are positive.
+
+[Match your own HTTP endpoint](./agent-http.mdx), [stop the stack](#stop-the-stack)
+or switch to the model below.
 
 ## Start the local stack
 
-To run the bundled dataset through the coordinator and worker, put the Qwen GGUF model at `models/qwen2.5-0.5b-instruct-q4_k_m.gguf`. The example profile selects the llama.cpp agent and the bundled evaluator. Its scorecard tells you whether the release gate passed.
+To replace the echo server with a local language model, put the Qwen GGUF model at `models/qwen2.5-0.5b-instruct-q4_k_m.gguf`. The example profile selects the llama.cpp agent and the bundled evaluator. Its scorecard tells you whether the release gate passed.
 
 From the repository root on your host, start the rest of the stack and open the coordinator's shell to issue Vigilo commands against it.
 

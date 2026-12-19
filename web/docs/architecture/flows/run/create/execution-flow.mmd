@@ -6,6 +6,7 @@ sequenceDiagram
     participant Registry as Registry storage
     participant Execution as Execution PostgreSQL
     User->>CLI: run create, profile and dataset source
+    CLI->>CLI: Check target identity, mappings, completion and response limits
     Note over CLI,Control: Metadata transactions retain command identity, no transaction spans blob I/O
     opt Inline or file source
         CLI->>Storage: Validate and publish immutable dataset

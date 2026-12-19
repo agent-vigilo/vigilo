@@ -48,7 +48,7 @@ pub(super) fn profile_input(
     Ok(value)
 }
 
-/// Reject incompatible response limits before opening storage or uploading cases.
+/// Reject invalid agent settings and incompatible response limits before opening storage or uploading cases.
 pub(super) fn checked_profile(
     context: &Context,
     inline: Option<String>,
@@ -56,6 +56,7 @@ pub(super) fn checked_profile(
 ) -> anyhow::Result<Value> {
     let payload = profile_input(inline, file)?;
     let profile: RunProfile = serde_json::from_value(payload.clone())?;
+    crate::agent_client::validate_profile(&profile, false)?;
     context.agent_http_limits().check_response(&profile)?;
     Ok(payload)
 }

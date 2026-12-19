@@ -247,10 +247,6 @@ fn reply(
 ) -> anyhow::Result<()> {
     let request = read_agent_request(stream)?;
     let (head, body) = request.split_once("\r\n\r\n").unwrap();
-    anyhow::ensure!(
-        !head.to_ascii_lowercase().contains("x-vigilo-attempt-id:"),
-        "unexpected attempt header on deferred exchange"
-    );
     let path = head
         .lines()
         .next()
@@ -258,11 +254,20 @@ fn reply(
         .split_whitespace()
         .nth(1)
         .unwrap();
+    let poll = path.starts_with("/status/");
+    check_agent_headers(head, poll)?;
+    anyhow::ensure!(!poll || body.is_empty(), "unexpected status body");
     let mut calls = calls.lock().unwrap();
     let (status, body) = if path == "/submit" {
         let submission = Submission::decode(body.as_bytes(), 16 * 1024, false)?;
         anyhow::ensure!(
-            submission.case.input["user_message"].is_string() && submission.case.context.is_none()
+            submission.case.input["user_message"].is_string()
+                && submission
+                    .case
+                    .input
+                    .as_object()
+                    .is_some_and(|fields| fields.len() == 1)
+                && submission.case.context.is_none()
         );
         let sends = calls
             .submissions

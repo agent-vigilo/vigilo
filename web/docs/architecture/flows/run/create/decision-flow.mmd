@@ -1,5 +1,7 @@
 flowchart TD
-    Start([run create]) --> Source{Dataset already finalized?}
+    Start([run create]) --> Profile{Agent and harness configuration valid?}
+    Profile -- No --> Invalid([Reject before upload or lookup])
+    Profile -- Yes --> Source{Dataset already finalized?}
     Source -- No --> Ingest[Bounded ingestion into immutable case segments]
     Source -- Yes --> Catalog[Verify catalog and physical storage binding]
     Ingest --> Catalog --> Freeze[Freeze profile, evaluator artifacts and initial placements]

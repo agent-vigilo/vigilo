@@ -18,6 +18,8 @@ mod support;
 
 #[path = "multi_database_e2e/deferred.rs"]
 mod deferred;
+#[path = "multi_database_e2e/http_example.rs"]
+mod http_example;
 #[path = "multi_database_e2e/media.rs"]
 mod media;
 
@@ -1279,6 +1281,28 @@ async fn unpublished_evaluator_is_rejected() -> anyhow::Result<()> {
         1
     );
 
+    let mut invalid: Value = serde_yaml::from_str(&valid_profile)?;
+    invalid["harness"]["request"] = json!({"source":"expected.private_answer"});
+    for command in ["validate", "create"] {
+        let result = run_vigilo_output(
+            &fixture.config,
+            PRIMARY_ALIAS,
+            "single-default",
+            [
+                "run",
+                command,
+                "--profile",
+                &invalid.to_string(),
+                "--dataset",
+                &dataset,
+            ],
+        )?;
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("harness.request"), "{error}");
+        assert!(!error.contains("private_answer"));
+    }
+
     let missing_profile = profile_yaml("e2e_validate", &fixture.agent.url, "vigilo/missing:0.0.0");
     let validation_failure = run_vigilo_output(
         &fixture.config,
@@ -1679,6 +1703,35 @@ fn read_agent_request(stream: &mut impl Read) -> anyhow::Result<String> {
         }
     }
     Ok(String::from_utf8_lossy(&buffer[..read]).into_owned())
+}
+
+/// The fixture profiles never opt in to correlation headers. Native calls
+/// carry protocol identity in the body, and polling sends no body at all.
+fn check_agent_headers(head: &str, poll: bool) -> anyhow::Result<()> {
+    let mut types = Vec::new();
+    for (name, value) in head.lines().skip(1).filter_map(|line| line.split_once(':')) {
+        let name = name.to_ascii_lowercase();
+        anyhow::ensure!(
+            !name.starts_with("x-vigilo-")
+                && !matches!(name.as_str(), "traceparent" | "tracestate"),
+            "unexpected agent tracing header"
+        );
+        if name == "content-type" {
+            types.push(value.trim());
+        }
+    }
+    if poll {
+        anyhow::ensure!(
+            head.starts_with("GET ") && types.is_empty(),
+            "invalid status probe"
+        );
+    } else {
+        anyhow::ensure!(
+            head.starts_with("POST ") && types == ["application/json"],
+            "invalid JSON submission"
+        );
+    }
+    Ok(())
 }
 
 fn handle_agent_request(stream: &mut (impl Read + Write)) -> anyhow::Result<()> {

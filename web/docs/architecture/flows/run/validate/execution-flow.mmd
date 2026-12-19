@@ -14,7 +14,7 @@ sequenceDiagram
     User->>Vigilo: vigilo run validate
     activate Vigilo
 
-    Vigilo->>Vigilo: Check profile limits and standalone completion
+    Vigilo->>Vigilo: Check target identity, mappings, response limits and standalone completion
     loop Each bounded case in dataset order
         Vigilo->>Vigilo: Resolve case ID, check record size, route case and update gate coverage
     end

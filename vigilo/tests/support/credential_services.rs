@@ -867,6 +867,11 @@ async fn invalid_selection_and_oversized_framing_never_connect() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     for request in [
         json!({"source":"input.missing"}),
+        json!({"source":"context.locale"}),
+        json!({"media_type":"text/plain","source":"input.missing"}),
+        json!({"media_type":"application/x-www-form-urlencoded","mapping":{"q":"metadata"}}),
+        json!({"media_type":"multipart/form-data","mapping":{"q":"expected"}}),
+        json!({"adapter":"openai_compatible_chat_completions","model":"test","messages":"input"}),
         json!({"mapping":{"a":"expected"}}),
         json!({"mapping":{"a":"input","a.b":"input"}}),
         json!({"media_type":"multipart/form-data","mapping":{"name":"input"}}),
@@ -1045,3 +1050,6 @@ async fn delegated_trial_requires_matching_identity_invocation_and_decoded_media
         }
     }
 }
+
+#[path = "agent_examples.rs"]
+mod agent_examples;

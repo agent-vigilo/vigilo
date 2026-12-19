@@ -20,6 +20,10 @@ import decisionFlowDiagram from './decision-flow.mmd';
 `vigilo run create` validates profile and dataset inputs and records a durable
 `creating` run before work can become visible to workers.
 
+The CLI checks the agent identity, payload mappings, completion mode and
+response limits before uploading cases or looking up a dataset. The run
+preparation operation checks the same contract against its host capabilities.
+
 Bounded ingestion resolves missing IDs and reads the dataset in order. A YAML or JSON dataset file can list [local case files](/docs/configuration/dataset-format#organize-cases-by-topic).
 `--dataset-upload-id` reuses a finalized catalog entry. Both paths publish the
 same verified immutable configuration and run plan. Case payloads and ordered

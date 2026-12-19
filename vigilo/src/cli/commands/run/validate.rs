@@ -70,13 +70,8 @@ async fn validate(
         create_blob::profile_input(profile, profile_file).context("profile input")?,
     )
     .context("invalid profile schema")?;
+    crate::agent_client::validate_profile(&profile, false)?;
     context.agent_http_limits().check_response(&profile)?;
-    if matches!(
-        profile.harness.completion(),
-        vigilo::invocation::profile::Completion::Callback { .. }
-    ) {
-        profile.harness.validate(false)?;
-    }
     let input = DatasetInput::new(dataset, dataset_file)?;
     let source = if matches!(input.format, InputFormat::Jsonl) {
         "jsonl"

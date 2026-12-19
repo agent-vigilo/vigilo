@@ -95,8 +95,17 @@ use crate::contracts::{
 mod encode;
 
 pub(crate) fn validate_request_format(run_profile: &RunProfile) -> anyhow::Result<()> {
+    validate_profile(run_profile, true)
+}
+
+/// Validate the static target and payload contract before any dataset I/O.
+/// Only the admitting runtime knows whether callback delivery is available.
+pub(crate) fn validate_profile(
+    run_profile: &RunProfile,
+    callback_available: bool,
+) -> anyhow::Result<()> {
     requested_agent(run_profile)?;
-    run_profile.harness.validate(true)
+    run_profile.harness.validate(callback_available)
 }
 
 pub(crate) fn requested_agent(profile: &RunProfile) -> anyhow::Result<AgentIdentity> {

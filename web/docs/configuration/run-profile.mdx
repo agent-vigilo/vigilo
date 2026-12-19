@@ -398,6 +398,11 @@ An inline Direct Probe sends only the case's `input` as JSON by default.
 For example, `input: {prompt: "Hello"}` sends `{"prompt":"Hello"}`. Everything
 inside `input` reaches the endpoint. A string includes JSON quotes.
 
+See [HTTP examples](../guides/agent-http.mdx) for each encoding and the
+exact body the endpoint receives. Profile validation checks selectors and
+permissions. The worker checks the selected values and encoded size for
+each case before sending a request.
+
 To send a plain text prompt, add these settings under `harness`.
 
 ```yaml
