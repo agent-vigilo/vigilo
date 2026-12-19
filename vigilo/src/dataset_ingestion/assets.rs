@@ -1,0 +1,180 @@
+//! Asset source authority and bounded two-pass ingestion. Only compact path
+//! metadata survives the first pass. Reopen through the same directory handle
+//! or explicit caller capability, never through the process working directory.
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    path::Path,
+    sync::{
+        Arc,
+        Mutex,
+    },
+};
+
+use anyhow::{
+    Context,
+    Result,
+    ensure,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::sources::{
+    Opener,
+    Root,
+};
+use crate::contracts::case_storage::assets::{
+    self,
+    AssetLimits,
+    Binding,
+    Fingerprint,
+};
+
+#[derive(Default)]
+pub(super) struct PreparedAssets {
+    opener: Option<Arc<Mutex<Opener>>>,
+    files: BTreeMap<String, (String, Fingerprint)>,
+    bytes: u64,
+}
+
+fn scan(
+    mut reader: impl Read,
+    limit: u64,
+    retain: bool,
+    cancel: &CancellationToken,
+) -> Result<(Fingerprint, Vec<u8>)> {
+    let mut hash = blake3::Hasher::new();
+    let mut buffer = vec![0; 64 * 1024];
+    let mut bytes = Vec::new();
+    let mut length = 0;
+    loop {
+        ensure!(!cancel.is_cancelled(), "asset read cancelled");
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        length += n as u64;
+        ensure!(length <= limit, "asset exceeds byte limit");
+        hash.update(&buffer[..n]);
+        if retain {
+            bytes.extend_from_slice(&buffer[..n])
+        }
+    }
+    ensure!(length > 0, "empty case asset");
+    Ok((
+        Fingerprint {
+            byte_length: length,
+            blake3: hash.finalize().to_hex().to_string(),
+        },
+        bytes,
+    ))
+}
+
+impl PreparedAssets {
+    pub(super) fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    pub(crate) fn require_executable(&self) -> Result<()> {
+        ensure!(
+            self.files.is_empty(),
+            "run planning cannot consume case assets"
+        );
+        Ok(())
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        source: &serde_json::Value,
+        root: &Root,
+        manifest: &Path,
+        limits: AssetLimits,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Binding>> {
+        assets::resolve(source, limits, |path, media| {
+            if let Some((original, fp)) = self.files.get(path) {
+                ensure!(original == media, "conflicting media types for asset path");
+                return Ok(fp.clone());
+            }
+            ensure!(
+                self.files.len() < limits.max_paths,
+                "assets exceed max_paths"
+            );
+            if self.opener.is_none() {
+                self.opener = Some(Arc::new(Mutex::new(Opener::new(root.clone(), manifest)?)))
+            }
+            let reader = self
+                .opener
+                .as_ref()
+                .context("missing asset root")?
+                .lock()
+                .map_err(|_| anyhow::anyhow!("asset root unavailable"))?
+                .open(path)?;
+            let (fp, _) = scan(
+                reader,
+                limits
+                    .max_file_bytes
+                    .min(limits.max_dataset_bytes - self.bytes),
+                false,
+                cancel,
+            )?;
+            self.bytes += fp.byte_length;
+            self.files.insert(path.into(), (media.into(), fp.clone()));
+            Ok(fp)
+        })
+    }
+
+    async fn reopen(
+        &self,
+        path: &str,
+        expected: &Fingerprint,
+        retain: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>> {
+        let opener = self.opener.clone().context("missing asset root")?;
+        let path = path.to_owned();
+        let expected = expected.clone();
+        let token = cancel.child_token();
+        let _guard = token.clone().drop_guard();
+        tokio::task::spawn_blocking(move || {
+            let reader = opener
+                .lock()
+                .map_err(|_| anyhow::anyhow!("asset root unavailable"))?
+                .read(&path, false)?;
+            let (actual, bytes) = scan(reader, expected.byte_length, retain, &token)?;
+            ensure!(actual == expected, "case asset changed since preparation");
+            Ok(bytes)
+        })
+        .await?
+    }
+
+    pub(crate) async fn revalidate(&self, cancel: &CancellationToken) -> Result<()> {
+        for (path, (_, fp)) in &self.files {
+            self.reopen(path, fp, false, cancel).await?;
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for PreparedAssets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedAssets")
+            .field("paths", &self.files.len())
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+#[path = "assets/catalog.rs"]
+mod catalog;
+pub(super) use catalog::publish;
+
+impl super::Prepared {
+    pub(crate) fn require_executable(&self) -> Result<()> {
+        self.assets.require_executable()
+    }
+
+    /// Reuse skips the upload pass, so repeat source verification explicitly.
+    pub(crate) async fn verify_assets(&self, cancel: &CancellationToken) -> Result<()> {
+        self.assets.revalidate(cancel).await
+    }
+}
