@@ -511,6 +511,53 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
         client.inspect(&id).await?.state == State::Yanked,
         "state command skipped shared workflow"
     );
+    let address = id.to_string();
+    assert!(
+        cli(&pool, &["evaluator", "set-state", &address, "removed"])
+            .await
+            .is_err()
+    );
+    cli(
+        &pool,
+        &[
+            "evaluator",
+            "set-state",
+            &address,
+            "removed",
+            "--state-reason",
+            "withdraw",
+        ],
+    )
+    .await?;
+    assert!(cli(&pool, &["evaluator", "show", &address]).await.is_err());
+    assert!(client.test(&id, input(json!([])), &cancel).await.is_err());
+    let replay = signer.attach(client.prepare_package(package.as_slice(), &cancel).await?)?;
+    assert!(client.publish(replay).await.is_err());
+    cli(
+        &pool,
+        &["evaluator", "restore", &address, "--reason", "approved"],
+    )
+    .await?;
+    let events = cli(
+        &pool,
+        &["evaluator", "visibility-history", &address, "--limit", "1"],
+    )
+    .await?;
+    assert_eq!(events["data"][0]["reason"], "approved");
+    let cursor = events["meta"]["next_cursor"].as_str().unwrap();
+    let previous = cli(
+        &pool,
+        &[
+            "evaluator",
+            "visibility-history",
+            &address,
+            "--cursor",
+            cursor,
+        ],
+    )
+    .await?;
+    assert_eq!(previous["data"][0]["reason"], "withdraw");
+    assert_eq!(client.inspect(&id).await?.id, published.evaluator.id);
     for i in 0..20 {
         sqlx::query("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint,metadata) VALUES('bulk',$1,'0.1.0',$2,0,'vigilo:evaluator/evaluator','1.0.0','evaluator-world',$3,'vigilo-evaluator-v1@1','wasmtime','fixture','fixture',jsonb_build_object('large',repeat('x',524288)))")
    .bind(format!("item{i:02}")).bind(format!("{i:064x}")).bind("a".repeat(64)).execute(&pool).await?;

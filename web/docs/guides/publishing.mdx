@@ -152,7 +152,7 @@ sign, and publish independent versions in parallel.
 
 ## Duplicate Handling
 
-A retry with the same evaluator ID and logical package fingerprint returns the
+For a visible version, a retry with the same evaluator ID and logical package fingerprint returns the
 committed release and its original publication evidence. The fingerprint covers
 the canonical manifest, including metadata, the Wasm digest, and the digests
 of bundled files. Changing only the tar or gzip framing leaves the fingerprint
@@ -161,6 +161,31 @@ intact. A publisher signature still authenticates one exact compressed archive.
 Changing the Wasm, bundled README, or other package contents under a published
 ID causes a conflict. Bump the crate version, rebuild, and sign the new archive.
 The registry also requires Wasm content hashes to be unique within a namespace.
+
+## Hide or restore a version
+
+Use `removed` to withdraw a version from the registry. Leave a reason so
+someone reviewing the change can tell why the version disappeared.
+
+```bash
+id=acme/my-evaluator:0.1.0
+vigilo evaluator set-state "$id" removed --state-reason "Review scoring thresholds"
+vigilo evaluator visibility-history "$id" --limit 10
+vigilo evaluator restore "$id" --reason "Threshold review complete"
+```
+
+A hidden version disappears from search, direct lookup and package downloads.
+It cannot start a new run or test. Its ID stays reserved. Republishing cannot
+restore it. Existing plans keep their pinned files, and historical results and
+exports stay available to authorized readers.
+
+Restoration brings back the same files, signatures and previous state. For
+example, a yanked version stays yanked. A version affected by publisher key
+compromise always returns disabled. Removal and restoration each require a
+nonblank reason of at most 4,096 bytes.
+
+History shows the newest changes first. Pass `meta.next_cursor` to
+`--cursor` to read another page. Each request checks current permissions.
 
 ## Key rotation and compromise
 

@@ -176,7 +176,7 @@ pub(super) async fn page(
 pub(super) const DESCRIPTOR: &str = r#"jsonb_build_object('id',e.id,'namespace',e.namespace,'name',e.name,'version',e.version,'content_hash',e.content_hash,'wasm_size_bytes',e.wasm_size_bytes,'interface_name',e.interface_name,'interface_version',e.interface_version,'wit_world',e.wit_world,'abi_contract_hash',e.abi_contract_hash,'abi_adapter',e.abi_adapter,'runtime',e.runtime,'runtime_version',e.runtime_version,'runtime_fingerprint',e.runtime_fingerprint,'description',e.description,'tags',e.tags,'metadata',e.metadata,'state',e.state,'state_reason',e.state_reason,'created_at',e.created_at,'updated_at',e.updated_at)"#;
 static SHOW: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        r#"WITH d AS MATERIALIZED (SELECT {DESCRIPTOR} AS payload FROM evaluators e WHERE namespace=$1 AND name=$2 AND version=$3) SELECT CASE WHEN octet_length(payload::text)<=8388608 THEN payload END FROM d"#
+        r#"WITH d AS MATERIALIZED (SELECT {DESCRIPTOR} AS payload FROM evaluators e WHERE e.state <> 'removed' AND namespace=$1 AND name=$2 AND version=$3) SELECT CASE WHEN octet_length(payload::text)<=8388608 THEN payload END FROM d"#
     )
 });
 static ARTIFACT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -184,13 +184,13 @@ static ARTIFACT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         r#"WITH d AS MATERIALIZED (
              SELECT {DESCRIPTOR} AS payload, r.descriptor->>'storage_binding' AS binding, r.descriptor->'wasm' AS wasm
                FROM evaluators e JOIN evaluator_package_releases r ON r.attempt_id=e.id
-              WHERE e.namespace=$1 AND e.name=$2 AND e.version=$3
+              WHERE e.state <> 'removed' AND e.namespace=$1 AND e.name=$2 AND e.version=$3
            ) SELECT CASE WHEN octet_length(payload::text)<=8388608 THEN payload END,binding,wasm FROM d"#
     )
 });
 static PAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        r#"WITH candidates AS MATERIALIZED (SELECT name,version,{DESCRIPTOR} AS payload FROM evaluators e WHERE namespace=$1
+        r#"WITH candidates AS MATERIALIZED (SELECT name,version,{DESCRIPTOR} AS payload FROM evaluators e WHERE e.state <> 'removed' AND namespace=$1
 AND ($2::text IS NULL OR name ILIKE $2 OR COALESCE(description,'') ILIKE $2 OR COALESCE(state_reason,'') ILIKE $2 OR tags::text ILIKE $2 OR metadata::text ILIKE $2)
 AND ($3::text IS NULL OR name>$3 OR (name=$3 AND version<$4)) ORDER BY name,version DESC LIMIT $5),
 charged AS (SELECT *,sum(octet_length(payload::text)) OVER (ORDER BY name,version DESC) AS bytes FROM candidates)

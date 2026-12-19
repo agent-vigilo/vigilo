@@ -155,7 +155,7 @@ pub(crate) async fn select_latest_evaluator_by_name(
             runtime, runtime_version, runtime_fingerprint,
             description, tags, metadata, state, state_reason, created_at, updated_at
         FROM evaluators
-        WHERE namespace = $1 AND name = $2
+        WHERE namespace = $1 AND name = $2 AND state <> 'removed'
         ORDER BY created_at DESC
         LIMIT 1
         "#,

@@ -434,10 +434,12 @@ mod tests {
                 "show",
                 "search",
                 "test",
+                "restore",
+                "visibility-history",
                 "set-state"
             ]
         );
-        assert_eq!(visible_subcommands(cleanup), ["once", "removed", "start"]);
+        assert_eq!(visible_subcommands(cleanup), ["once", "start"]);
         assert_eq!(
             visible_subcommands(publisher_keys),
             ["register", "list", "revoke", "contain-compromise"]
@@ -466,6 +468,31 @@ mod tests {
                 .get_arguments()
                 .any(|arg| arg.get_long() == Some("target"))
         );
+    }
+
+    #[test]
+    fn evaluator_visibility_commands_require_explicit_restoration_and_bounded_history() {
+        let id = "acme/score:1.0.0";
+        assert!(TestCli::try_parse_from(["vigilo", "evaluator", "cleanup", "removed"]).is_err());
+        assert!(TestCli::try_parse_from(["vigilo", "evaluator", "restore", id]).is_err());
+        assert!(
+            TestCli::try_parse_from(["vigilo", "evaluator", "restore", id, "--reason", "verified"])
+                .is_ok()
+        );
+        for (limit, valid) in [("0", false), ("1", true), ("100", true), ("101", false)] {
+            assert_eq!(
+                TestCli::try_parse_from([
+                    "vigilo",
+                    "evaluator",
+                    "visibility-history",
+                    id,
+                    "--limit",
+                    limit
+                ])
+                .is_ok(),
+                valid
+            );
+        }
     }
 
     #[test]

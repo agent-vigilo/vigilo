@@ -26,7 +26,7 @@ placement owns.
 | 0042 | Object-backed evaluator release metadata and upload ownership claims |
 | 0043 | Cell Wasm generations, run pins, and terminal release |
 | 0044 | Metadata-only evaluator catalog linked to published registry releases |
-| 0045 | Preparing-run references and bounded retirement of removed release extractions |
+| 0045 | Preparing-run references to retained evaluator packages |
 | 0046 | Namespace-scoped evaluator publisher verification keys and revocation status |
 | 0047 | Official publication manifests and active publisher key locking |
 | 0048 | Immutable evaluator compromise state and first-acceptance fencing |
@@ -36,6 +36,7 @@ placement owns.
 | 0052 | Pinned dataset base publications and ordered page boundaries |
 | 0053 | Batched case asset reservations and scoped immutable catalog revisions |
 | 0054 | Record retention, terminal evidence and fenced replica replacement |
+| 0055 | Evaluator visibility revisions and immutable history |
 
 ## Record protection
 
@@ -55,6 +56,20 @@ replica rows. The check requires a prepared local admission with a matching
 transaction claim for the same tenant, run and shard. The schema owner and
 superusers can change these protections. Database guards do not protect
 objects in external storage.
+
+## Evaluator visibility
+
+Grant authorized registry maintainers UPDATE on `state`, `updated_at` and
+`visibility_revision` with policies covering the exact namespace and both
+visible and hidden rows. Ordinary lifecycle changes also use `state_reason`.
+Reserve `visibility_revision` for roles allowed to withdraw and restore
+versions. Keep publication identities and compromise markers protected.
+
+Grant history readers SELECT on `evaluator_visibility_events` with a scoped
+row policy and access to the corresponding evaluator. Deny direct event
+writes. The visibility trigger appends each event with the database login
+and transaction-local caller identity. Only trusted hosts may install that
+identity. Standalone operators share the identity of their database login.
 
 ## Schema layout
 

@@ -180,6 +180,20 @@ pub(crate) enum SubCommand {
         )]
         input_file: Option<PathBuf>,
     },
+    /// Restore a hidden evaluator version without changing its publication
+    Restore {
+        evaluator: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Read a page of removal and restoration events, newest first
+    VisibilityHistory {
+        evaluator: String,
+        #[arg(long,default_value_t=20,value_parser=clap::value_parser!(u16).range(1..=100))]
+        limit: u16,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// Set evaluator state
     SetState {
         /// Fully qualified evaluator identifier (<namespace>/<name>:<version>)
@@ -190,7 +204,7 @@ pub(crate) enum SubCommand {
         #[arg(value_name = "STATE", value_enum)]
         state: EvaluatorState,
 
-        /// Optional reason for setting this state
+        /// Reason for the change. Required for removed
         #[arg(long, value_name = "TEXT")]
         state_reason: Option<String>,
     },
@@ -293,6 +307,14 @@ impl Executable for SubCommand {
                 input,
                 input_file,
             } => test::exec(context, evaluator, input, input_file).await,
+            SubCommand::Restore { evaluator, reason } => {
+                set_state::restore(context, evaluator, reason).await
+            }
+            SubCommand::VisibilityHistory {
+                evaluator,
+                limit,
+                cursor,
+            } => set_state::history(context, evaluator, limit, cursor).await,
             SubCommand::SetState {
                 evaluator,
                 state,

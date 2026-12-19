@@ -157,7 +157,7 @@ instance, takes one bounded registry lookup, and releases the database before
 reading private storage. The adapter verifies the stored object's size and
 digest before it sends a response.
 
-Public responses allow a five-minute cache. Private responses use
+Public responses require revalidation on each request. Private responses use
 `Cache-Control: private, no-store`. README links resolve against the same
 release and visibility route. Markdown uses generated heading anchors and
 rejects raw HTML and unsafe destinations. PNG, JPEG, and WebP display inline.
@@ -168,23 +168,15 @@ HTTPS destinations are links, including destinations authored as images.
 
 ## Removed release retention
 
-Removing a release immediately closes its README and extracted-file routes.
-The original archive stays available to authorized readers. A removal queues
-the extraction for cleanup after 30 days. During run preparation, the registry
-keeps canonical files while a frozen run plan still needs them. Publishing the
-ready plan hands ownership to the cell and releases the registry reference.
-Cancellation or deletion of the preparing run also releases its reference.
+[Removal](../set-state/) hides the archive, README, Wasm, bundled files
+and publication evidence from new requests. It cannot recall copies already
+downloaded. The release retains every canonical object without an expiry.
+Upload cleanup only reclaims abandoned attempts and spent markers.
 
-```bash
-vigilo evaluator cleanup removed --storage-config ./registry-storage.toml
-```
-
-Schedule the command per registry partition or call
-`RegistryCleanup::sweep_removed`. Each pass reserves a bounded page in the
-retirement index. It retries pinned, partial, or unconfirmed work, and deletes
-only the removed version's extracted objects. The role needs access to the
-retirement and preparation tables and permission to delete the extraction keys.
-Upload cleanup and serving have independent work budgets.
+A plan that pinned the release before removal can finish staging it.
+Publishing the ready plan hands execution to the cell and releases the
+preparation pin. Neither this handoff nor cancellation releases the
+published version’s ownership of its files.
 
 <Mermaid value={retentionFlow} />
 

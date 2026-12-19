@@ -1,41 +1,14 @@
----
-config:
-  flowchart:
-    nodeSpacing: 150
-    rankSpacing: 80
-  themeVariables:
-    edgeLabelBackground: 'transparent'
----
 flowchart TD
-    Start([vigilo evaluator set-state])
-
-    Identifier{Fully qualified identifier?}
-    State{Requested state valid?}
-    Update[Apply permitted state transition and preserve compromise reason]
-    Updated{Any evaluator row updated?}
-
-    Success([Success response])
-
-    IdentifierFail([Identifier format error])
-    StateFail([State value error])
-    UpdateFail([Database update error])
-    NotUpdatedFail([State update error])
-
-    Start --> Identifier
-
-    Identifier -- No --> IdentifierFail
-    Identifier -- Yes --> State
-
-    State -- No --> StateFail
-    State -- Yes --> Update
-
-    Update --> Updated
-    Update -. Update fails .-> UpdateFail
-
-    Updated -- Yes --> Success
-    Updated -- No --> NotUpdatedFail
-
-    class Start command
-    class Success success
-    class Identifier,State,Update,Updated system
-    class IdentifierFail,StateFail,UpdateFail,NotUpdatedFail error
+    Version{Authorized version?} -->|No| Reject[Reject change]
+    Version -->|Yes| Hidden{Hidden?}
+    Hidden -->|Yes| Restore{Explicit restore with reason?}
+    Restore -->|No| Reject
+    Restore -->|Yes| Compromised{Compromised?}
+    Compromised -->|Yes| Disabled[Restore disabled]
+    Compromised -->|No| Prior[Restore previous state]
+    Hidden -->|No| Hide{Remove with reason?}
+    Hide -->|Yes| Withdraw[Hide version]
+    Hide -->|No| Other[Apply only permitted lifecycle changes]
+    Withdraw --> Audit[Commit visibility and audit event together]
+    Disabled --> Audit
+    Prior --> Audit

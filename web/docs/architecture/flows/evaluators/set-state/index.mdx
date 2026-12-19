@@ -17,12 +17,33 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 # Set State
 
-How `vigilo evaluator set-state` updates
-<GlossaryTerm term="evaluator-state">evaluator state</GlossaryTerm> for a
-published evaluator version.
+An evaluator version keeps its identity through every
+<GlossaryTerm term="evaluator-state">state change</GlossaryTerm>.
+[Hide or restore a version](/docs/guides/publishing/#hide-or-restore-a-version)
+with the CLI or use `EvaluatorClient::set_state`, `restore` and
+`visibility_history` in a host application.
 
-An evaluator disabled for publisher key compromise can stay disabled or move
-to `removed`. Both states retain the incident reason.
+## Visibility and history
+
+A visibility change applies to the exact version in its shared namespace.
+It changes discovery for everyone who can read that registry. The database
+locks the version, advances its revision and records the previous and
+resulting states, time, reason and database login in one transaction.
+Caller-bound changes also record the tenant and actor. A duplicate request
+fails without appending another event.
+
+Search filters hidden versions before applying its cursor and page limits.
+Restoring a version behind a cursor makes it visible on a fresh search.
+History uses a separate cursor scoped to the caller and version, with
+1–100 events per page. The host grants history access separately and must
+authorize the caller on both the evaluator and its events. Removing a
+person’s access leaves their actions and the original publication intact.
+A newly authorized maintainer can restore the version without the original
+publisher’s credentials.
+
+Restoration preserves the previous lifecycle reason. If a key compromise
+affected this version before or during removal, the version returns disabled
+with the incident reason intact.
 
 ## Execution Flow
 

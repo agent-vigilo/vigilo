@@ -14,6 +14,7 @@ mod registry;
 #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
 pub(crate) mod test_storage;
 mod types;
+mod visibility;
 use std::sync::Arc;
 
 pub use assets::{
@@ -42,6 +43,10 @@ pub use registry::*;
 use tokio_util::sync::CancellationToken;
 pub use types::*;
 use uuid::Uuid;
+pub use visibility::{
+    VisibilityEvent,
+    VisibilityPage,
+};
 
 use super::{
     Error,
@@ -453,14 +458,20 @@ impl EvaluatorClient {
         })
         .await
     }
-    /// Changes lifecycle fields only. Removed is terminal; reasons are at most
-    /// 64 KiB. A version disabled for key compromise can only stay disabled or be removed.
+    /// Change a visible version's lifecycle state. Removal requires a reason
+    /// and hides the version until an explicit restore. It never clears compromise.
     pub async fn set_state(
         &self,
         id: &EvaluatorId,
         state: State,
         reason: Option<String>,
     ) -> Result<(), Error> {
+        self.check_namespace(id)?;
+        if state == State::Removed {
+            return self
+                .change_visibility(id, false, reason.as_deref().unwrap_or_default())
+                .await;
+        }
         if reason.as_ref().is_some_and(|r| r.len() > 64 * 1024) {
             return Err(Error::InvalidInput("evaluator state reason exceeds limit"));
         }

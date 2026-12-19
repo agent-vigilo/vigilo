@@ -125,7 +125,10 @@ async fn exercise_assets(
             response.headers()["content-type"],
             "text/html; charset=utf-8"
         );
-        assert_eq!(response.headers()["cache-control"], "public, max-age=300");
+        assert_eq!(
+            response.headers()["cache-control"],
+            "public, no-cache, must-revalidate"
+        );
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
         assert!(
             response.headers()["content-security-policy"]
@@ -220,67 +223,41 @@ async fn exercise_assets(
     ));
     storage.put(&file_key, b"one".to_vec()).await?;
 
-    publisher.set_state(&v1, State::Removed, None).await?;
-    assert!(publisher.set_state(&v1, State::Active, None).await.is_err());
-    assert!(matches!(
-        assets.respond(path(&url), None, &cancel).await,
-        Err(Error::EvaluatorNotFound(_))
-    ));
     let archive = assets.url(&v1, None, true)?;
-    assert_eq!(
-        body(assets.respond(path(&archive), None, &cancel).await?).await?,
-        archive_v1
-    );
-    let cleanup = root.evaluator_registry_cleanup(&storage.toml).await?;
-    let due: f64 = sqlx::query_scalar(
-        "SELECT extract(epoch FROM next_at - clock_timestamp())::float8
-         FROM evaluator_package_retirements WHERE attempt_id = $1",
-    )
-    .bind(release.id)
-    .fetch_one(db)
-    .await?;
-    assert!((2_591_940.0..=2_592_000.0).contains(&due));
-    let limits = CleanupLimits::new(1, 2)?;
-    assert_eq!(cleanup.sweep_removed(limits, &cancel).await?.examined, 0);
-    let original_key = object_key(&descriptor["archive"]);
-    let release_root = original_key.strip_suffix("package.tar.gz").unwrap();
-    let foreign = format!("{release_root}files/!unexpected");
-    storage.put(&foreign, b"foreign file".to_vec()).await?;
-    let due = "UPDATE evaluator_package_retirements SET next_at = clock_timestamp() WHERE attempt_id = $1";
-    sqlx::query(due).bind(release.id).execute(db).await?;
-    let failed = cleanup.sweep_removed(limits, &cancel).await?;
-    assert_eq!((failed.failed_releases, failed.deleted_keys), (1, 0));
-    assert_eq!(storage.read(&original_key).await?, archive_v1);
-    storage
-        .s3
-        .delete_object()
-        .bucket(&storage.bucket)
-        .key(&foreign)
-        .send()
+    let readme = assets.url(&v1, Some("README.md"), true)?;
+    let wasm = assets.url(&v1, Some("evaluator.wasm"), true)?;
+    let before = storage.keys().await?;
+    publisher
+        .set_state(&v1, State::Removed, Some("withdraw for review".into()))
         .await?;
-
-    let count = descriptor["files"].as_object().unwrap().len() + 1;
-    let mut removed = 0;
-    for _ in 0..count.div_ceil(2) {
-        sqlx::query(due).bind(release.id).execute(db).await?;
-        let out = cleanup.sweep_removed(limits, &cancel).await?;
-        assert_eq!((out.examined, out.failed_releases), (1, 0));
-        assert!(out.deleted_keys <= 2);
-        removed += usize::from(out.deleted_keys);
+    assert!(publisher.set_state(&v1, State::Active, None).await.is_err());
+    for hidden in [&url, &archive, &readme, &wasm] {
+        assert!(matches!(
+            assets.respond(path(hidden), None, &cancel).await,
+            Err(Error::EvaluatorNotFound(_))
+        ));
     }
-    assert_eq!(removed, count);
-    assert_eq!(cleanup.sweep_removed(limits, &cancel).await?.examined, 0);
-    let keys = storage.keys().await?;
+    assert!(publisher.publication_evidence(&v1).await?.is_none());
+    let cleanup = root.evaluator_registry_cleanup(&storage.toml).await?;
+    cleanup
+        .sweep(CleanupLimits::default(), None, &cancel)
+        .await?;
+    assert_eq!(storage.keys().await?, before);
     assert_eq!(
-        keys.iter()
-            .filter(|key| key.starts_with(release_root))
-            .collect::<Vec<_>>(),
-        [&original_key]
+        storage.read(&object_key(&descriptor["archive"])).await?,
+        archive_v1
+    );
+    publisher.restore(&v1, "review passed").await?;
+    assert_eq!(publisher.inspect(&v1).await?.id, release.id);
+    assert_eq!(
+        body(assets.respond(path(&url), None, &cancel).await?).await?,
+        b"one"
     );
     assert_eq!(
         body(assets.respond(path(&archive), None, &cancel).await?).await?,
         archive_v1
     );
+    assert!(publisher.publication_evidence(&v1).await?.is_some());
     let v2_file = assets.url(&v2, Some(file), true)?;
     assert_eq!(
         body(assets.respond(path(&v2_file), None, &cancel).await?).await?,

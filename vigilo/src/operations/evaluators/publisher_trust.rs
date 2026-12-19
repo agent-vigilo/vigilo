@@ -220,10 +220,10 @@ impl PublisherTrust {
                      ON e.id=r.attempt_id AND (e.namespace,e.name,e.version)=(r.namespace,r.name,r.version)
                    WHERE r.namespace=$1 AND r.publisher_key_id=$2
                      AND ($3::text[] IS NULL OR (r.name,r.version) IN (SELECT * FROM unnest($3,$4::text[])))
-                     AND e.publisher_compromised_at IS NULL AND e.state <> 'removed'
+                     AND e.publisher_compromised_at IS NULL
                    ORDER BY e.id FOR NO KEY UPDATE OF e
                  )
-                 UPDATE evaluators e SET state='disabled', state_reason=$5,
+                 UPDATE evaluators e SET state=CASE WHEN e.state='removed' THEN e.state ELSE 'disabled' END, state_reason=$5,
                      publisher_compromised_at=statement_timestamp(), updated_at=statement_timestamp()
                  FROM affected WHERE e.id=affected.id",
             )
@@ -235,7 +235,7 @@ impl PublisherTrust {
             .execute(&mut *tx)
             .await?;
             let (matched, covered): (i64, i64) = sqlx::query_as(
-                "SELECT count(*), count(*) FILTER (WHERE e.publisher_compromised_at IS NOT NULL OR e.state='removed')
+                "SELECT count(*), count(*) FILTER (WHERE e.publisher_compromised_at IS NOT NULL)
                  FROM evaluator_package_releases r LEFT JOIN evaluators e
                    ON e.id=r.attempt_id AND (e.namespace,e.name,e.version)=(r.namespace,r.name,r.version)
                  WHERE r.namespace=$1 AND r.publisher_key_id=$2

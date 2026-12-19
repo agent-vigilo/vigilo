@@ -28,12 +28,14 @@ vigilo
 |   |-- package <path> --output <archive>
 |   |-- publish <path> --publisher-key <key_id> --signature <file> [--namespace <name>]
 |   |-- publisher-keys --namespace <name> <register|list|revoke|contain-compromise>
-|   |-- cleanup <once|start|removed> [--storage-config <file>]
+|   |-- cleanup <once|start> [--storage-config <file>]
 |   |-- evict [--storage-config <file>]
 |   |-- show <evaluator>
 |   |-- search [query]
 |   |-- test <evaluator>
-|   `-- set-state <evaluator> <state>
+|   |-- set-state <evaluator> <state> [--state-reason <text>]
+|   |-- restore <evaluator> --reason <text>
+|   `-- visibility-history <evaluator> [--limit <n>] [--cursor <value>]
 |-- dataset
 |   |-- upload
 |   |-- resume <upload_id>

@@ -1,11 +1,9 @@
 flowchart TD
-    Removed["Permanently remove release"] --> Delay["Queue extraction for 30 days"]
-    Removed --> Archive["Retain exact archive and release identity"]
-    Delay --> Batch["Reserve an indexed page of due releases"]
-    Batch --> Pinned{"Preparing run still references release?"}
-    Pinned -->|Yes| Retry["Reschedule release"]
-    Pinned -->|No| Delete["Delete a bounded batch of extraction keys"]
-    Delete --> Complete{"All deletions confirmed?"}
-    Complete -->|No| Retry
-    Complete -->|Yes| Done["Acknowledge retirement"]
-    Retry --> Batch
+    Published[Published version] --> Hide[Hide version and append audit event]
+    Hide --> Block[Block new downloads, tests and plans]
+    Hide --> Keep[Retain archive, Wasm, files and signatures]
+    Keep --> Pinned[Existing plans can finish staging]
+    Keep --> Restore[Authorized restore with reason]
+    Restore --> Check{Key compromise?}
+    Check -->|Yes| Disabled[Visible and disabled]
+    Check -->|No| Prior[Visible in previous state]

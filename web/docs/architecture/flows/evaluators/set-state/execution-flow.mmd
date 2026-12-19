@@ -1,28 +1,18 @@
----
-config:
-  flowchart:
-    nodeSpacing: 150
-    rankSpacing: 80
-  themeVariables:
-    edgeLabelBackground: 'transparent'
----
 sequenceDiagram
-    actor User
-    participant Vigilo
-    participant DB as Evaluators DB
-
-    User->>Vigilo: vigilo evaluator set-state
-    activate Vigilo
-
-    Vigilo->>Vigilo: Parse evaluator identifier and requested state
-    Vigilo->>DB: Apply permitted state transition and preserve compromise reason
-
-    alt Evaluator updated
-        DB-->>Vigilo: State update applied
-        Vigilo-->>User: Success response
-    else Evaluator not updated
-        DB-->>Vigilo: No mutable evaluator row
-        Vigilo-->>User: State update error
+    actor Caller
+    participant Registry as Evaluator client
+    participant DB as Control database
+    Caller->>Registry: Request change for an exact version
+    Registry->>Registry: Check namespace and reason
+    Registry->>DB: Apply caller scope and update authorized version
+    alt Hide or restore
+        DB->>DB: Lock version and check current visibility
+        DB->>DB: Preserve compromise restrictions and append event
+    else Lifecycle change
+        DB->>DB: Require visible version and permitted state
     end
-
-    deactivate Vigilo
+    DB-->>Registry: Commit change or roll back
+    Registry-->>Caller: Outcome
+    Caller->>Registry: Request visibility history
+    Registry->>DB: Check current policies and read bounded revisions
+    DB-->>Caller: Events and continuation cursor

@@ -197,7 +197,7 @@ async fn publisher_compromise_scope_preserves_evidence_and_blocks_reactivation(p
         .contain_compromise(key.key_id(), CompromiseScope::AllVersions, "Scope expanded")
         .await
         .unwrap();
-    assert_eq!(result.newly_contained_versions, 1);
+    assert_eq!(result.newly_contained_versions, 2);
     let retry = authority
         .contain_compromise(key.key_id(), CompromiseScope::AllVersions, "Retry")
         .await
@@ -212,14 +212,30 @@ async fn publisher_compromise_scope_preserves_evidence_and_blocks_reactivation(p
             .as_deref(),
         Some("Scope expanded")
     );
-    assert_eq!(
+    assert!(client.inspect(&removed).await.is_err());
+    assert!(
         client
-            .inspect(&removed)
+            .publication_evidence(&removed)
             .await
             .unwrap()
-            .state_reason
-            .as_deref(),
-        Some("Retired")
+            .is_none()
+    );
+    client.restore(&removed, "review incident").await.unwrap();
+    let restored = client.inspect(&removed).await.unwrap();
+    assert_eq!(restored.state, State::Disabled);
+    assert_eq!(restored.state_reason.as_deref(), Some("Scope expanded"));
+    assert!(
+        client
+            .set_state(&removed, State::Active, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .publication_evidence(&removed)
+            .await
+            .unwrap()
+            .is_some()
     );
     assert_eq!(client.inspect(&trusted).await.unwrap().state, State::Active);
     assert_eq!(client.inspect(&other).await.unwrap().state, State::Active);
@@ -463,13 +479,20 @@ async fn metadata_pages_and_immutable_state_preserve_query_budgets(pool: PgPool)
         "a",
         "1.0.0",
         &crate::models::evaluator::EvaluatorPatch {
-            state: State::Removed.into(),
+            state: State::Yanked.into(),
             state_reason: None,
         },
     ))
     .await;
     assert_eq!(r.unwrap(), 1);
     assert_eq!(q.len(), 1);
+    c.finish().await.unwrap();
+    let client = operator(&pool, "vigilo");
+    client
+        .set_state(&id, State::Removed, Some("withdraw".into()))
+        .await
+        .unwrap();
+    let mut c = db::Connection::open(&pool, None).await.unwrap();
     assert_eq!(
         crate::db::tables::evaluators::update_evaluator_state(
             &mut *c,
@@ -524,15 +547,31 @@ async fn caller_registry_pages_and_mutations_recheck_policy_without_pool_leakage
   let (r,q)=record_queries(ca.inspect(&id)).await;r.unwrap();assert_eq!(q.len(),2,"context plus one metadata read: {q:?}");
   assert!(matches!(cb.inspect(&id).await,Err(Error::EvaluatorNotFound(_))));
   let wrong=UserContext::new(a.tenant_id(),b.actor_id()).unwrap();assert!(service.user(wrong).inspect(&id).await.is_err());
-  assert!(cb.set_state(&id,State::Removed,None).await.is_err());
-  let(r,q)=record_queries(ca.set_state(&id,State::Yanked,Some("withdrawn".into()))).await;r.unwrap();assert_eq!(q.len(),2);
+  assert!(cb.set_state(&id,State::Removed,Some("out of scope".into())).await.is_err());
+  // Ordinary state changes bind the SQL enum, whereas removal uses visibility
+  // revisions. Exercise the denied lifecycle path before counting warm queries.
+  assert!(cb.set_state(&id,State::Yanked,None).await.is_err());
+  let(r,q)=record_queries(ca.set_state(&id,State::Yanked,Some("withdrawn".into()))).await;r.unwrap();assert_eq!(q.len(),2,"context plus warm state update: {q:?}");
   let mut c=db::Connection::open(&login,Some(b)).await.unwrap();
   assert!(crate::evaluators::publish_draft_on(&mut c,draft("alpha","new","1.0.0",9)).await.is_err());drop(c);
   assert_eq!(ca.inspect(&id).await.unwrap().state,State::Yanked);
   let page=ca.search("alpha",None,PageLimits::new(1,8388608).unwrap(),None).await.unwrap();assert_eq!(page.items.len(),1);
   assert!(cb.search("alpha",None,PageLimits::default(),None).await.unwrap().items.is_empty());
   let page=cb.search("beta",None,PageLimits::default(),None).await.unwrap();assert_eq!(page.items.len(),1);
+  ca.set_state(&id,State::Removed,Some("withdraw".into())).await.unwrap();
+  assert!(ca.visibility_history(&id,1,None).await.is_err());
+  assert!(cb.restore(&id,"wrong tenant").await.is_err());
+  sqlx::raw_sql(sqlx::AssertSqlSafe(format!("GRANT SELECT ON evaluator_visibility_events TO {role};
+    CREATE POLICY read_own ON evaluator_visibility_events FOR SELECT TO {role} USING(tenant_id=current_setting('vigilo.tenant_id',true)::uuid)"))).execute(&pool).await.unwrap();
+  ca.restore(&id,"approved").await.unwrap();
+  let history=ca.visibility_history(&id,1,None).await.unwrap();
+  assert_eq!(history.items[0].actor_id,Some(a.actor_id()));
+  assert_eq!(history.items[0].tenant_id,Some(a.tenant_id()));
+  assert!(cb.visibility_history(&id,1,None).await.unwrap().items.is_empty());
+  assert!(cb.visibility_history(&id,1,history.next.as_deref()).await.is_err());
+  assert_eq!(ca.inspect(&id).await.unwrap().state,State::Yanked);
   sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP POLICY caller ON evaluators; CREATE POLICY caller ON evaluators TO {role} USING(false)"))).execute(&pool).await.unwrap();
+  assert!(ca.visibility_history(&id,1,history.next.as_deref()).await.unwrap().items.is_empty());
   assert!(ca.inspect(&id).await.is_err());assert!(ca.set_state(&id,State::Active,None).await.is_err());
   let actor:Option<String>=sqlx::query_scalar("SELECT current_setting('vigilo.actor_id',true)").fetch_one(&login).await.unwrap();assert!(actor.is_none_or(|s|s.is_empty()));
   sqlx::raw_sql("ALTER TABLE evaluators DISABLE ROW LEVEL SECURITY").execute(&pool).await.unwrap();
@@ -590,4 +629,140 @@ async fn discovery_charges_bytes_and_rejects_oversized_descriptors(pool: PgPool)
             .is_err()
     );
     c.finish().await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn hidden_version_is_absent_from_lookup_and_search(pool: PgPool) {
+    publish(&pool, draft("alpha", "score", "1.0.0", 1))
+        .await
+        .unwrap();
+    let client = operator(&pool, "alpha");
+    let id = EvaluatorId::parse("alpha/score:1.0.0").unwrap();
+    client
+        .set_state(&id, State::Removed, Some("withdraw publication".into()))
+        .await
+        .unwrap();
+    let hidden = matches!(client.inspect(&id).await, Err(Error::EvaluatorNotFound(_)));
+    let listed = client
+        .search("alpha", None, PageLimits::default(), None)
+        .await
+        .unwrap()
+        .items
+        .len();
+    assert!(
+        hidden && listed == 0,
+        "hidden lookup rejected={hidden}, listed={listed}"
+    );
+}
+
+fn operator(pool: &PgPool, namespace: &str) -> EvaluatorClient {
+    let root = crate::operations::Client::new(crate::operations::Config::new(
+        sqlx::ConnectOptions::to_url_lossy(pool.connect_options().as_ref()).to_string(),
+    ))
+    .unwrap();
+    root.evaluators(namespace, Options::default()).unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn visibility_preserves_identity_state_and_order_under_concurrent_requests(pool: PgPool) {
+    for n in 1..=3 {
+        publish(&pool, draft("alpha", "score", &format!("{n}.0.0"), n))
+            .await
+            .unwrap();
+    }
+    let client = operator(&pool, "alpha");
+    let id = EvaluatorId::parse("alpha/score:2.0.0").unwrap();
+    let other = EvaluatorId::parse("alpha/score:1.0.0").unwrap();
+    let before = client.inspect(&id).await.unwrap();
+    let limits = PageLimits::new(1, 8388608).unwrap();
+    let first = client.search("alpha", None, limits, None).await.unwrap();
+    assert_eq!(first.items[0].version, "3.0.0");
+    assert!(client.restore(&id, "visible").await.is_err());
+    for reason in [None, Some("  ".into()), Some("x".repeat(4097))] {
+        assert!(client.set_state(&id, State::Removed, reason).await.is_err());
+    }
+    assert!(
+        operator(&pool, "beta")
+            .set_state(&id, State::Removed, Some("wrong".into()))
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query("UPDATE evaluators SET state='removed'")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    client
+        .set_state(&id, State::Deprecated, Some("new version".into()))
+        .await
+        .unwrap();
+    let hide = || client.set_state(&id, State::Removed, Some("x".repeat(4096)));
+    let (a, b) = tokio::join!(hide(), hide());
+    assert_ne!(a.is_ok(), b.is_ok());
+    let next = client
+        .search("alpha", None, limits, first.next.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(next.items[0].version, "1.0.0");
+    assert!(next.next.is_none());
+    assert!(client.set_state(&id, State::Active, None).await.is_err());
+    assert!(
+        sqlx::query("UPDATE evaluators SET state='active' WHERE state='removed'")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert!(client.restore(&id, " ").await.is_err());
+    let (a, b) = tokio::join!(
+        client.restore(&id, "approved"),
+        client.restore(&id, "approved")
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let after = client.inspect(&id).await.unwrap();
+    assert_eq!(
+        (after.id, after.content_hash),
+        (before.id, before.content_hash)
+    );
+    assert_eq!(after.state, State::Deprecated);
+    assert_eq!(after.state_reason.as_deref(), Some("new version"));
+    let page = client.visibility_history(&id, 1, None).await.unwrap();
+    let event = &page.items[0];
+    assert_eq!(event.revision, 2);
+    assert_eq!(event.previous_state, State::Removed);
+    assert_eq!(event.resulting_state, State::Deprecated);
+    assert_eq!(event.reason, "approved");
+    assert!(!event.database_user.is_empty());
+    assert_eq!(event.actor_id, None);
+    let cursor = page.next.unwrap();
+    let older = client
+        .visibility_history(&id, 1, Some(&cursor))
+        .await
+        .unwrap();
+    assert_eq!(older.items[0].revision, 1);
+    assert_eq!(older.items[0].reason.len(), 4096);
+    assert!(older.next.is_none());
+    assert!(
+        client
+            .visibility_history(&other, 1, Some(&cursor))
+            .await
+            .is_err()
+    );
+    assert!(client.visibility_history(&id, 0, None).await.is_err());
+    assert!(client.visibility_history(&id, 101, None).await.is_err());
+    assert!(
+        client
+            .visibility_history(&id, 1, Some("bad"))
+            .await
+            .is_err()
+    );
+    for statement in [
+        "DELETE FROM evaluator_visibility_events",
+        "UPDATE evaluator_visibility_events SET reason='changed'",
+        "TRUNCATE evaluator_visibility_events",
+    ] {
+        assert!(sqlx::query(statement).execute(&pool).await.is_err());
+    }
 }

@@ -55,11 +55,10 @@ uses current caller authority. A descriptor too large for an empty page fails
 explicitly. CLI search fills its requested result count through bounded pages;
 CLI list walks pages without downloading artifact bytes.
 
-`set_state` preserves artifact identity. Removed versions remain terminal;
-republication of the same logical package preserves the version's current
-state and metadata. State reasons are bounded to 64 KiB. Publication checks the
-exact version and fingerprint before transferring the archive. A concurrent
-insertion conflict is reconciled against that same identity.
+`set_state` changes lifecycle state within the bound namespace. Setting
+`removed` hides the version and reserves its identity. Only `restore` can
+make it visible again. See [visibility and history](./set-state/) for
+permissions and audit behavior.
 
 ## Embedded Caller Boundary
 
@@ -70,7 +69,7 @@ fixed-role pools. Construction verifies independent registry row protection and
 rejects bypass/owner roles. Deployment policies own access decisions. Actor context
 is installed inside each short transaction, with no connection retained during
 Wasm or HTTP. Hosted operations pay one context statement per transaction;
-standalone operations keep their existing autocommit query budgets.
+visibility changes use a transaction for both standalone and caller-bound operations.
 
 Authentication, namespace ownership and secret management remain with the host.
 Neither a prepared package nor a discovery cursor grants permission. Native

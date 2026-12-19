@@ -10,7 +10,7 @@ impl PackageRegistry {
         bounded(async {
             let mut connection = self.client.connection().await?;
             static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-                format!("SELECT r.fingerprint, CASE WHEN r.fingerprint = $4
+                format!("SELECT r.fingerprint, CASE WHEN r.fingerprint = $4 AND e.state <> 'removed'
                            THEN r.descriptor || jsonb_build_object('evaluator', {}, 'fingerprint', r.fingerprint) END
                            FROM evaluator_package_releases r JOIN evaluators e ON e.id = r.attempt_id
                           WHERE r.namespace = $1 AND r.name = $2 AND r.version = $3", db::DESCRIPTOR)
@@ -32,7 +32,7 @@ impl PackageRegistry {
                 );
             }
             let Json(release) =
-                release.ok_or_else(|| anyhow::anyhow!("registry release lacks its descriptor"))?;
+                release.ok_or(Error::Conflict("evaluator release is unavailable"))?;
             anyhow::ensure!(
                 fingerprint == release.fingerprint
                     && self.storage.binding == release.storage_binding,

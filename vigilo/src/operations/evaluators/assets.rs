@@ -68,7 +68,7 @@ const URL_ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 const ARCHIVE: &str = "package.tar.gz";
-const PUBLIC_CACHE: &str = "public, max-age=300";
+const PUBLIC_CACHE: &str = "public, no-cache, must-revalidate";
 const PRIVATE_CACHE: &str = "private, no-store";
 
 /// Trusted adapter for a dedicated HTTPS origin. Clones share read admission.
@@ -403,7 +403,7 @@ async fn lookup(
          JOIN evaluator_package_releases r ON r.attempt_id = e.id
          CROSS JOIN evaluator_package_registry s
          WHERE s.singleton AND e.namespace = $1 AND e.name = $2 AND e.version = $3
-           AND ($4 IS NULL OR e.state <> 'removed')",
+           AND e.state <> 'removed'",
     )
     .bind(path.id.namespace())
     .bind(path.id.name())

@@ -179,7 +179,7 @@ impl EvaluatorClient {
             let evidence: Option<sqlx::types::Json<PublicationEvidence>> = sqlx::query_scalar(
                 "SELECT r.descriptor->'publication_evidence'
                    FROM evaluator_package_releases r JOIN evaluators e ON e.id=r.attempt_id
-                  WHERE r.namespace=$1 AND r.name=$2 AND r.version=$3",
+                  WHERE r.namespace=$1 AND r.name=$2 AND r.version=$3 AND e.state <> 'removed'",
             )
             .bind(id.namespace())
             .bind(id.name())
@@ -204,7 +204,7 @@ impl EvaluatorClient {
                 "SELECT m.manifest,m.signature FROM evaluator_package_releases r
                  JOIN evaluators e ON e.id=r.attempt_id
                  JOIN evaluator_official_manifests m ON m.digest=r.official_manifest_digest
-                 WHERE r.namespace=$1 AND r.name=$2 AND r.version=$3",
+                 WHERE r.namespace=$1 AND r.name=$2 AND r.version=$3 AND e.state <> 'removed'",
             )
             .bind(id.namespace())
             .bind(id.name())

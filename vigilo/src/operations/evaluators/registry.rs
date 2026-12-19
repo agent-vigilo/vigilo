@@ -6,7 +6,6 @@
 
 mod cleanup;
 mod persistence;
-mod retention;
 
 use std::{
     collections::BTreeMap,
@@ -20,7 +19,6 @@ pub use cleanup::{
     CleanupOutcome,
     RegistryCleanup,
 };
-pub use retention::RetirementOutcome;
 use serde::{
     Deserialize,
     Serialize,
