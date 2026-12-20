@@ -84,6 +84,10 @@ pub(crate) async fn plan(db: &PgPool, lease: Lease, objects: &[Object]) -> Resul
                 .fetch_one(&mut *tx)
                 .await?;
         for object in objects {
+            if object.kind == "probe" {
+                object.validate_probe(lease.run_id, &alias, &limits)?;
+                continue;
+            }
             object.reference.validate(&limits)?;
             ensure!(
                 object.reference.storage_alias == alias,
@@ -91,13 +95,9 @@ pub(crate) async fn plan(db: &PgPool, lease: Lease, objects: &[Object]) -> Resul
             );
             ensure!(
                 object.object_key == object.reference.key
-                    && (object
+                    && object
                         .object_key
-                        .starts_with(&format!("runs/{}/", lease.run_id))
-                        || (object.kind == "probe"
-                            && object
-                                .object_key
-                                .starts_with(&format!("capability-probes/{}/", lease.run_id)))),
+                        .starts_with(&format!("runs/{}/", lease.run_id)),
                 "unowned run-plan object key"
             );
         }

@@ -206,12 +206,16 @@ the placement alias, tenant UUID, trusted storage TOML, a page size from
 1 to 100 and a cancellation token. Use the original namespace with
 separate cleanup credentials. Workers need conditional writes and reads.
 Reserve object deletion for the operator. The operator database role
-needs visibility into reservations and chunk leases for the selected tenant.
+needs complete visibility into reservations, chunk leases and response
+references. Cleanup stops if row security could hide an owner.
 
 A pass checks one page in age order. It skips active leases and gives
 uploads four minutes before inspection, twice the transfer deadline.
 Claiming an abandoned reservation permanently blocks publication.
-The operator deletes only the exact reserved key. Missing objects count
+Before deleting the exact reserved key, cleanup checks for committed members
+by run, shard and upload ID. A single member protects the whole pack. If a
+reservation conflicts with committed evidence, the operator gets an error
+and the reservation stays available for investigation. Missing objects count
 as cleaned. After an interruption another pass can retry the claim after
 four minutes. A zero count can mean the page contained live writers.
 

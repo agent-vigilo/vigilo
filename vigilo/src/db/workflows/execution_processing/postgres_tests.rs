@@ -1947,3 +1947,49 @@ async fn assert_history_protected(pool: &PgPool, statements: &[&'static str]) {
         "destructive writes succeeded: {allowed:?}"
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn cleanup_refuses_pack_with_a_committed_member(pool: PgPool) -> anyhow::Result<()> {
+    use crate::{
+        contracts::run::PersistenceMode,
+        response_storage::{
+            Storage,
+            sweep,
+        },
+    };
+    let mut seed = seed_running_attempt(&pool, 120, 120).await;
+    let tenant = seed.chunk.tenant_id;
+    let binding = "d".repeat(64);
+    let store = crate::blob_storage::test_store().await;
+    seed.storage = Storage::new(
+        store.clone(),
+        tenant,
+        seed.run_id,
+        seed.run_shard,
+        binding.clone(),
+        "tests".into(),
+    )?;
+    let retained = evidence_for_seed(&pool, &seed, PersistenceMode::Full).await;
+    // Model inconsistent ownership after recovery. Even one durable member
+    // protects the entire object, regardless of the cleanup token.
+    sqlx::query("UPDATE execution_attempts SET response_evidence=$2 WHERE id=$1")
+        .bind(seed.attempt_id)
+        .bind(retained.settlement_metadata(tenant, seed.run_shard)?)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE response_uploads SET eligible_at=now()-interval '1 minute', cleanup_token=gen_random_uuid()").execute(&pool).await?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    assert!(
+        sweep(&pool, tenant, &binding, "tests", store.as_ref(), 1, &cancel)
+            .await
+            .is_err()
+    );
+    assert!(seed.storage.read(retained).await.is_ok());
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT eligible_at > now() FROM response_uploads")
+            .fetch_one(&pool)
+            .await?
+    );
+    Ok(())
+}

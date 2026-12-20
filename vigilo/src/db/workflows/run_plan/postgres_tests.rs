@@ -632,6 +632,28 @@ async fn run_plan_ranges_and_owned_keys_are_immutable_and_acknowledged_contiguou
             acknowledged: false,
         }
     };
+    let mut probe = object(0, 1);
+    probe.kind = "probe".into();
+    probe.range_start = None;
+    probe.range_end = None;
+    probe.reference = Json(
+        ObjectRef::for_bytes(
+            "cases".into(),
+            probe.object_key.clone(),
+            StorageFormat::DatasetManifest,
+            b"probe-a",
+            &f.plan.limits,
+        )
+        .unwrap(),
+    );
+    assert!(
+        plan(&db, lease, &probe).await.is_err(),
+        "a run object must never become a disposable probe"
+    );
+    probe.object_key = format!("capability-probes/{}/{}", f.plan.run_id, Uuid::now_v7());
+    probe.reference.key.clone_from(&probe.object_key);
+    assert!(!plan(&db, lease, &probe).await.unwrap());
+    acknowledge(&db, lease, &probe).await.unwrap();
     let first = object(0, 1);
     let gap = object(2, 3);
     assert!(!plan(&db, lease, &first).await.unwrap());

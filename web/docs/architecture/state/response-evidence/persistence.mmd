@@ -28,7 +28,9 @@ flowchart TD
     due -->|No| wait[Keep reservation for a later pass]
     due -->|Yes| claim{Operator wins cleanup claim?}
     claim -->|No| stop[Leave object untouched]
-    claim -->|Yes| remove[Block publication and remove only this object]
+    claim -->|Yes| member{Any committed pack member?}
+    member -->|Yes or unknown| stop
+    member -->|No| remove[Remove only the reserved object]
     remove -->|Missing or deleted| retire[Retire the cleanup claim]
     remove -->|Interrupted| retry[Retry exact key after claim expiry]
     commit --> read[Explicit attempt-scoped read]

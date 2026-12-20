@@ -252,7 +252,7 @@ async fn send(http: &reqwest::Client, ticket: &PackageUpload, bytes: Vec<u8>) ->
 #[sqlx::test(migrations = "./migrations")]
 async fn registry_publication_and_cleanup(pool: PgPool) -> Result<()> {
     let storage = Storage::open()?;
-    let result = std::panic::AssertUnwindSafe(exercise(&pool, &storage))
+    let result = std::panic::AssertUnwindSafe(Box::pin(exercise(&pool, &storage)))
         .catch_unwind()
         .await;
     let cleaned = storage.clear().await;
@@ -283,7 +283,6 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         .package_registry(&storage.toml, upload_policy()?)
         .await
         .context("qualify registry upload endpoint")?;
-    let cleanup = client.evaluator_registry_cleanup(&storage.toml).await?;
     let cancel = CancellationToken::new();
     // Cold startup and the empty sweep both work without a listening database.
     let offline = Client::new(Config::new(
@@ -466,6 +465,30 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         "preflight performed no object writes"
     );
 
+    // Keep the independent S3 scenarios off the same async test stack.
+    Box::pin(cleanup_attempts(
+        pool,
+        storage,
+        &client,
+        marker,
+        a.evaluator.id,
+        a.files.len(),
+    ))
+    .await?;
+    assert_eq!(storage.read(&archive_key).await?, archive);
+    Box::pin(hosted_isolation(pool, storage)).await
+}
+
+async fn cleanup_attempts(
+    pool: &PgPool,
+    storage: &Storage,
+    client: &Client,
+    marker: &str,
+    winner: Uuid,
+    files: usize,
+) -> Result<()> {
+    let cleanup = client.evaluator_registry_cleanup(&storage.toml).await?;
+    let cancel = CancellationToken::new();
     // Expire the losing attempt and restore the winner's marker, modeling a
     // crash before the confirmed publisher could acknowledge the marker.
     let (root, token) = marker.split_once("/pending/").unwrap();
@@ -473,8 +496,31 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     let (_, loser) = token.split_once('/').unwrap();
     let registry_id = loser.split_once('/').unwrap().0;
     let loser_marker = format!("{root}/pending/{expiry:012}/{loser}");
+    let original = storage.read(marker).await?;
+    storage.put(&loser_marker, original.clone()).await?;
+    let rejected = cleanup
+        .sweep(CleanupLimits::default(), None, &cancel)
+        .await?;
+    assert_eq!((rejected.failed_attempts, rejected.deleted_keys), (1, 0));
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM evaluator_package_claims WHERE attempt_id=$1)"
+        )
+        .bind(Uuid::parse_str(loser.split_once('/').unwrap().1)?)
+        .fetch_one(pool)
+        .await?
+    );
+    let expired_marker = |key: &str| -> Result<Vec<u8>> {
+        let mut data: serde_json::Value = serde_json::from_slice(&original)?;
+        data["key"] = key
+            .strip_prefix(&format!("{}/", storage.prefix))
+            .unwrap()
+            .into();
+        data["publish_before"] = (expiry - 180).into();
+        Ok(serde_json::to_vec(&data)?)
+    };
     storage
-        .put(&loser_marker, storage.read(marker).await?)
+        .put(&loser_marker, expired_marker(&loser_marker)?)
         .await?;
     storage
         .s3
@@ -483,17 +529,37 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         .key(marker)
         .send()
         .await?;
-    let winner_marker = format!(
-        "{root}/pending/{expiry:012}/{registry_id}/{}",
-        a.evaluator.id
-    );
+    let winner_marker = format!("{root}/pending/{expiry:012}/{registry_id}/{}", winner);
+
+    // A losing attempt does not own every key under its prefix.
+    let unknown = format!("{root}/attempts/{loser}/files/9999");
+    storage.put(&unknown, b"unrelated".to_vec()).await?;
+    let refused = cleanup
+        .sweep(CleanupLimits::default(), None, &cancel)
+        .await?;
+    assert_eq!(refused.failed_attempts, 1);
+    assert_eq!(storage.read(&unknown).await?, b"unrelated");
+    assert!(storage.read(&loser_marker).await.is_ok());
     storage
-        .put(
-            &winner_marker,
-            b"restored after uncertain response".to_vec(),
-        )
+        .s3
+        .delete_object()
+        .bucket(&storage.bucket)
+        .key(&unknown)
+        .send()
+        .await?;
+    storage
+        .put(&winner_marker, expired_marker(&winner_marker)?)
         .await?;
 
+    let losing_prefix = format!("{root}/attempts/{loser}/");
+    let mut expected = storage.keys().await?;
+    let before = expected.len();
+    expected.retain(|key| {
+        !key.starts_with(&losing_prefix) && key != &loser_marker && key != &winner_marker
+    });
+    let disposable = before - expected.len();
+    // Two markers, the archive, Wasm, extraction inventory and numbered files.
+    assert_eq!(disposable, 5 + files);
     let short = cleanup
         .sweep(CleanupLimits::new(1, 2)?, None, &cancel)
         .await?;
@@ -504,12 +570,16 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     let mut reclaimed = short.reclaimed_attempts;
     let mut after = short.next;
     let cleanup = client.evaluator_registry_cleanup(&storage.toml).await?;
-    for _ in 0..8 {
+    let mut deleted = usize::from(short.deleted_keys);
+    // Each single-marker pass deletes at least one key or reaches the
+    // unexpired marker and resets the cursor. Either attempt may sort first.
+    for _ in 0..2 * disposable {
         let outcome = cleanup
             .sweep(CleanupLimits::new(1, 2)?, after, &cancel)
             .await?;
         assert_eq!(outcome.failed_attempts, 0);
         assert!(outcome.deleted_keys <= 2);
+        deleted += usize::from(outcome.deleted_keys);
         published_markers_cleared += outcome.published_markers_cleared;
         reclaimed += outcome.reclaimed_attempts;
         after = outcome.next;
@@ -518,21 +588,20 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         }
     }
     assert_eq!((reclaimed, published_markers_cleared), (1, 1));
-    assert_eq!(storage.read(&archive_key).await?, archive);
-    // The invalid late attempt remains in its write window.
-    assert_eq!(storage.keys().await?.len(), 6);
-    let foreign = format!(
-        "{root}/pending/{expiry:012}/{}/{}",
-        Uuid::now_v7(),
-        a.evaluator.id
+    assert_eq!(deleted, disposable);
+    assert_eq!(
+        storage.keys().await?,
+        expected,
+        "retain the complete release and the unexpired attempt"
     );
+    let foreign = format!("{root}/pending/{expiry:012}/{}/{}", Uuid::now_v7(), winner);
     storage.put(&foreign, b"another registry".to_vec()).await?;
     let sweep = cleanup
         .sweep(CleanupLimits::default(), None, &cancel)
         .await?;
     assert_eq!((sweep.expired_markers, sweep.deleted_keys), (1, 0));
     assert_eq!(storage.read(&foreign).await?, b"another registry");
-    hosted_isolation(pool, storage).await
+    Ok(())
 }
 
 async fn hosted_isolation(pool: &PgPool, storage: &Storage) -> Result<()> {

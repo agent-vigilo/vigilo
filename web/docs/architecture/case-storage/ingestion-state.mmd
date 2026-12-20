@@ -10,7 +10,7 @@ stateDiagram-v2
     finalizing --> expired: inactivity expiry revokes generation
     aborted --> cleanup: former lease plus request quarantine elapsed
     expired --> cleanup: former lease plus request quarantine elapsed
-    cleanup --> cleanup: bounded exact-key page / retry uncertain deletion
+    cleanup --> cleanup: verify exact ownership / retry uncertain deletion
     cleanup --> cleaned: all owned keys reconciled
     finalized --> [*]: shared immutable reference
     cleaned --> [*]: retained SQL tombstone

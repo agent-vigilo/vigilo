@@ -135,6 +135,7 @@ pub(crate) async fn connect<'a>(
     // This page is bounded. More outstanding probes are handled on later resume
     // or cleanup invocations rather than performing unbounded startup work.
     for old in ledger::pending_cleanup(db, upload.id, true, 64).await? {
+        old.validate_probe(upload.id, &upload.storage_alias, &upload.limits)?;
         let budget = Budget::standard();
         ledger::renew(db, lease, cleanup).await?;
         store.remove_owned(&old.reference, budget, cancel).await?;
@@ -474,7 +475,9 @@ pub(crate) async fn cleanup<'a>(
 ) -> Result<bool> {
     let db = db.into();
     let mut remaining = usize::try_from(limit)?;
-    for object in ledger::pending_cleanup(db, lease.id, false, limit).await? {
+    let page = ledger::pending_cleanup(db, lease.id, false, limit).await?;
+    let upload = db.load(lease.id).await?;
+    for object in page {
         if remaining == 0 {
             break;
         }
@@ -490,9 +493,10 @@ pub(crate) async fn cleanup<'a>(
                     .await?;
                 ledger::segments::retired(db, lease, &object).await?;
             }
-        } else if object.kind == "assets" {
-            let upload = db.load(lease.id).await?;
-            ledger::validate_object(&upload, &object)?;
+            continue;
+        }
+        ledger::validate_object(&upload, &object)?;
+        if object.kind == "assets" {
             let mut renewal = tokio::time::Instant::now();
             let extra = object
                 .asset_members

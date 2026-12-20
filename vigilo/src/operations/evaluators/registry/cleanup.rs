@@ -1,6 +1,29 @@
 //! Bounded cleanup for one registry partition, independent of execution.
 
+use futures_util::{
+    StreamExt,
+    stream,
+};
+
 use super::*;
+
+#[derive(Clone, Copy)]
+enum AttemptKind {
+    Package,
+    Probe,
+}
+
+impl Extraction {
+    fn owns(&self, name: &str) -> bool {
+        match name {
+            "evaluator.wasm" | "members.json" => true,
+            _ => name
+                .strip_prefix("files/")
+                .and_then(|number| number.parse::<usize>().ok())
+                .is_some_and(|i| i < self.files && name == format!("files/{i:04}")),
+        }
+    }
+}
 
 /// Hard limits for one cleanup pass. The delete budget includes markers.
 #[derive(Clone, Copy)]
@@ -142,12 +165,30 @@ impl RegistryCleanup {
         if expired.is_empty() {
             return Ok(outcome);
         }
-        let (registry, claims) = persistence::claim_cleanup(&self.database, &expired).await?;
-        outcome.expired_markers = expired.len() as u16;
+        // Verify the marker before acquiring an irreversible publication fence.
+        // A copied marker at an earlier expiry cannot close a live upload.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3 * 60);
+        let checked = stream::iter(expired.clone())
+            .map(|attempt| async move {
+                tokio::time::timeout(Duration::from_secs(15), self.inspect_marker(attempt))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            })
+            .buffered(8)
+            .take_until(tokio::time::sleep(Duration::from_secs(60)))
+            .collect::<Vec<_>>()
+            .await;
+        let verified: Vec<_> = expired
+            .iter()
+            .zip(&checked)
+            .filter_map(|(&attempt, kind)| kind.map(|_| attempt))
+            .collect();
+        let (registry, claims) = persistence::claim_cleanup(&self.database, &verified).await?;
+        outcome.expired_markers = expired.len() as u16;
         let mut remaining = limits.deletes;
         let mut last = None;
-        for &attempt in &expired {
+        for (&attempt, kind) in expired.iter().zip(checked) {
             if remaining < 2 || tokio::time::Instant::now() >= deadline {
                 break;
             }
@@ -155,6 +196,10 @@ impl RegistryCleanup {
             if attempt.registry != registry {
                 continue;
             }
+            let Some(kind) = kind else {
+                outcome.failed_attempts += 1;
+                continue;
+            };
             let Some(&published) = claims.get(&attempt.id) else {
                 continue;
             };
@@ -162,7 +207,7 @@ impl RegistryCleanup {
                 (tokio::time::Instant::now() + Duration::from_secs(15)).min(deadline);
             let result = tokio::time::timeout_at(
                 attempt_deadline,
-                self.clear_attempt(attempt, published, &mut remaining, &mut outcome),
+                self.clear_attempt(attempt, kind, published, &mut remaining, &mut outcome),
             )
             .await;
             if !matches!(result, Ok(Ok(()))) {
@@ -178,18 +223,82 @@ impl RegistryCleanup {
         Ok(outcome)
     }
 
+    async fn inspect_marker(&self, attempt: UploadAttempt) -> anyhow::Result<AttemptKind> {
+        let key = self.storage.marker(attempt);
+        let bytes = self.storage.s3.registry_read(&key, MARKER_LIMIT).await?;
+        if bytes == format!("probe:{key}").as_bytes() {
+            return Ok(AttemptKind::Probe);
+        }
+        let marker: Marker = serde_json::from_slice(&bytes)?;
+        anyhow::ensure!(
+            marker.key == key
+                && marker.publish_before > 0
+                && marker.publish_before < attempt.reclaim_after - 60,
+            "invalid registry cleanup marker"
+        );
+        Ok(AttemptKind::Package)
+    }
+
+    /// Listing locates candidates only. The marker owns the exact probe or
+    /// archive, and only the extraction inventory authorizes Wasm and files.
+    async fn disposable_page(
+        &self,
+        attempt: UploadAttempt,
+        kind: AttemptKind,
+        limit: u16,
+    ) -> anyhow::Result<(Vec<String>, bool)> {
+        let prefix = self.storage.objects(attempt);
+        let (mut keys, mut more) = self.storage.s3.registry_list(&prefix, None, limit).await?;
+        let primary = match kind {
+            AttemptKind::Probe => "probe",
+            AttemptKind::Package => "package.tar.gz",
+        };
+        if keys
+            .iter()
+            .all(|k| k.strip_prefix(&prefix) == Some(primary))
+        {
+            return Ok((keys, more));
+        }
+        anyhow::ensure!(matches!(kind, AttemptKind::Package), "unknown probe object");
+        let inventory = format!("{prefix}members.json");
+        let bytes = self
+            .storage
+            .s3
+            .registry_read(&inventory, MARKER_LIMIT)
+            .await?;
+        let extraction: Extraction = serde_json::from_slice(&bytes)?;
+        anyhow::ensure!(extraction.prefix == prefix, "foreign extraction inventory");
+        for key in &keys {
+            let name = key
+                .strip_prefix(&prefix)
+                .ok_or_else(|| anyhow::anyhow!("foreign registry key"))?;
+            anyhow::ensure!(
+                name == primary || extraction.owns(name),
+                "unknown evaluator object"
+            );
+        }
+        // members.json sorts after every extracted object. Never submit it
+        // with those objects: a partial batch must leave proof for the retry.
+        if let Some(index) = keys.iter().position(|key| key == &inventory)
+            && index != 0
+        {
+            keys.truncate(index);
+            more = true;
+        }
+        Ok((keys, more))
+    }
+
     async fn clear_attempt(
         &self,
         attempt: UploadAttempt,
+        kind: AttemptKind,
         published: bool,
         remaining: &mut u16,
         outcome: &mut CleanupOutcome,
     ) -> anyhow::Result<()> {
         let s3 = &self.storage.s3;
         if !published {
-            let (keys, truncated) = s3
-                .registry_list(&self.storage.objects(attempt), None, *remaining - 1)
-                .await?;
+            let (keys, truncated) = self.disposable_page(attempt, kind, *remaining - 1).await?;
             let count = keys.len() as u16;
             // Charge attempted deletions even when S3 reports an uncertain or partial result.
             *remaining -= count;

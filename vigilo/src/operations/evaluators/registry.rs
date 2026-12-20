@@ -426,6 +426,7 @@ impl EvaluatorService {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Marker {
+    key: String,
     evaluator: String,
     fingerprint: String,
     archive_bytes: u64,
@@ -433,6 +434,15 @@ struct Marker {
     actor: Option<Uuid>,
     upload_expires: i64,
     publish_before: i64,
+}
+
+/// Stored before extraction. Files are numbered consecutively from zero.
+/// This compact inventory bounds ownership even after a partial publication.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Extraction {
+    prefix: String,
+    files: usize,
 }
 
 impl Marker {
@@ -676,19 +686,21 @@ impl PackageRegistry {
         request: &PackageUploadRequest,
     ) -> anyhow::Result<(UploadAttempt, Marker)> {
         let now = Utc::now().timestamp();
+        let publish_before = now + PUBLISH_LIFETIME.as_secs() as i64;
+        let attempt = self.attempt(publish_before);
         let marker = Marker {
+            key: self.storage.marker(attempt),
             evaluator: request.evaluator.to_string(),
             fingerprint: request.fingerprint.clone(),
             archive_bytes: request.archive_bytes,
             tenant: self.client.caller.map(UserContext::tenant_id),
             actor: self.client.caller.map(UserContext::actor_id),
             upload_expires: now + UPLOAD_LIFETIME.as_secs() as i64,
-            publish_before: now + PUBLISH_LIFETIME.as_secs() as i64,
+            publish_before,
         };
-        let attempt = self.attempt(marker.publish_before);
         self.storage
             .s3
-            .registry_put(&self.storage.marker(attempt), serde_json::to_vec(&marker)?)
+            .registry_put(&marker.key, serde_json::to_vec(&marker)?)
             .await?;
         Ok((attempt, marker))
     }
@@ -736,7 +748,7 @@ impl PackageRegistry {
         };
         let marker: Marker =
             serde_json::from_slice(&bytes).map_err(|e| Error::Dependency(e.into()))?;
-        if !marker.matches(request, self.client.caller) {
+        if marker.key != marker_key || !marker.matches(request, self.client.caller) {
             return Err(Error::InvalidInput(
                 "evaluator upload does not belong to this request",
             ));
@@ -861,19 +873,27 @@ impl PackageRegistry {
             ));
         }
         let prefix = self.storage.objects(attempt);
+        let inventory = serde_json::to_vec(&Extraction {
+            prefix: prefix.clone(),
+            files: files.len(),
+        })
+        .map_err(|e| Error::Dependency(e.into()))?;
+        self.write_artifact(&format!("{prefix}members.json"), inventory, publish_before)
+            .await?;
         let wasm = object(
             format!("{prefix}evaluator.wasm"),
             &component.wasm_bytes,
             "application/wasm",
         );
         let (evaluator, bytes) = descriptor(attempt.id, &request.evaluator, component);
-        self.write_artifact(&wasm, bytes, publish_before).await?;
+        self.write_artifact(&wasm.key, bytes, publish_before)
+            .await?;
         let mut references = BTreeMap::new();
         for (index, (path, bytes)) in files.into_iter().enumerate() {
             let media_type =
                 evaluator_package::assets::asset_media_type(&path).map_err(Error::Dependency)?;
             let reference = object(format!("{prefix}files/{index:04}"), &bytes, media_type);
-            self.write_artifact(&reference, bytes, publish_before)
+            self.write_artifact(&reference.key, bytes, publish_before)
                 .await?;
             references.insert(path, reference);
         }
@@ -889,7 +909,7 @@ impl PackageRegistry {
 
     async fn write_artifact(
         &self,
-        file: &PackageObject,
+        key: &str,
         bytes: Vec<u8>,
         publish_before: i64,
     ) -> Result<(), Error> {
@@ -900,7 +920,7 @@ impl PackageRegistry {
         }
         self.storage
             .s3
-            .registry_put(&file.key, bytes)
+            .registry_put(key, bytes)
             .await
             .map_err(Error::Dependency)
     }
@@ -913,7 +933,8 @@ impl PackageRegistry {
         let attempt = self.attempt(Utc::now().timestamp() + lifetime.as_secs() as i64);
         let marker = self.storage.marker(attempt);
         let key = format!("{}probe", self.storage.objects(attempt));
-        s3.registry_put(&marker, vec![b'1']).await?;
+        s3.registry_put(&marker, format!("probe:{marker}").into_bytes())
+            .await?;
         let signed = s3.registry_presign(&key, 1, lifetime).await?;
         let http = s3.registry_upload_probe_client()?;
         let send = |bytes: &'static [u8], acl: bool| {

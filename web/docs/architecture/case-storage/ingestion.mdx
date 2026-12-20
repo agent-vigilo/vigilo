@@ -337,7 +337,9 @@ finalized datasets cannot be aborted or claimed for upload cleanup.
 Cleanup waits until the former lease window plus the 120-second object-operation
 window has elapsed. This quarantine protects against transfers admitted before
 revocation. Each invocation reconciles at most `--limit` object records
-(1–256), plus a bounded connection-probe reconciliation page. Delete failures
+(1–256), plus a bounded connection-probe reconciliation page. Cleanup checks
+each reference against its recorded owner and expected key before deletion.
+A mismatched reference stops cleanup and keeps the claim. Delete failures
 retain their exact ownership records for retry. Missing keys are safe to delete
 again. `cleanup_complete` is true only after every recorded key is reconciled.
 SQL tombstones remain separate from blob retention policy.

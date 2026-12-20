@@ -120,10 +120,18 @@ vigilo evaluator cleanup start --storage-config ./registry-storage.toml
 ```
 
 A pass reads up to 64 expired markers and submits at most 256 deletions by
-default. An empty page makes zero database queries. A published claim preserves
-the release objects. An unpublished claim reserves the attempt for cleanup
-before deleting its objects, with the marker removed last. Partial deletions
-leave a marker for retry. Use the reported cursor with `once --after` to continue
+default. An empty page makes zero database queries. Cleanup checks the marker
+against its storage path and expiry before claiming an attempt. Published
+claims protect every release object, including those of hidden versions.
+
+For abandoned uploads, the marker identifies the archive or connection probe.
+Before writing Wasm and numbered files, the publisher records the attempt path
+and file count in `members.json`. Cleanup checks each listed key against this
+inventory and keeps it until the extracted files are gone. An unknown key,
+missing proof or denied deletion leaves the marker for retry. Investigate
+repeated failures before resuming cleanup.
+
+Use the reported cursor with `once --after` to continue
 a page scan. `start` advances the cursor every five minutes and starts another
 scan when it reaches the end. An embedding host can schedule the same operation
 through `Client::evaluator_registry_cleanup` and `RegistryCleanup::sweep`.

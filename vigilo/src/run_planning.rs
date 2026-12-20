@@ -118,6 +118,7 @@ pub(crate) async fn connect(
         .pending_probes(plan.run_id)
         .await?;
     for probe in probes {
+        probe.validate_probe(plan.run_id, owner.alias(), &plan.limits)?;
         let budget = Budget::standard();
         ledger::renew(db, lease).await?;
         store.remove_owned(&probe.reference, budget, cancel).await?;

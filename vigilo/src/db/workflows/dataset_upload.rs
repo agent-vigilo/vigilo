@@ -126,6 +126,41 @@ pub(crate) struct Object {
     pub end_case_id: Option<Uuid>,
     pub acknowledged: bool,
 }
+impl Object {
+    /// Run preparation and dataset ingestion use the same disposable probe
+    /// format. A kind label alone cannot make a retained file disposable.
+    pub(crate) fn validate_probe(
+        &self,
+        owner: Uuid,
+        alias: &str,
+        limits: &FormatLimits,
+    ) -> Result<()> {
+        let suffix = self
+            .object_key
+            .strip_prefix(&format!("capability-probes/{owner}/"))
+            .context("probe outside owner")?;
+        let id = Uuid::parse_str(suffix).context("invalid probe identity")?;
+        ensure!(
+            id.get_version_num() == 7
+                && id.to_string() == suffix
+                && self.kind == "probe"
+                && self.level == 0
+                && self.range_start.is_none()
+                && self.range_end.is_none()
+                && self.reference.0
+                    == ObjectRef::for_bytes(
+                        alias.to_owned(),
+                        self.object_key.clone(),
+                        crate::contracts::case_storage::StorageFormat::DatasetManifest,
+                        b"probe-a",
+                        limits
+                    )?,
+            "invalid capability probe ownership"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, sqlx::FromRow, Serialize)]
 pub(crate) struct Catalog {
     pub id: Uuid,
@@ -398,6 +433,9 @@ pub(crate) async fn plan<'a>(
 }
 /// Validate the exact owned object independently of SQL segmentation.
 pub(crate) fn validate_object(upload: &Upload, object: &Object) -> Result<()> {
+    if object.kind == "probe" {
+        return object.validate_probe(upload.id, &upload.storage_alias, &upload.limits);
+    }
     object.reference.validate(&upload.limits)?;
     if object.kind == "assets" {
         use crate::contracts::case_storage::StorageFormat;
@@ -431,22 +469,20 @@ pub(crate) fn validate_object(upload: &Upload, object: &Object) -> Result<()> {
         "segment" => crate::contracts::case_storage::StorageFormat::CaseSegment,
         "index" => crate::contracts::case_storage::StorageFormat::OrdinalIndex,
         "source" => crate::contracts::case_storage::StorageFormat::DatasetSourceFields,
-        "manifest" | "probe" => crate::contracts::case_storage::StorageFormat::DatasetManifest,
+        "manifest" => crate::contracts::case_storage::StorageFormat::DatasetManifest,
         _ => anyhow::bail!("unknown upload object kind"),
     };
     ensure!(
         object.reference.schema == expected_schema && (object.kind == "index" || object.level == 0),
         "upload object kind/schema mismatch"
     );
-    if object.kind != "probe" {
-        ensure!(
-            object.range_start.is_some_and(|s| s >= 0)
-                && object.range_end.is_some_and(
-                    |e| e > object.range_start.unwrap_or(e) && e <= upload.identity.case_count
-                ),
-            "invalid upload object range"
-        );
-    }
+    ensure!(
+        object.range_start.is_some_and(|s| s >= 0)
+            && object.range_end.is_some_and(
+                |e| e > object.range_start.unwrap_or(e) && e <= upload.identity.case_count
+            ),
+        "invalid upload object range"
+    );
     ensure!(
         object.reference.storage_alias == upload.storage_alias
             && object.object_key == object.reference.key,
@@ -454,9 +490,6 @@ pub(crate) fn validate_object(upload: &Upload, object: &Object) -> Result<()> {
     );
     let owned = match object.kind.as_str() {
         "segment" => object.object_key == upload.segment_key(&object.reference.digest),
-        "probe" => object
-            .object_key
-            .starts_with(&format!("capability-probes/{}/", upload.id)),
         kind => {
             object.object_key
                 == upload.publication_key(

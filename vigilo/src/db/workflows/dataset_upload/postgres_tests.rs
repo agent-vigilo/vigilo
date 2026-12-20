@@ -210,6 +210,7 @@ struct State {
     idle_pool: Option<PgPool>,
     stop_after_index: bool,
     fail_delete: bool,
+    held: Option<String>,
     observe_upload: Option<(PgPool, Uuid)>,
     registrations_at_segment_put: Vec<i64>,
     stop_at_segment: Option<usize>,
@@ -323,6 +324,9 @@ impl Transport for Memory {
     async fn delete_object(&self, key: &str) -> std::result::Result<(), StorageError> {
         self.assert_no_database_transaction().await;
         let mut state = self.0.lock().unwrap();
+        if state.held.as_deref() == Some(key) {
+            return Err(error(ErrorKind::Unauthorized));
+        }
         if state.fail_delete {
             state.fail_delete = false;
             return Err(error(ErrorKind::Transient));
@@ -824,6 +828,17 @@ async fn abandoned_asset_batch_fences_late_writes_and_competing_cleaners(db: PgP
     sqlx::query("UPDATE dataset_uploads SET cleanup_after=clock_timestamp()-interval '1 second' WHERE id=$1").bind(row.id).execute(&db).await?;
     let cleaner = claim(&db, row.id, true).await?;
     assert!(claim(&db, row.id, true).await.is_err());
+    // A storage hold on the first deletion must not advance the ledger.
+    memory.0.lock().unwrap().held = Some(second.key.clone());
+    assert!(
+        ingestion::cleanup(&db, &store, cleaner, 1, &cancel)
+            .await
+            .is_err()
+    );
+    let pending = pending_cleanup(&db, row.id, false, 1).await?;
+    assert_eq!(pending[0].asset_members, batch.asset_members);
+    assert_eq!(memory.0.lock().unwrap().objects.len(), 3);
+    memory.0.lock().unwrap().held = None;
     assert!(!ingestion::cleanup(&db, &store, cleaner, 1, &cancel).await?);
     assert_eq!(memory.0.lock().unwrap().objects.len(), 2);
     release(&db, cleaner).await?;

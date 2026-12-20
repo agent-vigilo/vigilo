@@ -110,7 +110,8 @@ Chunk progress advances only across consecutive chunk ranges. A failed grouped
 acknowledgement changes no progress. Failed or uncertain writes retain their exact
 keys. Replaying a range with different bytes fails; acknowledged files are
 verified again without being uploaded again. Abandoned connection probes are
-reconciled by exact key.
+reconciled by exact key. Only a probe under the run’s dedicated probe path
+can be removed. A probe entry pointing at a run file stops preparation.
 
 Choose `--run-id` before starting, or retain the ID included in command errors.
 After an interruption, repeat the command with the same run ID, profile, dataset

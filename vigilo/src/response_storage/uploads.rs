@@ -61,6 +61,7 @@ struct Candidate {
     run_shard: i16,
     digest: String,
     byte_count: i64,
+    retained: bool,
 }
 
 /// Inspect at most one indexed page. Rotate still-live leases to the back of
@@ -82,6 +83,12 @@ pub(crate) async fn sweep(
     );
     ensure!(!cancel.is_cancelled(), "response cleanup cancelled");
     let token = Uuid::now_v7();
+    // A restricted view could hide a lease or even a single surviving member.
+    // Use the pack membership index in the same bounded claim statement.
+    let mut tx = db.begin().await?;
+    sqlx::query("SET LOCAL row_security = off")
+        .execute(&mut *tx)
+        .await?;
     let candidates = sqlx::query_as::<_, Candidate>(
         "WITH page AS MATERIALIZED (
             SELECT upload_id FROM response_uploads
@@ -99,18 +106,35 @@ pub(crate) async fn sweep(
             FROM page WHERE u.upload_id=page.upload_id
             RETURNING u.*
          )
-         SELECT upload_id,run_id,run_shard,digest,byte_count FROM claimed WHERE cleanup_token=$5",
+         SELECT upload_id,run_id,run_shard,digest,byte_count,
+                EXISTS (
+                    SELECT 1 FROM execution_attempts a
+                    WHERE a.run_id=u.run_id AND a.run_shard=u.run_shard
+                      AND a.response_evidence ? 'location'
+                      AND (a.response_evidence #>> '{location,upload_id}')::uuid=u.upload_id
+                ) AS retained
+         FROM claimed u WHERE cleanup_token=$5",
     )
     .bind(tenant)
     .bind(binding)
     .bind(i64::from(limit))
     .bind((2 * DEFAULT_OPERATION_SECONDS) as f64)
     .bind(token)
-    .fetch_all(db)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     let mut removed = Vec::with_capacity(candidates.len());
     let mut failure = None;
     for candidate in candidates {
+        if candidate.retained {
+            failure.get_or_insert_with(|| {
+                anyhow::anyhow!(
+                    "response upload {} has committed members",
+                    candidate.upload_id
+                )
+            });
+            continue;
+        }
         validate_digest(&candidate.digest)?;
         let reference = ObjectRef {
             storage_alias: alias.to_owned(),
@@ -136,7 +160,7 @@ pub(crate) async fn sweep(
         {
             Ok(()) => removed.push(candidate.upload_id),
             Err(error) => {
-                failure.get_or_insert(error);
+                failure.get_or_insert(error.into());
                 if cancel.is_cancelled() {
                     break;
                 }
@@ -152,7 +176,7 @@ pub(crate) async fn sweep(
         );
     }
     if let Some(error) = failure {
-        return Err(error.into());
+        return Err(error);
     }
     Ok(removed.len())
 }

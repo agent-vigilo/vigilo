@@ -460,3 +460,52 @@ async fn retry_keeps_the_registered_base_through_concurrent_publication_and_byte
     }
     Ok(())
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn cleanup_rejects_misdirected_publication_reference(db: PgPool) -> Result<()> {
+    let (row, writer) = fixture(&db).await;
+    let object = ingestion::reference(
+        &row,
+        "manifest",
+        0,
+        0,
+        3,
+        StorageFormat::DatasetManifest,
+        b"root",
+    )?;
+    assert!(!plan(&db, writer, &object, false).await?);
+    let cleaner = abandon(&db, row.id).await;
+    let foreign = object
+        .object_key
+        .replace(&row.id.to_string(), &Uuid::now_v7().to_string());
+    // Model a corrupted ledger in this disposable fixture. Normal updates are immutable.
+    crate::db::test_support::rewrite_fixture(&db, "dataset_upload_objects", sqlx::query("UPDATE dataset_upload_objects SET reference=jsonb_set(reference,'{key}',to_jsonb($2::text)) WHERE upload_id=$1")
+        .bind(row.id).bind(&foreign)).await?;
+    let memory = Memory::default();
+    let cancel = CancellationToken::new();
+    let store = Store::connect(
+        memory.clone(),
+        "cases".into(),
+        row.limits.0.clone(),
+        Resources::standard(),
+        Budget::standard(),
+        &cancel,
+        "capability-probes/cleanup".into(),
+    )
+    .await?;
+    memory
+        .0
+        .lock()
+        .unwrap()
+        .objects
+        .insert(foreign.clone(), b"root".to_vec());
+    assert!(
+        ingestion::cleanup(&db, &store, cleaner, 1, &cancel)
+            .await
+            .is_err()
+    );
+    assert_eq!(memory.0.lock().unwrap().objects[&foreign], b"root");
+    assert_eq!(pending_cleanup(&db, row.id, false, 1).await?.len(), 1);
+    Ok(())
+}
