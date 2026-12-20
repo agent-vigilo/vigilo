@@ -9,10 +9,6 @@ use anyhow::{
     Result,
     ensure,
 };
-use serde::{
-    Deserialize,
-    Serialize,
-};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -33,30 +29,18 @@ use crate::contracts::case_storage::{
     HashScheme,
     ObjectRef,
     StorageFormat,
-    strict_json,
-    validate_digest,
+    asset_catalog::{
+        Entries,
+        LEAF,
+        Location,
+        Page,
+        Scope,
+    },
 };
 
 const MEMBERS: usize = 64;
 const SMALL: u64 = 256 << 10;
 const PACK: usize = 1 << 20;
-const LEAF: usize = 1024;
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Location {
-    object: ObjectRef,
-    offset: u64,
-    length: u64,
-}
-type Entries = BTreeMap<String, Location>;
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Page {
-    Leaf(Entries),
-    Branch(BTreeMap<String, ObjectRef>),
-}
-
 enum Body<'a> {
     Bytes(Vec<u8>),
     File(&'a str, &'a Fingerprint),
@@ -117,69 +101,17 @@ pub(in crate::dataset_ingestion) async fn publish(
 }
 
 impl<'a> Writer<'a> {
-    fn check(&self, object: &ObjectRef, schema: StorageFormat) -> Result<()> {
-        object.validate(&self.upload.limits)?;
-        let scope = format!("{}/assets/", self.upload.dataset_prefix());
-        let path = object
-            .key
-            .strip_prefix(&scope)
-            .context("asset outside dataset")?;
-        let (id, tail) = path.split_once('/').context("invalid asset owner")?;
-        let kind = if schema == StorageFormat::AssetIndex {
-            "pages"
-        } else {
-            "packs"
-        };
-        ensure!(
-            object.storage_alias == self.upload.storage_alias
-                && schema == object.schema
-                && uuid::Uuid::parse_str(id).is_ok()
-                && tail == format!("{kind}/{}", object.digest),
-            "invalid asset reference"
-        );
-        Ok(())
-    }
-
     async fn load(&mut self, prefix: &str, root: &ObjectRef) -> Result<Page> {
-        self.check(root, StorageFormat::AssetIndex)?;
+        let scope = Scope {
+            dataset: self.upload.dataset_prefix(),
+            alias: &self.upload.storage_alias,
+            binding: &self.upload.binding_hash,
+            limits: &self.upload.limits,
+        };
+        scope.check(root, StorageFormat::AssetIndex)?;
         let budget = self.renewal.budget(self.db, self.lease).await?;
         let bytes = read_bytes(self.store, root, budget, self.cancel).await?;
-        let page = serde_json::from_value(strict_json(&bytes)?)?;
-        match &page {
-            Page::Leaf(entries) => {
-                ensure!(
-                    !entries.is_empty() && entries.len() <= LEAF,
-                    "invalid asset leaf size"
-                );
-                for (digest, loc) in entries {
-                    validate_digest(digest)?;
-                    self.check(&loc.object, StorageFormat::AssetPack)?;
-                    ensure!(
-                        digest.starts_with(prefix)
-                            && loc.length > 0
-                            && loc
-                                .offset
-                                .checked_add(loc.length)
-                                .is_some_and(|end| end <= loc.object.byte_count),
-                        "invalid asset member"
-                    );
-                }
-            }
-            Page::Branch(children) => {
-                ensure!(
-                    !children.is_empty() && children.len() <= 16,
-                    "invalid asset branch"
-                );
-                for (key, child) in children {
-                    ensure!(
-                        key.len() == 1 && b"0123456789abcdef".contains(&key.as_bytes()[0]),
-                        "invalid asset prefix"
-                    );
-                    self.check(child, StorageFormat::AssetIndex)?;
-                }
-            }
-        }
-        Ok(page)
+        scope.decode(prefix, &bytes)
     }
 
     /// A hit identifies a candidate. Verify each referenced immutable pack

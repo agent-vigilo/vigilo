@@ -777,6 +777,37 @@ async fn interrupted_asset_group_recovers_and_reuses_multiple_index_pages(
     let next = register(Uuid::now_v7()).await?;
     let lease = claim(&db, next.id, false).await?;
     ingestion::ingest(&db, &store, &next, lease, &prepared, &cancel).await?;
+    let expected: std::collections::BTreeSet<_> = memory
+        .0
+        .lock()
+        .unwrap()
+        .objects
+        .keys()
+        .filter(|key| key.contains("/assets/"))
+        .cloned()
+        .collect();
+    for publication in [&row, &next] {
+        let inventory =
+            crate::db::workflows::run_storage::dataset_inventory(&db, publication, &store).await?;
+        assert_eq!(inventory, expected);
+    }
+    let inherited = expected.iter().find(|key| key.contains("/packs/")).unwrap();
+    let bytes = memory.0.lock().unwrap().objects.remove(inherited).unwrap();
+    assert!(
+        crate::db::workflows::run_storage::dataset_inventory(&db, &next, &store)
+            .await
+            .is_err()
+    );
+    memory
+        .0
+        .lock()
+        .unwrap()
+        .objects
+        .insert(inherited.clone(), bytes);
+    assert_eq!(
+        crate::db::workflows::run_storage::dataset_inventory(&db, &next, &store).await?,
+        expected
+    );
     let state = memory.0.lock().unwrap();
     assert!(
         state

@@ -127,6 +127,7 @@ struct Archive {
     bucket: String,
     prefix: String,
     members: Vec<Value>,
+    versions: std::collections::BTreeMap<String, String>,
 }
 
 impl Archive {
@@ -134,9 +135,11 @@ impl Archive {
         let member = &self.members[index];
         let location = &member["location"];
         let key = location["object"]["key"].as_str().context("missing key")?;
-        let version = location["object"]["revision"]["id"]
-            .as_str()
-            .context("missing version")?;
+        let version = self
+            .versions
+            .get(key)
+            .context("missing archived version")?
+            .as_str();
         let offset = location["offset"].as_u64().context("missing offset")?;
         let length = location["length"].as_u64().context("missing length")?;
         ensure!(length == expected.len() as u64);
@@ -507,8 +510,8 @@ impl Campaign<'_> {
                     before,
                     count * copies,
                     bytes * copies,
-                    count * (1 + copies),
-                    bytes * (1 + copies),
+                    count * (1 + 2 * copies),
+                    bytes * (1 + 2 * copies),
                 )
                 .await?;
             if let Some(expected) = inventory.as_ref() {
@@ -550,7 +553,29 @@ pub(super) async fn qualify(
         let data = Arc::new(fixture(media)?);
         let (run, members) = Box::pin(campaign.run(name, media, data.clone(), None)).await?;
         let prefix = timeout(DEADLINE, Box::pin(campaign.archive(run))).await??;
+        // The immutable attempts still identify the original versions.
+        // Resolve all physical archive pins in one bounded fixture query.
+        let keys = members
+            .iter()
+            .map(|member| {
+                member["location"]["object"]["key"]
+                    .as_str()
+                    .context("missing packed key")
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let versions = sqlx::query_as::<_, (String, String)>(
+            "SELECT v.object_key,v.reference #>> '{revision,id}' FROM run_storage_versions v
+             JOIN run_plans p USING(tenant_id,run_id)
+             WHERE p.run_id=$1 AND v.binding=p.recovered_binding_hash AND v.object_key=ANY($2)",
+        )
+        .bind(run)
+        .bind(&keys)
+        .fetch_all(&cluster.primary)
+        .await?
+        .into_iter()
+        .collect();
         let archive = Arc::new(Archive {
+            versions,
             client: client.clone(),
             bucket: bucket.clone(),
             prefix,

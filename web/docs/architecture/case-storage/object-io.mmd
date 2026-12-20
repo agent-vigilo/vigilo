@@ -13,3 +13,11 @@ flowchart TD
     verify -->|"Valid"| ready["Return reference or verified file<br/>application decodes and validates"]
     verify -->|"Invalid"| reject["Fail closed<br/>release spool and reservations"]
     get -->|"Missing, unauthorized, exhausted"| reject
+    ready -->|"Publish"| ledger["Commit receipt with ownership"]
+    daily["Coordinator startup and daily check"] --> audit{"Bucket protections and lifecycle verified?"}
+    audit -->|"Yes"| claim["Claim due versions in bounded pages"]
+    ledger --> claim
+    claim --> extend["Check exact version, extend if needed<br/>verify governance deadline and length"]
+    extend -->|"Verified"| checkpoint["Checkpoint deadline and next check<br/>30 days before expiry"]
+    extend -->|"Failure"| retry["Alert and retry after claim expiry"]
+    audit -->|"No"| failed["Alert and recheck configuration"]

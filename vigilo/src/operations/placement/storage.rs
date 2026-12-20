@@ -40,7 +40,8 @@ pub struct RunStorageLocation {
 pub enum RunStorageAction<'a> {
     /// Verify and export the active location without changing it.
     Verify,
-    /// Copy from this active storage TOML and switch after verification.
+    /// Copy from the active store, then verify the entire inventory again
+    /// using only the destination before switching the active binding.
     CopyFrom(&'a str),
     /// Verify and switch to an existing copy without contacting the active store.
     Restore,
@@ -69,7 +70,8 @@ pub struct RunStorageObject {
     pub blake3: String,
 }
 
-/// An empty page may represent part of a pack or a change of inventory.
+/// A page can be empty during pack assembly, ledger checks or the
+/// destination-only restore drill. Only `complete` signals completion.
 pub struct RunStoragePage {
     pub objects: Vec<RunStorageObject>,
     pub complete: bool,
@@ -157,10 +159,14 @@ impl PlacementClient {
                 "stale storage source or version"
             );
             let before = run_storage::resume(db, &run, request.operation_id, &intent).await?;
-            let mut cursor = before.clone();
+            let mut after = before.clone();
+            let cursor = &mut after.cursor;
+            let mut page = run_storage::TransferPage::default();
             let limit = i64::from(request.page_size);
-            let references = match &cursor {
-                Cursor::Dataset(_) | Cursor::Plan(_) => run.inputs(db, &mut cursor, limit).await?,
+            let references = match &*cursor {
+                Cursor::AssetBatches(_) => run.check_batches(db, cursor, limit).await?,
+                Cursor::Assets(..) => run.assets(db, cursor, limit, &mut page.assets).await?,
+                Cursor::Dataset(_) | Cursor::Plan(_) => run.inputs(db, cursor, limit).await?,
                 Cursor::Responses { index, .. } => {
                     let route = routes.get(*index).context("missing response route")?;
                     let execution = self
@@ -168,8 +174,7 @@ impl PlacementClient {
                         .database
                         .operator_execution_database(&route.database_alias, false, &self.bindings)
                         .await?;
-                    run.responses(&execution, &routes, &mut cursor, limit)
-                        .await?
+                    run.responses(&execution, &routes, cursor, limit).await?
                 }
                 Cursor::Done => {
                     return Ok(RunStoragePage {
@@ -179,12 +184,12 @@ impl PlacementClient {
                 }
             };
             let mut objects = Vec::new();
-            let mut copies = Vec::new();
+
             if !references.is_empty() {
                 let destination = target
                     .transfer_store(run.limits.0.clone(), budget, cancel)
                     .await?;
-                let origin = match source {
+                let origin = match source.filter(|_| !before.drill) {
                     Some(config) => Some(
                         config
                             .transfer_store(run.limits.0.clone(), budget, cancel)
@@ -197,7 +202,12 @@ impl PlacementClient {
                     .map(|o| o.key.as_str())
                     .collect::<Vec<_>>();
                 let mut inventories = std::collections::BTreeMap::new();
-                for binding in intent.source.iter().chain(std::iter::once(&intent.target)) {
+                for binding in intent
+                    .source
+                    .iter()
+                    .filter(|_| !before.drill)
+                    .chain(std::iter::once(&intent.target))
+                {
                     if *binding != run.original {
                         inventories.insert(
                             binding,
@@ -223,6 +233,7 @@ impl PlacementClient {
                     };
                     if let Some(store) = &origin {
                         let file = store.read(&resolve(&run.active)?, budget, cancel).await?;
+                        page.assets.inspect(&run, &object, &file).await?;
                         if intent.target == run.original
                             || inventories
                                 .get(&intent.target)
@@ -234,16 +245,20 @@ impl PlacementClient {
                         } else {
                             let mut plan = object.clone();
                             plan.revision = None;
-                            copies.push(
+                            page.copies.push(
                                 destination
                                     .create(&plan, Box::new(file.reader().await?), budget, cancel)
                                     .await?,
                             );
                         }
                     } else {
-                        destination
+                        let file = destination
                             .read(&resolve(&intent.target)?, budget, cancel)
                             .await?;
+                        page.assets.inspect(&run, &object, &file).await?;
+                    }
+                    if before.drill {
+                        continue;
                     }
                     objects.push(RunStorageObject {
                         key: object.key,
@@ -252,19 +267,28 @@ impl PlacementClient {
                     });
                 }
             }
+            if matches!(after.cursor, Cursor::Done) && intent.source.is_some() && !before.drill {
+                after.cursor = Cursor::Dataset(String::new());
+                after.drill = true;
+            }
+            if matches!(after.cursor, Cursor::Done) && intent.target != run.active {
+                // Check bucket-wide protection at cutover, independently of
+                // individual version metadata observed on the way here.
+                crate::operations::retention::open_transport(&target).await?;
+            }
             run_storage::advance(
                 db,
                 &run,
                 request.operation_id,
                 &intent,
                 &before,
-                &cursor,
-                &copies,
+                &after,
+                &page,
             )
             .await?;
             Ok(RunStoragePage {
                 objects,
-                complete: matches!(cursor, Cursor::Done),
+                complete: matches!(after.cursor, Cursor::Done),
             })
         };
         tokio::select! {

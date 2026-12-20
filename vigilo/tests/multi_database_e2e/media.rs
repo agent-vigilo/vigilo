@@ -489,8 +489,39 @@ async fn verify_storage_transfer(
         .key(&archive_key)
         .send()
         .await?;
-    let remaining = finish(&movement).await?;
+    // A successful last PUT alone cannot activate an archive. After the
+    // copy pass, force a new client to prove it can restore without source
+    // credentials. An unavailable destination must leave the old route live.
+    let mut remaining = Vec::new();
+    for _ in 0..8 {
+        let page = Box::pin(operator.transfer_run_storage(&movement, &cancel)).await?;
+        assert!(!page.complete, "cutover preceded the restore drill");
+        remaining.extend(page.objects);
+        if !remaining.is_empty() {
+            break;
+        }
+    }
     assert_eq!(remaining, inventory[inventory.len() - 1..]);
+    assert_eq!(operator.run_storage_location(tenant, run).await?, original);
+    let denied = |config: &str| -> anyhow::Result<String> {
+        let mut owner: toml::Value = toml::from_str(config)?;
+        owner["credential_variables"]["secret_key"] =
+            toml::Value::String("VIGILO_UNSET_DRILL_SECRET".into());
+        Ok(toml::to_string(&owner)?)
+    };
+    let inaccessible = denied(&archive)?;
+    let unavailable = RunStorageTransfer {
+        target_toml: &inaccessible,
+        ..movement
+    };
+    assert!(finish(&unavailable).await.is_err());
+    assert_eq!(operator.run_storage_location(tenant, run).await?, original);
+    let offline = denied(&source)?;
+    let drill = RunStorageTransfer {
+        action: CopyFrom(&offline),
+        ..movement
+    };
+    assert!(finish(&drill).await?.is_empty());
     let active = operator.run_storage_location(tenant, run).await?;
     assert_eq!(active.original_binding, original.original_binding);
     assert_ne!(active.active_binding, original.active_binding);

@@ -544,7 +544,7 @@ impl DatasetClient {
             .map_err(|e| workflow::error(e, Some(id), cancel))
     }
 }
-fn owner(toml: &str, injected: bool) -> Result<OwnerConfig, Error> {
+pub(super) fn owner(toml: &str, injected: bool) -> Result<OwnerConfig, Error> {
     if toml.len() > 64 * 1024 {
         return Err(Error::InvalidConfiguration("storage config exceeds 64 KiB"));
     }

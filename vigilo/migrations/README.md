@@ -37,6 +37,9 @@ placement owns.
 | 0053 | Batched case asset reservations and scoped immutable catalog revisions |
 | 0054 | Record retention, terminal evidence and fenced replica replacement |
 | 0055 | Evaluator visibility revisions and immutable history |
+| 0056 | Verified object versions and immutable storage transfer receipts |
+| 0057 | Placement-local retention, publication coverage and renewal checkpoints |
+| 0058 | Bounded archive inventories for immutable dataset asset trees |
 
 ## Record protection
 

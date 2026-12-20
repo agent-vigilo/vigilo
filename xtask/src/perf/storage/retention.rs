@@ -95,6 +95,7 @@ async fn create(client: &Client, ordinal: usize, until: DateTime) -> Result<Vers
 async fn extend(client: &Client, version: &Version, until: DateTime) -> Result<()> {
     client
         .put_object_retention()
+        .checksum_algorithm(aws_sdk_s3::types::ChecksumAlgorithm::Crc32)
         .bucket(BUCKET)
         .key(version.ordinal.to_string())
         .version_id(&version.id)
@@ -210,6 +211,40 @@ async fn measure(
     Ok(stats(latency, started.elapsed()))
 }
 
+// A fixed, verified 4 KiB hot range isolates request contention from disk misses.
+async fn foreground(
+    client: &Client,
+    sentinel: &Version,
+    stop: &std::sync::atomic::AtomicBool,
+    cap: usize,
+) -> Result<Value> {
+    let expected = payload(sentinel.ordinal);
+    let mut latency = Vec::new();
+    let started = Instant::now();
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) && latency.len() < cap {
+        let start = Instant::now();
+        let result = client
+            .get_object()
+            .bucket(BUCKET)
+            .key(sentinel.ordinal.to_string())
+            .version_id(&sentinel.id)
+            .range("bytes=0-4095")
+            .send()
+            .await?;
+        ensure!(
+            result.version_id.as_ref() == Some(&sentinel.id) && result.content_length == Some(4096),
+            "wrong foreground version or length"
+        );
+        ensure!(
+            result.body.collect().await?.into_bytes()[..] == expected[..4096],
+            "bad foreground read"
+        );
+        latency.push(start.elapsed());
+    }
+    ensure!(!latency.is_empty(), "missing foreground measurements");
+    Ok(stats(latency, started.elapsed()))
+}
+
 async fn campaign(client: &Client) -> Result<Value> {
     client
         .create_bucket()
@@ -253,19 +288,27 @@ async fn campaign(client: &Client) -> Result<Value> {
     );
     measure(client, &versions, 8, deadline(7), Request::Verify).await?;
     eprintln!("All initial seven-day deadlines verified");
+    let baseline = foreground(client, &sentinel, &false.into(), 2000).await?;
     let mut samples = Vec::new();
     // Reverse the sequence to expose order effects. Every pass must move
     // the deadline forward, including simulated renewals 30 days before expiry.
     for (pass, width) in [1, 4, 8, 8, 4, 1].into_iter().enumerate() {
         let days = 365 + 335 * pass as i64;
-        let update = measure(client, &versions, width, deadline(days), Request::Extend).await?;
-        let audit = measure(client, &versions, width, deadline(days), Request::Verify).await?;
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let renewal = async {
+            let update = measure(client, &versions, width, deadline(days), Request::Extend).await?;
+            let audit = measure(client, &versions, width, deadline(days), Request::Verify).await?;
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok::<_, anyhow::Error>((update, audit))
+        };
+        let ((update, audit), reads) =
+            tokio::try_join!(renewal, foreground(client, &sentinel, &stop, 500_000))?;
         eprintln!(
             "Verified {COUNT} at concurrency {width}: PUT {} s, HEAD {} s",
             update["seconds"], audit["seconds"]
         );
         samples
-            .push(json!({"concurrency":width,"deadline_days":days,"update":update,"audit":audit}));
+            .push(json!({"foreground":reads,"concurrency":width,"deadline_days":days,"update":update,"audit":audit}));
     }
     window(8, |i| {
         let client = client.clone();
@@ -275,7 +318,7 @@ async fn campaign(client: &Client) -> Result<Value> {
     .await?;
     Ok(
         json!({"schema":"asset-retention/v1","objects":COUNT,"bytes_per_object":BYTES,
-        "mode":"governance","initial_days":7,"samples":samples}),
+        "foreground_baseline":baseline,"mode":"governance","initial_days":7,"samples":samples}),
     )
 }
 

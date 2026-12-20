@@ -184,12 +184,35 @@ evaluator artifacts. Capability probes and temporary upload markers are disposab
 A presigned evaluator upload must pass version-specific protection and byte
 verification before publication.
 
-**Extend retention before it expires.** The seven days cover the initial write.
-Operators must extend governance retention on the same versions and keep
-expiration rules off record storage. Vigilo checks the live deadline during
-reads and rejects missing or expired protection. Expiration does not authorize
-deletion. A delete marker or a new upload at the same key leaves the pinned
-version readable.
+### Keeping versions protected
+
+Keep `vigilo coordinator start` running. At startup and daily thereafter it
+checks the configured run and registry buckets and looks up due receipts on
+each active or draining database. A new publication needs at least 24 hours
+of protection left. Its initial seven-day lock qualifies for renewal on the
+first check. Unpublished dataset uploads and capability probes do not qualify.
+
+With **30 days or less remaining**, the coordinator extends the exact version
+to **365 days from the check**. It verifies the version, length, mode and
+deadline before recording success. The original receipt stays unchanged.
+Hidden releases and retained copies still need protection.
+
+Keep expiration rules off current and noncurrent versions. Grant the
+coordinator permission to inspect versioning, Object Lock and lifecycle
+configuration, read version metadata and get and set object retention.
+Monitor coordinator errors for failed audits, missing bindings, failed
+renewals and expired coverage. After a failure, check permissions and
+connectivity. Unfinished claims become available again after five minutes.
+
+If you schedule maintenance yourself, call
+`operations::retention::renew_page` daily for each database and binding,
+including any former locations holding retained copies. Repeat while
+`full_page` is true. Inspect `failed` and `expired` even on a successful call.
+
+A missed deadline is a protection gap. Reads reject expired protection.
+A subsequent check can extend a surviving version, but cannot recover
+deleted bytes or undo the gap. A delete marker or a new upload at the same
+key leaves the pinned version readable.
 
 **Keep governance bypass out of runtime credentials.** A storage administrator
 with [bypass permission](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html)

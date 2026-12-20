@@ -173,7 +173,8 @@ Keep the evaluator registry and runtime artifacts needed for replay.
    bypass worker read replicas.
 3. Call `PlacementClient::transfer_run_storage` until `complete` is true.
    Save each returned key, byte count and BLAKE3 digest for the inventory.
-   A page can be empty while a pack spans multiple pages.
+   Keep going even if a page is empty. A pack may span pages, and the
+   restore drill checks the inventory without emitting duplicate entries.
 
 | Goal | `action` | `target_toml` |
 | --- | --- | --- |
@@ -181,14 +182,30 @@ Keep the evaluator registry and runtime artifacts needed for replay.
 | Copy and switch | `CopyFrom(active_toml)` | New storage |
 | Roll back or activate a restored archive | `Restore` | Original binding or an earlier verified copy |
 
-Grant read access to both locations and conditional create access to the
-copy destination. Keep objects immutable throughout the transfer. Restore
-cold objects to readable storage before verification. Keep each pinned version
-ID intact. Use `CopyFrom` to establish new version IDs in another binding. Vigilo verifies each
-object and checks pack membership against the original attempt metadata.
-A conflicting object stops the move. The last page switches the physical
-location atomically. Source objects, embedded references and other runs
-stay unchanged.
+### Before switching storage
+
+Restore cold objects to readable storage first. Keep their pinned version IDs
+intact. Grant the operator read access to the required versions, permission
+to inspect the destination bucket's protection settings and conditional
+create access for a new copy. Restrict the archive and its database inventory
+to the same authorized operators as the original records.
+
+Vigilo follows the dataset manifest's pinned asset index. It visits inherited
+pages from the same dataset, counts shared packs once and checks each upload
+batch against the resulting inventory. It verifies response pack membership
+against the original attempts.
+
+`CopyFrom` writes and verifies the objects, then **reads the entire inventory
+again using only the destination**. Budget for this extra read pass. `Restore`
+performs the destination check directly, even if the active store is offline.
+A missing version, conflicting digest or failed protection check stops the
+switch. After verification, Vigilo atomically changes the active location.
+Run identity, embedded references, original objects and access rules stay
+unchanged.
+
+Archiving never authorizes deletion or a retention bypass. Keep
+[renewal checks](/docs/architecture/case-storage/#keeping-versions-protected)
+running for every retained binding, including rollback copies.
 
 After an interruption, check the active version. If it is unchanged, repeat
 the request with the same operation ID to resume. If a shard moved, wait

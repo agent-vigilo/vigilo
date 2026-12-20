@@ -27,6 +27,9 @@ use crate::contracts::{
     response_retention::RetainedResponse,
 };
 
+mod assets;
+pub(crate) use assets::Assets;
+
 #[derive(sqlx::FromRow)]
 pub(crate) struct Run {
     pub tenant_id: Uuid,
@@ -40,6 +43,7 @@ pub(crate) struct Run {
     dataset_id: Uuid,
     dataset_version_id: Uuid,
     dataset: Json<ObjectRef>,
+    asset_root: Option<Json<ObjectRef>>,
     plan: Json<ObjectRef>,
     shards: i64,
 }
@@ -49,7 +53,7 @@ pub(crate) async fn load(db: &PgPool, tenant: Uuid, run: Uuid) -> Result<Run> {
         "SELECT p.tenant_id,p.run_id,p.storage_binding_hash AS original,
         COALESCE(p.recovered_binding_hash,p.storage_binding_hash) AS active,p.storage_version AS version,
         d.storage_alias AS alias,p.limits,d.id AS upload,r.dataset_id,d.dataset_version_id,
-        d.manifest AS dataset,p.accepted_manifest AS plan,
+        d.manifest AS dataset,d.asset_root,p.accepted_manifest AS plan,
         (SELECT count(*) FROM run_plan_shards s WHERE s.tenant_id=p.tenant_id AND s.run_id=p.run_id) AS shards
         FROM run_plans p JOIN runs r ON r.id=p.run_id AND r.tenant_id=p.tenant_id
         JOIN dataset_catalog d ON d.id=p.dataset_upload_id AND d.tenant_id=p.tenant_id
@@ -99,9 +103,19 @@ pub(crate) struct Intent {
     pub routes: String,
 }
 
+/// Copying and proving readability from the destination are separate
+/// resumable passes. Only the second pass can activate a new copy.
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct Checkpoint {
+    pub cursor: Cursor,
+    pub drill: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) enum Cursor {
     Dataset(String),
+    Assets(i32, String),
+    AssetBatches(String),
     Plan(String),
     Responses {
         index: usize,
@@ -125,7 +139,12 @@ impl Cursor {
     }
 }
 
-pub(crate) async fn resume(db: &PgPool, run: &Run, id: Uuid, intent: &Intent) -> Result<Cursor> {
+pub(crate) async fn resume(
+    db: &PgPool,
+    run: &Run,
+    id: Uuid,
+    intent: &Intent,
+) -> Result<Checkpoint> {
     sqlx::query(
         "INSERT INTO run_storage_transfers(tenant_id,run_id,operation_id,intent,checkpoint)
         VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
@@ -134,10 +153,13 @@ pub(crate) async fn resume(db: &PgPool, run: &Run, id: Uuid, intent: &Intent) ->
     .bind(run.run_id)
     .bind(id)
     .bind(Json(intent))
-    .bind(Json(Cursor::Dataset(String::new())))
+    .bind(Json(Checkpoint {
+        cursor: Cursor::Dataset(String::new()),
+        drill: false,
+    }))
     .execute(db)
     .await?;
-    let (Json(saved), Json(cursor)) = sqlx::query_as::<_, (Json<Intent>, Json<Cursor>)>(
+    let (Json(saved), Json(cursor)) = sqlx::query_as::<_, (Json<Intent>, Json<Checkpoint>)>(
         "SELECT intent,checkpoint FROM run_storage_transfers WHERE tenant_id=$1 AND run_id=$2 AND operation_id=$3",
     )
     .bind(run.tenant_id)
@@ -149,15 +171,22 @@ pub(crate) async fn resume(db: &PgPool, run: &Run, id: Uuid, intent: &Intent) ->
     Ok(cursor)
 }
 
+/// Evidence collected before entering the checkpoint transaction.
+#[derive(Default)]
+pub(crate) struct TransferPage {
+    pub assets: Assets,
+    pub copies: Vec<ObjectRef>,
+}
+
 /// A competing transfer, stale page or route change invalidates the entire commit.
 pub(crate) async fn advance(
     db: &PgPool,
     run: &Run,
     id: Uuid,
     intent: &Intent,
-    before: &Cursor,
-    after: &Cursor,
-    copies: &[ObjectRef],
+    before: &Checkpoint,
+    after: &Checkpoint,
+    page: &TransferPage,
 ) -> Result<()> {
     let mut tx = db.begin().await?;
     let current: Option<i64> = sqlx::query_scalar(
@@ -176,6 +205,8 @@ pub(crate) async fn advance(
         fingerprint(&routes(&mut tx, run).await?)? == intent.routes,
         "shard placement changed"
     );
+    page.assets.save(&mut tx, run).await?;
+    let copies = &page.copies;
     if !copies.is_empty() {
         let keys = copies.iter().map(|o| o.key.as_str()).collect::<Vec<_>>();
         sqlx::query("INSERT INTO run_storage_versions (tenant_id,run_id,binding,object_key,reference)
@@ -200,7 +231,11 @@ pub(crate) async fn advance(
     .execute(&mut *tx)
     .await?;
     ensure!(result.rows_affected() == 1, "storage checkpoint changed");
-    if matches!(after, Cursor::Done) && intent.target != run.active {
+    if matches!(after.cursor, Cursor::Done) && intent.target != run.active {
+        ensure!(
+            intent.source.is_none() || after.drill,
+            "archive restore drill incomplete"
+        );
         sqlx::query(
             "UPDATE run_plans SET recovered_binding_hash=$3,storage_version=storage_version+1
             WHERE tenant_id=$1 AND run_id=$2",
@@ -234,7 +269,7 @@ impl Run {
             Cursor::Dataset(key) => (
                 "SELECT object_key,reference,acknowledged AND NOT cleaned
                 FROM dataset_upload_objects WHERE tenant_id=$1 AND upload_id=$2 AND object_key>$3
-                AND kind<>'probe' ORDER BY object_key LIMIT $4",
+                AND kind NOT IN ('probe','assets') ORDER BY object_key LIMIT $4",
                 self.upload,
                 &self.dataset.0,
                 key,
@@ -281,7 +316,9 @@ impl Run {
             .fetch_one(db)
             .await?;
             ensure!(present, "missing input root");
-            *cursor = if dataset {
+            *cursor = if dataset && self.asset_root.is_some() {
+                Cursor::Assets(-1, String::new())
+            } else if dataset {
                 Cursor::Plan(String::new())
             } else {
                 Cursor::responses(0)
@@ -461,4 +498,68 @@ pub(crate) fn physical(
         "invalid copy receipt"
     );
     Ok(saved.clone())
+}
+
+/// Exercise the same bounded dataset inventory before asset-backed run
+/// creation is involved. The fixture supplies a real finalized publication.
+#[cfg(test)]
+pub(crate) async fn dataset_inventory(
+    db: &PgPool,
+    upload: &super::dataset_upload::Upload,
+    store: &dyn crate::blob_storage::BlobStorage,
+) -> Result<std::collections::BTreeSet<String>> {
+    let (dataset, asset_root): (Json<ObjectRef>, Option<Json<ObjectRef>>) =
+        sqlx::query_as("SELECT manifest,asset_root FROM dataset_catalog WHERE id=$1")
+            .bind(upload.id)
+            .fetch_one(db)
+            .await?;
+    let run = Run {
+        tenant_id: upload.tenant_id,
+        run_id: Uuid::now_v7(),
+        original: upload.binding_hash.clone(),
+        active: upload.binding_hash.clone(),
+        version: 1,
+        alias: upload.storage_alias.clone(),
+        limits: upload.limits.clone(),
+        upload: upload.id,
+        dataset_id: upload.identity.dataset_id,
+        dataset_version_id: upload.identity.dataset_version_id,
+        plan: dataset.clone(),
+        dataset,
+        asset_root,
+        shards: 1,
+    };
+    let mut cursor = Cursor::Dataset(String::new());
+    let mut keys = std::collections::BTreeSet::new();
+    for _ in 0..512 {
+        let mut assets = Assets::default();
+        let refs = if matches!(cursor, Cursor::AssetBatches(_)) {
+            run.check_batches(db, &mut cursor, 1).await?
+        } else if matches!(cursor, Cursor::Assets(..)) {
+            run.assets(db, &mut cursor, 1, &mut assets).await?
+        } else {
+            run.inputs(db, &mut cursor, 1).await?
+        };
+        ensure!(refs.len() <= 1, "page exceeded its budget");
+        for object in refs {
+            let file = store
+                .read(
+                    &object,
+                    crate::blob_storage::Budget::standard(),
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .await?;
+            assets.inspect(&run, &object, &file).await?;
+            if object.key.contains("/assets/") {
+                ensure!(keys.insert(object.key), "duplicate asset");
+            }
+        }
+        let mut tx = db.begin().await?;
+        assets.save(&mut tx, &run).await?;
+        tx.commit().await?;
+        if matches!(cursor, Cursor::Plan(_)) {
+            return Ok(keys);
+        }
+    }
+    anyhow::bail!("dataset inventory did not finish")
 }

@@ -415,6 +415,29 @@ async fn signed_storage_contract() -> anyhow::Result<()> {
                 .is_some_and(|r| r.status().as_u16() == 403),
             "unexpected unauthorized response"
         );
+        // Extend only on the disposable local fixture. A lost checkpoint
+        // must be replayable without shortening the already extended version.
+        if cfg
+            .endpoint
+            .as_deref()
+            .is_some_and(|s| s.starts_with("http://127.0.0.1:"))
+        {
+            let maintenance = blob_storage::s3::S3Transport::build(&cfg).await?;
+            maintenance.audit_retention().await?;
+            let target = pin.retain_until + 358 * 86400;
+            let renew =
+                |size, until| maintenance.renew(&r.key, &pin.id, size, pin.retain_until, until);
+            let size = data.len() as i64;
+            assert!(renew(size + 1, target).await.is_err());
+            assert_eq!(renew(size, target).await?, target);
+            assert_eq!(renew(size, target - 1).await?, target);
+            assert!(
+                maintenance
+                    .renew(&r.key, &pin.id, size, target + 1, target + 2)
+                    .await
+                    .is_err()
+            );
+        }
         drop(store);
         if let Ok(container) = std::env::var("VIGILO_BLOB_TEST_RESTART_CONTAINER") {
             let status = tokio::time::timeout(

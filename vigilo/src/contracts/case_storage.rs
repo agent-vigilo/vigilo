@@ -12,6 +12,8 @@
 #![allow(dead_code)]
 
 // Explicit paths also let the opt-in service target reuse these binary contracts.
+#[path = "case_storage/asset_catalog.rs"]
+pub(crate) mod asset_catalog;
 #[path = "case_storage/assets.rs"]
 pub(crate) mod assets;
 #[path = "case_storage/codec.rs"]

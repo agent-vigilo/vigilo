@@ -409,6 +409,23 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         a.archive.revision.mode,
         vigilo::operations::evaluators::ProtectionMode::Governance
     );
+    // Only the winning release qualifies, including every extracted file.
+    if std::env::var("VIGILO_BLOB_TEST_ENDPOINT")?.starts_with("http://127.0.0.1:") {
+        use vigilo::operations::retention::renew_page;
+        let first = renew_page(pool, &storage.toml).await?;
+        assert_eq!(first.failed, 0);
+        assert_eq!(first.verified, 2 + a.files.len());
+        assert_eq!(first.expired, 0);
+        assert!(!first.full_page);
+        let second = renew_page(pool, &storage.toml).await?;
+        assert_eq!((second.verified, second.failed), (0, 0));
+        let deadline: i64 = sqlx::query_scalar(
+            "SELECT min(retain_until) FROM storage_retention WHERE source='release'",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert!(deadline >= a.archive.revision.retain_until + 357 * 86400);
+    }
     let archive_key = format!("{}/{}", storage.prefix, a.archive.key);
     assert_eq!(storage.read(&archive_key).await?, archive);
     let wasm = storage

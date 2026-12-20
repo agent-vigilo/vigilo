@@ -34,6 +34,8 @@ fn deadline() -> i64 {
 mod http;
 #[path = "s3/registry.rs"]
 mod registry;
+#[path = "s3/retention.rs"]
+mod retention;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -193,7 +195,7 @@ impl S3Transport {
         Ok(expected.cloned().unwrap_or(actual))
     }
 
-    pub(super) async fn build(config: &S3Config) -> Result<Self> {
+    pub(crate) async fn build(config: &S3Config) -> Result<Self> {
         let invalid = || StorageError::new(ErrorKind::Invalid);
         let default_minimum = default_tls_minimum(config.endpoint.as_deref(), config.allow_http);
         let minimum = config.tls_minimum.unwrap_or(default_minimum);

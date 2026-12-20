@@ -383,8 +383,14 @@ impl OwnerConfig {
         ))
     }
 
+    /// Open the owner endpoint without creating an upload probe.
+    pub(crate) async fn maintenance_transport(&self) -> Result<S3Transport> {
+        self.validate(&FormatLimits::default())?;
+        Ok(S3Transport::build(&self.s3_write_config(String::new())?).await?)
+    }
+
     pub(crate) async fn evaluator_registry(&self) -> Result<S3Transport> {
-        self.evaluator_registry_at(None).await
+        self.maintenance_transport().await
     }
 
     pub(crate) async fn evaluator_registry_at(

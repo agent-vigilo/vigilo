@@ -2,13 +2,51 @@
 
 [Asset storage benchmarks](README.md)
 
+## Governance retention under read load
+
+**Keep four renewals in flight per maintenance worker.** Four concurrent
+requests extended and verified 30,000 versions in 55.8 seconds on average.
+Eight cut that to 34.5 seconds, but the foreground reader saw higher tail
+latency and lower throughput in both passes. Four keeps more capacity for
+reads while finishing the measured work in under a minute.
+
+| In flight | Update + check (s) | Foreground p95 (ms) | Foreground p99 (ms) | Reads/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 201.82 | 2.38 | 3.31 | 625 |
+| 4 | 55.01 | 2.57 | 3.59 | 600 |
+| 8 | 35.15 | 4.04 | 6.76 | 456 |
+| 8 | 33.78 | 3.46 | 5.20 | 485 |
+| 4 | 56.59 | 2.84 | 4.31 | 561 |
+| 1 | 200.79 | 2.56 | 3.88 | 599 |
+
+The reader repeatedly fetched and verified the same 4 KiB range from a
+separate pinned version during each pass. The initial 2,000 reads without
+renewals measured 3.72 ms at p95 and 474 reads/s. That short baseline was
+slower than some loaded passes. The comparison between repeated passes is
+more useful than a percentage change from the baseline. Other local build
+and test activity overlapped the measurement.
+
+The fixture used the payloads, deadline sequence and final integrity check
+described below, with governance locks. All 180,000 extensions and checks
+passed. The final 58.6 GiB matched byte for byte. Timings exclude the
+coordinator's initial version check, database work and bucket audit. This
+measures metadata contention with one hot reader. Cold reads, concurrent
+uploads and multiple coordinators need separate measurements.
+
+| Artifact | BLAKE3 |
+| --- | --- |
+| Benchmark sources | `88726a0d2ae0cb7ebcf0d73b4c62786cdc4727f955720b36ac856461ff3833d7` |
+| Governance JSON | `8f4a0b4c44741a935eb66518cfc90e24ae15443e8e263248a5347a82e986f9d5` |
+
+## Earlier compliance measurement on an idle gateway
+
 **Eight requests in flight extended and verified 30,000 protected versions
 in 28.2 seconds on average.** The same work took 51.4 seconds with four
 requests in flight and 189.7 seconds sequentially. All 180,000 updates
 and corresponding deadline checks passed. The final payloads matched the
 original bytes.
 
-## Cost per 30,000 objects
+### Cost per 30,000 objects
 
 Each row averages two passes. Verified throughput divides the object count
 by the combined time for updates and checks.
@@ -21,10 +59,6 @@ by the combined time for updates and checks.
 
 The request count stays at 30,000 metadata writes and 30,000 metadata
 reads per verified pass. Neither operation transfers the asset bodies.
-For a dedicated background operation, eight concurrent requests is a
-reasonable starting point on this setup. Keep a shared concurrency limit
-and measure foreground upload and read latency under load before increasing
-it. Record progress in batches so a retry can target unfinished versions.
 
 The measurements cover one idle local gateway running Ceph 20.2.4.
 They exclude scheduling, database checkpoints, client contention and
@@ -32,7 +66,7 @@ remote network latency. Two passes per setting provide a local comparison.
 They cannot establish a production throughput ceiling or the cost of
 renewal on another provider.
 
-## Individual passes
+### Individual passes
 
 Deadlines are offsets from the same starting instant. Latencies below
 refer to individual retention updates, in milliseconds.
@@ -46,7 +80,7 @@ refer to individual retention updates, in milliseconds.
 | 5 | 4 | 1705 | 41.57 | 9.89 | 5.08 | 8.06 | 11.30 |
 | 6 | 1 | 2040 | 157.39 | 40.80 | 4.81 | 7.68 | 10.32 |
 
-## Method
+### Method
 
 The fixture uses the same payload sizes and deterministic bytes as the
 [full CLI upload](scale.md#full-transfer). It writes 30,000 distinct
@@ -78,9 +112,9 @@ keeps one client and bounds outstanding operations for each pass.
 
 ## Running the benchmark
 
-The measurements above used compliance mode. To reproduce them, use commit
-`890f3583b3e6`. The current harness uses governance mode and records the mode
-in its result. Treat the two modes as separate measurements.
+The current harness uses governance mode with a concurrent reader. Use
+commit `890f3583b3e6` for the earlier compliance measurement. The workload
+changed, so the timings cannot isolate the cost of the lock mode.
 
 Run on Linux with Docker Compose and enough space for the isolated 96 GiB
 sparse Ceph volume. The command accepts no external storage endpoint.
@@ -93,7 +127,7 @@ target/release/xtask perf asset-retention
 The command prints the BLAKE3 digest and the path to the JSON artifact
 under `target/perf/runs` after successful teardown.
 
-## Evidence
+## Compliance evidence
 
 | Artifact | BLAKE3 |
 | --- | --- |

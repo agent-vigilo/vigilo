@@ -63,6 +63,7 @@ pub mod invocations;
 pub mod placement;
 pub mod resources;
 pub(crate) mod results;
+pub mod retention;
 pub mod setup;
 pub(crate) mod status;
 use std::time::Duration;

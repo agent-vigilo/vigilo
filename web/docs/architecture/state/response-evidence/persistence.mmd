@@ -45,8 +45,9 @@ flowchart TD
     verify -->|Yes| restore[Write original bytes in bounded blocks]
     commit --> retained[Preserve attempt and response reference]
     commit --> completed[Completed run with active shard routes]
-    completed --> inventory[Page dataset, plan and committed pack members]
-    inventory --> copy[Copy conditionally or verify existing archive]
+    completed --> inventory[Page dataset, pinned asset tree, plan and committed pack members]
+    inventory --> assets[Check inherited pages and every asset batch member]
+    assets --> copy[Copy conditionally or verify pinned version]
     copy --> verified{Bytes and membership verified?}
     verified -->|No| halt[Leave active location unchanged]
     verified -->|Yes| fence{Version, routes and checkpoint still current?}
@@ -54,5 +55,11 @@ flowchart TD
     fence -->|Yes| page{Last page?}
     page -->|No| progress[Save checkpoint]
     progress --> inventory
-    page -->|Yes| switchBinding[Commit verified location and keep source]
+    page -->|Yes| action{Pass completed}
+    action -->|Verify| done[Return verified inventory]
+    action -->|Copy| drill[Restart inventory on destination alone]
+    drill --> inventory
+    action -->|Restore or drill| audit{Destination protection verified?}
+    audit -->|No| halt
+    audit -->|Yes| switchBinding[Recheck fences and commit location, keep source]
     switchBinding -. Rollback verifies retained copy .-> inventory

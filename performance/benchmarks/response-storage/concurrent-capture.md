@@ -59,14 +59,31 @@ a correct original digest and passing Wasm score on the first attempt,
 a passing run gate and no outstanding upload reservations.
 
 After capture, the operator copies the completed run to another prefix
-in the same Ceph bucket. A fresh verification pass checks the inventory.
-A second run reads each archived member by its exact byte range, checks
+in the same Ceph bucket. Before switching the active location, a restore
+drill reads every pinned version using only the destination. A fresh
+verification pass then checks the active inventory. A second run uses
+the archive's version receipts to read each member by byte range, checks
 the range, bytes and digest, then returns it over HTTP to another worker.
 That worker scores the bytes again and publishes its own retained objects.
 This exercises replay through the test agent. It doesn't measure cold-tier
 retrieval or grant end users direct access to stored responses.
 
-### Measurements
+### Destination-only restore drill
+
+Each newly copied object costs one source GET, one conditional PUT, one
+verification GET and one destination-only GET before activation. The
+independent check after activation adds one more GET. One local qualification
+run verified all 360 archived responses and scored all 360 replays on their
+first attempt. Timings below are single observations, including the drill
+in the copy time.
+
+| Body | Objects | Bytes | Copy and drill (ms) | Independent check (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Binary | 13 | 52,512 | 1,456 | 287 |
+| PNG | 131 | 518,684,048 | 12,873 | 2,471 |
+| MP4 | 131 | 503,621,768 | 13,571 | 2,183 |
+
+### Baseline without a pre-activation drill
 
 Three independent clusters each ran the five-case check before the six
 120-case batches. Times include worker startup through observed chunk
