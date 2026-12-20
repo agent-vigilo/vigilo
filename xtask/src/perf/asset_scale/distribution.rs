@@ -3,6 +3,7 @@
 //! the exact inventory. Ceph owns protected versions for the campaign lifetime.
 //! Corpus generation, full correctness audits and cleanup are outside timings.
 mod codec;
+pub(super) mod selection;
 
 use std::{
     fs,

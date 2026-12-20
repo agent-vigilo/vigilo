@@ -53,3 +53,7 @@ updating retention with the additional cost of verifying every deadline.
 [Compare compressed archives, plain tar and indexed volumes](distribution.md)
 through packaging, verified Ceph transfers and complete dataset imports.
 See how volume size affects first-page latency and staging space.
+
+[Compare selective downloads and reuse](selection.md) for shared media,
+sparse edits, interrupted transfers and offline recovery. See which
+costs remain when the dataset verifies retained assets.

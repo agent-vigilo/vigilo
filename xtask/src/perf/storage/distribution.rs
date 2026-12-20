@@ -87,18 +87,52 @@ impl Reader {
             .map(File::create_new)
             .transpose()?
             .map(BufWriter::new);
+        self.transfer(r, None, |chunk| {
+            if let Some(out) = file.as_mut() {
+                out.write_all(chunk)?;
+            }
+            Ok(())
+        })?;
+        if let Some(out) = file.as_mut() {
+            out.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Pin both transfer modes to the protected version. A partial body
+    /// requires the caller to verify each member against its signed digest.
+    pub(in crate::perf) fn transfer(
+        &self,
+        r: &Receipt,
+        range: Option<(u64, u64)>,
+        mut accept: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let (start, len) = range.unwrap_or((0, r.bytes));
+        let end = start.checked_add(len).context("range overflow")?;
+        ensure!(len > 0 && end <= r.bytes, "invalid volume range");
         self.runtime.block_on(async {
-            let mut get = self
+            let mut request = self
                 .client
                 .get_object()
                 .bucket(BUCKET)
                 .key(&r.key)
-                .version_id(&r.version)
-                .send()
-                .await?;
+                .version_id(&r.version);
+            if range.is_some() {
+                request = request.range(format!("bytes={start}-{}", end - 1));
+            }
+            let mut get = request.send().await?;
+            if range.is_some() {
+                super::verify_range(
+                    get.content_range(),
+                    get.content_length(),
+                    start,
+                    end - 1,
+                    r.bytes,
+                )?;
+            }
             ensure!(
                 get.version_id() == Some(r.version.as_str())
-                    && get.content_length() == Some(r.bytes as i64)
+                    && get.content_length() == Some(len as i64)
                     && get.object_lock_mode() == Some(&ObjectLockMode::Governance)
                     && get
                         .object_lock_retain_until_date()
@@ -109,17 +143,14 @@ impl Reader {
             let mut bytes = 0;
             while let Some(chunk) = get.body.try_next().await? {
                 bytes += chunk.len() as u64;
-                ensure!(bytes <= r.bytes, "excess volume bytes");
-                hash.update(&chunk);
-                if let Some(out) = file.as_mut() {
-                    out.write_all(&chunk)?;
+                ensure!(bytes <= len, "excess volume bytes");
+                if range.is_none() {
+                    hash.update(&chunk);
                 }
-            }
-            if let Some(out) = file.as_mut() {
-                out.flush()?;
+                accept(&chunk)?;
             }
             ensure!(
-                bytes == r.bytes && hash.finalize().to_hex().as_str() == r.digest,
+                bytes == len && (range.is_some() || hash.finalize().to_hex().as_str() == r.digest),
                 "corrupt volume"
             );
             Ok(())

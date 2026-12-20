@@ -124,6 +124,30 @@ fn owned_packs(entries: &BTreeMap<String, Value>, owner: &str) -> Result<BTreeSe
 }
 
 impl History {
+    /// Isolate the data read after catalog resolution. Check each requested
+    /// range against the original asset, without the distribution origin.
+    pub(super) fn read_assets(&self, reader: &Reader, f: &Fixture) -> Result<Value> {
+        let mut bytes = 0;
+        let start = std::time::Instant::now();
+        for i in 0..8 {
+            let hash = &f.digests[i * f.count() / 8];
+            let loc = self.entries.get(hash).context("missing location")?;
+            let obj = &loc["object"];
+            let data = reader.get_range(
+                obj["key"].as_str().context("key")?,
+                obj["byte_count"].as_u64().context("size")?,
+                loc["offset"].as_u64().context("offset")?,
+                f.bytes as u64,
+            )?;
+            ensure!(
+                blake3::hash(&data).to_hex().as_str() == hash,
+                "wrong native asset"
+            );
+            bytes += data.len();
+        }
+        Ok(json!({"gets":8,"bytes":bytes,"seconds":start.elapsed().as_secs_f64()}))
+    }
+
     pub fn verify(
         &mut self,
         db: &mut Client,

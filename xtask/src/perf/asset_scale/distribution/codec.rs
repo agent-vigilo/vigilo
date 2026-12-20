@@ -49,15 +49,15 @@ pub(super) enum Layout {
 pub(super) struct Part {
     pub bytes: u64,
     pub digest: String,
-    members: Vec<Member>,
+    pub(super) members: Vec<Member>,
 }
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct Member {
-    name: String,
-    bytes: usize,
-    digest: String,
+pub(super) struct Member {
+    pub(super) name: String,
+    pub(super) bytes: usize,
+    pub(super) digest: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    range: Option<(u64, u64)>,
+    pub(super) range: Option<(u64, u64)>,
 }
 
 pub(super) fn digest(file: &Path) -> Result<String> {
@@ -73,7 +73,7 @@ enum Sink {
     Direct(Output),
 }
 
-struct Volume {
+pub(super) struct Volume {
     sink: Sink,
     members: Vec<Member>,
     raw: usize,
@@ -89,7 +89,7 @@ fn append_tar(out: &mut tar::Builder<impl Write>, name: &str, bytes: &[u8]) -> R
 }
 
 impl Volume {
-    fn new(dest: &Path, layout: Layout) -> Result<Self> {
+    pub(super) fn new(dest: &Path, layout: Layout) -> Result<Self> {
         let writer = BufWriter::with_capacity(256 << 10, File::create_new(dest)?);
         let sink = match layout {
             Layout::PlainTar => Sink::Plain(tar::Builder::new(writer)),
@@ -107,7 +107,7 @@ impl Volume {
         })
     }
 
-    fn append(&mut self, name: String, bytes: &[u8], gzip: bool) -> Result<()> {
+    pub(super) fn append(&mut self, name: String, bytes: &[u8], gzip: bool) -> Result<()> {
         let range = match &mut self.sink {
             Sink::Archive(out) => {
                 append_tar(out, &name, bytes)?;
@@ -143,7 +143,7 @@ impl Volume {
         Ok(())
     }
 
-    fn finish(self, dest: &Path) -> Result<Part> {
+    pub(super) fn finish(self, dest: &Path) -> Result<Part> {
         match self.sink {
             Sink::Plain(t) => t.into_inner()?.flush()?,
             Sink::Archive(t) => t.into_inner()?.finish()?.flush()?,

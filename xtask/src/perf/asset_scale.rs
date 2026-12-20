@@ -29,6 +29,8 @@ use super::{
 enum Profile {
     /// Compare companion volumes through a complete CLI import.
     Distribution,
+    /// Compare collection selection, recovery and reuse across releases.
+    Selection,
     /// Ten thousand cases, repeated edits, recovery and shared paths.
     Matrix,
     /// Thirty thousand independent 2 MiB files and a one percent edit.
@@ -57,6 +59,7 @@ pub(super) fn execute(args: Args) -> Result<u8> {
     let binary = fs::canonicalize(args.bin)?;
     let digest = artifact::digest_file(&binary)?;
     let name = match args.profile {
+        Profile::Selection => return distribution::selection::execute(binary, digest),
         Profile::Distribution => return distribution::execute(binary, digest),
         Profile::Matrix => "asset-scale-matrix",
         Profile::Transfer => "asset-scale-transfer",
@@ -157,7 +160,7 @@ pub(super) fn execute(args: Args) -> Result<u8> {
             };
             run(Fixture::new(6, 32, 3, false), "warmup", &[], "")?;
             match args.profile {
-                Profile::Distribution => unreachable!(),
+                Profile::Distribution | Profile::Selection => unreachable!(),
                 Profile::Matrix => {
                     run(
                         Fixture::new(3, 1024, 3, false),
