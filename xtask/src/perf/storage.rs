@@ -42,6 +42,7 @@ use super::{
     service::ServiceHarness,
 };
 
+mod distribution;
 pub(super) mod retention;
 
 pub(super) const PARALLEL: usize = 4;

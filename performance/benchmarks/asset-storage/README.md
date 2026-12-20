@@ -47,3 +47,9 @@ the cost of exact reuse with publishing a changed dataset.
 [Measure Ceph Object Lock extensions](retention.md) on 30,000 pinned
 versions with one, four and eight requests in flight. Compare the cost of
 updating retention with the additional cost of verifying every deadline.
+
+## Evaluator case distribution
+
+[Compare compressed archives, plain tar and indexed volumes](distribution.md)
+through packaging, verified Ceph transfers and complete dataset imports.
+See how volume size affects first-page latency and staging space.

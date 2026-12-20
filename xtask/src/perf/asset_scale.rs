@@ -1,6 +1,7 @@
 //! Production case asset publication benchmarks. Keep source generation,
 //! evidence verification and exact fixture cleanup outside CLI measurement.
 //! Transfer size and source cardinality are separate opt-in campaigns.
+mod distribution;
 mod fixture;
 mod measure;
 mod oracle;
@@ -26,6 +27,8 @@ use super::{
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 enum Profile {
+    /// Compare companion volumes through a complete CLI import.
+    Distribution,
     /// Ten thousand cases, repeated edits, recovery and shared paths.
     Matrix,
     /// Thirty thousand independent 2 MiB files and a one percent edit.
@@ -54,6 +57,7 @@ pub(super) fn execute(args: Args) -> Result<u8> {
     let binary = fs::canonicalize(args.bin)?;
     let digest = artifact::digest_file(&binary)?;
     let name = match args.profile {
+        Profile::Distribution => return distribution::execute(binary, digest),
         Profile::Matrix => "asset-scale-matrix",
         Profile::Transfer => "asset-scale-transfer",
         Profile::Paths => "asset-scale-paths",
@@ -153,6 +157,7 @@ pub(super) fn execute(args: Args) -> Result<u8> {
             };
             run(Fixture::new(6, 32, 3, false), "warmup", &[], "")?;
             match args.profile {
+                Profile::Distribution => unreachable!(),
                 Profile::Matrix => {
                     run(
                         Fixture::new(3, 1024, 3, false),

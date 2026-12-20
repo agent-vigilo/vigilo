@@ -25,11 +25,12 @@ pub(super) struct Fixture {
     pub bytes: usize,
     pub width: usize,
     pub shared: bool,
+    pub prompt: String,
     renamed: bool,
     pub digests: Vec<String>,
 }
 
-fn path(i: usize) -> String {
+pub(super) fn path(i: usize) -> String {
     format!("files/{}/{}", i / 1024, i)
 }
 
@@ -41,6 +42,7 @@ impl Fixture {
             bytes,
             width,
             shared,
+            prompt: "Describe the source".into(),
             renamed: false,
             digests: Vec::new(),
         }
@@ -55,7 +57,7 @@ impl Fixture {
         self.digests.iter().map(String::as_str).collect()
     }
     pub fn case(&self, row: usize) -> Value {
-        let mut case = json!({"id":Uuid::from_u128(row as u128+1),"task_type":"generation","input":{"prompt":"Describe the source"}});
+        let mut case = json!({"id":Uuid::from_u128(row as u128+1),"task_type":"generation","input":{"prompt":self.prompt}});
         for i in row * self.width..((row + 1) * self.width).min(self.paths) {
             let pos = i % self.width;
             let path = if self.renamed && i == 0 {

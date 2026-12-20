@@ -417,7 +417,10 @@ impl ServiceHarness {
             &format!("VIGILO_PERF_PROJECT={project}\nVIGILO_PERF_RUN_ID={run_id}\n"),
         )?;
         let mut compose_args = compose_args(&compose_file, &environment_file, &project);
-        if run_id.starts_with("asset-scale-transfer-") || run_id.starts_with("asset-retention-") {
+        if run_id.starts_with("asset-scale-transfer-")
+            || run_id.starts_with("asset-retention-")
+            || run_id.starts_with("evaluator-distribution-")
+        {
             compose_args.extend([
                 "--file".into(),
                 root.join("infra/performance/asset-scale.yml")
