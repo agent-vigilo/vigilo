@@ -95,20 +95,47 @@ async fn overdue_work_is_paged_and_a_crashed_claim_is_recoverable(pool: PgPool) 
     sqlx::query("INSERT INTO storage_retention(source,owner_id,binding,object_key,version_id,byte_count,retain_until,check_at)
         SELECT 'response',gen_random_uuid(),$1,i::text,'v1',12,$2,$3 FROM generate_series(1,65) i")
         .bind(&binding).bind(at-DAY).bind(at-DAY-LEAD).execute(&pool).await?;
+    for sql in [
+        "DELETE FROM storage_retention",
+        "TRUNCATE storage_retention",
+        "UPDATE storage_retention SET version_id='other'",
+        "UPDATE storage_retention SET retain_until=retain_until-1",
+    ] {
+        let denied = sqlx::query(sql).execute(&pool).await.unwrap_err();
+        assert_eq!(
+            denied.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("42501"),
+            "{sql}"
+        );
+    }
     let first = claim(&pool, &binding, at, Uuid::now_v7()).await?;
     assert_eq!(first.len(), 64);
-    let second = claim(&pool, &binding, at, Uuid::now_v7()).await?;
-    assert_eq!(second.len(), 1);
+    // A second worker can complete the tail while the full page is stranded.
+    // Both sizes have the same database budget, including the recovery pass.
+    for (cutoff, expected) in [(at, 1), (at + DAY, 64)] {
+        let token = Uuid::now_v7();
+        let (result, statements) =
+            crate::db::workflows::run_shard_summary::test_support::record_queries(async {
+                let jobs = claim(&pool, &binding, cutoff, token).await?;
+                assert_eq!(jobs.len(), expected);
+                for job in &jobs {
+                    assert_eq!(job.retain_until, at - DAY);
+                    assert_eq!(first.iter().any(|old| old.id == job.id), cutoff != at);
+                }
+                let verified = jobs
+                    .iter()
+                    .map(|job| (job.id, cutoff + WINDOW))
+                    .collect::<Vec<_>>();
+                checkpoint(&pool, token, &verified).await
+            })
+            .await;
+        result?;
+        assert_eq!(statements.len(), 2, "{statements:?}");
+    }
     assert!(
-        first
-            .iter()
-            .all(|r| r.id != second[0].id && r.retain_until < at)
-    );
-    assert_eq!(
         claim(&pool, &binding, at + DAY, Uuid::now_v7())
             .await?
-            .len(),
-        64
+            .is_empty()
     );
     Ok(())
 }

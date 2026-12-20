@@ -15,9 +15,10 @@ flowchart TD
     get -->|"Missing, unauthorized, exhausted"| reject
     ready -->|"Publish"| ledger["Commit receipt with ownership"]
     daily["Coordinator startup and daily check"] --> audit{"Bucket protections and lifecycle verified?"}
-    audit -->|"Yes"| claim["Claim due versions in bounded pages"]
+    audit -->|"Yes"| claim["Claim up to 64 due versions"]
     ledger --> claim
-    claim --> extend["Check exact version, extend if needed<br/>verify governance deadline and length"]
+    claim --> extend["Check up to four versions at a time<br/>verify existing or extended protection"]
     extend -->|"Verified"| checkpoint["Checkpoint deadline and next check<br/>30 days before expiry"]
-    extend -->|"Failure"| retry["Alert and retry after claim expiry"]
+    extend -->|"Failure"| retry["Alert and leave failed versions pending"]
+    retry -->|"After five-minute claim expires"| claim
     audit -->|"No"| failed["Alert and recheck configuration"]

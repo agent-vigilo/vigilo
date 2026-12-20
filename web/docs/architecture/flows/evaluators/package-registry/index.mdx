@@ -178,8 +178,10 @@ HTTPS destinations are links, including destinations authored as images.
 
 [Removal](../set-state/) hides the archive, README, Wasm, bundled files
 and publication evidence from new requests. It cannot recall copies already
-downloaded. The release retains every canonical object without an expiry.
-Upload cleanup only reclaims abandoned attempts and spent markers.
+downloaded. Published versions keep their original signatures and storage
+references. The coordinator [renews protection](/docs/architecture/case-storage/#keeping-versions-protected)
+on the same object versions while the release is hidden. Cleanup can reclaim
+abandoned attempts and spent markers. It cannot purge a published release.
 
 A plan that pinned the release before removal can finish staging it.
 Publishing the ready plan hands execution to the cell and releases the

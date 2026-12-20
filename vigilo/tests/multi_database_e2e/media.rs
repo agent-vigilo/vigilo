@@ -152,7 +152,12 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
         if !streamed {
             verify_operator_cleanup(&cluster, run, &attempts[0].0, &data.repeat(count)).await?;
             // Keep the nested storage SDK futures off the test thread stack.
-            Box::pin(verify_storage_transfer(&cluster, run, &attempts[0].0)).await?;
+            Box::pin(verify_hidden_release_recovery(
+                &cluster,
+                run,
+                &attempts[0].0,
+            ))
+            .await?;
         }
         let mut keys = std::collections::BTreeSet::new();
         for (metadata, score) in attempts {
@@ -292,6 +297,56 @@ async fn verify_operator_cleanup(
         .unwrap_err();
     assert_eq!(error.raw_response().unwrap().status().as_u16(), 404);
     assert_eq!(cleanup().await?, 0);
+    Ok(())
+}
+
+/// Archive and restore must operate on the run's pins even when the scorer
+/// is unavailable for new work. A registry restore cannot rewrite the outcome.
+async fn verify_hidden_release_recovery(
+    cluster: &E2eFixture,
+    run: Uuid,
+    metadata: &Value,
+) -> anyhow::Result<()> {
+    use vigilo::operations::{
+        Client,
+        Config,
+        Error,
+        evaluators::{
+            EvaluatorId,
+            Options,
+            State,
+        },
+    };
+    let client = Client::new(Config::new(cluster.config.primary_url.clone()))?;
+    let registry = client.evaluators("fixture", Options::default())?;
+    let id = EvaluatorId::parse("fixture/response-resource:0.1.0")?;
+    let release = registry.inspect(&id).await?;
+    // The archive drill moves the run to another shard. Use the fixture's
+    // child process so both database URLs stay isolated from parallel tests.
+    let read = || {
+        run_vigilo_json(
+            &cluster.config,
+            PRIMARY_ALIAS,
+            "single-default",
+            ["run", "results", &run.to_string()],
+        )
+    };
+    let results = read()?;
+    assert_eq!(results["data"]["results"]["evaluator_result_count"], 5);
+    assert!(results["data"]["results"]["scorecard"].is_object());
+    registry
+        .set_state(&id, State::Removed, Some("pause new evaluations".into()))
+        .await?;
+    assert!(matches!(
+        registry.inspect(&id).await,
+        Err(Error::EvaluatorNotFound(_))
+    ));
+    assert_eq!(read()?, results);
+    Box::pin(verify_storage_transfer(cluster, run, metadata)).await?;
+    assert_eq!(read()?, results);
+    registry.restore(&id, "review complete").await?;
+    assert_eq!(registry.inspect(&id).await?.id, release.id);
+    assert_eq!(read()?, results);
     Ok(())
 }
 

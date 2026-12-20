@@ -179,6 +179,10 @@ It cannot start a new run or test. Its ID stays reserved. Republishing cannot
 restore it. Existing plans keep their pinned files, and historical results and
 exports stay available to authorized readers.
 
+Vigilo has no purge command. Cleanup skips published releases, including
+hidden ones. Keep the [retention checks](/docs/architecture/case-storage/#keeping-versions-protected)
+running so the archive and its files stay protected.
+
 Restoration brings back the same files, signatures and previous state. For
 example, a yanked version stays yanked. A version affected by publisher key
 compromise always returns disabled. Removal and restoration each require a

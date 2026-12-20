@@ -399,8 +399,9 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     let a = a?;
     let b = b?;
     assert_eq!(a.evaluator.id, b.evaluator.id);
+    let proof = evaluator.publication_evidence(&request.evaluator).await?;
     assert!(matches!(
-        evaluator.publication_evidence(&request.evaluator).await?,
+        proof,
         Some(vigilo::operations::evaluators::PublicationEvidence::Publisher { .. })
     ));
     assert_eq!(a.archive.blake3, archive_digest.to_hex().to_string());
@@ -409,23 +410,6 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         a.archive.revision.mode,
         vigilo::operations::evaluators::ProtectionMode::Governance
     );
-    // Only the winning release qualifies, including every extracted file.
-    if std::env::var("VIGILO_BLOB_TEST_ENDPOINT")?.starts_with("http://127.0.0.1:") {
-        use vigilo::operations::retention::renew_page;
-        let first = renew_page(pool, &storage.toml).await?;
-        assert_eq!(first.failed, 0);
-        assert_eq!(first.verified, 2 + a.files.len());
-        assert_eq!(first.expired, 0);
-        assert!(!first.full_page);
-        let second = renew_page(pool, &storage.toml).await?;
-        assert_eq!((second.verified, second.failed), (0, 0));
-        let deadline: i64 = sqlx::query_scalar(
-            "SELECT min(retain_until) FROM storage_retention WHERE source='release'",
-        )
-        .fetch_one(pool)
-        .await?;
-        assert!(deadline >= a.archive.revision.retain_until + 357 * 86400);
-    }
     let archive_key = format!("{}/{}", storage.prefix, a.archive.key);
     assert_eq!(storage.read(&archive_key).await?, archive);
     let wasm = storage
@@ -486,6 +470,40 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         "preflight performed no object writes"
     );
 
+    evaluator
+        .set_state(
+            &request.evaluator,
+            vigilo::operations::evaluators::State::Removed,
+            Some("withdraw release".into()),
+        )
+        .await?;
+    assert!(matches!(
+        evaluator.inspect(&request.evaluator).await,
+        Err(Error::EvaluatorNotFound(_))
+    ));
+    assert!(
+        evaluator
+            .publication_evidence(&request.evaluator)
+            .await?
+            .is_none()
+    );
+    // Only the winning release qualifies, including every extracted file.
+    if std::env::var("VIGILO_BLOB_TEST_ENDPOINT")?.starts_with("http://127.0.0.1:") {
+        use vigilo::operations::retention::renew_page;
+        let first = renew_page(pool, &storage.toml).await?;
+        assert_eq!(first.failed, 0);
+        assert_eq!(first.verified, 2 + a.files.len());
+        assert_eq!(first.expired, 0);
+        assert!(!first.full_page);
+        let second = renew_page(pool, &storage.toml).await?;
+        assert_eq!((second.verified, second.failed), (0, 0));
+        let deadline: i64 = sqlx::query_scalar(
+            "SELECT min(retain_until) FROM storage_retention WHERE source='release'",
+        )
+        .fetch_one(pool)
+        .await?;
+        assert!(deadline >= a.archive.revision.retain_until + 357 * 86400);
+    }
     // Keep the independent S3 scenarios off the same async test stack.
     Box::pin(cleanup_attempts(
         pool,
@@ -497,6 +515,44 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     ))
     .await?;
     assert_eq!(storage.read(&archive_key).await?, archive);
+    evaluator
+        .restore(&request.evaluator, "review completed")
+        .await?;
+    request.fingerprint.clone_from(&a.fingerprint);
+    let PackagePreflight::Published(restored) = disabled.begin_upload(&request).await? else {
+        anyhow::bail!("restore lost the published release")
+    };
+    assert_eq!(restored.evaluator.id, a.evaluator.id);
+    assert_eq!(
+        serde_json::to_value(evaluator.publication_evidence(&request.evaluator).await?)?,
+        serde_json::to_value(proof)?
+    );
+    for (original, current) in [(&a.archive, &restored.archive), (&a.wasm, &restored.wasm)]
+        .into_iter()
+        .chain(
+            a.files
+                .iter()
+                .map(|(path, file)| (file, &restored.files[path])),
+        )
+    {
+        assert_eq!(
+            serde_json::to_value(original)?,
+            serde_json::to_value(current)?
+        );
+        let bytes = storage
+            .s3
+            .get_object()
+            .bucket(&storage.bucket)
+            .key(format!("{}/{}", storage.prefix, current.key))
+            .version_id(&current.revision.id)
+            .send()
+            .await?
+            .body
+            .collect()
+            .await?
+            .into_bytes();
+        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), original.blake3);
+    }
     Box::pin(hosted_isolation(pool, storage)).await
 }
 

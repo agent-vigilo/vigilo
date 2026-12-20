@@ -188,7 +188,12 @@ async fn forward(
         "content-range",
     ] {
         if let Some(value) = response.headers().get(header) {
-            metadata.push_str(&format!("{header}: {}\r\n", value.to_str()?));
+            let value = if selected == 6 && header == "x-amz-object-lock-retain-until-date" {
+                "2000-01-01T00:00:00Z"
+            } else {
+                value.to_str()?
+            };
+            metadata.push_str(&format!("{header}: {value}\r\n"));
         }
     }
     let bytes = response.bytes().await?;

@@ -640,6 +640,17 @@ async fn ceph_fault_contract() -> anyhow::Result<()> {
             proxy.count() == 2,
             "lost PUT response was not reconciled by one GET"
         );
+        // Match the receipt to the expired deadline so the failure proves
+        // expiry independently of the guard against shortened protection.
+        let mut expired = r.clone();
+        expired.revision.as_mut().unwrap().retain_until = 946684800;
+        proxy.set(6);
+        expect_kind(
+            store.read(&expired, Budget::standard(), &cancel).await,
+            ErrorKind::MissingGovernanceRetention,
+        )?;
+        proxy.set(0);
+        store.read(&expired, Budget::standard(), &cancel).await?;
         proxy.set(1);
         expect_kind(
             store.read(&r, Budget::standard(), &cancel).await,

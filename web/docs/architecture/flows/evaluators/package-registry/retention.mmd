@@ -3,6 +3,8 @@ flowchart TD
     Hide --> Block[Block new downloads, tests and plans]
     Hide --> Keep[Retain archive, Wasm, files and signatures]
     Keep --> Pinned[Existing plans can finish staging]
+    Keep --> Renew[Continue renewing the pinned versions]
+    Keep --> Results[Completed results and scorecards remain readable]
     Keep --> Restore[Authorized restore with reason]
     Restore --> Check{Key compromise?}
     Check -->|Yes| Disabled[Visible and disabled]

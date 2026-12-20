@@ -209,6 +209,11 @@ If you schedule maintenance yourself, call
 including any former locations holding retained copies. Repeat while
 `full_page` is true. Inspect `failed` and `expired` even on a successful call.
 
+After downtime, restart the coordinator and review its checkpoint logs.
+Each page claims up to 64 versions and checks up to four at a time.
+Successful checks advance independently of failed ones. A restarted worker
+can verify an extension that reached storage before the database recorded it.
+
 A missed deadline is a protection gap. Reads reject expired protection.
 A subsequent check can extend a surviving version, but cannot recover
 deleted bytes or undo the gap. A delete marker or a new upload at the same

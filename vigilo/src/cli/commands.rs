@@ -473,6 +473,20 @@ mod tests {
     #[test]
     fn evaluator_visibility_commands_require_explicit_restoration_and_bounded_history() {
         let id = "acme/score:1.0.0";
+        let cli = TestCli::command();
+        let evaluator = cli.find_subcommand("evaluator").unwrap();
+        assert!(evaluator.find_subcommand("purge").is_none());
+        let remove = [
+            "vigilo",
+            "evaluator",
+            "set-state",
+            id,
+            "removed",
+            "--state-reason",
+            "review",
+        ];
+        assert!(TestCli::try_parse_from(remove).is_ok());
+        assert!(TestCli::try_parse_from(remove.into_iter().chain(["--purge"])).is_err());
         assert!(TestCli::try_parse_from(["vigilo", "evaluator", "cleanup", "removed"]).is_err());
         assert!(TestCli::try_parse_from(["vigilo", "evaluator", "restore", id]).is_err());
         assert!(
