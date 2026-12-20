@@ -133,7 +133,7 @@ async fn signed_storage_reads_require_the_configured_tls_floor() -> anyhow::Resu
         reference.revision = Some(contracts::case_storage::StorageVersion {
             binding: owner.binding_hash()?,
             id: "tls".into(),
-            mode: contracts::case_storage::ProtectionMode::Compliance,
+            mode: contracts::case_storage::ProtectionMode::Governance,
             retain_until: 4070908800,
         });
         let store = owner.reader(limits.clone(), budget, &cancel).await?;
@@ -166,7 +166,7 @@ async fn signed_storage_reads_require_the_configured_tls_floor() -> anyhow::Resu
             assert_eq!(fields.next(), Some("http/1.1"));
             assert!(request.contains("\r\nauthorization: aws4-hmac-sha256 "));
             socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nx-amz-version-id: tls\r\nx-amz-object-lock-mode: COMPLIANCE\r\nx-amz-object-lock-retain-until-date: 2099-01-01T00:00:00Z\r\nConnection: close\r\n\r\ndata")
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nx-amz-version-id: tls\r\nx-amz-object-lock-mode: GOVERNANCE\r\nx-amz-object-lock-retain-until-date: 2099-01-01T00:00:00Z\r\nConnection: close\r\n\r\ndata")
                 .await?;
             socket.shutdown().await?;
             Ok(true)
@@ -324,6 +324,21 @@ async fn signed_storage_contract() -> anyhow::Result<()> {
             .await?;
         let pin = pinned.revision.as_ref().expect("missing immutable version");
         assert!(pin.current());
+        let stored = client
+            .head_object()
+            .bucket(&cfg.bucket)
+            .key(&key)
+            .version_id(&pin.id)
+            .send()
+            .await?;
+        assert_eq!(
+            stored.object_lock_mode(),
+            Some(&aws_sdk_s3::types::ObjectLockMode::Governance)
+        );
+        assert_eq!(
+            stored.object_lock_retain_until_date().map(|d| d.secs()),
+            Some(pin.retain_until)
+        );
         let retry = store
             .create(&r, input(&data), Budget::standard(), &cancel)
             .await?;
@@ -478,7 +493,7 @@ async fn signed_storage_contract() -> anyhow::Result<()> {
             reopened
                 .create(&unprotected, input(&data), Budget::standard(), &cancel)
                 .await,
-            ErrorKind::MissingComplianceRetention,
+            ErrorKind::MissingGovernanceRetention,
         )?;
         let mut unpinned_pack = pack.clone();
         unpinned_pack.revision = None;

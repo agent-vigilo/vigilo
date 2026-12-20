@@ -95,7 +95,7 @@ enum PerfCommand {
     AssetCatalog,
     /// Measure publication, catalog routing and pinned asset replay on PostgreSQL and Ceph.
     AssetPublication,
-    /// Measure compliance retention extensions on 30,000 versioned Ceph objects.
+    /// Measure governance retention extensions on 30,000 versioned Ceph objects.
     AssetRetention,
     /// Verify the production dataset CLI on disposable PostgreSQL and Ceph.
     AssetScale(asset_scale::Args),

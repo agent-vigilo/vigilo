@@ -405,6 +405,10 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     ));
     assert_eq!(a.archive.blake3, archive_digest.to_hex().to_string());
     assert_eq!(a.archive.bytes, archive.len() as u64);
+    assert_eq!(
+        a.archive.revision.mode,
+        vigilo::operations::evaluators::ProtectionMode::Governance
+    );
     let archive_key = format!("{}/{}", storage.prefix, a.archive.key);
     assert_eq!(storage.read(&archive_key).await?, archive);
     let wasm = storage

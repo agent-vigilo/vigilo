@@ -140,12 +140,12 @@ impl S3Transport {
         let version = StorageVersion {
             binding: self.binding.clone(),
             id: id.unwrap_or_default(),
-            mode: ProtectionMode::Compliance,
+            mode: ProtectionMode::Governance,
             retain_until: until,
         };
         version
             .validate()
-            .map_err(|_| StorageError::new(ErrorKind::MissingComplianceRetention))?;
+            .map_err(|_| StorageError::new(ErrorKind::MissingGovernanceRetention))?;
         Ok(version)
     }
 
@@ -170,9 +170,9 @@ impl S3Transport {
         expected: Option<&StorageVersion>,
     ) -> Result<StorageVersion> {
         if result.delete_marker() == Some(true)
-            || result.object_lock_mode() != Some(&ObjectLockMode::Compliance)
+            || result.object_lock_mode() != Some(&ObjectLockMode::Governance)
         {
-            return Err(StorageError::new(ErrorKind::MissingComplianceRetention));
+            return Err(StorageError::new(ErrorKind::MissingGovernanceRetention));
         }
         let actual = self.version(
             result.version_id.clone(),
@@ -188,7 +188,7 @@ impl S3Transport {
             return Err(StorageError::new(ErrorKind::Corrupt));
         }
         if !actual.current() {
-            return Err(StorageError::new(ErrorKind::MissingComplianceRetention));
+            return Err(StorageError::new(ErrorKind::MissingGovernanceRetention));
         }
         Ok(expected.cloned().unwrap_or(actual))
     }
@@ -408,7 +408,7 @@ impl Transport for S3Transport {
         let mut request = self.client.put_object();
         if !probe {
             request = request
-                .object_lock_mode(ObjectLockMode::Compliance)
+                .object_lock_mode(ObjectLockMode::Governance)
                 .object_lock_retain_until_date(DateTime::from_secs(until))
                 .checksum_algorithm(aws_sdk_s3::types::ChecksumAlgorithm::Crc32);
         }
@@ -522,7 +522,7 @@ impl Transport for S3Transport {
             .version_id()
             .filter(|id| !id.is_empty() && *id != "null")
             .map(str::to_owned)
-            .ok_or_else(|| StorageError::new(ErrorKind::MissingComplianceRetention))
+            .ok_or_else(|| StorageError::new(ErrorKind::MissingGovernanceRetention))
     }
     async fn delete_object(&self, key: &str, version: &str) -> Result<()> {
         self.client

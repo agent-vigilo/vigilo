@@ -240,7 +240,7 @@ async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
              WHERE appended.upload_id=$2 AND appended.kind='segment' AND appended.acknowledged"
         ).bind(id).bind(revision).fetch_one(&db).await?;
         ensure!((reused,fresh)==(i64::from(count/10),1),"append did not reuse every complete segment");
-        let held:String=sqlx::query_scalar("SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND kind='source' AND NOT cleaned AND reference #>> '{revision,mode}'='compliance'").bind(abandoned).fetch_one(&db).await?;
+        let held:String=sqlx::query_scalar("SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND kind='source' AND NOT cleaned AND reference #>> '{revision,mode}'='governance'").bind(abandoned).fetch_one(&db).await?;
         client.head_object().bucket(env("VIGILO_BLOB_TEST_BUCKET")?).key(format!("{prefix}/{held}")).send().await?;
         let remaining:i64=sqlx::query_scalar("SELECT count(*) FROM dataset_upload_objects WHERE upload_id=$1 AND kind='segment' AND NOT cleaned").bind(abandoned).fetch_one(&db).await?;
         ensure!(remaining==0,"shared segments retained abandoned claims");
@@ -722,7 +722,7 @@ async fn asset_publications(
     .await?;
     ensure!(
         !cleanup.status.success(),
-        "cleanup ignored compliance protection"
+        "cleanup ignored governance protection"
     );
     let owned: bool = sqlx::query_scalar(
         "SELECT NOT cleaned FROM dataset_upload_objects WHERE upload_id=$1 AND object_key=$2",

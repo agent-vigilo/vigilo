@@ -50,7 +50,7 @@ Every metadata reference uses these fields:
 | `hash_scheme` | `blake3-256`. |
 | `digest` | 64 lowercase hex characters; BLAKE3 of exact object bytes. |
 | `byte_count` | Exact positive byte count. |
-| `revision` | Null while planning a write. A published object records the storage binding hash (`binding`), opaque version `id` (1–1,024 UTF-8 bytes), `mode` (`compliance`) and `retain_until` (Unix seconds). The recorded deadline is a lower bound so operators can extend protection in place. |
+| `revision` | Null while planning a write. A published object records the storage binding hash (`binding`), opaque version `id` (1–1,024 UTF-8 bytes), `mode` (`governance`) and `retain_until` (Unix seconds). The recorded deadline is a lower bound so operators can extend protection in place. |
 
 Buckets, endpoints, credentials, and signed URLs are not stored fields. Dataset and
 plan publication use atomic conditional object creation at unique attempt keys,

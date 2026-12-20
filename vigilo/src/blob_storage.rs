@@ -65,7 +65,7 @@ pub(crate) enum ErrorKind {
     Conflict,
     Corrupt,
     Unsupported,
-    MissingComplianceRetention,
+    MissingGovernanceRetention,
     Transient,
     Timeout,
     Cancelled,

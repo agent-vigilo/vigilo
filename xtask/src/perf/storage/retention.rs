@@ -1,6 +1,6 @@
 //! Measure version-specific Object Lock extensions on disposable Ceph.
-//! The harness owns the whole volume. Compliance-protected versions cannot
-//! be removed individually. No external bucket or credentials are accepted.
+//! The harness tears down its own volume and never requests a retention
+//! bypass. No external bucket or credentials are accepted.
 //! Verify a sentinel before timing, every deadline between passes and all
 //! payloads before publishing any samples.
 
@@ -80,7 +80,7 @@ async fn create(client: &Client, ordinal: usize, until: DateTime) -> Result<Vers
         .bucket(BUCKET)
         .key(ordinal.to_string())
         .if_none_match("*")
-        .object_lock_mode(ObjectLockMode::Compliance)
+        .object_lock_mode(ObjectLockMode::Governance)
         .object_lock_retain_until_date(until)
         .body(ByteStream::from(payload(ordinal)))
         .send()
@@ -100,7 +100,7 @@ async fn extend(client: &Client, version: &Version, until: DateTime) -> Result<(
         .version_id(&version.id)
         .retention(
             ObjectLockRetention::builder()
-                .mode(ObjectLockRetentionMode::Compliance)
+                .mode(ObjectLockRetentionMode::Governance)
                 .retain_until_date(until)
                 .build(),
         )
@@ -119,7 +119,7 @@ async fn verify(client: &Client, version: &Version, until: DateTime) -> Result<(
         .await?;
     ensure!(
         head.version_id.as_deref() == Some(version.id.as_str())
-            && head.object_lock_mode == Some(ObjectLockMode::Compliance)
+            && head.object_lock_mode == Some(ObjectLockMode::Governance)
             && head.object_lock_retain_until_date == Some(until)
             && head.content_length == Some(BYTES as i64),
         "version, retention or length mismatch at {}",
@@ -231,7 +231,7 @@ async fn campaign(client: &Client) -> Result<Value> {
         .send()
         .await
         .err()
-        .context("compliance deletion succeeded")?;
+        .context("governance deletion succeeded")?;
     ensure!(
         denied
             .raw_response()
@@ -275,7 +275,7 @@ async fn campaign(client: &Client) -> Result<Value> {
     .await?;
     Ok(
         json!({"schema":"asset-retention/v1","objects":COUNT,"bytes_per_object":BYTES,
-        "initial_days":7,"samples":samples}),
+        "mode":"governance","initial_days":7,"samples":samples}),
     )
 }
 

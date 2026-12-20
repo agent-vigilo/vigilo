@@ -256,7 +256,7 @@ fn references_require_explicit_nulls_and_fail_closed_on_location_and_identity() 
     value.revision = Some(StorageVersion {
         binding: "a".repeat(64),
         id: String::new(),
-        mode: ProtectionMode::Compliance,
+        mode: ProtectionMode::Governance,
         retain_until: 1,
     });
     assert!(value.validate(&FormatLimits::default()).is_err());
@@ -1375,7 +1375,7 @@ fn immutable_version_requires_exact_scope_and_a_real_provider_id() {
     let version = StorageVersion {
         binding: "a".repeat(64),
         id: "opaque/=+".into(),
-        mode: ProtectionMode::Compliance,
+        mode: ProtectionMode::Governance,
         retain_until: i64::MAX,
     };
     assert!(version.current());
@@ -1408,7 +1408,10 @@ fn immutable_version_requires_exact_scope_and_a_real_provider_id() {
     };
     assert!(expired.validate().is_ok());
     assert!(!expired.current());
-    let mut governance = serde_json::to_value(version).unwrap();
-    governance["mode"] = "governance".into();
-    assert!(serde_json::from_value::<StorageVersion>(governance).is_err());
+    let mut receipt = serde_json::to_value(version).unwrap();
+    assert_eq!(receipt["mode"], "governance");
+    for mode in ["compliance", "disabled", ""] {
+        receipt["mode"] = mode.into();
+        assert!(serde_json::from_value::<StorageVersion>(receipt.clone()).is_err());
+    }
 }

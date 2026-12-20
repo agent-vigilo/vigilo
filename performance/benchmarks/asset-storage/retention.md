@@ -76,7 +76,11 @@ keeps one client and bounds outstanding operations for each pass.
   invalidates the campaign. The fixture removes its own disposable volume
   during teardown. It never attempts to expire the protected dataset.
 
-## Reproduce
+## Running the benchmark
+
+The measurements above used compliance mode. To reproduce them, use commit
+`890f3583b3e6`. The current harness uses governance mode and records the mode
+in its result. Treat the two modes as separate measurements.
 
 Run on Linux with Docker Compose and enough space for the isolated 96 GiB
 sparse Ceph volume. The command accepts no external storage endpoint.

@@ -106,7 +106,7 @@ pub struct StorageVersion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProtectionMode {
-    Compliance,
+    Governance,
 }
 
 impl StorageVersion {

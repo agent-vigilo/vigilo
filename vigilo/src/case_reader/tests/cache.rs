@@ -116,7 +116,7 @@ async fn every_reference_field_and_physical_binding_isolated() {
     revision.revision = Some(crate::contracts::case_storage::StorageVersion {
         binding: "a".repeat(64),
         id: "different-revision".into(),
-        mode: crate::contracts::case_storage::ProtectionMode::Compliance,
+        mode: crate::contracts::case_storage::ProtectionMode::Governance,
         retain_until: i64::MAX,
     });
     assert!(read(&scope, &f, &revision).await.is_err());

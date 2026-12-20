@@ -7,7 +7,7 @@ CREATE FUNCTION vigilo_pin_matches(plan jsonb, written jsonb) RETURNS boolean
 LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
     SELECT plan = written OR (
         plan->'revision' = 'null'::jsonb AND plan-'revision' = written-'revision'
-        AND written #>> '{revision,mode}' = 'compliance'
+        AND written #>> '{revision,mode}' = 'governance'
         AND written #>> '{revision,binding}' ~ '^[0-9a-f]{64}$'
         AND length(written #>> '{revision,id}') BETWEEN 1 AND 1024
         AND written #>> '{revision,id}' <> 'null'
@@ -48,7 +48,7 @@ CREATE TABLE run_storage_versions (
     PRIMARY KEY (tenant_id,run_id,binding,object_key),
     FOREIGN KEY (tenant_id,run_id) REFERENCES runs(tenant_id,id) ON DELETE RESTRICT,
     CHECK ((reference->>'key'=object_key AND reference #>> '{revision,binding}'=binding
-        AND reference #>> '{revision,mode}'='compliance') IS TRUE)
+        AND reference #>> '{revision,mode}'='governance') IS TRUE)
 );
 CREATE TRIGGER retain_record BEFORE UPDATE OR DELETE ON run_storage_versions
 FOR EACH ROW EXECUTE FUNCTION vigilo_reject_record_change();

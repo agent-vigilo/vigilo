@@ -331,7 +331,7 @@ startup rather than silently rotating the existing user's keys.
 Both local stacks create a versioned Ceph bucket with Object Lock enabled.
 Readiness fails for an existing bucket without these capabilities. Keep that
 bucket intact and select a fresh `DEV_S3_BUCKET` for a new disposable stack.
-Retained test versions use seven days of compliance protection. A key-only
+Retained test versions use seven days of governance protection. A key-only
 delete can hide a version without freeing space. Destroying a disposable
 volume destroys the entire store, including protected records.
 `DEV_S3_*` settings configure the development endpoint and its credentials.

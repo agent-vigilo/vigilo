@@ -222,7 +222,13 @@ async fn exercise_assets(
         body(assets.respond(path(&url), None, &cancel).await?).await?,
         b"one"
     );
-    assert_eq!(descriptor["files"][file]["revision"]["mode"], "compliance");
+    for object in [
+        &descriptor["archive"],
+        &descriptor["wasm"],
+        &descriptor["files"][file],
+    ] {
+        assert_eq!(object["revision"]["mode"], "governance");
+    }
 
     let archive = assets.url(&v1, None, true)?;
     let readme = assets.url(&v1, Some("README.md"), true)?;

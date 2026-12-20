@@ -207,7 +207,7 @@ async fn original_response_follows_recovery_and_never_returns_decoded_or_adjacen
     copy.revision = Some(crate::contracts::case_storage::StorageVersion {
         binding: binding.clone(),
         id: "restored-version".into(),
-        mode: crate::contracts::case_storage::ProtectionMode::Compliance,
+        mode: crate::contracts::case_storage::ProtectionMode::Governance,
         retain_until: 1_900_000_000,
     });
     sqlx::query("INSERT INTO run_storage_versions VALUES($1,$2,$3,$4,$5)")
@@ -279,7 +279,7 @@ async fn original_response_follows_recovery_and_never_returns_decoded_or_adjacen
                     .await?;
             } else {
                 let header = format!(
-                    "HTTP/1.1 206 Partial Content\r\nx-amz-version-id: restored-version\r\nx-amz-object-lock-mode: COMPLIANCE\r\nx-amz-object-lock-retain-until-date: 2099-01-01T00:00:00Z\r\nContent-Length: {}\r\nContent-Range: bytes 5-{end}/{}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 206 Partial Content\r\nx-amz-version-id: restored-version\r\nx-amz-object-lock-mode: GOVERNANCE\r\nx-amz-object-lock-retain-until-date: 2099-01-01T00:00:00Z\r\nContent-Length: {}\r\nContent-Range: bytes 5-{end}/{}\r\nConnection: close\r\n\r\n",
                     body.len(),
                     pack.len()
                 );

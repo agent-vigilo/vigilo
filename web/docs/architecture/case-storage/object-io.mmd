@@ -2,7 +2,7 @@ flowchart TD
     request["Caller-owned reference and finite budget"] --> admission["Validate owner, limits, and reference<br/>reserve the operation’s shared resources"]
     admission --> operation{"Operation"}
     operation -->|"Create"| stage["Spool input through fixed buffer<br/>verify exact length and BLAKE3"]
-    stage --> put["Conditional PUT with compliance retention"]
+    stage --> put["Conditional PUT with governance retention"]
     put --> outcome{"Result"}
     outcome -->|"Created, conflict, or transient response loss"| get["GET pinned version or reconcile lost receipt<br/>within remaining request allowance"]
     outcome -->|"Cancelled or deadline"| uncertain["Release local resources<br/>retain exact-key reconciliation ownership"]

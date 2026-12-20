@@ -292,7 +292,7 @@ async fn corrupt_truncated_excess_length_and_revision_fail_closed() {
     revision.revision = Some(StorageVersion {
         binding: "a".repeat(64),
         id: "v1".into(),
-        mode: ProtectionMode::Compliance,
+        mode: ProtectionMode::Governance,
         retain_until: i64::MAX,
     });
     assert_eq!(
@@ -302,7 +302,7 @@ async fn corrupt_truncated_excess_length_and_revision_fail_closed() {
     fake.0.lock().unwrap().revision = Some(StorageVersion {
         binding: "a".repeat(64),
         id: "v1".into(),
-        mode: ProtectionMode::Compliance,
+        mode: ProtectionMode::Governance,
         retain_until: i64::MAX,
     });
     assert_eq!(

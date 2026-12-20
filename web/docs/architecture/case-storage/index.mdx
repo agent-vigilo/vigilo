@@ -178,18 +178,25 @@ stay outside durable references and do not change evaluator or SQL policy.
 ## Immutability and Publication
 
 Use a versioned bucket with **Object Lock enabled** for each storage binding.
-Vigilo requests seven days of compliance retention on each new retained object.
+Vigilo requests seven days of governance retention on each new retained object.
 This covers dataset segments, assets, catalogs, run plans, response packs and
 evaluator artifacts. Capability probes and temporary upload markers are disposable.
 A presigned evaluator upload must pass version-specific protection and byte
 verification before publication.
 
 **Extend retention before it expires.** The seven days cover the initial write.
-Operators must extend compliance retention on the same versions and keep
+Operators must extend governance retention on the same versions and keep
 expiration rules off record storage. Vigilo checks the live deadline during
 reads and rejects missing or expired protection. Expiration does not authorize
 deletion. A delete marker or a new upload at the same key leaves the pinned
 version readable.
+
+**Keep governance bypass out of runtime credentials.** A storage administrator
+with [bypass permission](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html)
+can shorten retention or delete a protected version. Exclude
+`s3:BypassGovernanceRetention` and legal hold administration from application
+and cleanup roles. Vigilo never requests a bypass. A legal hold blocks
+deletion even when the caller has governance bypass permission.
 
 Grant writers permission to set retention and readers permission to read exact
 versions and their retention metadata. Cleanup needs version listing and

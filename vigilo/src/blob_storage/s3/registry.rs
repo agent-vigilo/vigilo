@@ -114,7 +114,7 @@ impl S3Transport {
             .key(self.key(key)?)
             .content_length(i64::try_from(length)?)
             .if_none_match("*")
-            .object_lock_mode(ObjectLockMode::Compliance)
+            .object_lock_mode(ObjectLockMode::Governance)
             .object_lock_retain_until_date(DateTime::from_secs(until))
             .checksum_algorithm(aws_sdk_s3::types::ChecksumAlgorithm::Crc32)
             .body(body)
@@ -159,7 +159,16 @@ impl S3Transport {
         );
         let until = deadline();
         let pin = self.version(head.version_id, until)?;
-        if head.object_lock_mode.as_ref() != Some(&ObjectLockMode::Compliance)
+        // A staged upload can be unprotected, but never change an existing
+        // protection mode or ask storage to bypass retention.
+        anyhow::ensure!(
+            matches!(
+                head.object_lock_mode.as_ref(),
+                None | Some(ObjectLockMode::Governance)
+            ),
+            "unexpected retention mode on staged archive"
+        );
+        if head.object_lock_mode.is_none()
             || head
                 .object_lock_retain_until_date
                 .as_ref()
@@ -173,7 +182,7 @@ impl S3Transport {
                 .version_id(&pin.id)
                 .retention(
                     aws_sdk_s3::types::ObjectLockRetention::builder()
-                        .mode(aws_sdk_s3::types::ObjectLockRetentionMode::Compliance)
+                        .mode(aws_sdk_s3::types::ObjectLockRetentionMode::Governance)
                         .retain_until_date(DateTime::from_secs(until))
                         .build(),
                 )
