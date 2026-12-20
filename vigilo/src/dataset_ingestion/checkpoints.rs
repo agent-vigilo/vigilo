@@ -179,16 +179,17 @@ impl<'a> Uploader<'a> {
         let files = std::mem::take(&mut self.pending);
         self.payload_bytes = 0;
         self.metadata_bytes = 2;
-        let objects: Vec<_> = files.iter().map(|f| f.object.clone()).collect();
+        let mut objects: Vec<_> = files.iter().map(|f| f.object.clone()).collect();
         let mut first = 0;
         while first < files.len() {
             ensure!(!self.cancel.is_cancelled(), "dataset upload cancelled");
             let started = Instant::now();
             let admitted_deadline = started + Duration::from_secs(ADMISSION_SECONDS);
-            let states = checkpoint::plan(self.db, self.lease, &objects[first..]).await?;
+            let states = checkpoint::reserve(self.db, self.lease, &objects[first..]).await?;
             let mut end = first;
             let mut changed = false;
-            for (file, state) in files[first..].iter().zip(states) {
+            for (file, (state, reference)) in files[first..].iter().zip(states) {
+                objects[end].reference.0 = reference;
                 if state == checkpoint::WriteState::Missing {
                     let budget = transfer_budget(admitted_deadline);
                     let rebuild = self.rebuild(file);
@@ -199,7 +200,8 @@ impl<'a> Uploader<'a> {
                     };
                     // create verifies the exact complete remote bytes, including
                     // reconciliation after a lost response or conditional conflict.
-                    self.store
+                    objects[end].reference.0 = self
+                        .store
                         .create(
                             &file.object.reference,
                             Box::new(std::io::Cursor::new(bytes)),

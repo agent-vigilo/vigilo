@@ -157,6 +157,7 @@ pub(crate) async fn advance(
     intent: &Intent,
     before: &Cursor,
     after: &Cursor,
+    copies: &[ObjectRef],
 ) -> Result<()> {
     let mut tx = db.begin().await?;
     let current: Option<i64> = sqlx::query_scalar(
@@ -175,6 +176,17 @@ pub(crate) async fn advance(
         fingerprint(&routes(&mut tx, run).await?)? == intent.routes,
         "shard placement changed"
     );
+    if !copies.is_empty() {
+        let keys = copies.iter().map(|o| o.key.as_str()).collect::<Vec<_>>();
+        sqlx::query("INSERT INTO run_storage_versions (tenant_id,run_id,binding,object_key,reference)
+            SELECT $1,$2,$3,o->>'key',o FROM jsonb_array_elements($4) o ORDER BY o->>'key' ON CONFLICT DO NOTHING")
+            .bind(run.tenant_id).bind(run.run_id).bind(&intent.target).bind(Json(copies)).execute(&mut *tx).await?;
+        let saved = versions(&mut tx, run.tenant_id, run.run_id, &intent.target, &keys).await?;
+        ensure!(
+            copies.iter().all(|o| saved.get(&o.key) == Some(o)),
+            "destination version changed"
+        );
+    }
     let result = sqlx::query(
         "UPDATE run_storage_transfers SET checkpoint=$6 WHERE tenant_id=$1
         AND run_id=$2 AND operation_id=$3 AND intent=$4 AND checkpoint=$5",
@@ -399,4 +411,54 @@ impl Run {
         }
         Ok(objects)
     }
+}
+
+/// Fetch a bounded page of physical identities without modifying source evidence.
+pub(crate) async fn versions(
+    db: &mut PgConnection,
+    tenant: Uuid,
+    run: Uuid,
+    binding: &str,
+    keys: &[&str],
+) -> Result<std::collections::BTreeMap<String, ObjectRef>> {
+    ensure!(keys.len() <= 8, "invalid storage receipt page");
+    let rows = sqlx::query_as::<_, (String, Json<ObjectRef>)>(
+        "SELECT object_key,reference FROM run_storage_versions
+        WHERE tenant_id=$1 AND run_id=$2 AND binding=$3 AND object_key=ANY($4)",
+    )
+    .bind(tenant)
+    .bind(run)
+    .bind(binding)
+    .bind(keys)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|(k, Json(o))| (k, o)).collect())
+}
+
+pub(crate) fn physical(
+    logical: &ObjectRef,
+    binding: &str,
+    copies: &std::collections::BTreeMap<String, ObjectRef>,
+) -> Result<ObjectRef> {
+    if logical
+        .revision
+        .as_ref()
+        .is_some_and(|v| v.binding == binding)
+    {
+        return Ok(logical.clone());
+    }
+    let saved = copies
+        .get(&logical.key)
+        .context("missing storage version")?;
+    let mut plan = logical.clone();
+    plan.revision = None;
+    ensure!(
+        saved.matches_plan(&plan)
+            && saved
+                .revision
+                .as_ref()
+                .is_some_and(|v| v.binding == binding),
+        "invalid copy receipt"
+    );
+    Ok(saved.clone())
 }

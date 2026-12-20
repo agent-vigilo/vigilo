@@ -27,7 +27,7 @@ struct State {
     lost_response: bool,
     bad_download: Option<Vec<u8>>,
     wrong_length: bool,
-    revision: Option<String>,
+    revision: Option<StorageVersion>,
     stall: bool,
     cleanup_error: bool,
 }
@@ -35,7 +35,13 @@ struct State {
 struct Fake(Arc<Mutex<State>>);
 #[async_trait]
 impl Transport for Fake {
-    async fn put(&self, reference: &ObjectRef, path: &Path, _: usize, _: Duration) -> Result<()> {
+    async fn put(
+        &self,
+        reference: &ObjectRef,
+        path: &Path,
+        _: usize,
+        _: Duration,
+    ) -> Result<Option<StorageVersion>> {
         let bytes = tokio::fs::read(path).await.map_err(StorageError::io)?;
         let mut s = self.0.lock().unwrap();
         s.calls.push(format!("put:{}", reference.key));
@@ -50,7 +56,7 @@ impl Transport for Fake {
             s.lost_response = false;
             return Err(StorageError::new(ErrorKind::Transient));
         }
-        Ok(())
+        Ok(None)
     }
     async fn get(&self, reference: &ObjectRef, _: Duration) -> Result<Download> {
         let mut s = self.0.lock().unwrap();
@@ -104,7 +110,13 @@ impl Transport for Fake {
             )),
         })
     }
-    async fn delete_object(&self, key: &str) -> Result<()> {
+    fn validate_read(&self, _: &ObjectRef) -> std::result::Result<(), StorageError> {
+        Ok(())
+    }
+    async fn disposable_version(&self, _key: &str) -> std::result::Result<String, StorageError> {
+        Ok("fixture".into())
+    }
+    async fn delete_object(&self, key: &str, _version: &str) -> Result<()> {
         let mut s = self.0.lock().unwrap();
         s.calls.push(format!("delete:{key}"));
         if s.cleanup_error {
@@ -277,12 +289,22 @@ async fn corrupt_truncated_excess_length_and_revision_fail_closed() {
     );
     fake.0.lock().unwrap().wrong_length = false;
     let mut revision = r.clone();
-    revision.revision = Some("v1".into());
+    revision.revision = Some(StorageVersion {
+        binding: "a".repeat(64),
+        id: "v1".into(),
+        mode: ProtectionMode::Compliance,
+        retain_until: i64::MAX,
+    });
     assert_eq!(
         kind(store.read(&revision, Budget::standard(), &cancel).await).kind,
         ErrorKind::Corrupt
     );
-    fake.0.lock().unwrap().revision = Some("v1".into());
+    fake.0.lock().unwrap().revision = Some(StorageVersion {
+        binding: "a".repeat(64),
+        id: "v1".into(),
+        mode: ProtectionMode::Compliance,
+        retain_until: i64::MAX,
+    });
     assert_eq!(
         bytes(
             &store

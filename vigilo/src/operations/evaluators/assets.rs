@@ -319,13 +319,17 @@ impl PackageAssets {
         let s3 = store.transport().await.map_err(Error::Dependency)?;
         let (reader, length, media, permit): (Pin<Box<dyn AsyncRead + Send>>, _, _, _) =
             if member == Some(README) {
-                let bytes = s3
-                    .registry_read(&object.key, object.bytes)
+                let mut bytes = Vec::new();
+                let (digest, _) = s3
+                    .registry_copy(
+                        &object.key,
+                        object.bytes,
+                        Some(&object.revision),
+                        &mut bytes,
+                    )
                     .await
                     .map_err(Error::Dependency)?;
-                if bytes.len() as u64 != object.bytes
-                    || blake3::hash(&bytes).to_hex().as_str() != object.blake3
-                {
+                if bytes.len() as u64 != object.bytes || digest.to_hex().as_str() != object.blake3 {
                     return Err(Error::Conflict("evaluator asset digest differs"));
                 }
                 let base = self.release_url(&path.id, path.public);
@@ -346,8 +350,8 @@ impl PackageAssets {
             } else {
                 let file = tempfile::tempfile().map_err(|error| Error::Dependency(error.into()))?;
                 let mut file = tokio::fs::File::from_std(file);
-                let digest = s3
-                    .registry_copy(&object.key, object.bytes, &mut file)
+                let (digest, _) = s3
+                    .registry_copy(&object.key, object.bytes, Some(&object.revision), &mut file)
                     .await
                     .map_err(Error::Dependency)?;
                 if digest.to_hex().as_str() != object.blake3 {

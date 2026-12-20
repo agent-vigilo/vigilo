@@ -304,7 +304,7 @@ To verify service restart persistence, set `VIGILO_BLOB_TEST_RESTART_CONTAINER`
 to the exact disposable Ceph container name and select `signed_storage_contract`.
 This test restarts that container, so run it without other users of that service.
 For AWS acceptance, set the endpoint variable to `aws`, select
-`signed_storage_contract`, and supply a disposable general-purpose bucket,
+`signed_storage_contract`, and supply a disposable general-purpose bucket with Object Lock enabled,
 `VIGILO_BLOB_TEST_REGION`, and credentials scoped to that test namespace. Temporary
 credentials also use `VIGILO_BLOB_TEST_SESSION_TOKEN`. Do not set the restart
 container variable for AWS. A local Ceph pass does not establish AWS acceptance
@@ -328,7 +328,12 @@ to host clients. Data survives container recreation and ordinary `down`;
 `down -v` deletes it. Changing credentials for an initialized volume fails
 startup rather than silently rotating the existing user's keys.
 
-Ceph supplies local object storage for immutable case segments and manifests.
+Both local stacks create a versioned Ceph bucket with Object Lock enabled.
+Readiness fails for an existing bucket without these capabilities. Keep that
+bucket intact and select a fresh `DEV_S3_BUCKET` for a new disposable stack.
+Retained test versions use seven days of compliance protection. A key-only
+delete can hide a version without freeing space. Destroying a disposable
+volume destroys the entire store, including protected records.
 `DEV_S3_*` settings configure the development endpoint and its credentials.
 Each provider is validated through the same
 [storage contract](https://agentvigilo.com/docs/architecture/case-storage/);

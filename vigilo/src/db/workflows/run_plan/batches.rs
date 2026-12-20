@@ -68,12 +68,20 @@ fn same(a: &Object, b: &Object) -> bool {
         && a.level == b.level
         && a.range_start == b.range_start
         && a.range_end == b.range_end
-        && a.reference.0 == b.reference.0
+        && a.reference.matches_plan(&b.reference)
 }
 
 /// Register all keys atomically and return replay states in input order. A
 /// conflicting key or logical slot rolls back every new row in the group.
 pub(crate) async fn plan(db: &PgPool, lease: Lease, objects: &[Object]) -> Result<Vec<bool>> {
+    Ok(reserve(db, lease, objects)
+        .await?
+        .into_iter()
+        .map(|o| o.acknowledged)
+        .collect())
+}
+
+pub(crate) async fn reserve(db: &PgPool, lease: Lease, objects: &[Object]) -> Result<Vec<Object>> {
     let argument = argument(objects)?;
     bounded(async {
         let mut tx = db.begin().await?;
@@ -116,7 +124,7 @@ pub(crate) async fn plan(db: &PgPool, lease: Lease, objects: &[Object]) -> Resul
             "run-plan replay changed reference or range"
         );
         tx.commit().await?;
-        Ok(old.iter().map(|o| o.acknowledged).collect())
+        Ok(old)
     })
     .await
 }
@@ -129,7 +137,7 @@ pub(crate) async fn acknowledge(db: &PgPool, lease: Lease, objects: &[Object]) -
         let mut tx = db.begin().await?;
         guard(&mut tx, lease).await?;
         let old: Vec<Object> = sqlx::query_as(LOCK).bind(lease.run_id).bind(Json(&argument)).fetch_all(&mut *tx).await?;
-        ensure!(old.len() == objects.len() && old.iter().zip(objects).all(|(a,b)| same(a,b)), "plan acknowledgement changed or missing reference");
+        ensure!(old.len() == objects.len() && old.iter().zip(objects).all(|(a,b)| same(b,a) && (!a.acknowledged || a.reference==b.reference)), "plan acknowledgement changed or missing reference");
         if old.iter().any(|o| o.kind == "chunks") {
             let start: i32 = sqlx::query_scalar("SELECT chunk_cursor FROM run_plans WHERE run_id=$1").bind(lease.run_id).fetch_one(&mut *tx).await?;
             let mut cursor = start;
@@ -147,9 +155,8 @@ pub(crate) async fn acknowledge(db: &PgPool, lease: Lease, objects: &[Object]) -
                 ensure!(n == 1, "run chunk progress changed");
             }
         }
-        let keys: Vec<_> = objects.iter().map(|o| &o.object_key).collect();
-        let changed = sqlx::query("UPDATE run_plan_objects SET acknowledged=true WHERE run_id=$1 AND object_key=ANY($2) AND NOT acknowledged")
-            .bind(lease.run_id).bind(keys).execute(&mut *tx).await?.rows_affected();
+        let changed = sqlx::query("UPDATE run_plan_objects a SET acknowledged=true,reference=o.reference FROM jsonb_to_recordset($2) AS o(object_key text,reference jsonb) WHERE a.run_id=$1 AND a.object_key=o.object_key AND NOT a.acknowledged")
+            .bind(lease.run_id).bind(Json(&argument)).execute(&mut *tx).await?.rows_affected();
         ensure!(changed as usize == old.iter().filter(|o| !o.acknowledged).count(), "plan acknowledgement count changed");
         tx.commit().await?;
         Ok(())

@@ -1,10 +1,15 @@
 //! PostgreSQL regressions for bounded plan-file publication and recovery authority.
 use super::*;
 
+/// Nine independent gate files must be registered before the first PUT.
+async fn independent_gates(db: &PgPool) -> Fixture {
+    Fixture::with_size(db, 900, 100, 256).await
+}
+
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn gate_files_share_a_durable_registration_statement(db: PgPool) {
-    let f = Fixture::new(&db).await;
+    let f = independent_gates(&db).await;
     sqlx::raw_sql("CREATE TABLE gate_groups(n bigint); CREATE FUNCTION count_gate_group() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS(SELECT 1 FROM inserted WHERE kind='gates') THEN INSERT INTO gate_groups SELECT count(*) FROM inserted WHERE kind='gates'; END IF; RETURN NULL; END $$; CREATE TRIGGER count_gate_group AFTER INSERT ON run_plan_objects REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT EXECUTE FUNCTION count_gate_group();")
         .execute(&db).await.unwrap();
     let lease = claim(&db, f.plan.run_id).await.unwrap();
@@ -17,6 +22,22 @@ async fn gate_files_share_a_durable_registration_statement(db: PgPool) {
         groups,
         vec![9],
         "bounded gate files should register together"
+    );
+    sqlx::query("TRUNCATE gate_groups")
+        .execute(&db)
+        .await
+        .unwrap();
+    let chained = Fixture::new(&db).await;
+    let lease = claim(&db, chained.plan.run_id).await.unwrap();
+    chained.prepare(&db, lease).await.unwrap();
+    let groups: Vec<i64> = sqlx::query_scalar("SELECT n FROM gate_groups ORDER BY n")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        groups,
+        vec![3, 3, 3],
+        "group independent pages at each chain depth"
     );
 }
 
@@ -64,7 +85,7 @@ async fn competing_admission_does_not_read_blobs_before_claim(db: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn interrupted_group_owns_every_file_before_put_and_replays_without_duplicates(db: PgPool) {
-    let f = Fixture::new(&db).await;
+    let f = independent_gates(&db).await;
     let lease = claim(&db, f.plan.run_id).await.unwrap();
     f.memory.0.lock().unwrap().stop = Some("/gates/".into());
     assert!(f.prepare(&db, lease).await.is_err());
@@ -91,7 +112,7 @@ async fn interrupted_group_owns_every_file_before_put_and_replays_without_duplic
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn lost_group_ack_and_corrupt_acknowledged_file_cannot_publish(db: PgPool) {
-    let f = Fixture::new(&db).await;
+    let f = independent_gates(&db).await;
     let lease = claim(&db, f.plan.run_id).await.unwrap();
     sqlx::raw_sql("CREATE FUNCTION reject_gate_ack() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind='gates' AND NEW.acknowledged THEN RAISE EXCEPTION 'lost group acknowledgement'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_gate_ack BEFORE UPDATE ON run_plan_objects FOR EACH ROW EXECUTE FUNCTION reject_gate_ack();")
         .execute(&db).await.unwrap();
@@ -389,7 +410,7 @@ async fn missing_root_and_cancelled_metadata_reads_release_recovery_owner(db: Pg
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn slow_plan_group_checkpoints_verified_prefix_then_renews_remaining_work(db: PgPool) {
-    let f = Fixture::new(&db).await;
+    let f = independent_gates(&db).await;
     sqlx::raw_sql("CREATE TABLE gate_acks(n bigint); CREATE FUNCTION count_gate_ack() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS(SELECT 1 FROM updated WHERE kind='gates') THEN INSERT INTO gate_acks SELECT count(*) FROM updated WHERE kind='gates'; END IF; RETURN NULL; END $$; CREATE TRIGGER count_gate_ack AFTER UPDATE ON run_plan_objects REFERENCING NEW TABLE AS updated FOR EACH STATEMENT EXECUTE FUNCTION count_gate_ack();").execute(&db).await.unwrap();
     f.memory.0.lock().unwrap().delayed_put =
         Some(("/gates/".into(), std::time::Duration::from_secs(31)));

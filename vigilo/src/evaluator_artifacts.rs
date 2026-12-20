@@ -49,6 +49,7 @@ struct Generation {
     digest: String,
     byte_count: i64,
     state: String,
+    revision: Option<Json<crate::contracts::case_storage::StorageVersion>>,
 }
 
 impl Generation {
@@ -63,7 +64,7 @@ impl Generation {
             hash_scheme: HashScheme::Blake3,
             digest: self.digest.clone(),
             byte_count: self.byte_count.try_into()?,
-            revision: None,
+            revision: self.revision.as_ref().map(|p| p.0.clone()),
         };
         reference.validate(limits)?;
         Ok(reference)
@@ -92,10 +93,25 @@ pub(crate) async fn stage(
         let mut artifacts = BTreeMap::new();
         let mut staged = Vec::new();
         for generation in &generations {
-            artifacts.insert(generation.digest.clone(), generation.reference(limits)?);
+            let reference = generation.reference(limits)?;
             if generation.state == "staging" {
                 staged.push(generation);
+            } else {
+                let version = reference
+                    .revision
+                    .as_ref()
+                    .context("missing staged evaluator version")?;
+                ensure!(
+                    version.binding == binding,
+                    "staged evaluator storage changed"
+                );
+                // The stored deadline is a lower bound. After it passes, prove
+                // the renewal on the exact version before reusing the generation.
+                if !version.current() {
+                    store.read(&reference, budget, cancel).await?;
+                }
             }
+            artifacts.insert(generation.digest.clone(), reference);
         }
         if staged.is_empty() {
             return Ok(artifacts);
@@ -106,6 +122,7 @@ pub(crate) async fn stage(
             .collect::<Vec<_>>();
         let sources = sources(db, lease, &ids).await?;
         let registry = context.evaluator_registry_storage().await?;
+        let mut pins = Vec::new();
         for generation in &staged {
             let evaluator = identities[generation.digest.as_str()].0;
             let (source_binding, object) = sources
@@ -118,7 +135,7 @@ pub(crate) async fn stage(
             );
             let _admission = registry.stage_permit().await?;
             let bytes = registry.read_wasm(source_binding, object).await?;
-            store
+            let pinned = store
                 .create(
                     reference,
                     Box::new(std::io::Cursor::new(bytes)),
@@ -126,20 +143,22 @@ pub(crate) async fn stage(
                     cancel,
                 )
                 .await?;
+            pins.push(serde_json::json!({"id":generation.id,"revision":pinned.revision}));
+            artifacts.insert(generation.digest.clone(), pinned);
         }
         let mut tx = db.begin().await?;
         run_plan::guard(&mut tx, lease).await?;
-        let generations = staged.iter().map(|row| row.id).collect::<Vec<_>>();
         let marked = sqlx::query(
-            "UPDATE cell_evaluator_artifacts SET state = 'ready'
-             WHERE tenant_id = $1 AND id = ANY($2) AND state IN ('staging', 'ready')",
+            "UPDATE cell_evaluator_artifacts a SET state = 'ready',revision=p.revision
+             FROM jsonb_to_recordset($2) AS p(id uuid,revision jsonb)
+             WHERE a.tenant_id = $1 AND a.id=p.id AND (a.state='staging' OR (a.state='ready' AND a.revision=p.revision))",
         )
         .bind(lease.tenant_id)
-        .bind(&generations)
+        .bind(Json(pins))
         .execute(&mut *tx)
         .await?;
         ensure!(
-            marked.rows_affected() as usize == generations.len(),
+            marked.rows_affected() as usize == staged.len(),
             "staged evaluator ownership changed"
         );
         tx.commit().await?;
@@ -178,7 +197,7 @@ async fn pin(
                               THEN EXCLUDED.write_until ELSE cell_evaluator_artifacts.write_until END
          WHERE cell_evaluator_artifacts.byte_count = EXCLUDED.byte_count
            AND cell_evaluator_artifacts.storage_alias = EXCLUDED.storage_alias
-         RETURNING id, tenant_id, storage_alias, digest, byte_count, state"
+         RETURNING id, tenant_id, storage_alias, digest, byte_count, state, revision"
     ).bind(lease.tenant_id).bind(binding).bind(alias).bind(&digests).bind(&sizes).fetch_all(&mut *tx).await?;
     ensure!(
         rows.len() == identities.len(),
@@ -282,7 +301,7 @@ pub(crate) async fn evict(
               WHERE a.id = eligible.id AND a.idle_after <= statement_timestamp()
                 AND NOT EXISTS (SELECT 1 FROM cell_evaluator_pins p
                                  WHERE (p.tenant_id, p.artifact_id) = (a.tenant_id, a.id))
-             RETURNING a.id, a.tenant_id, a.storage_alias, a.digest, a.byte_count, a.state",
+             RETURNING a.id, a.tenant_id, a.storage_alias, a.digest, a.byte_count, a.state, a.revision",
         )
         .bind(&binding)
         .bind(i64::from(limit))

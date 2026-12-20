@@ -92,6 +92,42 @@ pub(crate) fn validate_digest(digest: &str) -> Result<()> {
     Ok(())
 }
 
+/// Evidence observed on the exact provider version during byte verification.
+/// The deadline is a lower bound. Renewals never rewrite old manifests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageVersion {
+    pub binding: String,
+    pub id: String,
+    pub mode: ProtectionMode,
+    pub retain_until: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtectionMode {
+    Compliance,
+}
+
+impl StorageVersion {
+    pub(crate) fn validate(&self) -> Result<()> {
+        validate_digest(&self.binding)?;
+        ensure!(
+            !self.id.is_empty()
+                && self.id != "null"
+                && self.id.len() <= 1024
+                && !self.id.chars().any(char::is_control)
+                && self.retain_until > 0,
+            "invalid object revision"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.validate().is_ok() && self.retain_until > chrono::Utc::now().timestamp()
+    }
+}
+
 /// Durable, non-secret object identity. Location credentials stay in configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,7 +139,7 @@ pub(crate) struct ObjectRef {
     pub(crate) digest: String,
     pub(crate) byte_count: u64,
     #[serde(deserialize_with = "required_nullable")]
-    pub(crate) revision: Option<String>,
+    pub(crate) revision: Option<StorageVersion>,
 }
 
 /// Byte-integrity proof bound to immutable bytes and a fixed reference snapshot.
@@ -146,6 +182,17 @@ fn required_nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 impl ObjectRef {
+    /// Compare a proposed write with a checkpoint without losing an existing pin.
+    pub(crate) fn matches_plan(&self, planned: &Self) -> bool {
+        self.storage_alias == planned.storage_alias
+            && self.key == planned.key
+            && self.schema == planned.schema
+            && self.hash_scheme == planned.hash_scheme
+            && self.digest == planned.digest
+            && self.byte_count == planned.byte_count
+            && (planned.revision.is_none() || self.revision == planned.revision)
+    }
+
     pub(crate) fn validate(&self, limits: &FormatLimits) -> Result<()> {
         ensure!(
             !self.storage_alias.is_empty()
@@ -174,12 +221,7 @@ impl ObjectRef {
             "object byte_count exceeds schema limit or is zero"
         );
         if let Some(revision) = &self.revision {
-            ensure!(
-                !revision.is_empty()
-                    && revision.len() <= 1024
-                    && !revision.chars().any(char::is_control),
-                "invalid object revision"
-            );
+            revision.validate()?;
         }
         Ok(())
     }

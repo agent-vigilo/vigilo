@@ -34,7 +34,9 @@ use tokio_util::sync::CancellationToken;
 use crate::contracts::case_storage::{
     FormatLimits,
     ObjectRef,
+    ProtectionMode,
     StorageFormat,
+    StorageVersion,
 };
 
 #[path = "blob_storage/config.rs"]
@@ -63,6 +65,7 @@ pub(crate) enum ErrorKind {
     Conflict,
     Corrupt,
     Unsupported,
+    MissingComplianceRetention,
     Transient,
     Timeout,
     Cancelled,
@@ -234,13 +237,15 @@ pub(crate) trait BlobStorage: Send + Sync {
 )]
 #[async_trait]
 pub(crate) trait Transport: Send + Sync {
+    /// Require the exact recorded identity before any application read.
+    fn validate_read(&self, reference: &ObjectRef) -> Result<()>;
     async fn put(
         &self,
         reference: &ObjectRef,
         path: &Path,
         buffer: usize,
         no_progress: Duration,
-    ) -> Result<()>;
+    ) -> Result<Option<StorageVersion>>;
     async fn get(&self, reference: &ObjectRef, no_progress: Duration) -> Result<Download>;
     async fn range(
         &self,
@@ -251,12 +256,17 @@ pub(crate) trait Transport: Send + Sync {
     ) -> Result<Download> {
         Err(StorageError::new(ErrorKind::Unsupported))
     }
-    async fn delete_object(&self, key: &str) -> Result<()>;
+    /// Resolve an unacknowledged write once before any DELETE. Ambiguous
+    /// histories must stay in the cleanup ledger for investigation.
+    async fn disposable_version(&self, _key: &str) -> Result<String> {
+        Err(StorageError::new(ErrorKind::Unsupported))
+    }
+    async fn delete_object(&self, key: &str, version: &str) -> Result<()>;
 }
 pub(crate) struct Download {
     pub reader: Reader,
     pub length: u64,
-    pub revision: Option<String>,
+    pub revision: Option<StorageVersion>,
 }
 
 pub(crate) struct Store<T> {
@@ -405,7 +415,7 @@ impl<T: Transport> Store<T> {
             {
                 Err(e) if e.kind == ErrorKind::Conflict => {}
                 Err(e) => return Err(e),
-                Ok(()) => return Err(StorageError::new(ErrorKind::Unsupported)),
+                Ok(_) => return Err(StorageError::new(ErrorKind::Unsupported)),
             }
             drop(different);
             let download = op
@@ -420,9 +430,14 @@ impl<T: Transport> Store<T> {
         if touched {
             // Even cancellation cannot skip exact probe cleanup. A failure names
             // the one key the operator must reconcile; no live data is deleted.
-            let cleanup =
-                tokio::time::timeout(Duration::from_secs(30), store.transport.delete_object(&key))
-                    .await;
+            let cleanup = tokio::time::timeout(Duration::from_secs(30), async {
+                match store.transport.disposable_version(&key).await {
+                    Ok(version) => store.transport.delete_object(&key, &version).await,
+                    Err(e) if e.kind == ErrorKind::Missing => Ok(()),
+                    Err(e) => Err(e),
+                }
+            })
+            .await;
             match cleanup {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => return Err(store.context(e, "cleanup probe", &reference, true)),
@@ -557,7 +572,7 @@ impl<T: Transport> BlobStorage for Store<T> {
         let result = async {
             self.validate(reference)?;
             // A recorded provider revision is a read identity, never a new write.
-            if reference.revision.is_some() {
+            if reference.revision.is_some() || reference.key.starts_with("capability-probes/") {
                 return Err(StorageError::new(ErrorKind::Invalid));
             }
             let mut op = Operation::new(budget, cancel)?;
@@ -584,8 +599,9 @@ impl<T: Transport> BlobStorage for Store<T> {
                     .await;
                 let put_failed = put.is_err();
                 let existing = put.as_ref().is_err_and(|e| e.kind == ErrorKind::Conflict);
+                let mut pinned = reference.clone();
                 match put {
-                    Ok(()) => {}
+                    Ok(version) => pinned.revision = version,
                     Err(e) if e.kind == ErrorKind::Conflict || e.kind == ErrorKind::Transient => {}
                     Err(e) => {
                         if e.kind == ErrorKind::Unauthorized || e.kind == ErrorKind::Unsupported {
@@ -595,13 +611,15 @@ impl<T: Transport> BlobStorage for Store<T> {
                     }
                 }
                 // Also reconcile a lost response before another conditional PUT.
-                match self.get_retry(reference, &mut op).await {
+                match self.get_retry(&pinned, &mut op).await {
                     Ok(download) => {
-                        let verification =
-                            self.verify_download(reference, download, None, &op).await;
+                        if pinned.revision.is_none() {
+                            pinned.revision.clone_from(&download.revision);
+                        }
+                        let verification = self.verify_download(&pinned, download, None, &op).await;
                         uncertain = false;
                         return match verification {
-                            Ok(()) => Ok(reference.clone()),
+                            Ok(()) => Ok(pinned),
                             Err(mut e) => {
                                 if e.kind == ErrorKind::Corrupt && existing {
                                     e.kind = ErrorKind::Conflict;
@@ -631,6 +649,7 @@ impl<T: Transport> BlobStorage for Store<T> {
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>> {
         self.validate(object)?;
+        self.transport.validate_read(object)?;
         if object.schema != StorageFormat::ResponsePack
             || length == 0
             || length > 4 * 1024 * 1024
@@ -713,9 +732,22 @@ impl<T: Transport> BlobStorage for Store<T> {
                         .map_err(|_| StorageError::new(ErrorKind::Local))
                 })
                 .await?;
+            let version = if let Some(pin) = &reference.revision {
+                self.transport.validate_read(reference)?;
+                pin.id.clone()
+            } else {
+                match op
+                    .request(self.transport.disposable_version(&reference.key))
+                    .await
+                {
+                    Ok(version) => version,
+                    Err(e) if e.kind == ErrorKind::Missing => return Ok(()),
+                    Err(e) => return Err(e),
+                }
+            };
             loop {
                 match op
-                    .request(self.transport.delete_object(&reference.key))
+                    .request(self.transport.delete_object(&reference.key, &version))
                     .await
                 {
                     Err(e) if e.kind == ErrorKind::Transient => op.backoff().await?,
@@ -735,6 +767,7 @@ impl<T: Transport> BlobStorage for Store<T> {
     ) -> Result<VerifiedFile> {
         let result = async {
             self.validate(reference)?;
+            self.transport.validate_read(reference)?;
             let mut op = Operation::new(budget, cancel)?;
             let _slot = op
                 .wait(async {

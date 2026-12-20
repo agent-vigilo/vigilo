@@ -77,7 +77,8 @@ impl Transport for Memory {
         path: &std::path::Path,
         _: usize,
         _: std::time::Duration,
-    ) -> std::result::Result<(), StorageError> {
+    ) -> std::result::Result<Option<crate::contracts::case_storage::StorageVersion>, StorageError>
+    {
         let delay = {
             let mut state = self.0.lock().unwrap();
             if state
@@ -104,7 +105,7 @@ impl Transport for Memory {
             s.stop = None;
             return Err(error(ErrorKind::Cancelled));
         }
-        Ok(())
+        Ok(None)
     }
     async fn get(
         &self,
@@ -131,7 +132,17 @@ impl Transport for Memory {
             reader: Box::new(std::io::Cursor::new(bytes)),
         })
     }
-    async fn delete_object(&self, key: &str) -> std::result::Result<(), StorageError> {
+    fn validate_read(&self, _: &ObjectRef) -> std::result::Result<(), StorageError> {
+        Ok(())
+    }
+    async fn disposable_version(&self, _key: &str) -> std::result::Result<String, StorageError> {
+        Ok("fixture".into())
+    }
+    async fn delete_object(
+        &self,
+        key: &str,
+        _version: &str,
+    ) -> std::result::Result<(), StorageError> {
         self.0.lock().unwrap().objects.remove(key);
         Ok(())
     }

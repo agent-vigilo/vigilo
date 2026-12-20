@@ -253,7 +253,12 @@ fn references_require_explicit_nulls_and_fail_closed_on_location_and_identity() 
     value.digest = "0".repeat(64);
     assert!(value.verify(SEGMENT, &FormatLimits::default()).is_err());
     let mut value = original.clone();
-    value.revision = Some(String::new());
+    value.revision = Some(StorageVersion {
+        binding: "a".repeat(64),
+        id: String::new(),
+        mode: ProtectionMode::Compliance,
+        retain_until: 1,
+    });
     assert!(value.validate(&FormatLimits::default()).is_err());
     let mut value = serde_json::to_value(&original).unwrap();
     value.as_object_mut().unwrap().remove("revision");
@@ -1363,4 +1368,47 @@ fn binding_uuid_vectors() {
             expected
         );
     }
+}
+
+#[test]
+fn immutable_version_requires_exact_scope_and_a_real_provider_id() {
+    let version = StorageVersion {
+        binding: "a".repeat(64),
+        id: "opaque/=+".into(),
+        mode: ProtectionMode::Compliance,
+        retain_until: i64::MAX,
+    };
+    assert!(version.current());
+    for invalid in [
+        String::new(),
+        "null".into(),
+        "bad\nversion".into(),
+        "x".repeat(1025),
+    ] {
+        assert!(
+            StorageVersion {
+                id: invalid,
+                ..version.clone()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+    assert!(
+        StorageVersion {
+            binding: "b".repeat(63),
+            ..version.clone()
+        }
+        .validate()
+        .is_err()
+    );
+    let expired = StorageVersion {
+        retain_until: 1,
+        ..version.clone()
+    };
+    assert!(expired.validate().is_ok());
+    assert!(!expired.current());
+    let mut governance = serde_json::to_value(version).unwrap();
+    governance["mode"] = "governance".into();
+    assert!(serde_json::from_value::<StorageVersion>(governance).is_err());
 }

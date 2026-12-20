@@ -87,6 +87,7 @@ pub enum OriginalResponse {
 pub(super) fn columns() -> serde_json::Value {
     serde_json::json!({
         "runs":["tenant_id","id","status","profile_hash"],
+        "run_storage_versions":["tenant_id","run_id","binding","object_key","reference"],
         "run_plans":["tenant_id","run_id","storage_binding_hash","recovered_binding_hash","storage_version","status","execution_requested"],
         "shard_placements":["tenant_id","run_id","run_shard","database_alias","write_epoch","route_version","status"],
         "database_placements":["alias","role","status"],
@@ -215,6 +216,25 @@ impl ResponseClient {
                 if self.route(caller, execution).await? != route {
                     return Err(Error::Conflict("response placement changed"));
                 }
+                let mut location = loc.clone();
+                if route.active != route.original {
+                    use crate::db::workflows::run_storage;
+                    let mut tx = scope::begin_read(&self.client.control, caller, execution.run_id)
+                        .await
+                        .map_err(database)?;
+                    let pins = run_storage::versions(
+                        &mut tx,
+                        caller.tenant_id(),
+                        execution.run_id,
+                        &route.active,
+                        &[&loc.object.key],
+                    )
+                    .await
+                    .map_err(Error::Dependency)?;
+                    tx.commit().await.map_err(database)?;
+                    location.object = run_storage::physical(&loc.object, &route.active, &pins)
+                        .map_err(Error::Dependency)?;
+                }
                 let owner = crate::context::resources::response_owner(
                     binding.owner,
                     self.host.clone(),
@@ -226,15 +246,23 @@ impl ResponseClient {
                     .reader(Default::default(), budget, cancel)
                     .await
                     .map_err(Error::Dependency)?;
-                deliver(store.as_ref(), loc, length, digest, sink, budget, cancel)
-                    .await
-                    .map_err(|_| {
-                        if cancel.is_cancelled() {
-                            Error::Cancelled
-                        } else {
-                            Error::Dependency(anyhow::anyhow!("original response delivery failed"))
-                        }
-                    })?;
+                deliver(
+                    store.as_ref(),
+                    &location,
+                    length,
+                    digest,
+                    sink,
+                    budget,
+                    cancel,
+                )
+                .await
+                .map_err(|_| {
+                    if cancel.is_cancelled() {
+                        Error::Cancelled
+                    } else {
+                        Error::Dependency(anyhow::anyhow!("original response delivery failed"))
+                    }
+                })?;
             }
             Ok(OriginalResponse::Body {
                 byte_count: length,

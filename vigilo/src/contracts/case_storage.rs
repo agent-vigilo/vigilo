@@ -34,6 +34,10 @@ pub(crate) use codec::{
     strict_json,
 };
 pub(crate) use formats::*;
+pub use formats::{
+    ProtectionMode,
+    StorageVersion,
+};
 pub(crate) use limits::{
     FormatLimits,
     SegmentLimits,

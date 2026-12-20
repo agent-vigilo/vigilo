@@ -71,7 +71,6 @@ fn argument(objects: &[Object]) -> Result<serde_json::Value> {
 
 fn same_object(old: &Object, expected: &Object) -> bool {
     old.object_key == expected.object_key
-        && old.reference.0 == expected.reference.0
         && old.kind == expected.kind
         && old.level == expected.level
         && old.range_start == expected.range_start
@@ -94,7 +93,18 @@ pub(crate) async fn plan<'a>(
     lease: Lease,
     objects: &[Object],
 ) -> Result<Vec<WriteState>> {
-    let db = db.into();
+    Ok(reserve(db.into(), lease, objects)
+        .await?
+        .into_iter()
+        .map(|(state, _)| state)
+        .collect())
+}
+
+pub(crate) async fn reserve(
+    db: Access<'_>,
+    lease: Lease,
+    objects: &[Object],
+) -> Result<Vec<(WriteState, crate::contracts::case_storage::ObjectRef)>> {
     let argument = argument(objects)?;
     bounded(async {
         let mut tx = db.begin().await?;
@@ -119,19 +129,26 @@ pub(crate) async fn plan<'a>(
             .fetch_all(&mut *tx)
             .await?;
         ensure!(
-            old.len() == objects.len() && old.iter().zip(objects).all(|(a, b)| same_object(a, b)),
+            old.len() == objects.len()
+                && old
+                    .iter()
+                    .zip(objects)
+                    .all(|(a, b)| same_object(a, b) && a.matches_plan(b)),
             "segment checkpoint replay changed content or range"
         );
         let states = old
-            .iter()
+            .into_iter()
             .map(|o| {
-                if o.acknowledged {
+                let mut reference = o.reference.0;
+                let state = if o.acknowledged {
                     WriteState::Acknowledged
-                } else if verified.contains(&o.object_key) {
+                } else if let Some(pin) = verified.get(&o.object_key) {
+                    reference.revision = pin.as_ref().map(|p| p.0.clone());
                     WriteState::Verified
                 } else {
                     WriteState::Missing
-                }
+                };
+                (state, reference)
             })
             .collect();
         tx.commit().await?;
@@ -160,7 +177,11 @@ pub(crate) async fn acknowledge<'a>(
             .fetch_all(&mut *tx)
             .await?;
         ensure!(
-            old.len() == objects.len() && old.iter().zip(objects).all(|(a, b)| same_object(a, b)),
+            old.len() == objects.len()
+                && old
+                    .iter()
+                    .zip(objects)
+                    .all(|(a, b)| same_object(a, b) && a.can_acknowledge(b)),
             "segment acknowledgement identity changed or missing"
         );
         let mut cursor = upload.case_cursor;
@@ -182,7 +203,7 @@ pub(crate) async fn acknowledge<'a>(
             }
         }
         if count > 0 {
-            segments::verify(&mut tx, &upload, &keys).await?;
+            segments::verify(&mut tx, &upload, objects).await?;
             sqlx::query(ADVANCE)
                 .bind(lease.id)
                 .bind(cursor)
@@ -191,7 +212,7 @@ pub(crate) async fn acknowledge<'a>(
                 .await?;
             let changed = sqlx::query(ACKNOWLEDGE)
                 .bind(lease.id)
-                .bind(&keys)
+                .bind(Json(objects))
                 .execute(&mut *tx)
                 .await?;
             ensure!(
@@ -231,4 +252,4 @@ ORDER BY range_start LIMIT 65 FOR UPDATE
 "#;
 const ADVANCE: &str =
     "UPDATE dataset_uploads SET case_cursor=$2,segment_count=segment_count+$3 WHERE id=$1";
-const ACKNOWLEDGE: &str = "UPDATE dataset_upload_objects SET acknowledged=true WHERE upload_id=$1 AND object_key=ANY($2) AND NOT acknowledged";
+const ACKNOWLEDGE: &str = "UPDATE dataset_upload_objects d SET acknowledged=true,reference=o.reference FROM jsonb_to_recordset($2) AS o(object_key text,reference jsonb) WHERE d.upload_id=$1 AND d.object_key=o.object_key AND NOT d.acknowledged";

@@ -202,6 +202,7 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
     let chunks = build_index(&mut writer).await?;
     let mut shards = Vec::new();
     let mut metadata = Vec::new();
+    let mut gates = Vec::new();
     for (shard, state) in &accumulator.shards {
         let entries = state
             .gates
@@ -211,7 +212,12 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
                 planned_count: *count,
             })
             .collect::<Vec<_>>();
-        let gate_counts = write_gates(&mut writer, *shard, entries).await?;
+        let gate_counts = GateCountDescriptor {
+            first: None,
+            page_count: 0,
+            entry_count: i32::try_from(entries.len())?,
+        };
+        gates.push(entries);
         shards.push(RunPlanShard {
             run_shard: *shard,
             case_count: state.plan.case_count,
@@ -228,6 +234,7 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
             case_projection_hash: state.projection.finalize().to_hex().to_string(),
         });
     }
+    write_gates(&mut writer, &mut shards, gates).await?;
     snapshot["profile"] = profile_payload.clone();
     snapshot["agent"] = serde_json::to_value(&profile.agent)?;
     snapshot["execution_plan"] = serde_json::to_value(&plan.execution_plan.0)?;
@@ -243,7 +250,7 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
     fields
         .entry("staged_evaluators")
         .or_insert_with(|| json!({}));
-    let configuration = writer
+    let mut configuration = writer
         .document(
             "configuration",
             0,
@@ -255,6 +262,7 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
             },
         )
         .await?;
+    writer.resolve(&mut configuration).await?;
     let root = RunPlanManifest {
         schema: StorageFormat::RunPlanManifest,
         run_id: plan.run_id,
@@ -269,8 +277,8 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
         chunks,
         shards,
     };
-    let reference = writer.document("manifest", 0, 0, 1, &root).await?;
-    writer.flush().await?;
+    let mut reference = writer.document("manifest", 0, 0, 1, &root).await?;
+    writer.resolve(&mut reference).await?;
     ledger::publish(session.db, session.lease, &root, &reference, &metadata).await?;
     Ok(reference)
 }
@@ -322,55 +330,56 @@ async fn write_chunks(writer: &mut Writer<'_, '_>, chunks: Vec<RunChunk>) -> Res
         .await?;
     Ok(())
 }
+/// Each parent embeds the verified child version. Build one level across
+/// all shards before resolving children, so independent writes share a
+/// checkpoint. At most 128 shards with 64 gates each are admitted.
 async fn write_gates(
     writer: &mut Writer<'_, '_>,
-    shard: i16,
-    entries: Vec<GateCount>,
-) -> Result<GateCountDescriptor> {
-    // Profiles admit at most 64 gates, so this collection is independently bounded.
-    let total = i32::try_from(entries.len())?;
-    let mut next = None;
-    let mut pages = 0i32;
-    let mut end = entries.len();
-    while end > 0 {
-        let mut start = end.saturating_sub(writer.session.limits.page_entries);
-        let (doc, bytes) = loop {
-            let doc = GateCountPage {
-                schema: StorageFormat::GateCounts,
-                run_shard: shard,
-                entries: entries[start..end].to_vec(),
-                next: next.clone(),
-            };
-            match encode(&doc, writer.session.limits) {
-                Ok(bytes) => break (doc, bytes),
-                Err(error) if start + 1 < end => {
-                    start += 1;
-                    let _ = error;
-                }
-                Err(error) => return Err(error),
+    shards: &mut [RunPlanShard],
+    mut gates: Vec<Vec<GateCount>>,
+) -> Result<()> {
+    while gates.iter().any(|entries| !entries.is_empty()) {
+        let mut pending = Vec::new();
+        for (shard, entries) in shards.iter_mut().zip(&mut gates) {
+            let end = entries.len();
+            if end == 0 {
+                continue;
             }
-        };
-        let _ = doc;
-        next = Some(
-            writer
+            let mut start = end.saturating_sub(writer.session.limits.page_entries);
+            let bytes = loop {
+                let doc = GateCountPage {
+                    schema: StorageFormat::GateCounts,
+                    run_shard: shard.run_shard,
+                    entries: entries[start..].to_vec(),
+                    next: shard.gate_counts.first.clone(),
+                };
+                match encode(&doc, writer.session.limits) {
+                    Ok(bytes) => break bytes,
+                    Err(_) if start + 1 < end => start += 1,
+                    Err(error) => return Err(error),
+                }
+            };
+            let base = i32::from(shard.run_shard) * 65;
+            let page = writer
                 .put(
                     "gates",
                     0,
-                    i32::from(shard) * 65 + i32::try_from(start)?,
-                    i32::from(shard) * 65 + i32::try_from(end)?,
+                    base + i32::try_from(start)?,
+                    base + i32::try_from(end)?,
                     StorageFormat::GateCounts,
                     bytes,
                 )
-                .await?,
-        );
-        pages += 1;
-        end = start;
+                .await?;
+            pending.push((&mut shard.gate_counts, page));
+            entries.truncate(start);
+        }
+        for (descriptor, mut page) in pending {
+            writer.resolve(&mut page).await?;
+            descriptor.first = Some(page);
+            descriptor.page_count += 1;
+        }
     }
-    Ok(GateCountDescriptor {
-        first: next,
-        page_count: pages,
-        entry_count: total,
-    })
+    Ok(())
 }
 async fn build_index(writer: &mut Writer<'_, '_>) -> Result<IndexDescriptor> {
     for level in 0..writer.session.limits.index_height {
@@ -420,8 +429,9 @@ async fn build_index(writer: &mut Writer<'_, '_>) -> Result<IndexDescriptor> {
         }
         ensure!(count > 0, "empty run chunk index");
         if count == 1 {
-            writer.flush().await?;
-            return last.context("missing root");
+            let mut root = last.context("missing root")?;
+            writer.resolve(&mut root.object).await?;
+            return Ok(root);
         }
     }
     anyhow::bail!("run plan exceeds admitted index height")

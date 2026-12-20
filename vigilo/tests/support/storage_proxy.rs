@@ -180,6 +180,17 @@ async fn forward(
         .send()
         .await?;
     let status = response.status().as_u16();
+    let mut metadata = String::new();
+    for header in [
+        "x-amz-version-id",
+        "x-amz-object-lock-mode",
+        "x-amz-object-lock-retain-until-date",
+        "content-range",
+    ] {
+        if let Some(value) = response.headers().get(header) {
+            metadata.push_str(&format!("{header}: {}\r\n", value.to_str()?));
+        }
+    }
     let bytes = response.bytes().await?;
     anyhow::ensure!(bytes.len() <= 2 * 1024 * 1024, "fixture response too large");
     if selected == 2 && method == "PUT" {
@@ -187,7 +198,7 @@ async fn forward(
         return Ok(());
     } // commit succeeded, response lost
     let head = format!(
-        "HTTP/1.1 {status} Response\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} Response\r\n{metadata}Content-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
     socket.write_all(head.as_bytes()).await?;

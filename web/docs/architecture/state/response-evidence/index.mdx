@@ -146,7 +146,10 @@ handle releases the file. Incomplete transfers cannot produce handles.
 
 The attempt owns the reference to its retained response. Database guards
 protect committed attempts and their references from deletion, including
-through a parent run. Storage operators must preserve the referenced bytes.
+through a parent run. A range read uses the exact
+[protected version](../../case-storage/index.mdx#immutability-and-publication)
+and verifies the member digest. A completed-run copy records destination
+versions alongside the transfer checkpoint, preserving the original references.
 Never delete objects by prefix or grant a client a pack URL for one response.
 
 Operators retain the exact Vigilo binary or immutable container image identified
@@ -176,11 +179,12 @@ Keep the evaluator registry and runtime artifacts needed for replay.
 | --- | --- | --- |
 | Verify and export the current inventory | `Verify` | Active storage |
 | Copy and switch | `CopyFrom(active_toml)` | New storage |
-| Roll back or activate a restored archive | `Restore` | Retained or restored storage |
+| Roll back or activate a restored archive | `Restore` | Original binding or an earlier verified copy |
 
 Grant read access to both locations and conditional create access to the
 copy destination. Keep objects immutable throughout the transfer. Restore
-cold objects to readable storage before verification. Vigilo verifies each
+cold objects to readable storage before verification. Keep each pinned version
+ID intact. Use `CopyFrom` to establish new version IDs in another binding. Vigilo verifies each
 object and checks pack membership against the original attempt metadata.
 A conflicting object stops the move. The last page switches the physical
 location atomically. Source objects, embedded references and other runs

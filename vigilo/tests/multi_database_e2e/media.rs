@@ -478,7 +478,7 @@ async fn verify_storage_transfer(
     );
     let failure = finish(&movement).await.unwrap_err();
     assert!(
-        format!("{failure:#}").contains("Conflict"),
+        format!("{failure:#}").contains("MissingComplianceRetention"),
         "unexpected transfer failure {failure:#}"
     );
     assert_eq!(operator.run_storage_location(tenant, run).await?, original);

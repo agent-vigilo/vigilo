@@ -179,6 +179,7 @@ impl PlacementClient {
                 }
             };
             let mut objects = Vec::new();
+            let mut copies = Vec::new();
             if !references.is_empty() {
                 let destination = target
                     .transfer_store(run.limits.0.clone(), budget, cancel)
@@ -191,14 +192,58 @@ impl PlacementClient {
                     ),
                     _ => None,
                 };
+                let keys = references
+                    .iter()
+                    .map(|o| o.key.as_str())
+                    .collect::<Vec<_>>();
+                let mut inventories = std::collections::BTreeMap::new();
+                for binding in intent.source.iter().chain(std::iter::once(&intent.target)) {
+                    if *binding != run.original {
+                        inventories.insert(
+                            binding,
+                            run_storage::versions(
+                                &mut *db.acquire().await?,
+                                run.tenant_id,
+                                run.run_id,
+                                binding,
+                                &keys,
+                            )
+                            .await?,
+                        );
+                    }
+                }
+                let empty = Default::default();
                 for object in references {
+                    let resolve = |binding: &String| {
+                        run_storage::physical(
+                            &object,
+                            binding,
+                            inventories.get(binding).unwrap_or(&empty),
+                        )
+                    };
                     if let Some(store) = &origin {
-                        let file = store.read(&object, budget, cancel).await?;
-                        destination
-                            .create(&object, Box::new(file.reader().await?), budget, cancel)
-                            .await?;
+                        let file = store.read(&resolve(&run.active)?, budget, cancel).await?;
+                        if intent.target == run.original
+                            || inventories
+                                .get(&intent.target)
+                                .is_some_and(|entries| entries.contains_key(&object.key))
+                        {
+                            destination
+                                .read(&resolve(&intent.target)?, budget, cancel)
+                                .await?;
+                        } else {
+                            let mut plan = object.clone();
+                            plan.revision = None;
+                            copies.push(
+                                destination
+                                    .create(&plan, Box::new(file.reader().await?), budget, cancel)
+                                    .await?,
+                            );
+                        }
                     } else {
-                        destination.read(&object, budget, cancel).await?;
+                        destination
+                            .read(&resolve(&intent.target)?, budget, cancel)
+                            .await?;
                     }
                     objects.push(RunStorageObject {
                         key: object.key,
@@ -207,7 +252,16 @@ impl PlacementClient {
                     });
                 }
             }
-            run_storage::advance(db, &run, request.operation_id, &intent, &before, &cursor).await?;
+            run_storage::advance(
+                db,
+                &run,
+                request.operation_id,
+                &intent,
+                &before,
+                &cursor,
+                &copies,
+            )
+            .await?;
             Ok(RunStoragePage {
                 objects,
                 complete: matches!(cursor, Cursor::Done),

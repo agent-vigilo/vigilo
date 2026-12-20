@@ -67,7 +67,9 @@ counts for the profile's at most 64 gates. A gate count is the number of cases o
 that shard selected by that gate's required-evaluator, group, and tag rules.
 A case counts once per matching gate. A gate matching no cases anywhere rejects
 preparation. Gate count files contain sorted entries, including zero counts for
-used shards where a gate selects no cases.
+used shards where a gate selects no cases. Each page links to the exact
+protected version of the next page. The planner writes the last page for
+each shard together, then works back toward the first pages in bounded groups.
 
 Chunk files, indexes, gate files, and the configuration use the
 [storage formats and budgets](./formats.mdx). The configuration freezes the full

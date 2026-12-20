@@ -175,14 +175,14 @@ async fn put(
     db: Access<'_>,
     store: &dyn BlobStorage,
     lease: Lease,
-    object: &Object,
+    object: &mut Object,
     bytes: Vec<u8>,
     cancel: &CancellationToken,
 ) -> Result<()> {
     let budget = Budget::standard();
-    let acknowledged = ledger::plan(db, lease, object, false).await?;
-    if !acknowledged {
-        store
+    *object = ledger::reserve(db, lease, object, false).await?;
+    if !object.acknowledged {
+        object.reference.0 = store
             .create(
                 &object.reference,
                 Box::new(std::io::Cursor::new(bytes)),
@@ -212,7 +212,7 @@ pub(crate) async fn ingest<'a>(
     );
     let limits = &prepared.limits;
     let fields_bytes = encode(&prepared.fields, limits)?;
-    let source = reference(
+    let mut source = reference(
         upload,
         "source",
         0,
@@ -221,7 +221,7 @@ pub(crate) async fn ingest<'a>(
         StorageFormat::DatasetSourceFields,
         &fields_bytes,
     )?;
-    put(db, store, lease, &source, fields_bytes, cancel).await?;
+    put(db, store, lease, &mut source, fields_bytes, cancel).await?;
     let mut input =
         tokio::io::BufReader::new(tokio::fs::File::open(prepared.records.path()).await?);
     let mut start = 0;
@@ -344,7 +344,7 @@ pub(crate) async fn ingest<'a>(
     };
     identity.verify(&manifest, limits)?;
     let bytes = encode(&manifest, limits)?;
-    let root = reference(
+    let mut root = reference(
         upload,
         "manifest",
         0,
@@ -353,7 +353,7 @@ pub(crate) async fn ingest<'a>(
         StorageFormat::DatasetManifest,
         &bytes,
     )?;
-    put(db, store, lease, &root, bytes, cancel).await?;
+    put(db, store, lease, &mut root, bytes, cancel).await?;
     ledger::publish(db, lease, &manifest, &root.reference, asset_revision).await
 }
 
@@ -446,7 +446,7 @@ async fn index_page(
         entries,
     };
     let bytes = encode(&page, &upload.limits)?;
-    let object = reference(
+    let mut object = reference(
         upload,
         "index",
         level,
@@ -455,7 +455,7 @@ async fn index_page(
         StorageFormat::OrdinalIndex,
         &bytes,
     )?;
-    put(db, store, lease, &object, bytes, cancel).await?;
+    put(db, store, lease, &mut object, bytes, cancel).await?;
     Ok(IndexDescriptor {
         level,
         range_start: start,
@@ -486,7 +486,11 @@ pub(crate) async fn cleanup<'a>(
         if object.kind == "segment" {
             // Admission records a quarantine before the only DELETE request.
             // A timeout or cancellation may leave that request in flight.
-            budget.requests = 1;
+            budget.requests = if object.reference.revision.is_some() {
+                1
+            } else {
+                2
+            };
             if ledger::segments::retire(db, lease, &object).await? {
                 store
                     .remove_owned(&object.reference, budget, cancel)

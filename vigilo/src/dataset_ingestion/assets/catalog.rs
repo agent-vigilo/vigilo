@@ -72,6 +72,8 @@ struct Writer<'a> {
     cancel: &'a CancellationToken,
     renewal: ReadLease,
     pending: Vec<(ObjectRef, Body<'a>)>,
+    // Pins are consumed by the next bounded leaf or branch before encoding.
+    pins: BTreeMap<String, ObjectRef>,
     resident: usize,
     batch: i32,
 }
@@ -94,6 +96,7 @@ pub(in crate::dataset_ingestion) async fn publish(
         cancel,
         renewal: ReadLease::new(),
         pending: Vec::new(),
+        pins: BTreeMap::new(),
         resident: 0,
         batch: 0,
     };
@@ -107,7 +110,10 @@ pub(in crate::dataset_ingestion) async fn publish(
         .update(String::new(), root, &selected, Entries::new())
         .await?;
     writer.flush().await?;
-    Ok((Some(root), Some(revision)))
+    Ok((
+        Some(writer.pins.remove(&root.key).unwrap_or(root)),
+        Some(revision),
+    ))
 }
 
 impl<'a> Writer<'a> {
@@ -354,7 +360,27 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    async fn page(&mut self, page: Page) -> Result<ObjectRef> {
+    async fn page(&mut self, mut page: Page) -> Result<ObjectRef> {
+        self.flush().await?;
+        match &mut page {
+            Page::Leaf(entries) => {
+                for loc in entries.values_mut() {
+                    if let Some(pin) = self.pins.get(&loc.object.key) {
+                        loc.object = pin.clone();
+                    }
+                }
+                for loc in entries.values() {
+                    self.pins.remove(&loc.object.key);
+                }
+            }
+            Page::Branch(children) => {
+                for child in children.values_mut() {
+                    if let Some(pin) = self.pins.remove(&child.key) {
+                        *child = pin;
+                    }
+                }
+            }
+        }
         self.queue(
             StorageFormat::AssetIndex,
             Body::Bytes(serde_json::to_vec(&page)?),
@@ -407,8 +433,16 @@ impl<'a> Writer<'a> {
                 .map(|(r, _)| r.clone())
                 .collect(),
         ));
-        let acknowledged = ledger::plan(self.db, self.lease, &batch, false).await?;
-        for (reference, body) in self.pending.drain(..) {
+        batch = ledger::reserve(self.db, self.lease, &batch, false).await?;
+        let acknowledged = batch.acknowledged;
+        let refs = std::iter::once(&mut batch.reference.0).chain(
+            batch
+                .asset_members
+                .as_mut()
+                .context("missing asset inventory")?
+                .iter_mut(),
+        );
+        for ((_, body), reference) in self.pending.drain(..).zip(refs) {
             let bytes = match body {
                 Body::File(path, fp) => {
                     self.source
@@ -419,17 +453,19 @@ impl<'a> Writer<'a> {
             };
             let budget = self.renewal.budget(self.db, self.lease).await?;
             if acknowledged {
-                self.store.read(&reference, budget, self.cancel).await?;
+                self.store.read(reference, budget, self.cancel).await?;
             } else {
-                self.store
+                *reference = self
+                    .store
                     .create(
-                        &reference,
+                        reference,
                         Box::new(std::io::Cursor::new(bytes)),
                         budget,
                         self.cancel,
                     )
                     .await?;
             }
+            self.pins.insert(reference.key.clone(), reference.clone());
         }
         if !acknowledged {
             ledger::acknowledge(self.db, self.lease, &batch, false).await?

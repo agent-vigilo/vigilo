@@ -29,6 +29,10 @@ use super::{
     publication_signatures::Authorization,
     *,
 };
+pub use crate::contracts::case_storage::{
+    ProtectionMode,
+    StorageVersion,
+};
 use crate::{
     blob_storage::{
         ErrorKind,
@@ -123,14 +127,19 @@ impl RegistryBinding {
                 && (1..=MAX_WASM_ARTIFACT_BYTES).contains(&object.bytes),
             "evaluator registry Wasm binding or metadata differs"
         );
-        let bytes = self
+        let mut bytes = Vec::new();
+        let (digest, _) = self
             .transport()
             .await?
-            .registry_read(&object.key, object.bytes)
+            .registry_copy(
+                &object.key,
+                object.bytes,
+                Some(&object.revision),
+                &mut bytes,
+            )
             .await?;
         anyhow::ensure!(
-            bytes.len() as u64 == object.bytes
-                && blake3::hash(&bytes).to_hex().as_str() == object.blake3,
+            bytes.len() as u64 == object.bytes && digest.to_hex().as_str() == object.blake3,
             "evaluator registry Wasm differs from its verified object reference"
         );
         Ok(bytes)
@@ -256,6 +265,7 @@ pub struct PackageObject {
     pub bytes: u64,
     pub blake3: String,
     pub media_type: String,
+    pub revision: StorageVersion,
 }
 
 /// A committed package. Archive identity is separate from logical fingerprint.
@@ -566,13 +576,14 @@ impl PackageRegistry {
                 _permit,
                 ..
             } = prepared;
-            registry
+            let revision = registry
                 .storage
                 .s3
                 .registry_put_file(&key, file.path(), request.archive_bytes, archive_blake3)
                 .await
                 .map_err(Error::Dependency)?;
             let archive = PackageObject {
+                revision,
                 key,
                 bytes: request.archive_bytes,
                 blake3: archive_blake3.to_hex().to_string(),
@@ -809,10 +820,10 @@ impl PackageRegistry {
         let file = tempfile::tempfile().map_err(|e| Error::Dependency(e.into()))?;
         let output =
             tokio::fs::File::from_std(file.try_clone().map_err(|e| Error::Dependency(e.into()))?);
-        let digest = self
+        let (digest, revision) = self
             .storage
             .s3
-            .registry_copy(&archive_key, request.archive_bytes, output)
+            .registry_admit(&archive_key, request.archive_bytes, output)
             .await
             .map_err(|error| {
                 if missing(&error) {
@@ -822,6 +833,7 @@ impl PackageRegistry {
                 }
             })?;
         let archive = PackageObject {
+            revision,
             key: archive_key,
             bytes: request.archive_bytes,
             blake3: digest.to_hex().to_string(),
@@ -873,27 +885,37 @@ impl PackageRegistry {
             ));
         }
         let prefix = self.storage.objects(attempt);
+        Self::check_publication_window(publish_before)?;
         let inventory = serde_json::to_vec(&Extraction {
             prefix: prefix.clone(),
             files: files.len(),
         })
         .map_err(|e| Error::Dependency(e.into()))?;
-        self.write_artifact(&format!("{prefix}members.json"), inventory, publish_before)
-            .await?;
-        let wasm = object(
-            format!("{prefix}evaluator.wasm"),
-            &component.wasm_bytes,
-            "application/wasm",
-        );
+        self.storage
+            .s3
+            .registry_put(&format!("{prefix}members.json"), inventory)
+            .await
+            .map_err(Error::Dependency)?;
         let (evaluator, bytes) = descriptor(attempt.id, &request.evaluator, component);
-        self.write_artifact(&wasm.key, bytes, publish_before)
+        let wasm = self
+            .write_artifact(
+                format!("{prefix}evaluator.wasm"),
+                bytes,
+                "application/wasm",
+                publish_before,
+            )
             .await?;
         let mut references = BTreeMap::new();
         for (index, (path, bytes)) in files.into_iter().enumerate() {
             let media_type =
                 evaluator_package::assets::asset_media_type(&path).map_err(Error::Dependency)?;
-            let reference = object(format!("{prefix}files/{index:04}"), &bytes, media_type);
-            self.write_artifact(&reference.key, bytes, publish_before)
+            let reference = self
+                .write_artifact(
+                    format!("{prefix}files/{index:04}"),
+                    bytes,
+                    media_type,
+                    publish_before,
+                )
                 .await?;
             references.insert(path, reference);
         }
@@ -907,22 +929,38 @@ impl PackageRegistry {
         })
     }
 
-    async fn write_artifact(
-        &self,
-        key: &str,
-        bytes: Vec<u8>,
-        publish_before: i64,
-    ) -> Result<(), Error> {
+    fn check_publication_window(publish_before: i64) -> Result<(), Error> {
         if Utc::now().timestamp() >= publish_before {
             return Err(Error::Conflict(
                 "evaluator upload publication window expired",
             ));
         }
-        self.storage
+        Ok(())
+    }
+
+    async fn write_artifact(
+        &self,
+        key: String,
+        bytes: Vec<u8>,
+        media_type: &str,
+        publish_before: i64,
+    ) -> Result<PackageObject, Error> {
+        Self::check_publication_window(publish_before)?;
+        let digest = blake3::hash(&bytes);
+        let length = bytes.len() as u64;
+        let revision = self
+            .storage
             .s3
-            .registry_put(key, bytes)
+            .registry_artifact(&key, bytes, digest)
             .await
-            .map_err(Error::Dependency)
+            .map_err(Error::Dependency)?;
+        Ok(PackageObject {
+            key,
+            bytes: length,
+            blake3: digest.to_hex().to_string(),
+            media_type: media_type.into(),
+            revision,
+        })
     }
 
     /// Prove exact length, conditional creation and rejection of extra S3 headers
@@ -1001,15 +1039,6 @@ fn missing(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<StorageError>()
         .is_some_and(|error| error.kind == ErrorKind::Missing)
-}
-
-fn object(key: String, bytes: &[u8], media_type: &str) -> PackageObject {
-    PackageObject {
-        key,
-        bytes: bytes.len() as u64,
-        blake3: blake3::hash(bytes).to_hex().to_string(),
-        media_type: media_type.into(),
-    }
 }
 
 fn descriptor(id: Uuid, identity: &EvaluatorId, component: Component) -> (Descriptor, Vec<u8>) {

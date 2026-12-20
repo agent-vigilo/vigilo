@@ -138,7 +138,7 @@ pub(super) const LOCK_OBJECT: &str = r#"
 pub(super) const ACKNOWLEDGE_OBJECT: &str = r#"
     UPDATE dataset_upload_objects
     SET acknowledged=true,
-    cleaned=(kind='probe')
+    reference=$3,asset_members=$4,cleaned=(kind='probe')
     WHERE upload_id=$1
     AND object_key=$2
 "#;

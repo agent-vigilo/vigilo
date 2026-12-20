@@ -38,5 +38,11 @@ if __name__ == "__main__":
         except ClientError as error:
             if args.operation != "create" or error.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
                 raise
-            s3.create_bucket(Bucket=bucket)
+            s3.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=True)
             s3.head_bucket(Bucket=bucket)
+
+        if s3.get_bucket_versioning(Bucket=bucket).get("Status") != "Enabled":
+            raise SystemExit("Vigilo requires a versioned Ceph bucket created with Object Lock")
+        config = s3.get_object_lock_configuration(Bucket=bucket)
+        if config["ObjectLockConfiguration"].get("ObjectLockEnabled") != "Enabled":
+            raise SystemExit("Vigilo requires Object Lock on the storage bucket")

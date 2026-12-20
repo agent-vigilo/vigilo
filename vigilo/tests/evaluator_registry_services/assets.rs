@@ -217,11 +217,12 @@ async fn exercise_assets(
     let file_key = object_key(&descriptor["files"][file]);
     let url = assets.url(&v1, Some(file), true)?;
     storage.put(&file_key, b"bad".to_vec()).await?;
-    assert!(matches!(
-        assets.respond(path(&url), None, &cancel).await,
-        Err(Error::Conflict(_))
-    ));
-    storage.put(&file_key, b"one".to_vec()).await?;
+    assert_eq!(storage.read(&file_key).await?, b"bad");
+    assert_eq!(
+        body(assets.respond(path(&url), None, &cancel).await?).await?,
+        b"one"
+    );
+    assert_eq!(descriptor["files"][file]["revision"]["mode"], "compliance");
 
     let archive = assets.url(&v1, None, true)?;
     let readme = assets.url(&v1, Some("README.md"), true)?;

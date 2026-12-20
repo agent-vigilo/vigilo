@@ -127,6 +127,25 @@ pub(crate) struct Object {
     pub acknowledged: bool,
 }
 impl Object {
+    fn matches_plan(&self, planned: &Self) -> bool {
+        self.reference.matches_plan(&planned.reference)
+            && match (&self.asset_members, &planned.asset_members) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.matches_plan(b))
+                }
+                _ => false,
+            }
+    }
+
+    fn can_acknowledge(&self, written: &Self) -> bool {
+        if self.acknowledged {
+            self.reference == written.reference && self.asset_members == written.asset_members
+        } else {
+            written.matches_plan(self)
+        }
+    }
+
     /// Run preparation and dataset ingestion use the same disposable probe
     /// format. A kind label alone cannot make a retained file disposable.
     pub(crate) fn validate_probe(
@@ -393,6 +412,20 @@ pub(crate) async fn plan<'a>(
         let states = checkpoints::plan(db, lease, std::slice::from_ref(object)).await?;
         return Ok(states[0] == checkpoints::WriteState::Acknowledged);
     }
+    Ok(reserve(db, lease, object, cleanup).await?.acknowledged)
+}
+
+/// Return previously acknowledged pins in the same transaction as registration.
+pub(crate) async fn reserve(
+    db: Access<'_>,
+    lease: Lease,
+    object: &Object,
+    cleanup: bool,
+) -> Result<Object> {
+    ensure!(
+        object.kind != "segment" && (!cleanup || object.kind == "probe"),
+        "invalid upload reservation"
+    );
     bounded(async {
         let mut tx = db.begin().await?;
         let upload = guard(&mut tx, lease, cleanup).await?;
@@ -417,17 +450,15 @@ pub(crate) async fn plan<'a>(
             .fetch_one(&mut *tx)
             .await?;
         ensure!(
-            old.reference.0 == object.reference.0
-                && old.asset_members == object.asset_members
+            old.matches_plan(object)
                 && old.kind == object.kind
                 && old.level == object.level
                 && old.range_start == object.range_start
                 && old.range_end == object.range_end,
             "object replay changed stored content or range"
         );
-        let acknowledged = old.acknowledged;
         tx.commit().await?;
-        Ok(acknowledged)
+        Ok(old)
     })
     .await
 }
@@ -524,13 +555,15 @@ pub(crate) async fn acknowledge<'a>(
             .fetch_one(&mut *tx)
             .await?;
         ensure!(
-            old.reference.0 == object.reference.0 && old.asset_members == object.asset_members,
+            old.can_acknowledge(object),
             "acknowledgement identity changed"
         );
         ensure!(old.kind == object.kind, "acknowledgement kind changed");
         sqlx::query(queries::ACKNOWLEDGE_OBJECT)
             .bind(lease.id)
             .bind(&object.object_key)
+            .bind(&object.reference)
+            .bind(&object.asset_members)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;

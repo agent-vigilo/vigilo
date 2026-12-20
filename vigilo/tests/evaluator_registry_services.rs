@@ -547,15 +547,66 @@ async fn cleanup_attempts(
         .key(&unknown)
         .send()
         .await?;
+    // Real failed publications are protected. Cleanup must leave the
+    // marker, inventory and held versions available for a later retry.
+    let held = cleanup
+        .sweep(CleanupLimits::default(), None, &cancel)
+        .await?;
+    assert_eq!(held.failed_attempts, 1);
+    assert_eq!(held.reclaimed_attempts, 0);
+    assert!(storage.read(&loser_marker).await.is_ok());
+    let held_prefix = format!("{root}/attempts/{loser}/");
+    assert!(
+        storage
+            .read(&format!("{held_prefix}members.json"))
+            .await
+            .is_ok()
+    );
+    assert!(
+        storage
+            .read(&format!("{held_prefix}package.tar.gz"))
+            .await
+            .is_ok()
+    );
+
+    // Model a separate, disposable extraction whose protection has ended.
+    // Exercise bounded cleanup alongside the held attempt.
+    let synthetic = Uuid::now_v7();
+    let losing_prefix = format!("{root}/attempts/{registry_id}/{synthetic}/");
+    let disposable_marker = format!(
+        "{root}/pending/{:012}/{registry_id}/{synthetic}",
+        expiry - 1
+    );
+    for key in storage
+        .keys()
+        .await?
+        .iter()
+        .filter(|key| key.starts_with(&held_prefix))
+    {
+        let mut bytes = storage.read(key).await?;
+        if key.ends_with("/members.json") {
+            let mut inventory: serde_json::Value = serde_json::from_slice(&bytes)?;
+            inventory["prefix"] = losing_prefix
+                .strip_prefix(&format!("{}/", storage.prefix))
+                .unwrap()
+                .into();
+            bytes = serde_json::to_vec(&inventory)?;
+        }
+        storage
+            .put(&key.replacen(&held_prefix, &losing_prefix, 1), bytes)
+            .await?;
+    }
+    storage
+        .put(&disposable_marker, expired_marker(&disposable_marker)?)
+        .await?;
     storage
         .put(&winner_marker, expired_marker(&winner_marker)?)
         .await?;
 
-    let losing_prefix = format!("{root}/attempts/{loser}/");
     let mut expected = storage.keys().await?;
     let before = expected.len();
     expected.retain(|key| {
-        !key.starts_with(&losing_prefix) && key != &loser_marker && key != &winner_marker
+        !key.starts_with(&losing_prefix) && key != &disposable_marker && key != &winner_marker
     });
     let disposable = before - expected.len();
     // Two markers, the archive, Wasm, extraction inventory and numbered files.
@@ -577,7 +628,7 @@ async fn cleanup_attempts(
         let outcome = cleanup
             .sweep(CleanupLimits::new(1, 2)?, after, &cancel)
             .await?;
-        assert_eq!(outcome.failed_attempts, 0);
+        assert!(outcome.failed_attempts <= 1);
         assert!(outcome.deleted_keys <= 2);
         deleted += usize::from(outcome.deleted_keys);
         published_markers_cleared += outcome.published_markers_cleared;
@@ -599,7 +650,14 @@ async fn cleanup_attempts(
     let sweep = cleanup
         .sweep(CleanupLimits::default(), None, &cancel)
         .await?;
-    assert_eq!((sweep.expired_markers, sweep.deleted_keys), (1, 0));
+    assert_eq!(
+        (
+            sweep.expired_markers,
+            sweep.failed_attempts,
+            sweep.deleted_keys
+        ),
+        (2, 1, 0)
+    );
     assert_eq!(storage.read(&foreign).await?, b"another registry");
     Ok(())
 }

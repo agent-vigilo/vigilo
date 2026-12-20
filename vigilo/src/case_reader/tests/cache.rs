@@ -113,7 +113,12 @@ async fn every_reference_field_and_physical_binding_isolated() {
     alias.storage_alias = "other".into();
     assert!(read(&scope, &f, &alias).await.is_err());
     let mut revision = f.segment.clone();
-    revision.revision = Some("different-revision".into());
+    revision.revision = Some(crate::contracts::case_storage::StorageVersion {
+        binding: "a".repeat(64),
+        id: "different-revision".into(),
+        mode: crate::contracts::case_storage::ProtectionMode::Compliance,
+        retain_until: i64::MAX,
+    });
     assert!(read(&scope, &f, &revision).await.is_err());
     let mut digest = f.segment.clone();
     digest.digest = "0".repeat(64);
@@ -258,7 +263,8 @@ impl Transport for PausedRead {
         path: &std::path::Path,
         size: usize,
         deadline: Duration,
-    ) -> std::result::Result<(), StorageError> {
+    ) -> std::result::Result<Option<crate::contracts::case_storage::StorageVersion>, StorageError>
+    {
         self.memory.put(r, path, size, deadline).await
     }
     async fn get(
@@ -272,8 +278,18 @@ impl Transport for PausedRead {
         }
         self.memory.get(r, deadline).await
     }
-    async fn delete_object(&self, key: &str) -> std::result::Result<(), StorageError> {
-        self.memory.delete_object(key).await
+    fn validate_read(&self, _: &ObjectRef) -> std::result::Result<(), StorageError> {
+        Ok(())
+    }
+    async fn disposable_version(&self, _key: &str) -> std::result::Result<String, StorageError> {
+        Ok("fixture".into())
+    }
+    async fn delete_object(
+        &self,
+        key: &str,
+        _version: &str,
+    ) -> std::result::Result<(), StorageError> {
+        self.memory.delete_object(key, _version).await
     }
 }
 

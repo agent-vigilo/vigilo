@@ -19,7 +19,7 @@ sequenceDiagram
             Creator->>Control: Atomically acknowledge verified contiguous prefix
         end
     end
-    loop Remaining chunks, index levels, gates, configuration and manifest
+    loop Remaining chunks, index levels, gate pages by depth, configuration and manifest
         Creator->>Control: Register bounded file group before remote writes
         Creator->>Objects: Create and verify files in dependency order
         Creator->>Control: Atomically acknowledge verified group or prefix

@@ -207,9 +207,15 @@ async fn plan_scenario(db: sqlx::PgPool) -> Result<()> {
         let mut corrupted = original.to_vec();
         corrupted[0] ^= 1;
         client.put_object().bucket(&bucket).key(&key).body(corrupted.into()).send().await?;
+        // Interrupt the staging checkpoint independently of the replacement
+        // version. A retry must still use the original published Wasm.
+        sqlx::raw_sql("CREATE FUNCTION interrupt_staging() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'fixture interruption'; END $$;
+            CREATE TRIGGER interrupt_staging BEFORE UPDATE ON cell_evaluator_artifacts
+            FOR EACH ROW WHEN (NEW.state='ready') EXECUTE FUNCTION interrupt_staging()").execute(&db).await?;
         let rejected_result = output(&plan_args(restaged)).await;
-        client.put_object().bucket(&bucket).key(&key).body(original.clone().into()).send().await?;
-        ensure!(!rejected_result?.status.success(), "corrupt registry Wasm was admitted");
+        sqlx::raw_sql("DROP TRIGGER interrupt_staging ON cell_evaluator_artifacts; DROP FUNCTION interrupt_staging()").execute(&db).await?;
+        ensure!(!rejected_result?.status.success(), "interrupted staging was admitted");
         let id = EvaluatorId::parse(&format!("{namespace}/sentiment-basic-en:0.1.0"))?;
         publisher.set_state(&id, State::Removed, Some("withdraw version".into())).await?;
         let pins:i64=sqlx::query_scalar("SELECT count(*) FROM evaluator_package_preparations WHERE evaluator_id=$1")
@@ -218,14 +224,14 @@ async fn plan_scenario(db: sqlx::PgPool) -> Result<()> {
         assert!(!output(&plan_args(Uuid::now_v7())).await?.status.success(), "removed evaluator started new preparation");
         let replacement = success(&plan_args(restaged)).await?;
         ensure!(replacement["data"]["plan_status"]=="ready", "restaging did not resume");
-        assert_eq!(client.get_object().bucket(&bucket).key(&key).send().await?.body.collect().await?.into_bytes(),original);
+        assert_ne!(client.get_object().bucket(&bucket).key(&key).send().await?.body.collect().await?.into_bytes(),original);
         publisher.restore(&id,"verified original").await?;
         assert_eq!(publisher.inspect(&id).await?.id,evaluator);
         let fresh: Uuid = sqlx::query_scalar("SELECT artifact_id FROM cell_evaluator_pins WHERE run_id=$1")
             .bind(restaged).fetch_one(&db).await?;
         assert_ne!(fresh, old);
-        assert_eq!(root_client.evict_cell_evaluators(&owner, 1, &cancel).await?.deleted, 1);
-        assert!(client.get_object().bucket(&bucket).key(format!("{prefix}/evaluators/{tenant}/{digest}/{old}.wasm")).send().await.is_err());
+        assert_eq!(root_client.evict_cell_evaluators(&owner, 1, &cancel).await?.pending_retry, 1);
+        assert!(client.get_object().bucket(&bucket).key(format!("{prefix}/evaluators/{tenant}/{digest}/{old}.wasm")).send().await.is_ok());
         let staged = client.get_object().bucket(&bucket).key(format!("{prefix}/evaluators/{tenant}/{digest}/{fresh}.wasm"))
             .send().await?.body.collect().await?.into_bytes();
         assert_eq!(staged, original, "stale eviction touched the replacement");
@@ -273,10 +279,7 @@ async fn plan_scenario(db: sqlx::PgPool) -> Result<()> {
         let outcome = root_client
             .evict_cell_evaluators(&owner, 16, &cancel)
             .await?;
-        ensure!(
-            outcome.pending_retry == 0,
-            "fixture cell cleanup needs retry"
-        );
+        ensure!(outcome.deleted == 0, "eviction removed a protected version");
     }
     let mut after = String::new();
     loop {

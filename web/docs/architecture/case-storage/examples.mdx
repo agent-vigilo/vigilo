@@ -24,8 +24,9 @@ The dataset comes from the
 [identity fixtures](https://github.com/agent-vigilo/vigilo/blob/main/vigilo/src/cli/commands/run/fixtures/README.md).
 Every reference contains the actual object's byte count and independently
 calculated BLAKE3 digest. JSON objects have no trailing newline; JSONL does.
-The `development` alias and example keys are illustrative, without credentials
-or provider URLs. A storage binding resolves the alias to an adapter and a bucket or container.
+These offline examples use `revision: null`. A live publication adds the
+[protected version](./index.mdx#immutability-and-publication) after verifying each write.
+The `development` alias and keys are illustrative. A storage binding resolves the alias to an adapter and a bucket or container.
 
 Source cases preserve omitted fields and original tag ordering. Workers normalize
 and validate them before execution. The manifest records the dataset hash and dataset-version UUID separately

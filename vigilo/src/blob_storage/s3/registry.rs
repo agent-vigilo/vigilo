@@ -54,9 +54,36 @@ impl S3Transport {
 
     /// Verify bytes on replay, including after an earlier uncertain write.
     pub(crate) async fn registry_put(&self, key: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
-        let length = bytes.len() as u64;
-        let digest = blake3::hash(&bytes);
-        self.registry_upload(key, length, digest, ByteStream::from(bytes))
+        // Operational markers have a bounded lifetime and are never evidence.
+        let result = self
+            .client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(self.key(key)?)
+            .if_none_match("*")
+            .body(ByteStream::from(bytes.clone()))
+            .send()
+            .await
+            .map_err(classify);
+        if let Err(error) = result
+            && !matches!(error.kind, ErrorKind::Conflict | ErrorKind::Transient)
+        {
+            return Err(error.into());
+        }
+        anyhow::ensure!(
+            self.registry_read(key, bytes.len() as u64).await? == bytes,
+            "registry marker mismatch"
+        );
+        Ok(())
+    }
+
+    pub(crate) async fn registry_artifact(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        digest: blake3::Hash,
+    ) -> anyhow::Result<StorageVersion> {
+        self.registry_upload(key, bytes.len() as u64, digest, ByteStream::from(bytes))
             .await
     }
 
@@ -67,7 +94,7 @@ impl S3Transport {
         path: &Path,
         length: u64,
         digest: blake3::Hash,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<StorageVersion> {
         let body = ByteStream::read_from().path(path).build().await?;
         self.registry_upload(key, length, digest, body).await
     }
@@ -78,7 +105,8 @@ impl S3Transport {
         length: u64,
         digest: blake3::Hash,
         body: ByteStream,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<StorageVersion> {
+        let until = deadline();
         let result = self
             .client
             .put_object()
@@ -86,21 +114,74 @@ impl S3Transport {
             .key(self.key(key)?)
             .content_length(i64::try_from(length)?)
             .if_none_match("*")
+            .object_lock_mode(ObjectLockMode::Compliance)
+            .object_lock_retain_until_date(DateTime::from_secs(until))
+            .checksum_algorithm(aws_sdk_s3::types::ChecksumAlgorithm::Crc32)
             .body(body)
             .send()
             .await
             .map_err(classify);
-        if let Err(error) = result
-            && error.kind != ErrorKind::Conflict
-        {
-            return Err(error.into());
-        }
-        let verified = self.registry_copy(key, length, tokio::io::sink()).await?;
+        let expected = match result {
+            Ok(response) => Some(self.version(response.version_id, until)?),
+            Err(e) if matches!(e.kind, ErrorKind::Conflict | ErrorKind::Transient) => None,
+            Err(e) => return Err(e.into()),
+        };
+        let (verified, pin) = self
+            .registry_copy(key, length, expected.as_ref(), tokio::io::sink())
+            .await?;
         anyhow::ensure!(
             verified == digest,
             "registry object differs from verified bytes"
         );
-        Ok(())
+        Ok(pin)
+    }
+
+    /// A presigned upload is untrusted staging until the publisher locks
+    /// and verifies that specific version. Never grant the uploader retention rights.
+    pub(crate) async fn registry_admit(
+        &self,
+        key: &str,
+        length: u64,
+        output: impl AsyncWrite + Unpin,
+    ) -> anyhow::Result<(blake3::Hash, StorageVersion)> {
+        let physical = self.key(key)?;
+        let head = self
+            .client
+            .head_object()
+            .bucket(&self.bucket)
+            .key(&physical)
+            .send()
+            .await
+            .map_err(classify)?;
+        anyhow::ensure!(
+            head.content_length() == Some(i64::try_from(length)?),
+            "unexpected archive length"
+        );
+        let until = deadline();
+        let pin = self.version(head.version_id, until)?;
+        if head.object_lock_mode.as_ref() != Some(&ObjectLockMode::Compliance)
+            || head
+                .object_lock_retain_until_date
+                .as_ref()
+                .is_none_or(|date| date.secs() < until)
+        {
+            self.client
+                .put_object_retention()
+                .checksum_algorithm(aws_sdk_s3::types::ChecksumAlgorithm::Crc32)
+                .bucket(&self.bucket)
+                .key(physical)
+                .version_id(&pin.id)
+                .retention(
+                    aws_sdk_s3::types::ObjectLockRetention::builder()
+                        .mode(aws_sdk_s3::types::ObjectLockRetentionMode::Compliance)
+                        .retain_until_date(DateTime::from_secs(until))
+                        .build(),
+                )
+                .send()
+                .await
+                .map_err(classify)?;
+        }
+        self.registry_copy(key, length, Some(&pin), output).await
     }
 
     async fn registry_body(
@@ -144,9 +225,24 @@ impl S3Transport {
         &self,
         key: &str,
         length: u64,
+        pin: Option<&StorageVersion>,
         mut destination: impl AsyncWrite + Unpin,
-    ) -> anyhow::Result<blake3::Hash> {
-        let mut body = self.registry_body(key, length).await?.take(length + 1);
+    ) -> anyhow::Result<(blake3::Hash, StorageVersion)> {
+        let response = self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(self.key(key)?)
+            .set_version_id(self.version_id(pin)?)
+            .send()
+            .await
+            .map_err(classify)?;
+        let version = self.observed(&response, pin)?;
+        anyhow::ensure!(
+            response.content_length() == Some(i64::try_from(length)?),
+            "registry object length mismatch"
+        );
+        let mut body = response.body.into_async_read().take(length + 1);
         let mut buffer = vec![0; 32 * 1024];
         let mut hasher = blake3::Hasher::new();
         let mut received = 0;
@@ -168,7 +264,7 @@ impl S3Transport {
             "registry object is shorter than declared"
         );
         destination.flush().await?;
-        Ok(hasher.finalize())
+        Ok((hasher.finalize(), version))
     }
 
     pub(crate) async fn registry_list(
@@ -217,10 +313,28 @@ impl S3Transport {
         if keys.is_empty() {
             return Ok(());
         }
-        let objects = keys
-            .iter()
-            .map(|key| Ok(ObjectIdentifier::builder().key(self.key(key)?).build()?))
-            .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut objects = Vec::with_capacity(keys.len());
+        for chunk in keys.chunks(8) {
+            let versions = futures_util::future::join_all(
+                chunk.iter().map(|key| self.disposable_version(key)),
+            )
+            .await;
+            for (key, version) in chunk.iter().zip(versions) {
+                match version {
+                    Ok(version) => objects.push(
+                        ObjectIdentifier::builder()
+                            .key(self.key(key)?)
+                            .version_id(version)
+                            .build()?,
+                    ),
+                    Err(error) if error.kind == ErrorKind::Missing => (),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        if objects.is_empty() {
+            return Ok(());
+        }
         let result = self
             .client
             .delete_objects()

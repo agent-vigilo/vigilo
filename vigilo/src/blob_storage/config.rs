@@ -313,6 +313,7 @@ impl OwnerConfig {
         Ok(Box::new(
             S3Storage::reader(
                 S3Config {
+                    binding: self.binding_hash()?,
                     alias: alias.clone(),
                     probe_key: String::new(),
                     bucket: bucket.clone(),
@@ -352,7 +353,7 @@ impl OwnerConfig {
         self.validate(&limits)?;
         Ok(Box::new(
             S3Storage::reader(
-                self.s3_write_config(String::new()),
+                self.s3_write_config(String::new())?,
                 limits,
                 RESOURCES.get_or_init(Resources::standard).clone(),
                 budget,
@@ -372,7 +373,7 @@ impl OwnerConfig {
         self.validate(&limits)?;
         Ok(Box::new(
             S3Storage::open(
-                self.s3_write_config(probe_key),
+                self.s3_write_config(probe_key)?,
                 limits,
                 RESOURCES.get_or_init(Resources::standard).clone(),
                 budget,
@@ -391,7 +392,7 @@ impl OwnerConfig {
         endpoint: Option<&str>,
     ) -> Result<S3Transport> {
         self.validate(&FormatLimits::default())?;
-        let mut config = self.s3_write_config(String::new());
+        let mut config = self.s3_write_config(String::new())?;
         if let Some(endpoint) = endpoint {
             validate_endpoint(endpoint, config.allow_http)?;
             config.endpoint = Some(endpoint.into());
@@ -399,8 +400,8 @@ impl OwnerConfig {
         Ok(S3Transport::build(&config).await?)
     }
 
-    fn s3_write_config(&self, probe_key: String) -> S3Config {
-        match self {
+    fn s3_write_config(&self, probe_key: String) -> Result<S3Config> {
+        Ok(match self {
             Self::S3 {
                 alias,
                 bucket,
@@ -418,6 +419,7 @@ impl OwnerConfig {
                 tls_ca_file,
                 server_certificate,
             } => S3Config {
+                binding: self.binding_hash()?,
                 alias: alias.clone(),
                 probe_key,
                 bucket: bucket.clone(),
@@ -438,7 +440,7 @@ impl OwnerConfig {
                     )
                 }),
             },
-        }
+        })
     }
 }
 

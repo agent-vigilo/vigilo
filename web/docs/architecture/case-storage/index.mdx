@@ -83,7 +83,7 @@ A durable object reference contains only:
 
 - A storage owner alias resolved through configuration, and a logical object key.
 - An encoding/schema identifier, hash scheme, expected digest, and exact byte count.
-- A provider revision/version/generation when immutability depends on pinning one.
+- The exact protected version and its [retention metadata](./formats.mdx).
 
 Aliases identify an owner; changing the default owner does not reinterpret published
 references. Keys must be validated as nonempty logical keys within the adapter's
@@ -111,7 +111,7 @@ Streams must apply backpressure; SDK types must not cross this boundary.
 | Create immutable object | Consume a bounded byte stream, validate exact byte count and digest, and expose a completed object only after successful completion. Return a verified reference. Never overwrite published content. |
 | Read verified object | Resolve the recorded owner/revision and consume a bounded stream. Verify exact length and digest. Missing, truncated, altered, or excessive bytes cannot be reported as success. |
 | Abort an owned upload | Cancel remote work and release stream resources. Retain exact owned keys for bounded cleanup; uncertain completion requires reconciliation. Single-object S3 uploads create no multipart sessions. |
-| Remove owned unpublished object | Require application cleanup authority and delete one recorded key idempotently within the caller budget. Never enumerate a bucket or infer authority from a prefix. |
+| Remove owned unpublished object | Require application cleanup authority and delete only the owned version within the caller budget. Never enumerate a bucket or infer authority from a prefix. |
 
 Object metadata requests may support these operations; do not issue one HEAD per
 case. Readers retrieve complete bounded objects and verify their exact byte
@@ -177,10 +177,24 @@ stay outside durable references and do not change evaluator or SQL policy.
 
 ## Immutability and Publication
 
-Objects use atomic conditional creation at unique upload-attempt keys, followed
-by lease-fenced manifest publication. An existence check followed by ordinary
-PUT is insufficient. The adapter declares and tests its publication strategy;
-missing capabilities fail closed before the workflow accepts uploads.
+Use a versioned bucket with **Object Lock enabled** for each storage binding.
+Vigilo requests seven days of compliance retention on each new retained object.
+This covers dataset segments, assets, catalogs, run plans, response packs and
+evaluator artifacts. Capability probes and temporary upload markers are disposable.
+A presigned evaluator upload must pass version-specific protection and byte
+verification before publication.
+
+**Extend retention before it expires.** The seven days cover the initial write.
+Operators must extend compliance retention on the same versions and keep
+expiration rules off record storage. Vigilo checks the live deadline during
+reads and rejects missing or expired protection. Expiration does not authorize
+deletion. A delete marker or a new upload at the same key leaves the pinned
+version readable.
+
+Grant writers permission to set retention and readers permission to read exact
+versions and their retention metadata. Cleanup needs version listing and
+version-specific deletion for disposable objects. If storage denies deletion
+or the version is ambiguous, the cleanup claim stays open.
 
 A replay succeeds only after exact stored content is verified to match the
 reference. Different content at an existing immutable key is a conflict. A

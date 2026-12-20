@@ -134,6 +134,9 @@ impl Archive {
         let member = &self.members[index];
         let location = &member["location"];
         let key = location["object"]["key"].as_str().context("missing key")?;
+        let version = location["object"]["revision"]["id"]
+            .as_str()
+            .context("missing version")?;
         let offset = location["offset"].as_u64().context("missing offset")?;
         let length = location["length"].as_u64().context("missing length")?;
         ensure!(length == expected.len() as u64);
@@ -143,9 +146,11 @@ impl Archive {
             .get_object()
             .bucket(&self.bucket)
             .key(format!("{}/{key}", self.prefix))
+            .version_id(version)
             .range(format!("bytes={offset}-{end}"))
             .send()
             .await?;
+        ensure!(reply.version_id() == Some(version));
         ensure!(reply.content_length() == Some(length as i64));
         let size = location["object"]["byte_count"]
             .as_u64()

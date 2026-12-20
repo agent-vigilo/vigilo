@@ -23,14 +23,18 @@ impl Fixture {
             sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "CREATE ROLE {role} LOGIN PASSWORD 'fixture'; GRANT USAGE ON SCHEMA public TO {role}"
             ))).execute(pool).await?;
-            let grants = if index == 0 {
+            let grants: &[(&str, &str)] = if index == 0 {
                 sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                     "GRANT SELECT(alias,role,status) ON database_placements TO {role}"
                 )))
                 .execute(pool)
                 .await?;
-                [
+                &[
                     ("runs", "tenant_id,id,status,profile_hash"),
+                    (
+                        "run_storage_versions",
+                        "tenant_id,run_id,binding,object_key,reference",
+                    ),
                     (
                         "shard_placements",
                         "tenant_id,run_id,run_shard,database_alias,write_epoch,route_version,status",
@@ -41,7 +45,7 @@ impl Fixture {
                     ),
                 ]
             } else {
-                [
+                &[
                     ("executions", "tenant_id,run_id,run_shard,id,case_hash"),
                     (
                         "execution_attempts",
@@ -53,7 +57,7 @@ impl Fixture {
                     ),
                 ]
             };
-            for (table, columns) in grants {
+            for &(table, columns) in grants {
                 let run = if table == "runs" { "id" } else { "run_id" };
                 sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                     "GRANT SELECT({columns}) ON {table} TO {role};

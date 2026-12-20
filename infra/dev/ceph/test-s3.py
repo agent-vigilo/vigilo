@@ -53,6 +53,11 @@ class S3ContractSmoke(unittest.TestCase):
         with result["Body"] as body:
             return body.read(), result
 
+    def test_storage_supports_immutable_versions(self):
+        self.assertEqual(self.s3.get_bucket_versioning(Bucket=self.bucket).get("Status"), "Enabled")
+        lock = self.s3.get_object_lock_configuration(Bucket=self.bucket)
+        self.assertEqual(lock["ObjectLockConfiguration"]["ObjectLockEnabled"], "Enabled")
+
     def test_round_trip_preserves_payload_and_metadata(self):
         body, result = self.read(self.key)
         self.assertEqual(body, self.payload)

@@ -129,6 +129,13 @@ async fn signed_storage_reads_require_the_configured_tls_floor() -> anyhow::Resu
         }
         let mut budget = Budget::standard();
         budget.requests = 1;
+        let mut reference = reference.clone();
+        reference.revision = Some(contracts::case_storage::StorageVersion {
+            binding: owner.binding_hash()?,
+            id: "tls".into(),
+            mode: contracts::case_storage::ProtectionMode::Compliance,
+            retain_until: 4070908800,
+        });
         let store = owner.reader(limits.clone(), budget, &cancel).await?;
         let respond = async {
             let (socket, _) = listener.accept().await?;
@@ -159,7 +166,7 @@ async fn signed_storage_reads_require_the_configured_tls_floor() -> anyhow::Resu
             assert_eq!(fields.next(), Some("http/1.1"));
             assert!(request.contains("\r\nauthorization: aws4-hmac-sha256 "));
             socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata")
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nx-amz-version-id: tls\r\nx-amz-object-lock-mode: COMPLIANCE\r\nx-amz-object-lock-retain-until-date: 2099-01-01T00:00:00Z\r\nConnection: close\r\n\r\ndata")
                 .await?;
             socket.shutdown().await?;
             Ok(true)
@@ -188,6 +195,7 @@ fn variable(name: &str) -> anyhow::Result<String> {
 fn config(prefix: &str) -> anyhow::Result<S3Config> {
     let endpoint = variable("VIGILO_BLOB_TEST_ENDPOINT")?;
     Ok(S3Config {
+        binding: blake3::hash(prefix.as_bytes()).to_hex().to_string(),
         credentials_provider: None,
         alias: "acceptance".into(),
         probe_key: format!("capability-probes/{}", uuid::Uuid::now_v7()),
@@ -311,12 +319,29 @@ async fn signed_storage_contract() -> anyhow::Result<()> {
             .await,
             ErrorKind::Unauthorized,
         )?;
-        store
+        let pinned = store
             .create(&r, input(&data), Budget::standard(), &cancel)
             .await?;
-        store
+        let pin = pinned.revision.as_ref().expect("missing immutable version");
+        assert!(pin.current());
+        let retry = store
             .create(&r, input(&data), Budget::standard(), &cancel)
             .await?;
+        assert_eq!(retry, pinned);
+        let mut shortened = pinned.clone();
+        shortened.revision.as_mut().unwrap().retain_until += 60;
+        expect_kind(
+            store.read(&shortened, Budget::standard(), &cancel).await,
+            ErrorKind::Corrupt,
+        )?;
+        // Even an exact cleanup request cannot remove a held version.
+        expect_kind(
+            store
+                .remove_owned(&pinned, Budget::standard(), &cancel)
+                .await,
+            ErrorKind::Unauthorized,
+        )?;
+
         let mut changed = r.clone();
         changed.digest = blake3::hash(&vec![b'y'; data.len()]).to_hex().to_string();
         expect_kind(
@@ -330,7 +355,17 @@ async fn signed_storage_contract() -> anyhow::Result<()> {
                 .await,
             ErrorKind::Conflict,
         )?;
-        let mut missing = r.clone();
+        expect_kind(
+            store.read(&r, Budget::standard(), &cancel).await,
+            ErrorKind::Invalid,
+        )?;
+        let mut foreign = pinned.clone();
+        foreign.revision.as_mut().unwrap().binding = "0".repeat(64);
+        expect_kind(
+            store.read(&foreign, Budget::standard(), &cancel).await,
+            ErrorKind::Invalid,
+        )?;
+        let mut missing = pinned.clone();
         missing.key = "cases/missing".into();
         expect_kind(
             store.read(&missing, Budget::standard(), &cancel).await,
@@ -395,6 +430,7 @@ async fn signed_storage_contract() -> anyhow::Result<()> {
         }
         let reopened =
             S3Storage::open(reconnect, limits, resources, Budget::standard(), &cancel).await?;
+        let r = pinned;
         let file = reopened.read(&r, Budget::standard(), &cancel).await?;
         let mut actual = Vec::new();
         file.reader().await?.read_to_end(&mut actual).await?;
@@ -436,10 +472,47 @@ async fn signed_storage_contract() -> anyhow::Result<()> {
             .send()
             .await
             .map_err(|_| anyhow::anyhow!("fixture corruption upload failed"))?;
+        let mut unprotected = r.clone();
+        unprotected.revision = None;
         expect_kind(
-            reopened.read(&r, Budget::standard(), &cancel).await,
-            ErrorKind::Corrupt,
+            reopened
+                .create(&unprotected, input(&data), Budget::standard(), &cancel)
+                .await,
+            ErrorKind::MissingComplianceRetention,
         )?;
+        let mut unpinned_pack = pack.clone();
+        unpinned_pack.revision = None;
+        expect_kind(
+            reopened
+                .member(
+                    &unpinned_pack,
+                    17,
+                    1024,
+                    &digest,
+                    Budget::standard(),
+                    &cancel,
+                )
+                .await,
+            ErrorKind::Invalid,
+        )?;
+        // An unrelated latest version and a delete marker cannot redirect either read.
+        for hide in [false, true] {
+            if hide {
+                client
+                    .delete_object()
+                    .bucket(&cfg.bucket)
+                    .key(&key)
+                    .send()
+                    .await?;
+            }
+            reopened.read(&r, Budget::standard(), &cancel).await?;
+            anyhow::ensure!(
+                reopened
+                    .member(&pack, 17, 1024, &digest, Budget::standard(), &cancel)
+                    .await?
+                    == expected
+            );
+        }
         let cancelled = CancellationToken::new();
         cancelled.cancel();
         expect_kind(
@@ -517,7 +590,7 @@ async fn ceph_fault_contract() -> anyhow::Result<()> {
         )
         .await?;
         proxy.set(2);
-        store
+        let r=store
             .create(
                 &r,
                 input(&vec![b'x'; 1024 * 1024]),
@@ -568,6 +641,7 @@ async fn ceph_fault_contract() -> anyhow::Result<()> {
         proxy.set(4);
         let before = *proxy.faults.borrow();
         let mut other = r.clone();
+        other.revision=None;
         other.key = "cases/interrupted".into();
         let token = CancellationToken::new();
         let stop = token.clone();
@@ -689,7 +763,7 @@ async fn injected_signing_provider_has_no_ambient_fallback() -> anyhow::Result<(
             &cancel,
         )
         .await?;
-        store
+        let reference = store
             .create(&reference, input(data), Budget::standard(), &cancel)
             .await?;
         let value = store.read(&reference, Budget::standard(), &cancel).await?;

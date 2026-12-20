@@ -155,7 +155,7 @@ async fn original_response_follows_recovery_and_never_returns_decoded_or_adjacen
     );
     sqlx::query("UPDATE run_plans SET recovered_binding_hash=$2,storage_version=2 WHERE run_id=$1")
         .bind(run)
-        .bind(binding)
+        .bind(&binding)
         .execute(&pool)
         .await?;
     let read = async |sink: &mut Vec<u8>| {
@@ -203,6 +203,21 @@ async fn original_response_follows_recovery_and_never_returns_decoded_or_adjacen
         &pack,
         &Default::default(),
     )?;
+    let mut copy = object.clone();
+    copy.revision = Some(crate::contracts::case_storage::StorageVersion {
+        binding: binding.clone(),
+        id: "restored-version".into(),
+        mode: crate::contracts::case_storage::ProtectionMode::Compliance,
+        retain_until: 1_900_000_000,
+    });
+    sqlx::query("INSERT INTO run_storage_versions VALUES($1,$2,$3,$4,$5)")
+        .bind(tenant)
+        .bind(run)
+        .bind(&binding)
+        .bind(&name)
+        .bind(sqlx::types::Json(copy))
+        .execute(&pool)
+        .await?;
     full.attach(Location {
         object,
         offset: 5,
@@ -239,7 +254,17 @@ async fn original_response_follows_recovery_and_never_returns_decoded_or_adjacen
                 used += n;
             }
             let request = std::str::from_utf8(&buffer[..used])?;
-            assert!(request.starts_with(&format!("GET /responses/restored/{name}")));
+            let mut fields = request.lines().next().unwrap().split_whitespace();
+            assert_eq!(fields.next(), Some("GET"));
+            let url = reqwest::Url::parse(&format!("http://fixture{}", fields.next().unwrap()))?;
+            assert_eq!(url.path(), format!("/responses/restored/{name}"));
+            assert_eq!(
+                url.query_pairs()
+                    .filter(|(k, _)| k == "versionId")
+                    .map(|(_, v)| v.into_owned())
+                    .collect::<Vec<_>>(),
+                ["restored-version"]
+            );
             let end = 4 + body.len();
             assert!(
                 request
@@ -254,7 +279,7 @@ async fn original_response_follows_recovery_and_never_returns_decoded_or_adjacen
                     .await?;
             } else {
                 let header = format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes 5-{end}/{}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 206 Partial Content\r\nx-amz-version-id: restored-version\r\nx-amz-object-lock-mode: COMPLIANCE\r\nx-amz-object-lock-retain-until-date: 2099-01-01T00:00:00Z\r\nContent-Length: {}\r\nContent-Range: bytes 5-{end}/{}\r\nConnection: close\r\n\r\n",
                     body.len(),
                     pack.len()
                 );

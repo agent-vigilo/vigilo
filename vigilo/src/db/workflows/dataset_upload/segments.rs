@@ -22,12 +22,14 @@ use super::{
     validate_object,
 };
 
+type Pin = Option<sqlx::types::Json<crate::contracts::case_storage::StorageVersion>>;
+
 /// Lock exact keys in a consistent order before creating their live claims.
 pub(super) async fn lock(
     tx: &mut Transaction<'_, Postgres>,
     upload: &Upload,
     keys: &[String],
-) -> Result<std::collections::HashSet<String>> {
+) -> Result<std::collections::HashMap<String, Pin>> {
     sqlx::query(
         "INSERT INTO dataset_segments(tenant_id,object_key)
          SELECT $1,key FROM unnest($2::text[]) AS key ORDER BY key ON CONFLICT DO NOTHING",
@@ -36,8 +38,8 @@ pub(super) async fn lock(
     .bind(keys)
     .execute(&mut **tx)
     .await?;
-    let rows: Vec<(String, bool, Option<uuid::Uuid>)> = sqlx::query_as(
-        "SELECT object_key,verified,retiring_upload_id FROM dataset_segments
+    let rows: Vec<(String, bool, Option<uuid::Uuid>, Pin)> = sqlx::query_as(
+        "SELECT object_key,verified,retiring_upload_id,revision FROM dataset_segments
          WHERE tenant_id=$1 AND object_key=ANY($2) ORDER BY object_key FOR UPDATE",
     )
     .bind(upload.tenant_id)
@@ -49,12 +51,12 @@ pub(super) async fn lock(
         "segment registry changed during admission"
     );
     ensure!(
-        rows.iter().all(|(_, _, retiring)| retiring.is_none()),
+        rows.iter().all(|(_, _, retiring, _)| retiring.is_none()),
         "segment cleanup is in progress; retry after cleanup completes"
     );
     Ok(rows
         .into_iter()
-        .filter_map(|(key, verified, _)| verified.then_some(key))
+        .filter_map(|(key, verified, _, pin)| verified.then_some((key, pin)))
         .collect())
 }
 
@@ -62,19 +64,20 @@ pub(super) async fn lock(
 pub(super) async fn verify(
     tx: &mut Transaction<'_, Postgres>,
     upload: &Upload,
-    keys: &[String],
+    objects: &[Object],
 ) -> Result<()> {
     sqlx::query(
         "WITH pending AS (
-             SELECT object_key FROM dataset_segments
-             WHERE tenant_id=$1 AND object_key=ANY($2) AND NOT verified
-             ORDER BY object_key FOR UPDATE
+             SELECT s.object_key, o.reference->'revision' AS revision FROM dataset_segments s
+             JOIN jsonb_to_recordset($2) AS o(object_key text,reference jsonb) USING(object_key)
+             WHERE s.tenant_id=$1 AND NOT s.verified
+             ORDER BY s.object_key FOR UPDATE OF s
          )
-         UPDATE dataset_segments SET verified=true FROM pending
+         UPDATE dataset_segments SET verified=true, revision=NULLIF(pending.revision,'null'::jsonb) FROM pending
          WHERE tenant_id=$1 AND dataset_segments.object_key=pending.object_key",
     )
     .bind(upload.tenant_id)
-    .bind(keys)
+    .bind(sqlx::types::Json(objects))
     .execute(&mut **tx)
     .await?;
     Ok(())

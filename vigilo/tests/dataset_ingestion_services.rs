@@ -122,7 +122,7 @@ async fn kill_after_progress(db: &sqlx::PgPool, id: Uuid, child: &mut Child) -> 
     Ok(())
 }
 #[sqlx::test(migrations = "./migrations")]
-async fn cli_upload_survives_process_death_reuses_dataset_and_cleans_abandoned_keys(
+async fn cli_upload_recovers_reuses_segments_and_preserves_held_cleanup_claims(
     db: sqlx::PgPool,
 ) -> Result<()> {
     FIXTURE_DATABASE
@@ -184,13 +184,13 @@ async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
     let result:Result<()> = async {
         asset_publications(root.path(),&config,asset_ids,&db,&client,&prefix).await?;
         editable_files(root.path(),&config,files).await?;
-        // Remove only the last segment of the independently generated test
-        // dataset. Failure after partial traversal must leave no output.
+        // Hide the latest key with a delete marker. The download must
+        // still read the exact published version.
         let missing:String=sqlx::query_scalar("SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND kind='segment' ORDER BY range_start DESC LIMIT 1").bind(files[1]).fetch_one(&db).await?;
         client.delete_object().bucket(env("VIGILO_BLOB_TEST_BUCKET")?).key(format!("{prefix}/{missing}")).send().await?;
         let partial=root.path().join("partial.jsonl");
-        let failed=output(&["dataset".into(),"download".into(),files[1].to_string(),"--storage-config".into(),config.display().to_string(),"--output-file".into(),partial.display().to_string()]).await?;
-        ensure!(!failed.status.success() && !partial.exists(),"missing segment exposed partial download");
+        let download=output(&["dataset".into(),"download".into(),files[1].to_string(),"--storage-config".into(),config.display().to_string(),"--output-file".into(),partial.display().to_string()]).await?;
+        ensure!(download.status.success() && partial.exists(),"delete marker masked a published segment");
         check_source_downloads(root.path(), &config, files[1]).await?;
         let mut child=command().args(args("upload",Some(id),&source,&config)).spawn()?;kill_after_progress(&db,id,&mut child).await?;
         // The process is confirmed dead. Advance only its test lease rather than
@@ -222,9 +222,15 @@ async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
         let append_args=args("upload",Some(revision),&appended,&config);
         let (published,())=tokio::try_join!(success(&append_args),async {
             for _ in 0..32 {
-                if success(&cleanup).await?["data"]["cleanup_complete"]==true { return Ok(()) }
+                let page=output(&cleanup).await?;
+                if !page.status.success() {
+                    let error=String::from_utf8_lossy(&page.stderr);
+                    ensure!(error.contains("403") && error.contains("remove owned object"),"unexpected cleanup error {error}");
+                    return Ok(());
+                }
+                ensure!(serde_json::from_slice::<Value>(&page.stdout)?["data"]["cleanup_complete"]==false,"held cleanup reported success");
             }
-            anyhow::bail!("bounded cleanup did not complete")
+            anyhow::bail!("bounded cleanup never reached a protected version")
         })?;
         ensure!(published["data"]["id"]==revision.to_string(),"appended revision did not publish");
         let (reused, fresh):(i64,i64)=sqlx::query_as(
@@ -234,7 +240,10 @@ async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
              WHERE appended.upload_id=$2 AND appended.kind='segment' AND appended.acknowledged"
         ).bind(id).bind(revision).fetch_one(&db).await?;
         ensure!((reused,fresh)==(i64::from(count/10),1),"append did not reuse every complete segment");
-        let remaining:i64=sqlx::query_scalar("SELECT count(*) FROM dataset_upload_objects WHERE upload_id=$1 AND NOT cleaned").bind(abandoned).fetch_one(&db).await?;ensure!(remaining==0,"owned keys left uncleaned");
+        let held:String=sqlx::query_scalar("SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND kind='source' AND NOT cleaned AND reference #>> '{revision,mode}'='compliance'").bind(abandoned).fetch_one(&db).await?;
+        client.head_object().bucket(env("VIGILO_BLOB_TEST_BUCKET")?).key(format!("{prefix}/{held}")).send().await?;
+        let remaining:i64=sqlx::query_scalar("SELECT count(*) FROM dataset_upload_objects WHERE upload_id=$1 AND kind='segment' AND NOT cleaned").bind(abandoned).fetch_one(&db).await?;
+        ensure!(remaining==0,"shared segments retained abandoned claims");
         let manifest_key=resumed["data"]["manifest"]["key"].as_str().context("missing manifest reference")?;
         client.head_object().bucket(env("VIGILO_BLOB_TEST_BUCKET")?).key(format!("{prefix}/{manifest_key}")).send().await.map_err(|_|anyhow::anyhow!("abandoned cleanup removed published content"))?;
         let shared: Value=sqlx::query_scalar(
@@ -280,7 +289,7 @@ async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
     result
 }
 
-// Only the final source's segment is missing. Metadata and the other
+// A delete marker hides the latest segment. Metadata and the other
 // source must remain readable without consulting the original filesystem.
 async fn check_source_downloads(root: &Path, config: &Path, id: Uuid) -> Result<()> {
     let page = success(&[
@@ -298,7 +307,7 @@ async fn check_source_downloads(root: &Path, config: &Path, id: Uuid) -> Result<
         "source listing required case data"
     );
     let dest = root.join("selected.jsonl");
-    let download = |name: &str| {
+    let download = |name: &str, dest: &Path| {
         [
             "dataset".into(),
             "download".into(),
@@ -311,13 +320,16 @@ async fn check_source_downloads(root: &Path, config: &Path, id: Uuid) -> Result<
             name.to_string(),
         ]
     };
-    for name in ["first", "renamed", "../last"] {
+    for name in ["missing", "renamed", "../last"] {
         ensure!(
-            !output(&download(name)).await?.status.success() && !dest.exists(),
+            !output(&download(name, &dest)).await?.status.success() && !dest.exists(),
             "invalid source published output"
         );
     }
-    success(&download("last")).await?;
+    let first_path = root.join("first-export.jsonl");
+    success(&download("first", &first_path)).await?;
+    ensure!(first_path.exists(), "delete marker hid an existing source");
+    success(&download("last", &dest)).await?;
     let case: Value = serde_json::from_slice(&tokio::fs::read(&dest).await?)?;
     ensure!(
         case["input"] == "last"
@@ -328,7 +340,7 @@ async fn check_source_downloads(root: &Path, config: &Path, id: Uuid) -> Result<
         "source export changed row"
     );
     ensure!(
-        !output(&download("last")).await?.status.success(),
+        !output(&download("last", &dest)).await?.status.success(),
         "source overwritten"
     );
     Ok(())
@@ -595,7 +607,15 @@ async fn asset_publications(
     .await?;
     let bucket = env("VIGILO_BLOB_TEST_BUCKET")?;
     let key = format!("{prefix}/{pack}");
-    let get = || client.get_object().bucket(&bucket).key(&key).send();
+    let version: String = sqlx::query_scalar("SELECT reference #>> '{revision,id}' FROM dataset_upload_objects WHERE upload_id=$1 AND object_key=$2").bind(first).bind(&pack).fetch_one(db).await?;
+    let get = || {
+        client
+            .get_object()
+            .bucket(&bucket)
+            .key(&key)
+            .version_id(&version)
+            .send()
+    };
     ensure!(
         get().await?.body.collect().await?.into_bytes() == b"original"[..],
         "duplicate asset stored twice"
@@ -618,19 +638,29 @@ async fn asset_publications(
         .body(b"tampered".to_vec().into())
         .send()
         .await?;
+    // Stop both candidates at the publication fence in this isolated
+    // fixture. A later version can no longer induce an integrity failure.
+    sqlx::raw_sql(
+        "CREATE FUNCTION pause_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'fixture publication paused'; END $$;
+        CREATE TRIGGER pause_publication BEFORE INSERT ON dataset_catalog
+        FOR EACH ROW EXECUTE FUNCTION pause_publication()",
+    )
+    .execute(db)
+    .await?;
     ensure!(
         !output(&args("upload", Some(retry), &source, config))
             .await?
             .status
             .success(),
-        "corrupt pack accepted"
+        "first publication missed the fence"
     );
     ensure!(
         matches!(lookup(retry).await, Err(sqlx::Error::RowNotFound)),
         "failed upload published"
     );
-    // Pin a second candidate against the same damaged base. Its own new
-    // private objects must be reclaimed if the first candidate wins.
+    // Pin a second candidate against the same protected base. Its own new
+    // private objects stay tracked if the first candidate wins.
     let original = std::fs::read_to_string(&source)?;
     let additional = json!({"task_type":"generation","input":{"prompt":"second"},"assets":{"context":{"new":{"path":"large","media_type":"application/octet-stream"}}}});
     std::fs::write(root.join("large"), vec![1; 262145])?;
@@ -641,16 +671,14 @@ async fn asset_publications(
             .await?
             .status
             .success(),
-        "second candidate accepted corrupt base"
+        "second publication missed the fence"
     );
     std::fs::write(&source, &original)?;
-    client
-        .put_object()
-        .bucket(&bucket)
-        .key(&key)
-        .body(b"original".to_vec().into())
-        .send()
-        .await?;
+    sqlx::raw_sql(
+        "DROP TRIGGER pause_publication ON dataset_catalog; DROP FUNCTION pause_publication()",
+    )
+    .execute(db)
+    .await?;
     std::fs::write(root.join("rename.pdf"), b"modified")?;
     ensure!(
         !output(&args("resume", Some(retry), &source, config))
@@ -682,35 +710,34 @@ async fn asset_publications(
     .fetch_one(db)
     .await?;
     sqlx::query("UPDATE dataset_uploads SET cleanup_after=clock_timestamp()-interval '1 second' WHERE id=$1").bind(stale).execute(db).await?;
-    let mut complete = false;
-    for _ in 0..12 {
-        if success(&[
-            "dataset".into(),
-            "cleanup".into(),
-            stale.to_string(),
-            "--storage-config".into(),
-            config.display().to_string(),
-            "--limit".into(),
-            "1".into(),
-        ])
-        .await?["data"]["cleanup_complete"]
-            == true
-        {
-            complete = true;
-            break;
-        }
-    }
-    ensure!(complete, "asset cleanup did not finish");
+    let cleanup = output(&[
+        "dataset".into(),
+        "cleanup".into(),
+        stale.to_string(),
+        "--storage-config".into(),
+        config.display().to_string(),
+        "--limit".into(),
+        "100".into(),
+    ])
+    .await?;
     ensure!(
-        client
-            .head_object()
-            .bucket(&bucket)
-            .key(format!("{prefix}/{private}"))
-            .send()
-            .await
-            .is_err(),
-        "stale pack retained"
+        !cleanup.status.success(),
+        "cleanup ignored compliance protection"
     );
+    let owned: bool = sqlx::query_scalar(
+        "SELECT NOT cleaned FROM dataset_upload_objects WHERE upload_id=$1 AND object_key=$2",
+    )
+    .bind(stale)
+    .bind(&private)
+    .fetch_one(db)
+    .await?;
+    ensure!(owned, "cleanup lost a protected pack");
+    client
+        .head_object()
+        .bucket(&bucket)
+        .key(format!("{prefix}/{private}"))
+        .send()
+        .await?;
     ensure!(
         get().await?.body.collect().await?.into_bytes() == b"original"[..],
         "cleanup deleted inherited bytes"

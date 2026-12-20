@@ -252,7 +252,8 @@ impl Transport for Memory {
         path: &std::path::Path,
         _: usize,
         _: std::time::Duration,
-    ) -> std::result::Result<(), StorageError> {
+    ) -> std::result::Result<Option<crate::contracts::case_storage::StorageVersion>, StorageError>
+    {
         self.assert_no_database_transaction().await;
         if r.key.contains("/segments/") {
             let delay = self.0.lock().unwrap().delay_segment_once.take();
@@ -301,7 +302,7 @@ impl Transport for Memory {
             s.stop_after_index = false;
             return Err(error(ErrorKind::Cancelled));
         }
-        Ok(())
+        Ok(None)
     }
     async fn get(
         &self,
@@ -321,7 +322,17 @@ impl Transport for Memory {
             reader: Box::new(std::io::Cursor::new(bytes)),
         })
     }
-    async fn delete_object(&self, key: &str) -> std::result::Result<(), StorageError> {
+    fn validate_read(&self, _: &ObjectRef) -> std::result::Result<(), StorageError> {
+        Ok(())
+    }
+    async fn disposable_version(&self, _key: &str) -> std::result::Result<String, StorageError> {
+        Ok("fixture".into())
+    }
+    async fn delete_object(
+        &self,
+        key: &str,
+        _version: &str,
+    ) -> std::result::Result<(), StorageError> {
         self.assert_no_database_transaction().await;
         let mut state = self.0.lock().unwrap();
         if state.held.as_deref() == Some(key) {

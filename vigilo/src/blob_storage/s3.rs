@@ -16,10 +16,19 @@ use aws_sdk_s3::{
         retry::RetryConfig,
         timeout::TimeoutConfig,
     },
-    primitives::ByteStream,
+    primitives::{
+        ByteStream,
+        DateTime,
+    },
+    types::ObjectLockMode,
 };
 
 use super::*;
+
+/// Initial protection is independent of publication lifetime and may only grow.
+fn deadline() -> i64 {
+    chrono::Utc::now().timestamp() + 7 * 86400
+}
 
 #[path = "s3/http.rs"]
 mod http;
@@ -48,6 +57,7 @@ pub(super) fn default_tls_minimum(endpoint: Option<&str>, allow_http: bool) -> c
 /// Credential variable names select a static/session pair; None uses the AWS
 /// default credential chain (including workload-role credentials).
 pub(crate) struct S3Config {
+    pub binding: String,
     pub alias: String,
     /// Unique caller-owned key, recorded before connection for crash cleanup.
     pub probe_key: String,
@@ -65,6 +75,7 @@ pub(crate) struct S3Config {
 }
 
 pub(crate) struct S3Transport {
+    binding: String,
     client: Client,
     bucket: String,
     prefix: String,
@@ -75,7 +86,7 @@ pub(crate) type S3Storage = Store<S3Transport>;
 impl S3Storage {
     /// Opens an existing immutable namespace for reads without creating probe
     /// objects. Publication has already checked write capabilities; readers
-    /// need only GET permissions and verify every requested object's identity.
+    /// need version-specific reads and access to retention metadata.
     pub async fn reader(
         config: S3Config,
         limits: FormatLimits,
@@ -125,6 +136,63 @@ impl S3Storage {
     }
 }
 impl S3Transport {
+    fn version(&self, id: Option<String>, until: i64) -> Result<StorageVersion> {
+        let version = StorageVersion {
+            binding: self.binding.clone(),
+            id: id.unwrap_or_default(),
+            mode: ProtectionMode::Compliance,
+            retain_until: until,
+        };
+        version
+            .validate()
+            .map_err(|_| StorageError::new(ErrorKind::MissingComplianceRetention))?;
+        Ok(version)
+    }
+
+    fn version_id(&self, version: Option<&StorageVersion>) -> Result<Option<String>> {
+        version
+            .map(|pin| {
+                pin.validate()
+                    .map_err(|_| StorageError::new(ErrorKind::Invalid))?;
+                if pin.binding != self.binding {
+                    return Err(StorageError::new(ErrorKind::Invalid));
+                }
+                Ok(pin.id.clone())
+            })
+            .transpose()
+    }
+
+    /// Check metadata from the same GET as the bytes. Renewals can extend
+    /// retention, but cannot replace the pinned identity or shorten coverage.
+    fn observed(
+        &self,
+        result: &aws_sdk_s3::operation::get_object::GetObjectOutput,
+        expected: Option<&StorageVersion>,
+    ) -> Result<StorageVersion> {
+        if result.delete_marker() == Some(true)
+            || result.object_lock_mode() != Some(&ObjectLockMode::Compliance)
+        {
+            return Err(StorageError::new(ErrorKind::MissingComplianceRetention));
+        }
+        let actual = self.version(
+            result.version_id.clone(),
+            result
+                .object_lock_retain_until_date()
+                .map_or(0, DateTime::secs),
+        )?;
+        if let Some(pin) = expected
+            && (pin.id != actual.id
+                || pin.binding != actual.binding
+                || actual.retain_until < pin.retain_until)
+        {
+            return Err(StorageError::new(ErrorKind::Corrupt));
+        }
+        if !actual.current() {
+            return Err(StorageError::new(ErrorKind::MissingComplianceRetention));
+        }
+        Ok(expected.cloned().unwrap_or(actual))
+    }
+
     pub(super) async fn build(config: &S3Config) -> Result<Self> {
         let invalid = || StorageError::new(ErrorKind::Invalid);
         let default_minimum = default_tls_minimum(config.endpoint.as_deref(), config.allow_http);
@@ -237,8 +305,8 @@ impl S3Transport {
             .retry_config(RetryConfig::disabled())
             .timeout_config(timeout)
             .force_path_style(config.path_style)
-            // BLAKE3 is checked independently, including exact replay. Avoid SDK
-            // checksum framing which is not uniform across S3 API providers.
+            // Retained PUTs opt in to the required transport checksum. Keep
+            // probes and presigned requests free of optional SDK framing.
             .request_checksum_calculation(RequestChecksumCalculation::WhenRequired)
             .response_checksum_validation(ResponseChecksumValidation::WhenRequired);
         if let Some(endpoint) = &config.endpoint {
@@ -246,6 +314,7 @@ impl S3Transport {
         }
         Ok(Self {
             client: Client::from_conf(builder.build()),
+            binding: config.binding.clone(),
             bucket: config.bucket.clone(),
             prefix: config.prefix.clone(),
             tls_policy,
@@ -316,21 +385,34 @@ fn classify<E: std::fmt::Debug>(error: aws_sdk_s3::error::SdkError<E>) -> Storag
 }
 #[async_trait]
 impl Transport for S3Transport {
+    fn validate_read(&self, reference: &ObjectRef) -> Result<()> {
+        self.version_id(reference.revision.as_ref())?
+            .ok_or_else(|| StorageError::new(ErrorKind::Invalid))?;
+        Ok(())
+    }
     async fn put(
         &self,
         reference: &ObjectRef,
         path: &Path,
         buffer: usize,
         no_progress: Duration,
-    ) -> Result<()> {
+    ) -> Result<Option<StorageVersion>> {
         let body = ByteStream::read_from()
             .path(path)
             .buffer_size(buffer)
             .build()
             .await
             .map_err(|_| StorageError::new(ErrorKind::Local))?;
-        self.client
-            .put_object()
+        let until = deadline();
+        let probe = reference.key.starts_with("capability-probes/");
+        let mut request = self.client.put_object();
+        if !probe {
+            request = request
+                .object_lock_mode(ObjectLockMode::Compliance)
+                .object_lock_retain_until_date(DateTime::from_secs(until))
+                .checksum_algorithm(aws_sdk_s3::types::ChecksumAlgorithm::Crc32);
+        }
+        let result = request
             .bucket(&self.bucket)
             .key(self.key(&reference.key)?)
             .if_none_match("*")
@@ -341,7 +423,11 @@ impl Transport for S3Transport {
             .send()
             .await
             .map_err(classify)?;
-        Ok(())
+        if probe {
+            Ok(None)
+        } else {
+            self.version(result.version_id, until).map(Some)
+        }
     }
     async fn get(&self, reference: &ObjectRef, no_progress: Duration) -> Result<Download> {
         let result = self
@@ -349,7 +435,7 @@ impl Transport for S3Transport {
             .get_object()
             .bucket(&self.bucket)
             .key(self.key(&reference.key)?)
-            .set_version_id(reference.revision.clone())
+            .set_version_id(self.version_id(reference.revision.as_ref())?)
             .customize()
             .config_override(Self::request_config(no_progress))
             .send()
@@ -361,7 +447,13 @@ impl Transport for S3Transport {
             .ok_or_else(|| StorageError::new(ErrorKind::Corrupt))?;
         Ok(Download {
             length,
-            revision: result.version_id,
+            revision: if reference.revision.is_none()
+                && reference.key.starts_with("capability-probes/")
+            {
+                None
+            } else {
+                Some(self.observed(&result, reference.revision.as_ref())?)
+            },
             reader: Box::new(result.body.into_async_read()),
         })
     }
@@ -383,7 +475,7 @@ impl Transport for S3Transport {
             .bucket(&self.bucket)
             .key(self.key(&object.key)?)
             .range(format!("bytes={offset}-{end}"))
-            .set_version_id(object.revision.clone())
+            .set_version_id(self.version_id(object.revision.as_ref())?)
             .customize()
             .config_override(Self::request_config(no_progress))
             .send()
@@ -397,13 +489,45 @@ impl Transport for S3Transport {
         }
         Ok(Download {
             length,
-            revision: result.version_id,
+            revision: Some(self.observed(&result, object.revision.as_ref())?),
             reader: Box::new(result.body.into_async_read()),
         })
     }
-    async fn delete_object(&self, key: &str) -> Result<()> {
+    async fn disposable_version(&self, key: &str) -> Result<String> {
+        let key = self.key(key)?;
+        let page = self
+            .client
+            .list_object_versions()
+            .bucket(&self.bucket)
+            .prefix(&key)
+            .max_keys(2)
+            .send()
+            .await
+            .map_err(classify)?;
+        let mut versions = page
+            .versions()
+            .iter()
+            .filter(|v| v.key() == Some(key.as_str()));
+        let first = versions.next();
+        if versions.next().is_some()
+            || page
+                .delete_markers()
+                .iter()
+                .any(|v| v.key() == Some(key.as_str()))
+        {
+            return Err(StorageError::new(ErrorKind::Conflict));
+        }
+        first
+            .ok_or_else(|| StorageError::new(ErrorKind::Missing))?
+            .version_id()
+            .filter(|id| !id.is_empty() && *id != "null")
+            .map(str::to_owned)
+            .ok_or_else(|| StorageError::new(ErrorKind::MissingComplianceRetention))
+    }
+    async fn delete_object(&self, key: &str, version: &str) -> Result<()> {
         self.client
             .delete_object()
+            .version_id(version)
             .bucket(&self.bucket)
             .key(self.key(key)?)
             .send()
