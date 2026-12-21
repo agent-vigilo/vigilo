@@ -2,6 +2,7 @@
 //! Four ordered collections share either no media or the same last half.
 //! A membership mask groups identical dependencies without fetching another
 //! collection's private rows. Real Ceph versions back both access modes.
+pub(in crate::perf::asset_scale) mod oci;
 mod restore;
 
 use std::{
@@ -100,6 +101,17 @@ fn bind(
 /// An insert precedes the last collection's first row. Existing IDs, paths
 /// and asset contents stay stable even when their physical offsets move.
 fn pack(root: &Path, out: &Path, f: &Fixture, format: Format, insert: bool) -> Result<Inventory> {
+    pack_bounded(root, out, f, format, insert, usize::MAX)
+}
+
+fn pack_bounded(
+    root: &Path,
+    out: &Path,
+    f: &Fixture,
+    format: Format,
+    insert: bool,
+    members_per_volume: usize,
+) -> Result<Inventory> {
     let layout = match format {
         Format::Gzip => Layout::GzipTar,
         Format::Indexed => Layout::Indexed,
@@ -147,26 +159,30 @@ fn pack(root: &Path, out: &Path, f: &Fixture, format: Format, insert: bool) -> R
     }
     let mut parts = vec![];
     for (mask, names) in groups {
-        let dest = out.join(parts.len().to_string());
-        let mut volume = Volume::new(&dest, layout)?;
-        for name in names {
-            let bytes = fs::read(root.join(&name))?;
-            volume.append(name, &bytes, false)?;
-        }
-        let mut part = volume.finish(&dest)?;
-        ensure!(part.bytes <= 64 * MIB as u64, "fixture volume overflow");
-        if format == Format::Shared {
-            // Measure optional offsets in standard tar without a second copy.
-            let mut archive = tar::Archive::new(File::open(&dest)?);
-            let mut entries = archive.entries()?;
-            for m in &mut part.members {
-                let e = entries.next().context("short tar")??;
-                ensure!(e.path_bytes().as_ref() == m.name.as_bytes() && e.size() == m.bytes as u64);
-                m.range = Some((e.raw_file_position(), e.size()));
+        for chunk in names.chunks(members_per_volume) {
+            let dest = out.join(parts.len().to_string());
+            let mut volume = Volume::new(&dest, layout)?;
+            for name in chunk {
+                let bytes = fs::read(root.join(name))?;
+                volume.append(name.clone(), &bytes, false)?;
             }
-            ensure!(entries.next().is_none());
+            let mut part = volume.finish(&dest)?;
+            ensure!(part.bytes <= 64 * MIB as u64, "fixture volume overflow");
+            if format == Format::Shared {
+                // Measure optional offsets in standard tar without a second copy.
+                let mut archive = tar::Archive::new(File::open(&dest)?);
+                let mut entries = archive.entries()?;
+                for m in &mut part.members {
+                    let e = entries.next().context("short tar")??;
+                    ensure!(
+                        e.path_bytes().as_ref() == m.name.as_bytes() && e.size() == m.bytes as u64
+                    );
+                    m.range = Some((e.raw_file_position(), e.size()));
+                }
+                ensure!(entries.next().is_none());
+            }
+            parts.push((mask, part));
         }
-        parts.push((mask, part));
     }
     Ok(Inventory {
         format,
@@ -175,9 +191,9 @@ fn pack(root: &Path, out: &Path, f: &Fixture, format: Format, insert: bool) -> R
     })
 }
 
-struct Release {
+struct Release<B = Receipt> {
     inventory: Inventory,
-    objects: Vec<Receipt>,
+    objects: Vec<B>,
 }
 
 impl Campaign<'_> {
@@ -256,7 +272,13 @@ impl Campaign<'_> {
 
 /// Compare staged bytes with original paths and rows, independently of the
 /// receiver's choice of volume boundaries or cache keys.
-fn check(cache: &Cache, release: &Release, f: &Fixture, mask: u8, insert: bool) -> Result<()> {
+fn check<B>(
+    cache: &Cache,
+    release: &Release<B>,
+    f: &Fixture,
+    mask: u8,
+    insert: bool,
+) -> Result<()> {
     let mut expected = BTreeSet::new();
     for c in 0..4 {
         if mask & (1 << c) == 0 {

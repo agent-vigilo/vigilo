@@ -2,6 +2,7 @@
 //! evidence verification and exact fixture cleanup outside CLI measurement.
 //! Transfer size and source cardinality are separate opt-in campaigns.
 mod distribution;
+pub(super) use distribution::selection::oci::execute as evaluator_oci;
 mod fixture;
 mod measure;
 mod oracle;

@@ -57,3 +57,6 @@ See how volume size affects first-page latency and staging space.
 [Compare selective downloads and reuse](selection.md) for shared media,
 sparse edits, interrupted transfers and offline recovery. See which
 costs remain when the dataset verifies retained assets.
+
+[Measure local OCI distribution](oci.md) for 100 independent evaluators.
+Compare layer reuse on publication with request counts on a fresh download.

@@ -143,7 +143,27 @@ impl Cache {
         origin: Option<&Reader>,
         interrupt: bool,
     ) -> Result<Value> {
+        self.receive(release, mask, interrupt, |receipt, range, accept| {
+            origin
+                .context("incomplete offline selection")?
+                .transfer(receipt, range, accept)
+        })
+    }
+
+    /// Both origins use the same verified member cache and range planner.
+    pub(super) fn receive<B>(
+        &self,
+        release: &Release<B>,
+        mask: u8,
+        interrupt: bool,
+        mut fetch: impl FnMut(&B, Option<(u64, u64)>, &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>,
+    ) -> Result<Value> {
         let start = Instant::now();
+        ensure!(
+            release.inventory.parts.len() == release.objects.len(),
+            "missing volume"
+        );
+        let mut peak = 0u64;
         let cpu = super::super::cpu()?;
         let inv = &release.inventory;
         let wanted: BTreeSet<_> = inv
@@ -175,7 +195,6 @@ impl Cache {
                 continue;
             }
             for span in spans(part, &known, self.mode) {
-                let origin = origin.context("incomplete offline selection")?;
                 let members = &part.members[span];
                 let range = if self.mode == Mode::Ranges {
                     let first = bounds(&members[0], part.bytes)?.0;
@@ -187,7 +206,10 @@ impl Cache {
                 let tmp = tempfile::NamedTempFile::new_in(self.dir.path())?;
                 let mut writer = BufWriter::new(tmp.as_file());
                 gets += 1;
-                let result = origin.transfer(receipt, range, |chunk| {
+                let mut staged = 0;
+                let result = fetch(receipt, range, &mut |chunk| {
+                    staged += chunk.len() as u64;
+                    peak = peak.max(staged);
                     if interrupt && gets == 2 {
                         let prefix = &chunk[..chunk.len().min(1024)];
                         writer.write_all(prefix)?;
@@ -237,7 +259,7 @@ impl Cache {
             "incorrect selection"
         );
         Ok(
-            json!({"gets":gets,"bytes":bytes,"retained_checked":retained,"corrupt":corrupt,"seconds":start.elapsed().as_secs_f64(),"cpu_ns":super::super::cpu()?-cpu,"verify_seconds":verify_seconds,"members":known.len()}),
+            json!({"peak_response_bytes":peak,"gets":gets,"bytes":bytes,"retained_checked":retained,"corrupt":corrupt,"seconds":start.elapsed().as_secs_f64(),"cpu_ns":super::super::cpu()?-cpu,"verify_seconds":verify_seconds,"members":known.len()}),
         )
     }
 }
