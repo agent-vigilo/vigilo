@@ -4,9 +4,6 @@ use sqlx::{
     PgPool,
 };
 
-#[path = "../../tests/support/publisher.rs"]
-mod publisher_fixture;
-
 use super::*;
 use crate::{
     context::{
@@ -18,6 +15,7 @@ use crate::{
         self,
         PackageInput,
     },
+    publisher_fixture,
 };
 
 #[sqlx::test(migrations = "./migrations")]

@@ -102,6 +102,25 @@ It verifies immutable publication, caller-bound registry access and test-specifi
 HTTP policy/credentials through the public library. CI includes these transport
 and operation tests in the end-to-end coverage report and the same 80% gate.
 
+### Local evaluator distribution rehearsal
+
+Use a local Docker socket, recent Docker Compose, Bash, GNU `timeout`, Python
+3.10+, `b3sum` and OpenSSL with ML-DSA-87. Cache the Cargo dependencies,
+`postgres:16-alpine`, the registry digest pinned in the script and a Ceph
+image built from `infra/dev/ceph`. Set `VIGILO_TEST_CEPH_IMAGE` to that local
+image name.
+
+```bash
+cargo build --offline --locked --release -p vigilo --bin vigilo
+cargo build --offline --locked --release -p sentiment-basic-en --target wasm32-wasip2
+bash scripts/testing/evaluator-oci.sh
+```
+
+The rehearsal sends a signed evaluator through a disposable OCI registry,
+publishes the retrieved archive locally and runs the Wasm. A separate test
+checks signed collection installation. The gateway simulates authorization,
+redirects and rate limits. Hosted permissions and TLS require separate checks.
+
 ### Native service TLS qualification
 
 Run the evaluator release downloader and SDK credential bootstrap against

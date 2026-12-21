@@ -9,6 +9,10 @@ extern crate self as vigilo;
 #[path = "../build_support.rs"]
 mod build_support;
 
+#[cfg(test)]
+#[path = "../tests/support/publisher.rs"]
+mod publisher_fixture;
+
 mod agent_client;
 mod blob_storage;
 mod case_reader;

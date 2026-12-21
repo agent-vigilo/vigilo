@@ -8,10 +8,8 @@ use super::*;
 use crate::{
     db::workflows::run_shard_summary::test_support::record_queries,
     models::evaluator::EvaluatorDraft,
+    publisher_fixture,
 };
-
-#[path = "../../../tests/support/publisher.rs"]
-mod publisher_fixture;
 
 fn draft(namespace: &str, name: &str, version: &str, seed: u8) -> EvaluatorDraft {
     EvaluatorDraft {
