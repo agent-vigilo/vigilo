@@ -13,6 +13,16 @@ tls_minimum = "classical12"
 # max_paths = 65536
 # max_dataset_bytes = 68719476736
 
+# Optional local evaluator case packaging and verification limits.
+# [runtime.evaluator.companions]
+# target_bytes = 67108864
+# volume_bytes = 268435456
+# page_bytes = 1048576
+# inventory_bytes = 134217728
+# total_bytes = 85899345920
+# max_volumes = 2048
+# max_groups = 128
+
 [services.database]
 url_env = "DATABASE_URL"
 

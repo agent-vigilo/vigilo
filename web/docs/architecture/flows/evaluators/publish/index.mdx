@@ -27,7 +27,10 @@ Identical publication is idempotent. Changed content under an existing identity
 is rejected.
 
 `vigilo evaluator package` performs local preparation and writes a deterministic
-portable archive without contacting the database. See
+portable archive without contacting the database. For declared case collections
+it writes the companion first and commits the archive last. Local verification
+reconstructs the inventory and checks the exact volume bytes. The registry
+rejects companion-dependent archives before release activation. See
 [Publishing Evaluators](/docs/guides/publishing) for commands and package layout.
 
 ## Execution Flow

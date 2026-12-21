@@ -60,7 +60,14 @@ use crate::context::{
         Wasm,
     },
 };
-pub use crate::evaluator_package::PackageLimits;
+pub use crate::{
+    evaluator_companions::{
+        CompanionLimits,
+        LocalSignature,
+        verify_local_package,
+    },
+    evaluator_package::PackageLimits,
+};
 
 /// Operator limits and host callback are fixed at service construction, not in
 /// test JSON. Defaults deny HTTP; finite Wasm and transport limits apply.

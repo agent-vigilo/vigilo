@@ -8,12 +8,14 @@ Use --prepare-only to build and inspect assets without any GitHub mutation.
 import argparse
 import base64
 import datetime
+import gzip
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import tomllib
 
@@ -227,11 +229,32 @@ def build(root, output, binary):
             str(binary), "-q", "-f", "json", "evaluator", "package",
             str(source.parent), "--release", "--output", str(archive),
         ))["data"]
+        if "cases" in result:
+            verified = json.loads(command(
+                str(binary), "-q", "-f", "json", "evaluator", "verify", str(archive),
+            ))["data"]
+            if verified["cases"] != result["cases"] or verified["fingerprint"] != result["fingerprint"]:
+                raise ValueError("packaged case companion changed before release")
+            raise ValueError("archive-only release cannot distribute case companions")
         files = [str((source.parent / path).relative_to(root)) for path in result["files"]]
         if files:
             command("git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", *files)
         entries.append(describe(archive, result))
     return entries
+
+
+def require_archive_only(archive):
+    """The signing job never executes a build-job binary or signs a partial suite."""
+    with gzip.open(archive, "rb") as stream:
+        member = tarfile.TarInfo.frombuf(stream.read(512), "utf-8", "strict")
+        if (member.name != "Vigilo.toml" or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                or not 0 < member.size <= 1024 * 1024):
+            raise ValueError("expected a bounded evaluator manifest as the first member")
+        raw = stream.read(member.size)
+        if len(raw) != member.size:
+            raise ValueError("truncated evaluator manifest")
+        if "cases" in tomllib.loads(raw.decode("utf-8")):
+            raise ValueError("archive-only release cannot distribute case companions")
 
 
 def copy_prepared(source, output):
@@ -258,6 +281,7 @@ def copy_prepared(source, output):
         copy = describe(target, entry)
         if copy != entry:
             raise ValueError("prepared evaluator archive changed before signing")
+        require_archive_only(target)
         result.append(copy)
     return result
 

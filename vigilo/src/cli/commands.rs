@@ -97,8 +97,11 @@ impl Command {
             self,
             Self::Evaluator(evaluators::CanonicalCommand {
                 command: evaluators::SubCommand::Package { .. }
+                    | evaluators::SubCommand::Verify { .. }
             }) | Self::Evaluators(evaluators::Command {
-                command: Some(evaluators::SubCommand::Package { .. })
+                command: Some(
+                    evaluators::SubCommand::Package { .. } | evaluators::SubCommand::Verify { .. }
+                )
             })
         )
     }
@@ -427,6 +430,7 @@ mod tests {
             [
                 "list",
                 "publish",
+                "verify",
                 "package",
                 "cleanup",
                 "publisher-keys",

@@ -7,7 +7,7 @@ config:
     edgeLabelBackground: 'transparent'
 ---
 flowchart TD
-    Start([vigilo evaluator publish]) --> Validate{Verified portable archive and supported ABI?}
+    Start([vigilo evaluator publish]) --> Validate{Standalone archive with verified files and supported ABI?}
     Validate -- No --> Invalid([Invalid evaluator package])
     Validate -- Yes --> Version{Version exists?}
     Version -- Yes --> Match{Same logical fingerprint?}

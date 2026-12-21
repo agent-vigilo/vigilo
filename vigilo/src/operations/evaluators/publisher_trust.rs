@@ -293,7 +293,7 @@ pub(super) fn validate_id(value: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn public_key(pem: &[u8]) -> Result<Vec<u8>, Error> {
+pub(crate) fn public_key(pem: &[u8]) -> Result<Vec<u8>, Error> {
     let invalid = || Error::InvalidInput("expected one ML-DSA-87 public key in PEM format");
     if pem.len() as u64 > MAX_PUBLIC_KEY_PEM_BYTES {
         return Err(invalid());

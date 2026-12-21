@@ -17,6 +17,9 @@ sequenceDiagram
         Vigilo->>Vigilo: Package a canonical portable archive
     end
     Vigilo->>Vigilo: Verify package identity, files and exact Wasm ABI
+    break Archive requires case companions
+        Vigilo-->>User: Reject incomplete publication
+    end
     Vigilo->>DB: Look up exact version and logical fingerprint
     alt Matching release
         DB-->>Vigilo: Current release metadata

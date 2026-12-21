@@ -715,8 +715,25 @@ impl Wasm {
         profile: String,
         limits: crate::evaluator_package::PackageLimits,
     ) -> anyhow::Result<(Component, crate::evaluator_package::Files)> {
+        let (component, files, cases) = self.prepare_packaging(package_path, profile, limits)?;
+        anyhow::ensure!(
+            cases.is_none(),
+            "archive-only publication cannot retain bundled cases"
+        );
+        Ok((component, files))
+    }
+    pub(crate) fn prepare_packaging(
+        &self,
+        package_path: PathBuf,
+        profile: String,
+        limits: crate::evaluator_package::PackageLimits,
+    ) -> anyhow::Result<(
+        Component,
+        crate::evaluator_package::Files,
+        Option<crate::evaluator_package::companions::Declarations>,
+    )> {
         if let Some(package) = crate::evaluator_package::load(&package_path, limits)? {
-            return Ok((self.prepare_portable(package.input)?, package.files));
+            return Ok((self.prepare_portable(package.input)?, package.files, None));
         }
         let files = crate::evaluator_package::read_source(&package_path, limits)?;
         let manifest = read_manifest(&package_path)?;
@@ -810,6 +827,7 @@ impl Wasm {
                 serialized,
             },
             files,
+            manifest.cases,
         ))
     }
 

@@ -200,6 +200,7 @@ struct AgentHttp {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Evaluator {
+    pub(super) companions: crate::operations::evaluators::CompanionLimits,
     pub(super) http: Option<evaluator_requests::Config>,
     http_policy_max_age_seconds: Option<u64>,
 }
@@ -283,7 +284,11 @@ impl SystemConfig {
                 "invalid services.messaging.namespace"
             );
         }
-        config.runtime.assets.resolve()?;
+        config
+            .runtime
+            .evaluator
+            .companions
+            .validate(config.runtime.assets.resolve()?)?;
         config.agent_http_limits().validate()?;
         let directory = path
             .parent()

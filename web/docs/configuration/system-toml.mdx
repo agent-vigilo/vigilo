@@ -78,6 +78,30 @@ the resolved values to `Segmentation::with_asset_limits`.
 | `max_paths` | 65536 | 1048576 | Distinct paths in a dataset |
 | `max_dataset_bytes` | 68719476736 | 1099511627776 | Bytes counted once per distinct path |
 
+## Evaluator companion limits
+
+Use integer values under `[runtime.evaluator.companions]` for local
+[case packages](../guides/publishing.mdx#verify-a-local-package). Asset limits
+above apply to the entire suite before deduplication. A target is the point
+at which the writer finishes a whole record or asset. The strict volume limit
+includes tar framing and must accommodate both a maximum asset and a maximum
+case record with compression overhead.
+
+| Field | Default | Maximum | Scope |
+| --- | ---: | ---: | --- |
+| `target_bytes` | 67108864 | 268435456 | Expanded target per archive |
+| `volume_bytes` | 268435456 | 1073741824 | Encoded and expanded bytes each |
+| `page_bytes` | 1048576 | 8388608 | One inventory page |
+| `inventory_bytes` | 134217728 | 1073741824 | Entire inventory including root |
+| `total_bytes` | 85899345920 | 1116691496960 | Inventory plus encoded volumes |
+| `max_volumes` | 2048 | 8192 | Text and media volumes combined |
+| `max_groups` | 128 | 512 | Distinct sets of collections sharing media |
+
+The inventory admits up to 4,096 pages under a 1 MiB root. Check volume
+count and byte budgets together. Verification uses the signed packing
+settings within local limits. Allow temporary disk for the expanded case
+and media bytes, validation files and one volume at a time.
+
 ## Post-quantum example
 
 This example uses hybrid key exchange or better with ML-DSA-87 certificates for agent, evaluator, and credential-service HTTPS. It requires strict `cnsa2` on RabbitMQ and the two storage bindings. Set `MESSAGING_URL` to an `amqps://` URL. Set `DATABASE_URL` to a PostgreSQL URL with `sslmode=verify-full` and `sslrootcert` pointing to the database CA bundle.

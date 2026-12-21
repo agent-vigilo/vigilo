@@ -1,0 +1,233 @@
+//! Portable case companions. Resolve declared sources under one capability,
+//! validate case identities, then commit a paged inventory into the scorer.
+//! Import replays the deterministic packing recipe against verified local bytes.
+//! No archive path becomes a filesystem path and no registry state is changed.
+mod inventory;
+mod limits;
+mod pack;
+mod verify;
+mod volume;
+
+use std::{
+    collections::{
+        BTreeMap,
+        BTreeSet,
+    },
+    fs::{
+        self,
+        File,
+    },
+    io::{
+        BufReader,
+        Read,
+        Seek,
+        Write,
+    },
+    path::{
+        Path,
+        PathBuf,
+    },
+};
+
+use anyhow::{
+    Context,
+    Result,
+    ensure,
+};
+use inventory::{
+    Asset,
+    Fragment,
+    SourceFile,
+    Tables,
+    Volume,
+};
+pub use limits::CompanionLimits;
+use limits::{
+    MIB,
+    framed,
+    text_bound,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+
+use crate::{
+    contracts::case_storage::{
+        assets::{
+            self,
+            AssetLimits,
+            Fingerprint,
+        },
+        strict_json,
+        validate_digest,
+        validate_source_path,
+    },
+    dataset_ingestion::{
+        input::{
+            self,
+            SuiteValidation,
+        },
+        sources::{
+            Opener,
+            Root,
+        },
+    },
+    evaluator_package::{
+        self,
+        PackageLimits,
+        companions::*,
+        decode,
+    },
+};
+
+const FORMAT: &str = "vigilo/evaluator-cases/v1";
+
+/// Hash the exact bytes consumed by the archive decoder or tar writer.
+struct DigestReader<R> {
+    source: R,
+    digest: blake3::Hasher,
+}
+impl<R: Read> DigestReader<R> {
+    fn new(source: R) -> Self {
+        Self {
+            source,
+            digest: blake3::Hasher::new(),
+        }
+    }
+}
+impl<R: Read> Read for DigestReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.source.read(buf)?;
+        self.digest.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+fn hash(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+fn validate_path(path: &str, docs: &evaluator_package::Files) -> Result<()> {
+    validate_source_path(path)?;
+    ensure!(
+        !path.contains(['#', '"', '<', '>', '|'])
+            && !matches!(
+                path,
+                evaluator_package::MANIFEST | evaluator_package::WASM | "README.md"
+            )
+            && !docs.contains_key(path),
+        "reserved or conflicting case path"
+    );
+    Ok(())
+}
+
+fn sidecar(path: &Path) -> Result<PathBuf> {
+    let mut name = path
+        .file_name()
+        .context("missing evaluator archive name")?
+        .to_owned();
+    name.push(".cases");
+    Ok(path.with_file_name(name))
+}
+
+fn require_absent(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+        Ok(_) => anyhow::bail!(
+            "output already exists or undeclared companion: {}",
+            path.display()
+        ),
+    }
+}
+
+pub(crate) fn check_destination(output: &Path) -> Result<()> {
+    require_absent(output)?;
+    require_absent(&sidecar(output)?)
+}
+
+/// Create a sibling directory exclusively. The archive is the final commit
+/// marker. On error only remove the directory this invocation created.
+pub(crate) fn stage(
+    source: &Path,
+    output: &Path,
+    decl: Declarations,
+    docs: &evaluator_package::Files,
+    limits: CompanionLimits,
+    assets: AssetLimits,
+) -> Result<(tempfile::TempDir, Summary)> {
+    limits.validate(assets)?;
+    let dest = sidecar(output)?;
+    let dir = tempfile::Builder::new()
+        .prefix(dest.file_name().unwrap())
+        .rand_bytes(0)
+        .tempdir_in(dest.parent().unwrap())
+        .context("create new .cases directory")?;
+    fs::create_dir(dir.path().join("volumes"))?;
+    let opener = Opener::new(Root::Manifest, &source.join(evaluator_package::MANIFEST))?;
+    let summary = pack::build(opener, &decl, docs, limits, assets, Some(dir.path()))?;
+    Ok((dir, summary))
+}
+/// Caller-pinned publisher key for offline checks. Registry authorization
+/// and revocation are checked separately at publication.
+pub struct LocalSignature<'a> {
+    pub namespace: &'a str,
+    pub public_key_pem: &'a [u8],
+    pub signature: &'a [u8],
+}
+
+/// Verify local files on a blocking thread. When supplied, the signature
+/// must authenticate the exact archive before opening its sibling directory.
+/// With no signature this checks content consistency only.
+pub fn verify_local_package(
+    path: &Path,
+    limits: PackageLimits,
+    companions: CompanionLimits,
+    assets: crate::operations::datasets::AssetLimits,
+    proof: Option<LocalSignature<'_>>,
+) -> anyhow::Result<serde_json::Value> {
+    use aws_lc_rs::signature::{
+        ML_DSA_87,
+        UnparsedPublicKey,
+    };
+
+    use crate::operations::evaluators::{
+        EvaluatorId,
+        PublisherSignature,
+        publisher_trust,
+    };
+    limits.validate()?;
+    companions.validate(assets)?;
+    ensure!(
+        fs::symlink_metadata(path)?.is_file(),
+        "expected a regular archive"
+    );
+    let mut reader = DigestReader::new(File::open(path)?);
+    let package = decode(&mut reader, limits)?;
+    let digest = reader.digest.finalize();
+    let mut result = serde_json::to_value(&package.summary)?;
+    result["archive_blake3"] = digest.to_hex().to_string().into();
+    result["signature_verified"] = proof.is_some().into();
+    if let Some(proof) = proof {
+        let key = publisher_trust::public_key(proof.public_key_pem)?;
+        let id = EvaluatorId::parse(&format!(
+            "{}/{}:{}",
+            proof.namespace, package.input.name, package.input.version
+        ))?;
+        let payload = PublisherSignature::signing_payload(&id, digest.as_bytes());
+        UnparsedPublicKey::new(&ML_DSA_87, key)
+            .verify(&payload, proof.signature)
+            .map_err(|_| anyhow::anyhow!("publisher signature verification failed"))?;
+    }
+    drop(package.input);
+    let dir = sidecar(path)?;
+    if let Some(summary) = &package.summary.cases {
+        verify::check(&dir, summary, &package.files, companions, assets)?;
+    } else {
+        require_absent(&dir)?;
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests;

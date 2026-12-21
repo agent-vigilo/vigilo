@@ -56,9 +56,20 @@ pub(crate) struct Context(
     resources::Configuration,
     Option<crate::operations::evaluators::RegistryBinding>,
     crate::operations::datasets::AssetOverrides,
+    Arc<crate::operations::evaluators::CompanionLimits>,
 );
 
 impl Context {
+    pub(crate) fn with_companions(
+        mut self,
+        limits: crate::operations::evaluators::CompanionLimits,
+    ) -> Self {
+        self.7 = Arc::new(limits);
+        self
+    }
+    pub(crate) fn companions(&self) -> crate::operations::evaluators::CompanionLimits {
+        *self.7
+    }
     pub(crate) fn with_asset_limits(
         mut self,
         limits: crate::operations::datasets::AssetOverrides,
@@ -118,6 +129,7 @@ impl Context {
             Arc::new(crate::evaluator_requests::Service::default()),
             resources::Configuration::default(),
             None,
+            Default::default(),
             Default::default(),
         )
     }

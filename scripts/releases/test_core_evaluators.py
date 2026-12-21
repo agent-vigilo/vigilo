@@ -1,10 +1,55 @@
 """Service-free release policy tests; no builds, network, tags, or publication."""
+import io
+import tarfile
 import unittest
 from unittest.mock import patch
 from core_evaluators import collection_key, compare, release_notes
 
 
+def evaluator_archive(path, manifest):
+    with tarfile.open(path, "w:gz", format=tarfile.USTAR_FORMAT) as archive:
+        info = tarfile.TarInfo("Vigilo.toml")
+        info.size = len(manifest)
+        archive.addfile(info, io.BytesIO(manifest))
+
+
 class ReleasePolicyTests(unittest.TestCase):
+    def test_archive_only_build_checks_companions_before_refusing_distribution(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from core_evaluators import build
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "evaluators" / "sample"
+            source.mkdir(parents=True)
+            (source / "Vigilo.toml").touch()
+            (source / "Cargo.toml").write_text('[package]\nname="sample"\nversion="1.0.0"\n')
+            package = {"cases": {"inventory_blake3": "a" * 64}, "fingerprint": "b" * 64}
+            for changed, reason in [(False, "archive-only"), (True, "changed before release")]:
+                verified = dict(package, cases={}) if changed else package
+                results = ["", "", json.dumps({"data": package}), json.dumps({"data": verified})]
+                with patch("core_evaluators.command", side_effect=results) as command:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        build(root, root, Path("vigilo"))
+                    command.assert_called_with("vigilo", "-q", "-f", "json", "evaluator",
+                                               "verify", str(root / "sample-1.0.0.tar.gz"))
+
+    def test_signing_checks_manifest_independently_of_prepared_catalog(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from core_evaluators import require_archive_only
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.tar.gz"
+            evaluator_archive(path, b'[cases]\ninventory_bytes=1\n')
+            with self.assertRaisesRegex(ValueError, "cannot distribute case companions"):
+                require_archive_only(path)
+            evaluator_archive(path, b" " * (1024 * 1024 + 1))
+            with self.assertRaisesRegex(ValueError, "bounded evaluator manifest"):
+                require_archive_only(path)
+
     def test_signing_entry_point_preserves_checkout_cleanliness(self):
         import os
         from pathlib import Path
@@ -262,16 +307,18 @@ class ArchiveCatalogTests(unittest.TestCase):
             for path in (prepared, output, rejected):
                 path.mkdir()
             archive = prepared / "fixture-1.0.0.tar.gz"
-            archive.write_bytes(b"original")
+            evaluator_archive(archive, b'[package]\nname="fixture"\n')
+            original = archive.read_bytes()
+
             def digest(path):
-                return ("a" if path.read_bytes() == b"original" else "b") * 64
+                return ("a" if path.read_bytes() == original else "b") * 64
 
             package = dict(name="fixture", version="1.0.0", artifact_blake3="wasm", wit={})
             with patch("core_evaluators.blake3_digest", side_effect=digest):
                 entry = describe(archive, package)
                 write_catalog(prepared, PREPARED_CATALOG, "1970.01.01.1", [entry])
                 self.assertEqual(copy_prepared(prepared, output), [entry])
-                archive.write_bytes(b"tampered")
+                archive.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
                 with self.assertRaisesRegex(ValueError, "changed before signing"):
                     copy_prepared(prepared, rejected)
 

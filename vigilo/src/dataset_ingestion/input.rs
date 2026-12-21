@@ -540,7 +540,7 @@ fn scan(
 
 /// Read at most cap+1 bytes, requiring LF framing. Empty EOF is distinct from an
 /// empty line; a malformed/oversized suffix is never silently ignored.
-pub(super) fn line(reader: &mut impl BufRead, cap: usize) -> Result<Vec<u8>> {
+pub(crate) fn line(reader: &mut impl BufRead, cap: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(cap as u64 + 1).read_until(b'\n', &mut bytes)?;
     ensure!(bytes.len() <= cap, "dataset record exceeds byte limit");
@@ -770,6 +770,75 @@ pub(crate) fn yaml(bytes: &[u8]) -> Result<Value> {
         depth: 0,
     }
     .deserialize(serde_yaml::Deserializer::from_slice(bytes))?)
+}
+
+/// Validate portable rows with ingestion's record and external UUID-sort
+/// budgets. No destination dataset or native storage identity is assigned.
+pub(crate) struct SuiteValidation {
+    ids: BufWriter<File>,
+    scratch: tempfile::TempDir,
+    quota: Quota,
+    pub count: i32,
+    files: Vec<SourceFile>,
+}
+impl SuiteValidation {
+    pub fn new() -> Result<Self> {
+        let scratch = tempfile::tempdir()?;
+        Ok(Self {
+            ids: BufWriter::new(File::create(scratch.path().join("ids"))?),
+            scratch,
+            quota: Quota { used: 0 },
+            count: 0,
+            files: Vec::new(),
+        })
+    }
+    pub fn push(&mut self, source: Value, bindings: Vec<assets::Binding>) -> Result<String> {
+        ensure!(
+            source.get("schema").and_then(Value::as_str) != Some("vigilo/dataset-upload/v1"),
+            "unexpected upload header"
+        );
+        let case = CaseRecord::resolved(&source, &bindings)?;
+        let record = CaseRecord {
+            bindings,
+            generated_id: source.get("id").is_none().then_some(case.id),
+            case_ordinal: self.count,
+            case_hash: identity::case_hash(&case)?,
+            source,
+        };
+        let bytes = serde_json::to_vec(&record)?.len();
+        // All UUIDs have the same encoded width. Only measure the header here.
+        CaseSegmentBuilder::check_single(case.id, self.count, bytes, &FormatLimits::default())?;
+        self.quota.add(bytes + 21)?;
+        self.ids.write_all(case.id.as_bytes())?;
+        self.ids.write_all(&self.count.to_be_bytes())?;
+        self.count = self.count.checked_add(1).context("case count overflow")?;
+        Ok(case.task_type)
+    }
+    pub fn end_file(&mut self, path: &str) {
+        self.files.push(SourceFile {
+            path: path.into(),
+            end: self.count,
+        });
+    }
+    pub fn finish(self) -> Result<()> {
+        let Self {
+            mut ids,
+            scratch,
+            mut quota,
+            count,
+            files,
+        } = self;
+        ids.flush()?;
+        drop(ids);
+        unique_ids(
+            scratch.path(),
+            count as usize,
+            &mut quota,
+            &CancellationToken::new(),
+            &files,
+            false,
+        )
+    }
 }
 
 #[cfg(test)]

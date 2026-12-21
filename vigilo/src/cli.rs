@@ -123,7 +123,7 @@ mod tests {
     use super::App;
 
     #[test]
-    fn only_local_packaging_can_omit_database_configuration() {
+    fn local_packaging_and_verification_can_omit_database_configuration() {
         let dir = tempfile::tempdir().unwrap();
         let mut package = App::try_parse_from([
             "vigilo",
@@ -136,6 +136,16 @@ mod tests {
         .unwrap();
         package.database_url = None;
         assert_eq!(package.database_uri().unwrap(), "");
+        let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        let path = file.path().to_str().unwrap();
+        let mut verify = App::try_parse_from(["vigilo", "evaluator", "verify", path]).unwrap();
+        verify.database_url = None;
+        assert_eq!(verify.database_uri().unwrap(), "");
+        for option in ["--signature", "--public-key", "--namespace"] {
+            assert!(
+                App::try_parse_from(["vigilo", "evaluator", "verify", path, option, path]).is_err()
+            );
+        }
         let mut publish = App::try_parse_from([
             "vigilo",
             "evaluator",

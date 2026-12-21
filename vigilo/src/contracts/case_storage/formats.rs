@@ -674,7 +674,7 @@ impl CaseRecord {
         Self::resolved(source, &[])
     }
 
-    pub(super) fn resolved(
+    pub(crate) fn resolved(
         source: &Value,
         bindings: &[super::assets::Binding],
     ) -> Result<super::super::run::DatasetCase> {

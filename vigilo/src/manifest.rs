@@ -7,7 +7,6 @@
 
 use std::{
     collections::HashMap,
-    fs,
     path::Path,
 };
 
@@ -60,6 +59,7 @@ pub(crate) struct Wit {
 pub(crate) struct Manifest {
     pub package: Package,
     pub wit: Option<Wit>,
+    pub cases: Option<crate::evaluator_package::companions::Declarations>,
     profile: HashMap<String, Profile>,
 }
 
@@ -74,7 +74,22 @@ impl Manifest {
 
 /// Reads and parses `Vigilo.toml` from an evaluator crate directory.
 pub(crate) fn read_manifest(crate_path: &Path) -> anyhow::Result<Manifest> {
-    let content = fs::read_to_string(crate_path.join("Vigilo.toml"))?;
-    let manifest: Manifest = toml::from_str(&content)?;
+    let content = crate::evaluator_package::read_file(
+        &crate_path.join(crate::evaluator_package::MANIFEST),
+        crate::evaluator_package::MAX_MANIFEST,
+    )?;
+    let manifest: Manifest = toml::from_str(std::str::from_utf8(&content)?)?;
     Ok(manifest)
+}
+
+#[test]
+fn source_manifest_rejects_malformed_case_declarations() {
+    let source = "[package]\nmanifest='Cargo.toml'\n[profile.dev]\nwasm='sample.wasm'\n";
+    assert!(toml::from_str::<Manifest>(source).is_ok());
+    for malformed in [
+        "[cases]\nfiles=['file']",
+        "[[cases.collections]]\nname='test'\nextra=true\nfiles=['file']",
+    ] {
+        assert!(toml::from_str::<Manifest>(&format!("{source}{malformed}")).is_err());
+    }
 }

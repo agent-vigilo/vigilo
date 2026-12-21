@@ -23,22 +23,20 @@ use serde_json::{
     Value,
     json,
 };
+use vigilo::operations::evaluators::{
+    EvaluatorId,
+    PublisherSignature,
+};
 
-use crate::{
-    contracts::case_storage::{
-        assets::{
-            self,
-            AssetLimits,
-            Fingerprint,
-        },
-        identity::canonical_json,
-        strict_json,
-        validate_source_path,
+use crate::contracts::case_storage::{
+    assets::{
+        self,
+        AssetLimits,
+        Fingerprint,
     },
-    operations::evaluators::{
-        EvaluatorId,
-        PublisherSignature,
-    },
+    identity::canonical_json,
+    strict_json,
+    validate_source_path,
 };
 
 const MANIFEST: &str = include_str!("../../fixtures/examples/evaluator-companions/Vigilo.toml");

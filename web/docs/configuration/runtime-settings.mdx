@@ -280,7 +280,8 @@ flowchart LR
 
 `DATABASE_URL`, database-pool settings, `VIGILO_CONTROL_DATABASE_ALIAS`, and
 output settings are root options. Registry and runtime commands require a database
-URL; `evaluator package` performs local preparation without one. `MESSAGING_URL` is accepted only by `coordinator` and `worker`.
+URL. [Packaging and verification](../guides/publishing.mdx#verify-a-local-package)
+run locally without a database. Only `coordinator` and `worker` accept `MESSAGING_URL`.
 Wasm limits are accepted only by `worker`, `evaluator package`, `evaluator publish`, and
 `evaluator test`. Command-scoped CLI flags follow their owning command, while
 environment variables supply the same command-specific settings.

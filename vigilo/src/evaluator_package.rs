@@ -37,6 +37,8 @@ use crate::{
 
 #[path = "evaluator_package/assets.rs"]
 pub(crate) mod assets;
+#[path = "evaluator_package/companions.rs"]
+pub(crate) mod companions;
 #[path = "evaluator_package/limits.rs"]
 mod limits;
 
@@ -61,6 +63,8 @@ struct Manifest {
     wit: Wit,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     files: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cases: Option<companions::Summary>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -132,6 +136,8 @@ pub(crate) struct PackageSummary {
     artifact_blake3: String,
     wit: Wit,
     files: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cases: Option<companions::Summary>,
     pub(crate) fingerprint: String,
 }
 
@@ -155,10 +161,14 @@ pub(crate) fn load(path: &Path, limits: PackageLimits) -> anyhow::Result<Option<
     let manifest: Manifest = toml::from_str(text)?;
     let files = assets::read_declared(path, manifest.files.keys(), limits)?;
     let wasm = read_file(&path.join(WASM), limits.wasm_bytes)?;
+    ensure!(
+        manifest.cases.is_none(),
+        "a bundled release must be verified with its companion"
+    );
     verify(manifest, wasm, files, limits, Some(bytes)).map(Some)
 }
 
-fn read_file(path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn read_file(path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
     let metadata =
         fs::symlink_metadata(path).with_context(|| format!("inspect {}", path.display()))?;
     ensure!(
@@ -189,6 +199,15 @@ pub(crate) fn load_archive(
     reader: impl Read,
     limits: PackageLimits,
 ) -> anyhow::Result<VerifiedPackage> {
+    let package = decode(reader, limits)?;
+    ensure!(
+        package.summary.cases.is_none(),
+        "archive-only publication cannot retain bundled cases"
+    );
+    Ok(package)
+}
+
+pub(crate) fn decode(reader: impl Read, limits: PackageLimits) -> anyhow::Result<VerifiedPackage> {
     let mut members = archive_members(reader, limits)?;
     let manifest = members.remove(MANIFEST).context("missing Vigilo.toml")?;
     let wasm = members.remove(WASM).context("missing evaluator.wasm")?;
@@ -289,6 +308,18 @@ fn verify(
         },
         "unsupported evaluator package format or file layout"
     );
+    if let Some(cases) = &manifest.cases {
+        cases.validate(1 << 30)?;
+        let text = toml::to_string_pretty(&manifest)?;
+        let start = text.find("\n[cases]\n").context("missing cases section")? + 1;
+        ensure!(
+            text.len() - start <= 256 * 1024,
+            "companion summaries exceed 256 KiB"
+        );
+        if let Some(actual) = &manifest_bytes {
+            ensure!(actual == text.as_bytes(), "noncanonical companion manifest");
+        }
+    }
     let links_manifest = assets::validate(&files, limits)?;
     ensure!(
         manifest.files.len() == files.len()
@@ -326,6 +357,7 @@ fn verify(
         artifact_blake3: manifest.artifact.blake3,
         wit: manifest.wit,
         files: manifest.files,
+        cases: manifest.cases,
         fingerprint: hash.finalize().to_hex().to_string(),
     };
     Ok(VerifiedPackage {
@@ -352,12 +384,23 @@ pub(crate) fn write(
     files: Files,
     limits: PackageLimits,
 ) -> anyhow::Result<PackageSummary> {
+    write_package(path, input, files, limits, None)
+}
+
+pub(crate) fn write_package(
+    path: &Path,
+    input: PackageInput,
+    files: Files,
+    limits: PackageLimits,
+    stage: Option<(tempfile::TempDir, companions::Summary)>,
+) -> anyhow::Result<PackageSummary> {
     limits.validate()?;
     ensure!(
         input.wasm.len() as u64 <= limits.wasm_bytes,
         "evaluator artifact exceeds byte limit"
     );
     let manifest = Manifest {
+        cases: stage.as_ref().map(|(_, s)| s.clone()),
         format: if files.is_empty() {
             FORMAT
         } else {
@@ -429,6 +472,9 @@ pub(crate) fn write(
     );
     output.as_file().sync_all()?;
     output.persist_noclobber(path).map_err(|e| e.error)?;
+    if let Some((dir, _)) = stage {
+        let _ = dir.keep();
+    }
     Ok(verified.summary)
 }
 

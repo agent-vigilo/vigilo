@@ -92,6 +92,19 @@ pub(crate) enum SubCommand {
         #[arg(long, value_name = "PROFILE", conflicts_with = "release")]
         profile: Option<String>,
     },
+    /// Verify local archive and case bytes, optionally against a trusted publisher key
+    Verify {
+        #[command(flatten)]
+        package_limits: EvaluatorPackageOptions,
+        #[arg(value_parser = parse_filepath)]
+        archive: PathBuf,
+        #[arg(long, requires_all=["signature","namespace"])]
+        public_key: Option<PathBuf>,
+        #[arg(long, requires = "public_key")]
+        signature: Option<PathBuf>,
+        #[arg(long, requires = "public_key")]
+        namespace: Option<String>,
+    },
     /// Create a portable release archive from a prebuilt source package
     Package {
         #[command(flatten)]
@@ -260,6 +273,49 @@ impl Executable for SubCommand {
                 )
                 .await
             }
+            SubCommand::Verify {
+                package_limits,
+                archive,
+                public_key,
+                signature,
+                namespace,
+            } => {
+                use crate::operations::evaluators::{
+                    LocalSignature,
+                    verify_local_package,
+                };
+                let companion = context.companions();
+                let assets = context.dataset_limits().assets;
+                let result = tokio::task::spawn_blocking(move || {
+                    let key = public_key
+                        .map(|p| crate::evaluator_package::read_file(&p, 16384))
+                        .transpose()?;
+                    let sig = signature
+                        .map(|p| crate::evaluator_package::read_file(&p, 4627))
+                        .transpose()?;
+                    let proof = match (key.as_deref(), sig.as_deref(), namespace.as_deref()) {
+                        (Some(public_key_pem), Some(signature), Some(namespace)) => {
+                            Some(LocalSignature {
+                                public_key_pem,
+                                signature,
+                                namespace,
+                            })
+                        }
+                        (None, None, None) => None,
+                        _ => anyhow::bail!("expected a publisher key, signature and namespace"),
+                    };
+                    verify_local_package(
+                        &archive,
+                        package_limits.limits(),
+                        companion,
+                        assets,
+                        proof,
+                    )
+                })
+                .await??;
+                context.out().await?.write_value(&json!({"data":result}))?;
+                Ok(())
+            }
             SubCommand::Package {
                 wasm: _,
                 package_limits,
@@ -269,25 +325,46 @@ impl Executable for SubCommand {
                 profile,
             } => {
                 let limits = package_limits.limits();
-                let (component, files) = context.wasm().await?.prepare_evaluator(
-                    evaluator_path,
-                    get_manifest_profile(release, profile),
-                    limits,
-                )?;
-                let summary = crate::evaluator_package::write(
-                    &output,
-                    crate::evaluator_package::PackageInput {
-                        name: component.name,
-                        version: component.version,
-                        description: component.description,
-                        tags: component.tags,
-                        metadata: component.metadata,
-                        abi: component.abi,
-                        wasm: component.wasm_bytes,
-                    },
-                    files,
-                    limits,
-                )?;
+                let wasm = context.wasm().await?.clone();
+                let companion = context.companions();
+                let assets = context.dataset_limits().assets;
+                let (summary, output) = tokio::task::spawn_blocking(move || {
+                    crate::evaluator_companions::check_destination(&output)?;
+                    let (component, files, cases) = wasm.prepare_packaging(
+                        evaluator_path.clone(),
+                        get_manifest_profile(release, profile),
+                        limits,
+                    )?;
+                    let stage = cases
+                        .map(|decl| {
+                            crate::evaluator_companions::stage(
+                                &evaluator_path,
+                                &output,
+                                decl,
+                                &files,
+                                companion,
+                                assets,
+                            )
+                        })
+                        .transpose()?;
+                    let summary = crate::evaluator_package::write_package(
+                        &output,
+                        crate::evaluator_package::PackageInput {
+                            name: component.name,
+                            version: component.version,
+                            description: component.description,
+                            tags: component.tags,
+                            metadata: component.metadata,
+                            abi: component.abi,
+                            wasm: component.wasm_bytes,
+                        },
+                        files,
+                        limits,
+                        stage,
+                    )?;
+                    Ok::<_, anyhow::Error>((summary, output))
+                })
+                .await??;
                 context
                     .out()
                     .await?

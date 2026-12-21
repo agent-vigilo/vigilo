@@ -184,6 +184,7 @@ pub(super) async fn run() -> ExitCode {
                 presigned_uploads,
             )
             .with_asset_limits(config.runtime.assets)
+            .with_companions(config.runtime.evaluator.companions)
             .with_agent_http_limits(command_context.agent_http)
             .with_agent_tls(
                 command_context.agent_tls_minimum,

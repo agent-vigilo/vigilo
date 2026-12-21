@@ -46,12 +46,12 @@ pub(crate) enum Root {
     Manifest,
     Reader(Option<Arc<dyn CaseFiles>>),
 }
-pub(super) enum Opener {
+pub(crate) enum Opener {
     Local(Dir, BTreeSet<(u64, u64)>),
     Host(Arc<dyn CaseFiles>),
 }
 impl Opener {
-    pub(super) fn new(root: Root, manifest: &Path) -> Result<Self> {
+    pub(crate) fn new(root: Root, manifest: &Path) -> Result<Self> {
         Ok(match root {
             Root::Manifest => {
                 let parent = manifest
@@ -69,10 +69,10 @@ impl Opener {
         })
     }
 
-    pub(super) fn open(&mut self, path: &str) -> Result<Box<dyn Read + Send>> {
+    pub(crate) fn open(&mut self, path: &str) -> Result<Box<dyn Read + Send>> {
         self.read(path, true)
     }
-    pub(super) fn read(&mut self, path: &str, check_alias: bool) -> Result<Box<dyn Read + Send>> {
+    pub(crate) fn read(&mut self, path: &str, check_alias: bool) -> Result<Box<dyn Read + Send>> {
         match self {
             Self::Host(files) => Ok(files.open(path)?),
             Self::Local(root, seen) => {

@@ -82,6 +82,45 @@ same manifest and files preserves the fingerprint.
 The manifest is limited to 1 MiB. See [package limits](../guides/publishing.mdx#package-limits)
 for operator settings covering compressed and expanded archive content.
 
+A packaged `[cases]` section records ordered collection summaries, a task
+dictionary and the exact sizes and BLAKE3 digests of the inventory and its
+root. These fields participate in the package fingerprint. They occupy at
+most 256 KiB of the manifest. Case files and media stay outside `[files]`.
+
+## Optional case collections
+
+Add a collection to the **source** manifest to include reusable examples in
+a [local package](../guides/publishing.mdx#verify-a-local-package). Omit this
+section for a scorer alone.
+
+```toml
+[[cases.collections]]
+name = "baseline"
+description = "Common positive and negative replies"
+files = ["cases/baseline.jsonl"]
+```
+
+Repeat the table for each collection. Names must be unique and match
+`[a-z][a-z0-9_-]{0,63}`. The optional description is nonblank and at most
+512 UTF-8 bytes. Supply one or more ordered JSONL files. Each line is a
+[case](./dataset-format.mdx) with a final newline. For example, one line of
+`cases/baseline.jsonl` can be
+
+```json
+{"task_type":"sentiment","input":{"text":"I loved it."},"expected":{"label":"positive"}}
+```
+
+Resolve case and asset paths from the directory of `Vigilo.toml`. Use regular
+files with relative slash paths of up to 240 bytes. Keep them separate from
+README links. Each case file appears once per suite. Assets may be shared.
+The packager preserves source bytes and checks resolved case IDs across
+collections. It derives task types and counts from the records.
+
+A suite accepts up to 64 collections, 64 task types of up to 256 UTF-8 bytes
+each and 4,096 files. Source JSONL and validation scratch each have an 8 GiB
+budget. See [companion limits](./system-toml.mdx#evaluator-companion-limits)
+for media, volume and inventory controls.
+
 ## Source Manifest
 
 The following sections describe the source-package form used while developing
