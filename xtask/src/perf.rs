@@ -100,7 +100,11 @@ enum PerfCommand {
     /// Verify the production dataset CLI on disposable PostgreSQL and Ceph.
     AssetScale(asset_scale::Args),
     /// Exercise an isolated loopback OCI registry with synthetic evaluator releases.
-    EvaluatorOci,
+    EvaluatorOci {
+        /// Compare 8, 64 and 256 MiB plain tar targets with separate gzip JSONL.
+        #[arg(long)]
+        tar_volumes: bool,
+    },
     /// Race asset publishers and verify recovery and exact staging cleanup.
     AssetContention,
     /// Compare chunk-scoped asset retrieval on pinned Ceph publications.
@@ -176,7 +180,7 @@ pub fn run(args: PerfArgs) -> Result<u8> {
         PerfCommand::AssetWorkers => asset_catalog::publication::workers::execute(),
         PerfCommand::AssetWorkerTrial(args) => asset_catalog::publication::workers::trial(args),
         PerfCommand::AssetContention => asset_catalog::publication::contention::execute(),
-        PerfCommand::EvaluatorOci => asset_scale::evaluator_oci(),
+        PerfCommand::EvaluatorOci { tar_volumes } => asset_scale::evaluator_oci(tar_volumes),
         PerfCommand::AssetScale(args) => asset_scale::execute(args),
         PerfCommand::AssetPublication => asset_catalog::publication::execute(),
         PerfCommand::AssetRetention => storage::retention::execute(),

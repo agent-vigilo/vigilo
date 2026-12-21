@@ -72,6 +72,7 @@ enum Format {
     Gzip,
     Separate,
     Shared,
+    Companion,
     Indexed,
 }
 
@@ -136,7 +137,7 @@ fn pack_bounded(
             let name = path(n);
             let hash = f.digests[n].clone();
             bind(&mut paths, name.clone(), mask, hash.clone())?;
-            if matches!(format, Format::Shared | Format::Indexed) {
+            if matches!(format, Format::Shared | Format::Companion | Format::Indexed) {
                 let k = *seen.entry(hash).or_insert_with(|| {
                     unique.push((0u8, name));
                     unique.len() - 1
@@ -159,7 +160,19 @@ fn pack_bounded(
     }
     let mut parts = vec![];
     for (mask, names) in groups {
-        for chunk in names.chunks(members_per_volume) {
+        // The authoring fixture has one row page per private collection.
+        // Shared media groups contain no row page.
+        let mut media = names.as_slice();
+        if format == Format::Companion && mask.is_power_of_two() {
+            let (page, rest) = media.split_first().context("missing case page")?;
+            ensure!(page == &format!("rows/{}", mask.trailing_zeros()));
+            let dest = out.join(parts.len().to_string());
+            let mut text = Volume::new(&dest, Layout::GzipTar)?;
+            text.append(page.clone(), &fs::read(root.join(page))?, false)?;
+            parts.push((mask, text.finish(&dest)?));
+            media = rest;
+        }
+        for chunk in media.chunks(members_per_volume) {
             let dest = out.join(parts.len().to_string());
             let mut volume = Volume::new(&dest, layout)?;
             for name in chunk {
@@ -167,8 +180,9 @@ fn pack_bounded(
                 volume.append(name.clone(), &bytes, false)?;
             }
             let mut part = volume.finish(&dest)?;
-            ensure!(part.bytes <= 64 * MIB as u64, "fixture volume overflow");
-            if format == Format::Shared {
+            let cap = if format == Format::Companion { 256 } else { 64 };
+            ensure!(part.bytes <= cap * MIB as u64, "fixture volume overflow");
+            if matches!(format, Format::Shared | Format::Companion) {
                 // Measure optional offsets in standard tar without a second copy.
                 let mut archive = tar::Archive::new(File::open(&dest)?);
                 let mut entries = archive.entries()?;

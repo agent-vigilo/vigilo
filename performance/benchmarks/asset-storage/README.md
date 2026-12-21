@@ -60,3 +60,6 @@ costs remain when the dataset verifies retained assets.
 
 [Measure local OCI distribution](oci.md) for 100 independent evaluators.
 Compare layer reuse on publication with request counts on a fresh download.
+
+[Compare 8, 64 and 256 MiB tar targets](tar-volumes.md) for cold reads,
+selective downloads and repeated publication after a small edit.

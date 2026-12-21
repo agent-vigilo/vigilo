@@ -116,15 +116,11 @@ struct Suite {
 impl Suite {
     fn prepare(root: &Path, f: &Fixture, layout: Layout) -> Result<Self> {
         let dir = tempfile::tempdir_in(root)?;
-        let format = if layout == Layout::Tar {
-            Format::Shared
-        } else {
-            Format::Indexed
-        };
-        let width = if layout == Layout::Small {
-            16
-        } else {
-            usize::MAX
+        let (format, width) = match layout {
+            Layout::Tar => (Format::Shared, usize::MAX),
+            Layout::Raw => (Format::Indexed, usize::MAX),
+            Layout::Small => (Format::Indexed, 16),
+            Layout::Target(mib) => (Format::Companion, tar_width(f.bytes, mib * MIB)?),
         };
         let inventory = pack_bounded(root, dir.path(), f, format, false, width)?;
         let index = serde_json::to_vec(&inventory)?;
@@ -259,6 +255,20 @@ enum Layout {
     Tar,
     Raw,
     Small,
+    Target(usize),
+}
+
+/// Each fixture group contains uniform-size media. Close at the first
+/// complete member reaching the target, reserving both terminal tar blocks.
+fn tar_width(bytes: usize, target: usize) -> Result<usize> {
+    const CAP: usize = 256 * MIB;
+    ensure!((1..=CAP - 1536).contains(&bytes) && (1..=CAP).contains(&target));
+    let framed = 512 + bytes.next_multiple_of(512);
+    Ok(target
+        .saturating_sub(1024)
+        .div_ceil(framed)
+        .max(1)
+        .min((CAP - 1024) / framed))
 }
 
 struct Trial<'a> {
@@ -287,6 +297,18 @@ impl Trial<'_> {
         let mut stats = json!({"layout":format!("{layout:?}"),"shared":shared});
         let suite =
             super::super::phase(&mut stats, "prepare", || Suite::prepare(root, &f, layout))?;
+        if let Layout::Target(mib) = layout {
+            stats["target_mib"] = mib.into();
+            stats["asset_bytes"] = size.into();
+            stats["inventory_bytes"] = suite.index.len().into();
+            stats["largest_volume"] = suite
+                .inventory
+                .parts
+                .iter()
+                .map(|(_, p)| p.bytes)
+                .max()
+                .into();
+        }
         stats["suite_bytes"] = suite.bytes().into();
         stats["inventory"] = hash(&suite.index).into();
         stats["volumes"] = suite.inventory.parts.len().into();
@@ -302,6 +324,7 @@ impl Trial<'_> {
             discover(o, prefix, self.signer, &pin)
         })?;
         ensure!(entries == initial);
+        stats["manifest_bytes"] = entries[0].manifest.size.into();
         let m = origin.timed(&mut stats, "scorer", |o| install(o, prefix, &entries[0]))?;
         ensure!(stats["scorer"]["io"]["get"] == 2);
         origin.timed(&mut stats, "all_scorers", |o| {
@@ -424,10 +447,15 @@ fn read(
     Ok(())
 }
 
-fn campaign(port: u16, root: &Path) -> Result<Value> {
+fn campaign(port: Option<u16>, root: &Path) -> Result<Value> {
     let signer = Signer::generate()?;
-    let mut origin = Origin::new(port)?;
-    let layouts = [Layout::Tar, Layout::Raw, Layout::Small];
+    let tar = port.is_none();
+    let mut origin = port.map(Origin::new).transpose()?;
+    let layouts = if tar {
+        [8, 64, 256].map(Layout::Target)
+    } else {
+        [Layout::Tar, Layout::Raw, Layout::Small]
+    };
     let mut samples: Vec<Value> = vec![];
     for round in 0..=2 {
         for i in 0..6 {
@@ -438,13 +466,30 @@ fn campaign(port: u16, root: &Path) -> Result<Value> {
                 continue;
             }
             eprintln!("OCI round {round} {layout:?} shared={shared}");
-            let mut trial = Trial {
-                prefix: format!("fixture/r{round}-{pos}"),
-                root,
-                signer: &signer,
-                origin: &mut origin,
+            let measure = |origin: &mut Origin| {
+                Trial {
+                    prefix: format!("fixture/r{round}-{pos}"),
+                    root,
+                    signer: &signer,
+                    origin,
+                }
+                .measure(
+                    layout,
+                    shared,
+                    if round == 0 {
+                        4096
+                    } else if tar {
+                        3 * MIB
+                    } else {
+                        MIB / 2
+                    },
+                )
             };
-            let mut row = trial.measure(layout, shared, if round == 0 { 4096 } else { MIB / 2 })?;
+            // A single large trial can retain over 2 GiB across both versions.
+            let mut row = match &mut origin {
+                Some(o) => measure(o)?,
+                None => registry::run(|port| measure(&mut Origin::new(port)?))?,
+            };
             if round == 0 {
                 continue;
             }
@@ -486,7 +531,7 @@ fn campaign(port: u16, root: &Path) -> Result<Value> {
     )
 }
 
-pub(in crate::perf) fn execute() -> Result<u8> {
+pub(in crate::perf) fn execute(tar_volumes: bool) -> Result<u8> {
     ensure!(
         cfg!(target_os = "linux") && !cfg!(debug_assertions),
         "use an optimized Linux harness"
@@ -495,7 +540,11 @@ pub(in crate::perf) fn execute() -> Result<u8> {
     let _lease = CampaignLease::acquire(&root)?;
     let output = artifact::create_run_dir(&root, None, "evaluator-oci")?;
     let scratch = tempfile::tempdir_in(&output)?;
-    let result = registry::run(|port| campaign(port, scratch.path()));
+    let result = if tar_volumes {
+        campaign(None, scratch.path())
+    } else {
+        registry::run(|port| campaign(Some(port), scratch.path()))
+    };
     scratch.close()?;
     let report = output.join("evaluator-oci.json");
     artifact::atomic_json(&report, &result?)?;
@@ -510,6 +559,17 @@ pub(in crate::perf) fn execute() -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tar_targets_respect_framing_and_stop_before_the_cap() -> Result<()> {
+        ensure!(tar_width(3 * MIB, 8 * MIB)? == 3);
+        ensure!(tar_width(3 * MIB, 64 * MIB)? == 22);
+        ensure!(tar_width(3 * MIB, 256 * MIB)? == 85);
+        ensure!(tar_width(512, 2048)? == 1 && tar_width(513, 2560)? == 1);
+        ensure!(tar_width(0, MIB).is_err() && tar_width(MIB, 257 * MIB).is_err());
+        ensure!(tar_width(256 * MIB - 1535, MIB).is_err());
+        Ok(())
+    }
+
     #[test]
     fn signed_directory_rejects_wrong_key_changed_bytes_and_changed_signature() -> Result<()> {
         let root = tempfile::tempdir()?;

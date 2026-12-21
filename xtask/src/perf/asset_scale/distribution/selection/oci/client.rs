@@ -296,7 +296,7 @@ impl Origin {
     ) -> Result<()> {
         let (start, len) = range.unwrap_or((0, d.size));
         let end = start.checked_add(len).context("range overflow")?;
-        ensure!(len > 0 && end <= d.size && d.size <= 64 << 20);
+        ensure!(len > 0 && end <= d.size && d.size <= 256 << 20);
         let mut request = self
             .client
             .get(self.url(repo, &format!("blobs/{}", d.digest)));

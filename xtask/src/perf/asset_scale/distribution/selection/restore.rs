@@ -85,7 +85,7 @@ impl Cache {
         })
     }
     fn stage(&self, m: &Member, input: impl Read, known: &mut BTreeSet<String>) -> Result<()> {
-        ensure!((1..=1 << 20).contains(&m.bytes));
+        ensure!((1..=3 << 20).contains(&m.bytes));
         let mut bytes = Vec::with_capacity(m.bytes);
         input.take(m.bytes as u64).read_to_end(&mut bytes)?;
         ensure!(
@@ -194,9 +194,13 @@ impl Cache {
             if owners & mask == 0 {
                 continue;
             }
-            for span in spans(part, &known, self.mode) {
+            // Companion text pages are whole gzip archives, even on range reads.
+            let text = inv.format == Format::Companion
+                && matches!(part.members.as_slice(), [member] if member.range.is_none());
+            let mode = if text { Mode::Whole } else { self.mode };
+            for span in spans(part, &known, mode) {
                 let members = &part.members[span];
-                let range = if self.mode == Mode::Ranges {
+                let range = if mode == Mode::Ranges {
                     let first = bounds(&members[0], part.bytes)?.0;
                     let last = bounds(members.last().context("empty range")?, part.bytes)?.1;
                     Some((first, last.checked_sub(first).context("inverted range")?))
@@ -244,7 +248,12 @@ impl Cache {
                         offset = end;
                     }
                 } else {
-                    self.unpack(inv.format, part, input, &mut known)?;
+                    self.unpack(
+                        if text { Format::Gzip } else { inv.format },
+                        part,
+                        input,
+                        &mut known,
+                    )?;
                 }
                 tmp.close()?;
             }
