@@ -1,0 +1,38 @@
+format = "vigilo/evaluator-package/v1"
+
+[package]
+name = "sample"
+version = "1.0.0"
+tags = []
+
+[package.metadata]
+
+[artifact]
+path = "evaluator.wasm"
+blake3 = "48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8"
+
+[wit]
+package = "vigilo:evaluator"
+world = "evaluator-world"
+interface = "evaluator"
+version = "1.0.0"
+contract_hash = "15b1dae4913af37a66d437824b4a32d97b5378233dc8a8cf311e44e4fcc4f094"
+
+[cases]
+inventory_bytes = 1811
+inventory_blake3 = "abce83a0d5dcb1daf5923f707237b9f41c2852ef8c573d8476ae25cf578e62f9"
+root_bytes = 630
+root_blake3 = "a84c2bbf25214e747bc791d030855ba2cf3b6017ad0814fd424f0cbea54f7c98"
+task_types = ["sample"]
+
+[[cases.collections]]
+name = "left"
+file_count = 1
+case_count = 1
+tasks = [0]
+
+[[cases.collections]]
+name = "right"
+file_count = 1
+case_count = 1
+tasks = [0]

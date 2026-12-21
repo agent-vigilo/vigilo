@@ -2,3 +2,4 @@
 # Preserve their stored bytes across checkouts, including with core.autocrlf=true.
 /vigilo/fixtures/examples/case-storage/*.json -text
 /vigilo/fixtures/examples/case-storage/*.jsonl -text
+/vigilo/fixtures/examples/evaluator-companions/* -text whitespace=cr-at-eol

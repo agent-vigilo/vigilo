@@ -435,3 +435,7 @@ pub(crate) fn write(
 #[cfg(test)]
 #[path = "evaluator_package/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "evaluator_package/companion_vectors.rs"]
+mod companion_vectors;

@@ -1,0 +1,3 @@
+vigilo/evaluator-publication/v2
+fixture/sample:1.0.0
+e7275c8aca1e0cce2710fb6dc618d6e4213c7efa0c14508882850b6868d10cad
