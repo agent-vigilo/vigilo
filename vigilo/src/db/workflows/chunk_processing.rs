@@ -153,6 +153,10 @@ pub(crate) async fn is_verified_chunk_paused(
 /// Dataset case row materialized for worker-side execution.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, sqlx::FromRow)]
 pub(crate) struct WorkerCaseBatchItem {
+    /// Only verified worker reads may attach storage authority.
+    #[serde(skip)]
+    #[sqlx(skip)]
+    pub(crate) assets: Option<crate::case_reader::media::Pinned>,
     pub(crate) case_id: Uuid,
     pub(crate) case_hash: String,
     pub(crate) case_ordinal: i32,

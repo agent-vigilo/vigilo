@@ -1,0 +1,273 @@
+//! Drive worker chunk verification through pinned publications sharing one store.
+//! The same case ID and source path have different content in the two versions.
+use tokio::io::AsyncReadExt;
+
+use super::*;
+use crate::contracts::case_storage::{
+    asset_catalog::{
+        Location,
+        Page,
+        SMALL,
+    },
+    assets::{
+        self,
+        Fingerprint,
+    },
+};
+
+pub(super) struct Version<'a> {
+    pub run: Uuid,
+    pub version: Uuid,
+    body: &'a [u8],
+}
+pub(super) fn binding() -> String {
+    "2".repeat(64)
+}
+fn dataset() -> String {
+    format!(
+        "tenants/{}/storage/{}/datasets/{}",
+        Uuid::nil(),
+        binding(),
+        Uuid::from_u128(2)
+    )
+}
+fn rename(memory: &Memory, r: &mut ObjectRef, key: String) {
+    let mut objects = memory.0.lock().unwrap();
+    let bytes = objects.remove(&r.key).unwrap();
+    r.key = key;
+    objects.insert(r.key.clone(), bytes);
+}
+impl Version<'_> {
+    pub(super) fn pin_manifest(&self, memory: &Memory, r: &mut ObjectRef) {
+        let key = format!(
+            "{}/versions/{}/publications/{}/manifest/0/0-1/{}",
+            dataset(),
+            self.version,
+            self.run,
+            r.digest
+        );
+        rename(memory, r, key);
+    }
+    pub(super) fn install(
+        &self,
+        memory: &Memory,
+        limits: &FormatLimits,
+        record: &mut CaseRecord,
+    ) -> ObjectRef {
+        let create = |kind, bytes| {
+            let mut r = put(memory, limits, kind, bytes);
+            let folder = if kind == StorageFormat::AssetPack {
+                "packs"
+            } else {
+                "pages"
+            };
+            let key = format!("{}/assets/{}/{folder}/{}", dataset(), self.run, r.digest);
+            rename(memory, &mut r, key);
+            r
+        };
+        let digest = blake3::hash(self.body).to_hex().to_string();
+        let length = self.body.len() as u64;
+        let (pack, offset) = if length <= SMALL {
+            ([b"private".as_slice(), self.body, b"sibling"].concat(), 7)
+        } else {
+            (self.body.to_vec(), 0)
+        };
+        let object = create(StorageFormat::AssetPack, pack);
+        let declaration = json!({"path":"same.bin","media_type":"application/octet-stream"});
+        record.source["assets"] =
+            json!({"input":{"sample":declaration},"expected":{"answer":declaration}});
+        record.bindings = assets::resolve(&record.source, limits.assets, |_, _| {
+            Ok(Fingerprint {
+                blake3: digest.clone(),
+                byte_length: length,
+            })
+        })
+        .unwrap();
+        let leaf = Page::Leaf(BTreeMap::from([(
+            digest.clone(),
+            Location {
+                object,
+                offset,
+                length,
+            },
+        )]));
+        let child = create(
+            StorageFormat::AssetIndex,
+            serde_json::to_vec(&leaf).unwrap(),
+        );
+        let branch = Page::Branch(BTreeMap::from([(digest[..1].into(), child)]));
+        create(
+            StorageFormat::AssetIndex,
+            serde_json::to_vec(&branch).unwrap(),
+        )
+    }
+}
+async fn fixture(memory: &Memory, n: u128, body: &[u8]) -> Fixture {
+    Fixture::build(
+        1,
+        0,
+        FormatLimits::default(),
+        memory.clone(),
+        Some(Version {
+            run: Uuid::from_u128(n),
+            version: Uuid::from_u128(n + 1),
+            body,
+        }),
+    )
+    .await
+}
+async fn pinned(f: &Fixture) -> Result<media::Pinned> {
+    let mut rows = f
+        .reader
+        .cases(&f.chunks[0], &CancellationToken::new())
+        .await?;
+    Ok(rows.pop().unwrap().assets.unwrap())
+}
+const INPUT: (&str, &str) = ("input", "sample");
+const EXPECTED: (&str, &str) = ("expected", "answer");
+#[tokio::test]
+async fn same_path_replays_original_ranges_and_separate_role_grants() -> Result<()> {
+    let memory = Memory::default();
+    let first = fixture(&memory, 10, b"first").await;
+    let second = fixture(&memory, 20, b"changed").await;
+    let cancel = CancellationToken::new();
+    for (f, expected) in [
+        (&second, b"changed".as_slice()),
+        (&first, b"first"),
+        (&first, b"first"),
+    ] {
+        let assets = pinned(f).await?;
+        memory.1.lock().unwrap().clear();
+        assert!(
+            assets
+                .prepare(&[("input", "answer")], &cancel)
+                .await
+                .is_err()
+        );
+        assert!(assets.prepare(&[INPUT, INPUT], &cancel).await.is_err());
+        assert!(memory.1.lock().unwrap().is_empty());
+        let prepared = assets.prepare(&[INPUT], &cancel).await?;
+        assert!(prepared.reader("expected", "answer").await.is_err());
+        for _ in 0..2 {
+            let (binding, mut reader) = prepared.reader("input", "sample").await?;
+            assert_eq!(binding.media_type, "application/octet-stream");
+            let mut bytes = vec![];
+            reader.read_to_end(&mut bytes).await?;
+            assert_eq!(bytes, expected);
+        }
+        let log = memory.1.lock().unwrap();
+        let reads: Vec<_> = log
+            .iter()
+            .copied()
+            .filter(|(kind, _)| *kind == StorageFormat::AssetPack)
+            .collect();
+        assert_eq!(reads, [(StorageFormat::AssetPack, expected.len() as u64)]);
+    }
+    Ok(())
+}
+#[tokio::test]
+async fn standalone_spool_is_shared_only_within_one_attempt() -> Result<()> {
+    let memory = Memory::default();
+    let bytes = vec![7; SMALL as usize + 1];
+    let f = fixture(&memory, 10, &bytes).await;
+    let assets = pinned(&f).await?;
+    let cancel = CancellationToken::new();
+    let prepared = assets.prepare(&[INPUT, EXPECTED], &cancel).await?;
+    assert_eq!(
+        memory
+            .1
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(kind, _)| *kind == StorageFormat::AssetPack)
+            .count(),
+        1
+    );
+    memory
+        .0
+        .lock()
+        .unwrap()
+        .retain(|key, _| !key.contains("/packs/"));
+    for (role, name) in [INPUT, EXPECTED] {
+        let mut read = vec![];
+        prepared
+            .reader(role, name)
+            .await?
+            .1
+            .read_to_end(&mut read)
+            .await?;
+        assert_eq!(read, bytes);
+    }
+    drop(prepared);
+    assert!(assets.prepare(&[INPUT], &cancel).await.is_err());
+    Ok(())
+}
+#[tokio::test]
+async fn wrong_owner_corruption_and_cancellation_fail_closed() -> Result<()> {
+    let memory = Memory::default();
+    let mut f = fixture(&memory, 10, b"secret").await;
+    let cancel = CancellationToken::new();
+    let mut foreign = f.chunks[0].clone();
+    foreign.tenant_id = Uuid::from_u128(77);
+    assert!(f.reader.prepare(&foreign, &cancel).await.is_err());
+    f.reader.cache.as_mut().unwrap().binding = "3".repeat(64);
+    assert!(pinned(&f).await.is_err());
+    f.reader.cache.as_mut().unwrap().binding = binding();
+    let assets = pinned(&f).await?;
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(assets.prepare(&[INPUT], &cancelled).await.is_err());
+    for kind in ["/pages/", "/packs/"] {
+        let key = memory
+            .0
+            .lock()
+            .unwrap()
+            .keys()
+            .find(|k| k.contains(kind))
+            .unwrap()
+            .clone();
+        memory.0.lock().unwrap().get_mut(&key).unwrap()[7] ^= 1;
+        assert!(assets.prepare(&[INPUT], &cancel).await.is_err());
+        memory.0.lock().unwrap().get_mut(&key).unwrap()[7] ^= 1;
+    }
+    assets.prepare(&[INPUT], &cancel).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn waiting_attempt_cancellation_and_drop_restore_capacity() -> Result<()> {
+    let memory = Memory::default();
+    let mut f = fixture(&memory, 10, b"sample").await;
+    f.reader.cache.as_mut().unwrap().cache = Arc::new(ReadCache::new(media::Limits {
+        max_media_attempts: 1,
+        ..Default::default()
+    }));
+    let assets = pinned(&f).await?;
+    let cancel = CancellationToken::new();
+    let first = assets.prepare(&[INPUT], &cancel).await?;
+    let waiting = CancellationToken::new();
+    let mut queued = Box::pin(assets.prepare(&[INPUT], &waiting));
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    waiting.cancel();
+    assert!(queued.await.is_err());
+    drop(first);
+    assets.prepare(&[EXPECTED], &cancel).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn oversized_selection_fails_before_index_reads() -> Result<()> {
+    let memory = Memory::default();
+    let mut f = fixture(&memory, 10, b"sample").await;
+    // An accepted publication can exceed a different worker's local budget.
+    f.reader.cache.as_mut().unwrap().cache = Arc::new(ReadCache::new(media::Limits {
+        memory_bytes: 5,
+        ..Default::default()
+    }));
+    let assets = pinned(&f).await?;
+    memory.1.lock().unwrap().clear();
+    let result = assets.prepare(&[INPUT], &CancellationToken::new()).await;
+    assert!(result.is_err());
+    assert!(memory.1.lock().unwrap().is_empty());
+    Ok(())
+}

@@ -21,6 +21,8 @@ use super::{
     validate_digest,
 };
 
+/// Larger assets own a whole object and are streamed into a verified file.
+pub(crate) const SMALL: u64 = 256 << 10;
 pub(crate) const LEAF: usize = 1024;
 
 #[derive(Clone, Serialize, Deserialize)]

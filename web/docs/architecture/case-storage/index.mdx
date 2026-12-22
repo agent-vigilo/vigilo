@@ -305,6 +305,23 @@ validating both selected and unselected records before execution. No valid prefi
 proves that the remainder is valid. Publication and run activation also require the
 cross-object and policy checks below.
 
+### Case asset reads
+
+The internal reader resolves a role and name from the verified case. It
+follows the publication’s digest index within the same storage binding and
+dataset. Editing a source file or publishing a new version cannot redirect a
+read. A packed member is read by exact range. A larger asset streams to a
+private temporary file. Both paths verify the byte count and BLAKE3 digest
+before releasing data.
+
+Two names can share verified bytes within an attempt. Each reader has its
+own position and can access only a selected role and name. Dropping the
+attempt releases its [worker budgets](../../configuration/system-toml.mdx#case-asset-limits)
+and temporary files. [Run planning](../../configuration/dataset-format.mdx#case-assets)
+rejects asset-bearing datasets because agent and evaluator delivery is unavailable.
+
+### Publication and activation
+
 Object reads validate schema, byte count, content hash, and recorded ownership.
 Dataset publication additionally validates unique case IDs, contiguous ordinals,
 source identity, and the complete membership manifest. Run activation verifies

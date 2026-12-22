@@ -1511,7 +1511,10 @@ pub(crate) async fn process_case_batch_execution(
     let setup_started = Instant::now();
     let evaluation_plans_by_case = cases
         .iter()
-        .map(|case| evaluation_plan_for_case(run_profile, case))
+        .map(|case| {
+            anyhow::ensure!(case.assets.is_none(), "case asset delivery is unavailable");
+            evaluation_plan_for_case(run_profile, case)
+        })
         .collect::<anyhow::Result<Vec<_>>>()?;
 
     let database_router = context.dbr().await?;
@@ -2217,6 +2220,7 @@ mod tests {
 
     pub(super) fn worker_case(case_group: Option<&str>) -> WorkerCaseBatchItem {
         WorkerCaseBatchItem {
+            assets: None,
             case_id: Uuid::parse_str("018f1111-1111-7111-8111-111111111101").unwrap(),
             case_hash: "case-hash".to_string(),
             case_ordinal: 0,

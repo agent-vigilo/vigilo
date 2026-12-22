@@ -357,8 +357,10 @@ impl EvaluatorLoaderService {
     /// Creates a loader service bound to the current command context.
     fn new(context: Context) -> Self {
         Self {
+            read_cache: Arc::new(crate::case_reader::ReadCache::new(
+                context.asset_reader_limits(),
+            )),
             context,
-            read_cache: Arc::new(crate::case_reader::ReadCache::default()),
             run_context_cache: Arc::new(
                 Cache::builder()
                     .max_capacity(RUN_CONTEXT_CACHE_MAX_ENTRIES)

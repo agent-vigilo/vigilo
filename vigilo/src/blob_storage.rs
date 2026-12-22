@@ -175,7 +175,21 @@ pub(crate) struct VerifiedFile {
     reference: ObjectRef,
     _disk: OwnedSemaphorePermit,
 }
+/// A verified standalone object charged to the attempt budget. Holding the
+/// transfer reservation while fetching another file could stall all readers.
+pub(crate) struct AssetSpool(tempfile::NamedTempFile);
+impl AssetSpool {
+    pub(crate) async fn reader(&self) -> Result<tokio::fs::File> {
+        tokio::fs::File::open(self.0.path())
+            .await
+            .map_err(StorageError::io)
+    }
+}
 impl VerifiedFile {
+    pub(crate) fn into_asset_spool(self) -> AssetSpool {
+        AssetSpool(self.file)
+    }
+
     pub fn reference(&self) -> &ObjectRef {
         &self.reference
     }
@@ -650,9 +664,13 @@ impl<T: Transport> BlobStorage for Store<T> {
     ) -> Result<Vec<u8>> {
         self.validate(object)?;
         self.transport.validate_read(object)?;
-        if object.schema != StorageFormat::ResponsePack
-            || length == 0
-            || length > 4 * 1024 * 1024
+        let maximum = match object.schema {
+            StorageFormat::ResponsePack => 4 * 1024 * 1024,
+            StorageFormat::AssetPack => crate::contracts::case_storage::asset_catalog::SMALL,
+            _ => return Err(StorageError::new(ErrorKind::Invalid)),
+        };
+        if length == 0
+            || length > maximum
             || offset
                 .checked_add(length)
                 .is_none_or(|end| end > object.byte_count)

@@ -17,6 +17,8 @@ use crate::blob_storage::{
     Transport,
 };
 
+mod pinned;
+
 type GetLog = Arc<Mutex<Vec<(StorageFormat, u64)>>>;
 
 #[derive(Clone, Default)]
@@ -67,6 +69,27 @@ impl Transport for Memory {
             reader: Box::new(std::io::Cursor::new(bytes)),
         })
     }
+    async fn range(
+        &self,
+        r: &ObjectRef,
+        offset: u64,
+        length: u64,
+        _: Duration,
+    ) -> std::result::Result<Download, StorageError> {
+        let objects = self.0.lock().unwrap();
+        let object = objects
+            .get(&r.key)
+            .ok_or_else(|| error(ErrorKind::Missing))?;
+        let bytes = object
+            .get(offset as usize..(offset + length) as usize)
+            .ok_or_else(|| error(ErrorKind::Corrupt))?;
+        self.1.lock().unwrap().push((r.schema, length));
+        Ok(Download {
+            length,
+            revision: None,
+            reader: Box::new(std::io::Cursor::new(bytes.to_vec())),
+        })
+    }
     fn validate_read(&self, _: &ObjectRef) -> std::result::Result<(), StorageError> {
         Ok(())
     }
@@ -113,8 +136,16 @@ impl Fixture {
         Self::with_limits(count, padding, limits).await
     }
     async fn with_limits(count: usize, padding: usize, limits: FormatLimits) -> Self {
+        Self::build(count, padding, limits, Memory::default(), None).await
+    }
+    async fn build(
+        count: usize,
+        padding: usize,
+        limits: FormatLimits,
+        memory: Memory,
+        media: Option<pinned::Version<'_>>,
+    ) -> Self {
         let segment_cases = limits.segment.max_cases;
-        let memory = Memory::default();
         let cancel = CancellationToken::new();
         let store: Arc<dyn BlobStorage> = Arc::new(
             Store::connect(
@@ -129,14 +160,17 @@ impl Fixture {
             .await
             .unwrap(),
         );
-        let run = Uuid::from_u128(1);
+        let run = media.as_ref().map_or(Uuid::from_u128(1), |m| m.run);
         let dataset_id = Uuid::from_u128(2);
-        let dataset_version_id = Uuid::from_u128(3);
-        let records=(0..count as u128).map(|n|{
+        let dataset_version_id = media.as_ref().map_or(Uuid::from_u128(3), |m| m.version);
+        let mut records=(0..count as u128).map(|n|{
             let source=json!({"id":Uuid::from_u128(n+10),"task_type":"classification","input":{"text":format!("case {n}{}", "x".repeat(padding))},"expected":null,"context":null,"tags":["zeta","release","alpha","release"],"metadata":{"position":n}});
             let typed=serde_json::from_value(source.clone()).unwrap();
             CaseRecord{bindings:vec![],generated_id:None,case_ordinal:n as i32,case_hash:identity::case_hash(&typed).unwrap(),source}
         }).collect::<Vec<_>>();
+        let asset_root = media
+            .as_ref()
+            .map(|m| m.install(&memory, &limits, &mut records[0]));
         let mut entries = Vec::new();
         for records in records.chunks(segment_cases) {
             let start = records.first().unwrap().case_ordinal;
@@ -188,7 +222,7 @@ impl Fixture {
             },
         );
         let dataset = DatasetManifest {
-            asset_root: None,
+            asset_root,
             schema: StorageFormat::DatasetManifest,
             dataset_id,
             dataset_version: None,
@@ -205,7 +239,10 @@ impl Fixture {
                 object: segments,
             },
         };
-        let dataset_ref = metadata(&memory, &limits, &dataset);
+        let mut dataset_ref = metadata(&memory, &limits, &dataset);
+        if let Some(m) = &media {
+            m.pin_manifest(&memory, &mut dataset_ref);
+        }
         let mut chunks = Vec::new();
         let mut plans = Vec::new();
         for (index, start) in (0..count as i32).step_by(100).enumerate() {
@@ -329,7 +366,7 @@ impl Fixture {
             run,
             &cancel,
             Arc::new(ReadCache::default()),
-            "fixture-owner".into(),
+            media.map_or_else(|| "fixture-owner".into(), |_| pinned::binding()),
         )
         .await
         .unwrap();

@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 mod cache;
+pub(crate) mod media;
 use anyhow::{
     Context as _,
     Result,
@@ -237,6 +238,7 @@ impl RunReader {
             "invalid claimed chunk range"
         );
         let budget = Budget::standard();
+        let publication = media::Publication::bind(self, chunk.tenant_id)?;
         let index = chunk.ordinal_start / 100;
         let mut chunks = IndexCursor::new(
             self.manifest.chunks.clone(),
@@ -319,7 +321,7 @@ impl RunReader {
                     record.case_ordinal == chunk.ordinal_start + i32::try_from(seen)?,
                     "assigned cases have a gap or overlap"
                 );
-                let case = record.validate()?;
+                let case = record.validate_with_assets(self.limits.assets)?;
                 case_projection::update_projection_hash(
                     &mut hash,
                     &RunShardCaseDraft {
@@ -335,7 +337,7 @@ impl RunReader {
                 let bytes = serde_json::to_vec(&record)?.len();
                 if cached && retained.saturating_add(bytes) <= cache_budget {
                     retained += bytes;
-                    cases.push(worker_case(record, case)?);
+                    cases.push(materialize(record, case, publication.as_ref())?);
                 } else {
                     cached = false;
                     cases.clear();
@@ -349,6 +351,7 @@ impl RunReader {
         );
         Ok(PreparedCases {
             reader: self,
+            publication,
             chunk: chunk.clone(),
             cached: cached.then_some(cases),
             cursor: if cached {
@@ -384,6 +387,7 @@ impl RunReader {
 /// proof, preserving the memory budget without staging another payload copy.
 pub(crate) struct PreparedCases<'a> {
     reader: &'a RunReader,
+    publication: Option<Arc<media::Publication>>,
     chunk: ClaimedChunk,
     cached: Option<Vec<WorkerCaseBatchItem>>,
     cursor: Option<IndexCursor>,
@@ -424,8 +428,8 @@ impl PreparedCases<'_> {
         for record in records {
             let record = record?;
             if (self.chunk.ordinal_start..self.chunk.ordinal_end).contains(&record.case_ordinal) {
-                let case = record.validate()?;
-                cases.push(worker_case(record, case)?);
+                let case = record.validate_with_assets(reader.limits.assets)?;
+                cases.push(materialize(record, case, self.publication.as_ref())?);
             }
         }
         ensure!(
@@ -435,15 +439,25 @@ impl PreparedCases<'_> {
         Ok(Some(cases))
     }
 }
+#[cfg(test)]
 pub(crate) fn worker_case(
     record: CaseRecord,
     case: crate::contracts::run::DatasetCase,
+) -> Result<WorkerCaseBatchItem> {
+    materialize(record, case, None)
+}
+
+fn materialize(
+    record: CaseRecord,
+    case: crate::contracts::run::DatasetCase,
+    publication: Option<&Arc<media::Publication>>,
 ) -> Result<WorkerCaseBatchItem> {
     // Execution snapshots retain normalized tag ordering, independently of the
     // original source order preserved by immutable dataset identity.
     let mut tags = case.tags;
     tags.sort();
     Ok(WorkerCaseBatchItem {
+        assets: media::Pinned::new(publication, record.bindings)?,
         case_id: case.id,
         case_hash: record.case_hash,
         case_ordinal: record.case_ordinal,

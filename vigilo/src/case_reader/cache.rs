@@ -28,8 +28,23 @@ const MAX_ENTRIES: usize = 256;
 
 /// One command shares at most 8 MiB of charged bytes and 256 file identities.
 /// Readers own their returned copies; eviction releases the retained allocation.
-#[derive(Default)]
-pub(crate) struct ReadCache(Mutex<State>);
+pub(crate) struct ReadCache {
+    files: Mutex<State>,
+    pub(super) assets: media::BudgetPool,
+}
+impl ReadCache {
+    pub(crate) fn new(limits: media::Limits) -> Self {
+        Self {
+            files: Mutex::default(),
+            assets: media::BudgetPool::new(limits),
+        }
+    }
+}
+impl Default for ReadCache {
+    fn default() -> Self {
+        Self::new(Default::default())
+    }
+}
 #[derive(Default)]
 struct State {
     entries: VecDeque<Entry>,
@@ -61,7 +76,7 @@ impl Scope {
         reference.validate(limits)?;
         ensure!(!cancel.is_cancelled(), "case read cancelled");
         let hit = {
-            let mut state = self.cache.0.lock().expect("read cache poisoned");
+            let mut state = self.cache.files.lock().expect("read cache poisoned");
             state
                 .entries
                 .iter()
@@ -90,7 +105,7 @@ impl Scope {
                 + serde_json::to_vec(reference)?.len()
                 + self.binding.len()
                 + std::mem::size_of::<Entry>();
-            let mut state = self.cache.0.lock().expect("read cache poisoned");
+            let mut state = self.cache.files.lock().expect("read cache poisoned");
             if charge <= CAPACITY
                 && !state
                     .entries

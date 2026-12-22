@@ -34,12 +34,12 @@ use crate::contracts::case_storage::{
         LEAF,
         Location,
         Page,
+        SMALL,
         Scope,
     },
 };
 
 const MEMBERS: usize = 64;
-const SMALL: u64 = 256 << 10;
 const PACK: usize = 1 << 20;
 enum Body<'a> {
     Bytes(Vec<u8>),

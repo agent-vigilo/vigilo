@@ -55,12 +55,12 @@ pub(crate) struct Context(
     Arc<crate::evaluator_requests::Service>,
     resources::Configuration,
     Option<crate::operations::evaluators::RegistryBinding>,
-    crate::operations::datasets::AssetOverrides,
-    Arc<CompanionConfig>,
+    Arc<CaseConfig>,
 );
 
 #[derive(Clone, Default)]
-struct CompanionConfig {
+struct CaseConfig {
+    assets: crate::operations::datasets::AssetOverrides,
     limits: crate::operations::evaluators::CompanionLimits,
     directory: Option<PathBuf>,
 }
@@ -70,33 +70,36 @@ impl Context {
         mut self,
         limits: crate::operations::evaluators::CompanionLimits,
     ) -> Self {
-        Arc::make_mut(&mut self.7).limits = limits;
+        Arc::make_mut(&mut self.6).limits = limits;
         self
     }
     pub(crate) fn with_case_directory(mut self, path: Option<PathBuf>) -> Self {
-        Arc::make_mut(&mut self.7).directory = path;
+        Arc::make_mut(&mut self.6).directory = path;
         self
     }
     pub(crate) fn case_directory(&self) -> Option<PathBuf> {
-        self.7.directory.clone()
+        self.6.directory.clone()
     }
     pub(crate) fn companions(&self) -> crate::operations::evaluators::CompanionLimits {
-        self.7.limits
+        self.6.limits
     }
     pub(crate) fn with_asset_limits(
         mut self,
         limits: crate::operations::datasets::AssetOverrides,
     ) -> Self {
-        self.6 = limits;
+        Arc::make_mut(&mut self.6).assets = limits;
         self
     }
+    pub(crate) fn asset_reader_limits(&self) -> crate::case_reader::media::Limits {
+        self.6.assets.reader()
+    }
     pub(crate) fn asset_report(&self) -> anyhow::Result<serde_json::Value> {
-        self.6.describe("System.toml")
+        self.6.assets.describe("System.toml")
     }
 
     pub(crate) fn dataset_limits(&self) -> crate::contracts::case_storage::FormatLimits {
         crate::contracts::case_storage::FormatLimits {
-            assets: self.6.values(),
+            assets: self.6.assets.values(),
             ..Default::default()
         }
     }
@@ -142,7 +145,6 @@ impl Context {
             Arc::new(crate::evaluator_requests::Service::default()),
             resources::Configuration::default(),
             None,
-            Default::default(),
             Default::default(),
         )
     }

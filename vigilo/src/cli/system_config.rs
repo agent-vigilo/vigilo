@@ -655,11 +655,24 @@ mod tests {
         assert_eq!(report["max_per_role"]["source"], "System.toml");
         assert_eq!(report["max_per_role"]["effective"], 2);
         assert_eq!(report["max_paths"]["source"], "default");
+        let runtime = load("[runtime.assets]\nmax_media_attempts=2\npreparation_seconds=45")?
+            .runtime
+            .assets;
+        assert_eq!(runtime.reader().max_media_attempts, 2);
+        assert_eq!(
+            runtime.describe("System.toml")?["preparation_seconds"]["effective"],
+            45
+        );
+        assert_eq!(report["memory_bytes"]["default"], 128 << 20);
         assert_eq!(overrides.report()?["max_per_role"]["source"], "caller");
         assert_eq!(overrides.report()?["max_per_role"]["effective"], 2);
         for bad in [
             "max_paths='1'",
             "max_per_case=49",
+            "max_media_attempts=17",
+            "memory_bytes=1024",
+            "spool_bytes=1",
+            "preparation_seconds=601",
             "max_file_bytes=0",
             "max_case_bytes=1",
             "unknown=5",

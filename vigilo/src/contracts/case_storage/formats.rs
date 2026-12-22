@@ -754,18 +754,24 @@ impl CaseRecord {
 
     /// Validates typed case shape without replacing original source fields/defaults.
     pub(crate) fn validate(&self) -> Result<super::super::run::DatasetCase> {
+        self.validate_with_assets(super::assets::AssetLimits::MAX)
+    }
+
+    pub(crate) fn validate_with_assets(
+        &self,
+        limits: super::assets::AssetLimits,
+    ) -> Result<super::super::run::DatasetCase> {
         ensure!(self.case_ordinal >= 0, "negative case ordinal");
         validate_digest(&self.case_hash)?;
         if !self.bindings.is_empty() || self.source.get("assets").is_some() {
             let mut bindings = self.bindings.iter();
-            let checked =
-                super::assets::resolve(&self.source, super::assets::AssetLimits::MAX, |_, _| {
-                    Ok(bindings
-                        .next()
-                        .ok_or_else(|| anyhow::anyhow!("missing asset binding"))?
-                        .file
-                        .clone())
-                })?;
+            let checked = super::assets::resolve(&self.source, limits, |_, _| {
+                Ok(bindings
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("missing asset binding"))?
+                    .file
+                    .clone())
+            })?;
             ensure!(
                 checked == self.bindings,
                 "asset bindings disagree with declarations"

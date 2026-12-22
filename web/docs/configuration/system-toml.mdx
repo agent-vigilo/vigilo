@@ -57,7 +57,7 @@ For supported values, defaults, and CLI equivalents, see [Runtime Settings](./ru
 
 ## Case asset limits
 
-Set these integer fields under `[runtime.assets]` for [dataset uploads](./dataset-format.mdx#case-assets).
+Set these integer fields under `[runtime.assets]` for [dataset uploads](./dataset-format.mdx#case-assets) and worker reads.
 All limits apply together. Each must be positive. Both byte totals must
 accommodate a single file. Check the effective values and their sources
 without connecting to any services.
@@ -67,7 +67,7 @@ vigilo --config System.toml dataset limits
 ```
 
 Library callers use `operations::datasets::AssetOverrides::report` and pass
-the resolved values to `Segmentation::with_asset_limits`.
+the resolved publication limits to `Segmentation::with_asset_limits`. Worker budgets stay local and do not change dataset identity.
 
 | Field | Default | Maximum | Counts |
 | --- | ---: | ---: | --- |
@@ -77,6 +77,17 @@ the resolved values to `Segmentation::with_asset_limits`.
 | `max_case_bytes` | 16777216 | 67108864 | Bytes across all references, including repeats |
 | `max_paths` | 65536 | 1048576 | Distinct paths in a dataset |
 | `max_dataset_bytes` | 68719476736 | 1099511627776 | Bytes counted once per distinct path |
+
+The worker shares these budgets across runs and shards. Allow enough memory
+for the packed members of one case and enough disk space for `max_case_bytes`.
+An attempt reserves its selected bytes before downloading them.
+
+| Field | Default | Maximum | Counts |
+| --- | ---: | ---: | --- |
+| `max_media_attempts` | 4 | 16 | Concurrent asset preparations and consumers |
+| `preparation_seconds` | 30 | 600 | Seconds for admission, lookup and transfer together |
+| `memory_bytes` | 134217728 | 1073741824 | Retained packed member bytes |
+| `spool_bytes` | 536870912 | 1073741824 | Retained standalone file bytes |
 
 ## Official case files
 

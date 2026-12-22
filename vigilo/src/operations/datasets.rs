@@ -49,7 +49,7 @@ pub use crate::{
     dataset_ingestion::sources::CaseFiles,
 };
 
-/// Sparse publication settings. An explicit value equal to the default is
+/// Sparse publication and worker asset settings. An explicit value equal to the default is
 /// still attributed to its caller in the effective limits report.
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -60,9 +60,28 @@ pub struct AssetOverrides {
     pub max_case_bytes: Option<u64>,
     pub max_paths: Option<usize>,
     pub max_dataset_bytes: Option<u64>,
+    pub max_media_attempts: Option<usize>,
+    pub preparation_seconds: Option<u64>,
+    pub memory_bytes: Option<u32>,
+    pub spool_bytes: Option<u32>,
 }
 
 impl AssetOverrides {
+    pub(crate) fn reader(self) -> crate::case_reader::media::Limits {
+        use crate::case_reader::media::Limits;
+        let defaults = Limits::default();
+        Limits {
+            max_media_attempts: self
+                .max_media_attempts
+                .unwrap_or(defaults.max_media_attempts),
+            preparation_seconds: self
+                .preparation_seconds
+                .unwrap_or(defaults.preparation_seconds),
+            memory_bytes: self.memory_bytes.unwrap_or(defaults.memory_bytes),
+            spool_bytes: self.spool_bytes.unwrap_or(defaults.spool_bytes),
+        }
+    }
+
     pub(crate) fn values(self) -> AssetLimits {
         let defaults = AssetLimits::default();
         AssetLimits {
@@ -79,10 +98,11 @@ impl AssetOverrides {
     pub fn resolve(self) -> anyhow::Result<AssetLimits> {
         let limits = self.values();
         limits.validate()?;
+        self.reader().validate(limits)?;
         Ok(limits)
     }
 
-    /// Read effective publication limits without opening storage or a database.
+    /// Read effective publication and worker limits without opening storage or a database.
     pub fn report(self) -> anyhow::Result<serde_json::Value> {
         self.describe("caller")
     }
@@ -90,9 +110,23 @@ impl AssetOverrides {
     pub(crate) fn describe(self, source: &str) -> anyhow::Result<serde_json::Value> {
         let limits = self.resolve()?;
         let configured = serde_json::to_value(self)?;
-        let defaults = serde_json::to_value(AssetLimits::default())?;
-        let hard = serde_json::to_value(AssetLimits::MAX)?;
-        let effective = serde_json::to_value(limits)?;
+        use crate::case_reader::media::Limits;
+        #[derive(Serialize)]
+        struct Settings {
+            #[serde(flatten)]
+            publication: AssetLimits,
+            #[serde(flatten)]
+            worker: Limits,
+        }
+        let settings = |publication, worker| {
+            serde_json::to_value(Settings {
+                publication,
+                worker,
+            })
+        };
+        let defaults = settings(AssetLimits::default(), Limits::default())?;
+        let hard = settings(AssetLimits::MAX, Limits::MAX)?;
+        let effective = settings(limits, self.reader())?;
         let mut report = serde_json::Map::new();
         for (key, value) in effective
             .as_object()

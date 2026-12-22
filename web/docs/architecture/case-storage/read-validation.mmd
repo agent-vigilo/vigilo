@@ -22,3 +22,9 @@ flowchart TD
     verify -->|"Failure"| reject
     decode -->|"Failure"| reject
     validate -->|"Failure"| reject
+
+    positions -->|"Asset selection"| scope["Check case role, name, owner and pinned catalog"]
+    scope --> member["Verify exact packed range or standalone file"]
+    member --> reuse["Share verified bytes within this attempt"]
+    scope -->|"Invalid selection or index"| reject
+    member -->|"Missing or corrupt"| reject
