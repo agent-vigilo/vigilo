@@ -18,6 +18,7 @@ use super::{
     Uuid,
     workflow,
 };
+pub use crate::contracts::case_storage::BundledOrigin;
 use crate::contracts::case_storage::SourceFile;
 
 /// Request a page of named sources. Inline datasets have no named sources.
@@ -42,6 +43,9 @@ impl Default for ListSourcesRequest {
 #[derive(Debug, Serialize)]
 pub struct SourceSummary {
     pub path: String,
+    /// Only bundled files carry evaluator release evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<BundledOrigin>,
     pub range_start: i32,
     pub range_end: i32,
     pub case_count: i32,
@@ -126,6 +130,7 @@ fn page(
             end = file.end;
             SourceSummary {
                 path: file.path.clone(),
+                origin: file.origin.clone(),
                 range_start,
                 range_end: end,
                 case_count: end - range_start,
@@ -179,16 +184,24 @@ mod tests {
         let id = Uuid::from_u128(4);
         let files = [
             SourceFile {
+                origin: None,
                 path: "z".into(),
                 end: 3,
             },
             SourceFile {
+                origin: None,
                 path: "a".into(),
                 end: 7,
             },
         ];
         let first = page(&files, 0, 1, user, id).unwrap();
         assert_eq!(first.items[0].path, "z");
+        assert!(
+            serde_json::to_value(&first.items[0])
+                .unwrap()
+                .get("origin")
+                .is_none()
+        );
         let request = ListSourcesRequest {
             cursor: first.next,
             ..Default::default()

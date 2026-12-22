@@ -175,6 +175,12 @@ def compare_published(entries, release, public_keys):
             raise ValueError("published catalog identity mismatch")
         changes = compare(entries, catalog["evaluators"])
         assets = {asset["name"]: asset for asset in release["assets"]}
+        if any("size_bytes" in e and assets.get(e["asset"], {}).get("size") != e["size_bytes"]
+               for e in entries):
+            return changes, False
+        if any(assets.get(asset_name(p), {}).get("size") != p["bytes"]
+               for entry in entries for p in case_pins(entry)):
+            return changes, False
         if (changes or not {SIGNED_CATALOG, SIGNATURE, BLAKE3SUMS}.issubset(assets)
                 or not 0 < assets[SIGNATURE]["size"] <= MAX_SIGNATURE_BYTES):
             return changes, False
@@ -215,6 +221,125 @@ def releases():
     raise ValueError("release discovery limit reached (1000 releases)")
 
 
+# Each index row is a 16-byte UUID and a one-byte task dictionary ordinal.
+INDEX_ROWS = 65536
+INDEX_WIDTH = 17
+
+
+def case_pins(entry):
+    if "cases" in entry:
+        yield from entry["cases"]["objects"]
+        yield from entry["cases"]["index"]
+
+
+def asset_name(pin):
+    if (set(pin) != {"blake3", "bytes"} or not re.fullmatch("[a-f0-9]{64}", pin["blake3"])
+            or type(pin["bytes"]) is not int or not 0 < pin["bytes"] <= 1 << 30):
+        raise ValueError("invalid case asset pin")
+    return "cases-" + pin["blake3"]
+
+
+def check_asset_budget(entries):
+    names = {asset_name(p) for entry in entries for p in case_pins(entry)}
+    # LICENSE, catalog, detached signature and BLAKE3SUMS accompany the archives.
+    if len(entries) + len(names) + 4 > 1000:
+        raise ValueError("official evaluator collection exceeds 1000 release assets")
+
+
+def prepare_cases(archive, verified, index):
+    """Flatten only verified sidecar members into content-addressed release assets."""
+    objects, pages = [], []
+    sidecar = archive.with_name(archive.name + ".cases")
+    for obj in verified["objects"]:
+        name = obj["name"]
+        if name != "inventory.jsonl" and not re.fullmatch(r"volumes/[a-f0-9]{64}\.tar(?:\.gz)?", name):
+            raise ValueError("invalid companion path")
+        pin = dict(blake3=obj["blake3"], bytes=obj["bytes"])
+        target = archive.parent / asset_name(pin)
+        path = sidecar / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != pin["bytes"]:
+            raise ValueError("missing verified companion")
+        if not target.exists():
+            path.rename(target)
+        else:
+            if target.stat().st_size != pin["bytes"] or blake3_digest(target) != pin["blake3"]:
+                raise ValueError("conflicting release asset")
+            path.unlink()
+        objects.append(pin)
+    (sidecar / "volumes").rmdir()
+    sidecar.rmdir()
+    with index.open("rb") as stream:
+        while page := stream.read(INDEX_ROWS * INDEX_WIDTH):
+            with tempfile.NamedTemporaryFile(dir=archive.parent) as tmp:
+                tmp.write(page)
+                tmp.flush()
+                pin = dict(blake3=blake3_digest(Path(tmp.name)), bytes=len(page))
+            target = archive.parent / asset_name(pin)
+            if not target.exists():
+                target.write_bytes(page)
+            pages.append(pin)
+    index.unlink()
+    return dict(objects=objects, index=pages)
+
+
+def admit_cases(source, output, entry, summary):
+    """Recompute the exact asset set in the isolated signer without executing build output."""
+    if summary is None and "cases" not in entry:
+        return
+    if not summary or set(entry.get("cases", {})) != {"objects", "index"}:
+        raise ValueError("archive and prepared companion metadata disagree")
+    cases = entry["cases"]
+    objects = cases["objects"]
+    if (not 2 <= len(objects) <= 994 or not cases["index"]
+            or objects[0] != dict(bytes=summary["inventory_bytes"], blake3=summary["inventory_blake3"])):
+        raise ValueError("missing or mismatched signed inventory")
+    remaining = sum(c["case_count"] for c in summary["collections"])
+    if not 1 <= remaining < 2**31:
+        raise ValueError("invalid collection count")
+    for page in cases["index"]:
+        rows = min(remaining, INDEX_ROWS)
+        if page["bytes"] != rows * INDEX_WIDTH:
+            raise ValueError("invalid case index length")
+        remaining -= rows
+    if remaining:
+        raise ValueError("incomplete case index")
+    for pin in case_pins(entry):
+        name = asset_name(pin)
+        path, target = source / name, output / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != pin["bytes"]:
+            raise ValueError("missing or invalid case asset")
+        if not target.exists():
+            shutil.copyfile(path, target)
+            if blake3_digest(target) != pin["blake3"]:
+                raise ValueError("case asset changed before signing")
+        elif target.stat().st_size != pin["bytes"]:
+            raise ValueError("conflicting case asset length")
+    # The archive pins every byte of the paged inventory. Derive volume order
+    # from those bytes so omitted, reordered and injected objects fail closed.
+    volumes = []
+    with (output / asset_name(objects[0])).open("rb") as stream:
+        root = stream.readline(1024 * 1024 + 1)
+        if not root.endswith(b"\n") or len(root) > 1024 * 1024:
+            raise ValueError("invalid inventory root")
+        pages = json.loads(root)["pages"]
+        if not 1 <= len(pages) <= 4096:
+            raise ValueError("invalid inventory page count")
+        for page in pages:
+            if not 0 < page["bytes"] <= 8 * 1024 * 1024:
+                raise ValueError("invalid companion page length")
+            raw = stream.read(page["bytes"])
+            if len(raw) != page["bytes"]:
+                raise ValueError("truncated companion page")
+            if page["table"] == "volumes":
+                for v in json.loads(raw):
+                    volumes.append(dict(blake3=v["blake3"], bytes=v["bytes"]))
+                    if len(volumes) >= len(objects):
+                        raise ValueError("unexpected companion volume")
+        if stream.read(1) or volumes != objects[1:]:
+            raise ValueError("incomplete or reordered companion volumes")
+
+
+
 def build(root, output, binary):
     entries = []
     sources = sorted((root / "evaluators").glob("*/Vigilo.toml"))
@@ -229,21 +354,24 @@ def build(root, output, binary):
             str(binary), "-q", "-f", "json", "evaluator", "package",
             str(source.parent), "--release", "--output", str(archive),
         ))["data"]
+        entry = describe(archive, result)
         if "cases" in result:
+            index = output / "case-index"
             verified = json.loads(command(
-                str(binary), "-q", "-f", "json", "evaluator", "verify", str(archive),
+                str(binary), "-q", "-f", "json", "evaluator", "verify", str(archive), "--case-index", str(index),
             ))["data"]
             if verified["cases"] != result["cases"] or verified["fingerprint"] != result["fingerprint"]:
                 raise ValueError("packaged case companion changed before release")
-            raise ValueError("archive-only release cannot distribute case companions")
+            entry["cases"] = prepare_cases(archive, verified, index)
         files = [str((source.parent / path).relative_to(root)) for path in result["files"]]
         if files:
             command("git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", *files)
-        entries.append(describe(archive, result))
+        entries.append(entry)
+        check_asset_budget(entries)
     return entries
 
 
-def require_archive_only(archive):
+def archive_summary(archive):
     """The signing job never executes a build-job binary or signs a partial suite."""
     with gzip.open(archive, "rb") as stream:
         member = tarfile.TarInfo.frombuf(stream.read(512), "utf-8", "strict")
@@ -253,8 +381,7 @@ def require_archive_only(archive):
         raw = stream.read(member.size)
         if len(raw) != member.size:
             raise ValueError("truncated evaluator manifest")
-        if "cases" in tomllib.loads(raw.decode("utf-8")):
-            raise ValueError("archive-only release cannot distribute case companions")
+        return tomllib.loads(raw.decode("utf-8")).get("cases")
 
 
 def copy_prepared(source, output):
@@ -266,6 +393,7 @@ def copy_prepared(source, output):
     entries = catalog["evaluators"]
     if (catalog["format"], catalog["collection"]) != (FORMAT, "1970.01.01.1") or not 1 <= len(entries) <= 1000:
         raise ValueError("invalid prepared catalog")
+    check_asset_budget(entries)
     result = []
     for entry in entries:
         if not re.fullmatch(r"[A-Za-z0-9_-]+", entry["name"]) or not re.fullmatch(
@@ -279,11 +407,26 @@ def copy_prepared(source, output):
             raise ValueError("invalid prepared evaluator archive")
         shutil.copyfile(archive, target)
         copy = describe(target, entry)
+        admit_cases(source, output, entry, archive_summary(target))
+        if "cases" in entry:
+            copy["cases"] = entry["cases"]
         if copy != entry:
             raise ValueError("prepared evaluator archive changed before signing")
-        require_archive_only(target)
         result.append(copy)
     return result
+
+
+def check_draft(tag, output):
+    """Leave incomplete uploads in draft before making their catalog discoverable."""
+    drafts = [r for r in releases() if r["tag_name"] == tag and r["draft"]]
+    if len(drafts) != 1:
+        raise ValueError("missing unique evaluator draft")
+    assets = drafts[0]["assets"]
+    expected = {path.name: path.stat().st_size for path in output.iterdir()}
+    if (len(assets) != len(expected)
+            or any(a["state"] != "uploaded" for a in assets)
+            or {a["name"]: a["size"] for a in assets} != expected):
+        raise ValueError("draft asset set differs from prepared release")
 
 
 def main():
@@ -336,8 +479,9 @@ def main():
     sha = command("git", "rev-parse", "HEAD")
     manifest = write_catalog(args.output, SIGNED_CATALOG, collection, entries, source_commit=sha)
     (args.output / SIGNATURE).write_text(sign_catalog(manifest, signing_key, public_keys))
-    checksums = "".join(f'{entry["archive_blake3"]}  {entry["asset"]}\n'
-                        for entry in sorted(entries, key=lambda entry: entry["asset"]))
+    digests = {entry["asset"]: entry["archive_blake3"] for entry in entries}
+    digests.update({asset_name(p): p["blake3"] for entry in entries for p in case_pins(entry)})
+    checksums = "".join(f"{digest}  {name}\n" for name, digest in sorted(digests.items()))
     (args.output / BLAKE3SUMS).write_text(checksums, encoding="utf-8", newline="\n")
     tag = f"evaluators/{collection}"
     command("gh", "release", "create", tag, "--repo", REPO, "--target", sha, "--draft",
@@ -346,6 +490,8 @@ def main():
     # Upload bounded groups; a failure leaves a hidden draft for operator inspection.
     for asset in sorted(args.output.iterdir()):
         command("gh", "release", "upload", tag, str(asset), "--repo", REPO)
+    if any("cases" in e for e in entries):
+        check_draft(tag, args.output)
     command("gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest=false")
     print(f"Published {tag} at {sha}")
     return collection

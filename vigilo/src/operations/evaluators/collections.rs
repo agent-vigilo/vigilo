@@ -1,6 +1,8 @@
 //! Authorized discovery of immutable evaluator suites. A release lookup pins
 //! the version and cursor scope. Case reads seek at most two index pages,
-//! without opening an archive, a source file or the object store.
+//! without reading case bodies. Official pages use the signed index assets.
+#[path = "bundled.rs"]
+mod bundled;
 use serde::Serialize;
 use sqlx::types::Json;
 
@@ -61,6 +63,8 @@ struct Resolution {
     id: Uuid,
     release: CollectionRelease,
     summary: Option<Summary>,
+    binding: String,
+    official: Option<String>,
     secret: Uuid,
     caller: Option<UserContext>,
 }
@@ -176,7 +180,7 @@ impl EvaluatorClient {
         c: &mut db::Connection,
         id: &EvaluatorId,
     ) -> anyhow::Result<Resolution> {
-        let (key, Json(state), fingerprint, archive_blake3, suite, secret) =
+        let (key, Json(state), fingerprint, archive_blake3, suite, secret,official,binding) =
             sqlx::query_as::<
                 _,
                 (
@@ -185,9 +189,9 @@ impl EvaluatorClient {
                     String,
                     String,
                     Option<Json<Summary>>,
-                    Uuid,
+                    Uuid,Option<String>,String,
                 ),
-            >("SELECT e.id,to_jsonb(e.state),r.fingerprint,r.descriptor#>>'{archive,blake3}',r.suite,r.cursor_secret
+            >("SELECT e.id,to_jsonb(e.state),r.fingerprint,r.descriptor#>>'{archive,blake3}',r.suite,r.cursor_secret,r.official_manifest_digest,r.descriptor->>'storage_binding'
              FROM evaluators e JOIN evaluator_package_releases r ON r.attempt_id=e.id
              WHERE (e.namespace,e.name,e.version)=($1,$2,$3) AND e.state IN ('active','deprecated','yanked')
              AND (r.publisher_key_id IS NOT NULL OR r.official_manifest_digest IS NOT NULL)")
@@ -215,6 +219,8 @@ impl EvaluatorClient {
                 warning,
             },
             secret,
+            official,
+            binding,
             summary: suite.map(|v| v.0),
             caller: self.caller,
         })
@@ -281,6 +287,13 @@ impl EvaluatorClient {
             let start = r.position(Some(name), cursor, count)?;
             let end = count.min(start + limits.rows as usize);
             let first = base + start;
+            if let Some(pin)=&r.official{
+                c.finish().await?;
+                let source=self.official_cases(id,pin,&r.release.archive_blake3).await?;
+                let summary=r.summary.as_ref().ok_or_else(||Error::EvaluatorNotFound(id.to_string()))?;
+                let rows=source.page(summary,base,start,end,self.runtime.options.companions.transfer).await?;
+                return r.page(Some(name),start,count,limits,rows)
+            }
             let pages = sqlx::query_as::<_, (i32, Json<Vec<(Uuid, String)>>)>("SELECT p.page,p.items FROM evaluator_suite_pages p JOIN evaluators e ON e.id=p.attempt_id
                  JOIN evaluator_package_releases r ON r.attempt_id=e.id
                  WHERE p.attempt_id=$1 AND p.kind='cases' AND p.page BETWEEN $2 AND $3
@@ -315,6 +328,8 @@ impl EvaluatorClient {
 fn cursor_binds_release_fingerprint_and_operation() {
     let mut r = Resolution {
         id: Uuid::now_v7(),
+        binding: String::new(),
+        official: None,
         secret: Uuid::now_v7(),
         caller: None,
         summary: None,

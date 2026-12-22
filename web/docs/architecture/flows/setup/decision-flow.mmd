@@ -7,7 +7,7 @@ flowchart TD
     Schema --> Install{Install evaluators?}
     Install -->|No| Done[Success]
     Install -->|Yes| Select[Verify library tag and BLAKE3 catalog pin or select CLI collection]
-    Select --> Valid{Catalog signature trusted and ABI supported?}
+    Select --> Valid{Catalog trusted, assets present and ABI supported?}
     Valid -->|No| Fail
     Valid -->|Yes| Load[Batch read evaluator metadata and official signature evidence]
     Load --> Next{More evaluators?}

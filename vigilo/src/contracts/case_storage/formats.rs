@@ -338,9 +338,29 @@ pub(crate) struct DatasetSourceFields {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceFile {
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<BundledOrigin>,
     pub end: i32,
 }
 
+/// Immutable evaluator release and exact authored collection of one file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundledOrigin {
+    pub evaluator: String,
+    pub collection: String,
+    pub fingerprint: String,
+    pub archive_blake3: String,
+}
+
+impl SourceFile {
+    pub(crate) fn label(&self) -> String {
+        match &self.origin {
+            Some(o) => format!("{} [{}] {}", o.evaluator, o.collection, self.path),
+            None => self.path.clone(),
+        }
+    }
+}
 impl DatasetSourceFields {
     pub(crate) fn resolved(&self) -> Result<super::super::run::RunDataset> {
         let mut value = self.fields.clone();
@@ -381,9 +401,23 @@ impl StorageDocument for DatasetSourceFields {
         let mut names = BTreeSet::new();
         for file in &self.files {
             ensure!(
-                file.end > end && names.insert(&file.path),
+                file.end > end
+                    && names.insert((file.origin.as_ref().map(|o| &o.evaluator), &file.path)),
                 "invalid file ranges"
             );
+            if let Some(o) = &file.origin {
+                ensure!(
+                    o.evaluator.len() <= 512
+                        && !o.evaluator.is_empty()
+                        && (1..=64).contains(&o.collection.len())
+                        && [&o.fingerprint, &o.archive_blake3]
+                            .iter()
+                            .all(|s| s.len() == 64
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
+                    "invalid bundled origin"
+                );
+            }
             validate_source_path(&file.path)?;
             end = file.end;
         }

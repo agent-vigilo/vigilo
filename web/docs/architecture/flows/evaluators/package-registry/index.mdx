@@ -79,7 +79,10 @@ Failed attempts remain invisible.
 `inspect_collection` and `list_collection_cases` recheck release visibility
 and return immutable pins. Case listing seeks at most two adjacent index
 pages. A cursor binds the caller, release, fingerprint and selection.
-Discovery reads no object bodies. README routes only resolve documentation
+Local discovery reads database metadata. For official cases, listing IDs
+fetches signed index pages from the exact release or the offline directory.
+Each page holds up to 65,536 UUIDs with task dictionary ordinals. Neither
+path reads case bodies or media for discovery. README routes only resolve documentation
 members, even when a caller knows a suite path.
 
 Configure row policies on `evaluator_package_releases` and

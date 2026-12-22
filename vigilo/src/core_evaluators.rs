@@ -36,6 +36,8 @@ use crate::{
     },
 };
 
+mod companions;
+pub(crate) use companions::Companions;
 mod http;
 mod signing;
 use http::response;
@@ -106,6 +108,8 @@ struct Catalog {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(serde::Serialize))]
 struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cases: Option<companions::Assets>,
     name: String,
     version: String,
     asset: String,
@@ -151,6 +155,9 @@ impl Catalog {
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
                 "invalid evaluator name"
             );
+            if let Some(c) = &entry.cases {
+                c.validate()?;
+            }
             cargo_metadata::semver::Version::parse(&entry.version)?;
             ensure!(names.insert(&entry.name), "duplicate evaluator name");
             ensure!(
@@ -315,6 +322,9 @@ where
         let mut catalog: Catalog = serde_json::from_slice(&bytes)?;
         catalog.validate(collection, archive_bytes)?;
         for entry in &catalog.evaluators {
+            if let Some(cases) = &entry.cases {
+                cases.check_release(&release)?;
+            }
             ensure!(
                 asset_size(&release, &entry.asset, archive_bytes)? == entry.size_bytes,
                 "catalog archive has a different size"
@@ -496,7 +506,12 @@ async fn publish_archive(
 ) -> anyhow::Result<bool> {
     let file = tokio::fs::File::open(path).await?;
     let package = publisher
-        .prepare_package(file, &tokio_util::sync::CancellationToken::new())
+        .prepare_input(
+            file,
+            None,
+            true,
+            &tokio_util::sync::CancellationToken::new(),
+        )
         .await?;
     ensure!(
         blake3::Hash::from_bytes(*package.archive_blake3())
@@ -505,6 +520,11 @@ async fn publish_archive(
             == entry.archive_blake3,
         "prepared evaluator archive differs from signed manifest"
     );
+    match (&package.external, &entry.cases) {
+        (None, None) => {}
+        (Some(s), Some(c)) => c.check_summary(s)?,
+        _ => anyhow::bail!("signed companion assets and archive disagree"),
+    }
     verify_component(&package.component, entry)?;
     let publication = publisher
         .publish(package.with_official_manifest(signed, entry.archive_blake3.clone()))

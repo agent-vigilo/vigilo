@@ -39,7 +39,7 @@ The bundled development stack also uses plaintext. Its `System.toml` selects `cl
 
 | Connection | PQ key exchange | What to check |
 | --- | --- | --- |
-| `vigilo setup` → GitHub | ☐ Classical in verification | Release discovery and initial downloads negotiated TLS 1.3 with X25519. A public release CDN download used P-384. Only discovery receives the optional GitHub token. |
+| Official setup, case listing and dataset import → GitHub | ☐ Classical in verification | Release discovery and initial downloads negotiated TLS 1.3 with X25519. A public release CDN download used P-384. Only discovery receives the optional GitHub token. |
 | External OCI client → GitHub Container Registry | ☐ Classical in verification | The check covered the registry endpoint only. Verify the token service and every redirected download host separately. Vigilo's built-in setup uses GitHub Releases. |
 | Storage SDK → credential discovery | ☐ Classical fallback or plaintext | The SDK has its own transport. The HTTPS container-credentials fixture accepted hybrid and classical X25519. Link-local metadata providers can use HTTP. |
 | Presigned uploader → registry storage | ☐ Uploader and listener controlled | The uploader opens its own connection. A PQ-required registry disables issuance by default. Enable it only when the listener enforces the policy for every uploader. |

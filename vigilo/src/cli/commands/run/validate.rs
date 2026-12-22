@@ -82,6 +82,10 @@ async fn validate(
         input.path,
         input.format,
         context.dataset_limits(),
+        Some(
+            crate::operations::evaluators::EvaluatorClient::operator(context.clone(), "vigilo")
+                .await?,
+        ),
         cancel,
         Coverage::new(profile)?,
         Coverage::observe,

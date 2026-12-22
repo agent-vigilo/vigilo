@@ -61,6 +61,35 @@ nonempty regular file once. Absolute paths, parent traversal, links to the
 same file, symlinks and globs are rejected. The limits are 4,096 files,
 240 UTF-8 bytes per path and 8 GiB of combined input.
 
+## Use cases shipped with an evaluator
+
+Installing an evaluator adds no cases to a run. To use its examples,
+[inspect its collections](/docs/guides/publishing) and select an exact release
+in the dataset. The profile still chooses which evaluators score the cases.
+
+For example, if `acme/refunds:1.0.0` publishes a `returns` collection,
+you can run your own cases first and then the published examples.
+
+```yaml title="dataset.yaml"
+cases:
+  files: [cases/refunds.jsonl]
+  bundled:
+    - evaluator: acme/refunds:1.0.0
+      collections: [returns]
+```
+
+Omit `files` for a bundled-only dataset. Omit `collections` to take every
+collection in the author's order. Otherwise Vigilo follows your list order.
+Each collection can appear once. Empty lists, duplicate case IDs and
+unavailable releases stop the import. A dataset can select up to 64 releases,
+256 collections and 4,096 files across all sources.
+
+A bundled path resolves inside its own release. Local and bundled images
+can have the same path. Upload pins the case and asset bytes to your dataset.
+Use `vigilo dataset sources` to see the release, collection and digests for each
+bundled file. Once published, the dataset can be read without the original
+evaluator package.
+
 ## Case assets
 
 Use `dataset upload` to pin files to a publication. For example, keep an

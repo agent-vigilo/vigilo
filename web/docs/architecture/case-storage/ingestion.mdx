@@ -170,6 +170,17 @@ reference and an explicit reuse flag. The operations install no signal handlers,
 logging subscribers or interface formatting. Callers own request deadlines and
 cancel the supplied token when input or remote work should stop.
 
+For `cases.bundled`, call `PreparedDataset::prepare_with_sources` and
+`DatasetClient::resume_with_sources` with a caller-bound evaluator client.
+The local file provider is optional. Each selected release has its own
+source root and pinned inventory. Local files precede bundled files. The
+source hash includes ordered ranges, exact releases, collection names,
+fingerprints and archive digests. Publication rechecks release access and
+locks the selected versions together before committing. No lock spans
+storage I/O. A retry must reproduce the same sources. Dataset exports read
+the finalized copy independently of the registry. If two origins share a
+path, download the whole dataset to avoid an ambiguous file selection.
+
 For a document with `cases.files`, pass a caller-authorized `CaseFiles`
 provider to `PreparedDataset::prepare_with_files` and `resume_with_files`.
 Reader operations never look up local paths on their own. The provider must

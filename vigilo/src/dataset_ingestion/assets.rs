@@ -31,7 +31,7 @@ use crate::contracts::case_storage::assets::{
 
 #[derive(Default)]
 pub(super) struct PreparedAssets {
-    opener: Option<Arc<Mutex<Opener>>>,
+    openers: BTreeMap<String, Arc<Mutex<Opener>>>,
     files: BTreeMap<String, (String, Fingerprint)>,
     bytes: u64,
 }
@@ -91,7 +91,9 @@ impl PreparedAssets {
         cancel: &CancellationToken,
     ) -> Result<Vec<Binding>> {
         assets::resolve(source, limits, |path, media| {
-            if let Some((original, fp)) = self.files.get(path) {
+            let origin = root.origin();
+            let key = format!("{origin}\0{path}");
+            if let Some((original, fp)) = self.files.get(&key) {
                 ensure!(original == media, "conflicting media types for asset path");
                 return Ok(fp.clone());
             }
@@ -99,12 +101,15 @@ impl PreparedAssets {
                 self.files.len() < limits.max_paths,
                 "assets exceed max_paths"
             );
-            if self.opener.is_none() {
-                self.opener = Some(Arc::new(Mutex::new(Opener::new(root.clone(), manifest)?)))
+            if !self.openers.contains_key(origin) {
+                self.openers.insert(
+                    origin.into(),
+                    Arc::new(Mutex::new(Opener::new(root.clone(), manifest)?)),
+                );
             }
             let reader = self
-                .opener
-                .as_ref()
+                .openers
+                .get(origin)
                 .context("missing asset root")?
                 .lock()
                 .map_err(|_| anyhow::anyhow!("asset root unavailable"))?
@@ -118,7 +123,7 @@ impl PreparedAssets {
                 cancel,
             )?;
             self.bytes += fp.byte_length;
-            self.files.insert(path.into(), (media.into(), fp.clone()));
+            self.files.insert(key, (media.into(), fp.clone()));
             Ok(fp)
         })
     }
@@ -130,7 +135,12 @@ impl PreparedAssets {
         retain: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>> {
-        let opener = self.opener.clone().context("missing asset root")?;
+        let (origin, path) = path.split_once('\0').context("invalid asset origin")?;
+        let opener = self
+            .openers
+            .get(origin)
+            .cloned()
+            .context("missing asset root")?;
         let path = path.to_owned();
         let expected = expected.clone();
         let token = cancel.child_token();

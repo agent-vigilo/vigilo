@@ -14,7 +14,7 @@ def evaluator_archive(path, manifest):
 
 
 class ReleasePolicyTests(unittest.TestCase):
-    def test_archive_only_build_checks_companions_before_refusing_distribution(self):
+    def test_build_refuses_inconsistent_companion_verification(self):
         import json
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -27,28 +27,95 @@ class ReleasePolicyTests(unittest.TestCase):
             (source / "Vigilo.toml").touch()
             (source / "Cargo.toml").write_text('[package]\nname="sample"\nversion="1.0.0"\n')
             package = {"cases": {"inventory_blake3": "a" * 64}, "fingerprint": "b" * 64}
-            for changed, reason in [(False, "archive-only"), (True, "changed before release")]:
-                verified = dict(package, cases={}) if changed else package
-                results = ["", "", json.dumps({"data": package}), json.dumps({"data": verified})]
-                with patch("core_evaluators.command", side_effect=results) as command:
-                    with self.assertRaisesRegex(ValueError, reason):
-                        build(root, root, Path("vigilo"))
-                    command.assert_called_with("vigilo", "-q", "-f", "json", "evaluator",
-                                               "verify", str(root / "sample-1.0.0.tar.gz"))
+            verified = dict(package, cases={})
+            results = ["", "", json.dumps({"data": package}), json.dumps({"data": verified})]
+            with patch("core_evaluators.command", side_effect=results), patch("core_evaluators.describe"):
+                with self.assertRaisesRegex(ValueError, "changed before release"):
+                    build(root, root, Path("vigilo"))
 
     def test_signing_checks_manifest_independently_of_prepared_catalog(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from core_evaluators import require_archive_only
+        from core_evaluators import archive_summary, admit_cases
 
         with TemporaryDirectory() as directory:
             path = Path(directory) / "fixture.tar.gz"
             evaluator_archive(path, b'[cases]\ninventory_bytes=1\n')
-            with self.assertRaisesRegex(ValueError, "cannot distribute case companions"):
-                require_archive_only(path)
+            with self.assertRaisesRegex(ValueError, "metadata disagree"):
+                admit_cases(path.parent, path.parent, {}, archive_summary(path))
             evaluator_archive(path, b" " * (1024 * 1024 + 1))
             with self.assertRaisesRegex(ValueError, "bounded evaluator manifest"):
-                require_archive_only(path)
+                archive_summary(path)
+
+    def test_case_assets_are_rehashed_and_bound_to_exact_inventory_order(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from core_evaluators import admit_cases, asset_name, check_asset_budget
+
+        # Model the checksum oracle without requiring a host binary.
+        identities = {}
+
+        def digest(data):
+            return identities.setdefault(data, f"{len(identities):064x}")
+
+        with TemporaryDirectory() as directory, patch(
+            "core_evaluators.blake3_digest", side_effect=lambda p: digest(p.read_bytes())
+        ):
+            src = Path(directory)
+
+            def asset(data):
+                pin = dict(bytes=len(data), blake3=digest(data))
+                (src / asset_name(pin)).write_bytes(data)
+                return pin
+
+            first, second = asset(b"case volume"), asset(b"media volume")
+            raw = json.dumps([first, second]).encode()
+            root = dict(pages=[dict(table="volumes", bytes=len(raw))])
+            inventory = asset(json.dumps(root).encode() + b"\n" + raw)
+            index = asset(bytes(17))
+            summary = dict(inventory_bytes=inventory["bytes"], inventory_blake3=inventory["blake3"],
+                           collections=[dict(case_count=1)])
+            entry = dict(cases=dict(objects=[inventory, first, second], index=[index]))
+
+            def admit(name):
+                dest = src / name
+                dest.mkdir()
+                admit_cases(src, dest, entry, summary)
+                return dest
+
+            self.assertEqual(len(list(admit("ok").iterdir())), 4)
+            check_asset_budget([entry] * 992)
+            with self.assertRaisesRegex(ValueError, "1000"):
+                check_asset_budget([entry] * 993)
+            entry["cases"]["objects"] = [inventory, second, first]
+            with self.assertRaisesRegex(ValueError, "reordered"):
+                admit("wrong-order")
+            entry["cases"]["objects"] = [inventory, first, second]
+            (src / asset_name(first)).write_bytes(b"fake volume")
+            with self.assertRaisesRegex(ValueError, "changed before signing"):
+                admit("tampered")
+            asset(b"case volume")
+            (src / asset_name(index)).unlink()
+            with self.assertRaisesRegex(ValueError, "missing"):
+                admit("missing-index")
+
+    def test_partial_draft_cannot_publish(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from core_evaluators import check_draft
+
+        tag = "evaluators/2026.10.28.1"
+        asset = dict(name="cases-fixture", size=3, state="uploaded")
+        draft = dict(tag_name=tag, draft=True, assets=[asset])
+        with TemporaryDirectory() as directory, patch("core_evaluators.releases", return_value=[draft]):
+            output = Path(directory)
+            (output / asset["name"]).write_bytes(b"abc")
+            check_draft(tag, output)
+            for assets in ([], [dict(asset, size=1)], [dict(asset, state="new")], [asset, asset]):
+                draft["assets"] = assets
+                with self.assertRaisesRegex(ValueError, "draft asset set"):
+                    check_draft(tag, output)
 
     def test_signing_entry_point_preserves_checkout_cleanliness(self):
         import os

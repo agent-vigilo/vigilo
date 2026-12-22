@@ -13,9 +13,9 @@ use std::{
 use super::*;
 use crate::dataset_ingestion::sources::CaseFiles;
 
-struct Staged {
-    spool: tempfile::NamedTempFile,
-    files: BTreeMap<String, (u64, u64)>,
+pub(super) struct Staged {
+    pub(super) spool: tempfile::NamedTempFile,
+    pub(super) files: BTreeMap<String, (u64, u64)>,
 }
 impl CaseFiles for Staged {
     fn open(&self, path: &str) -> io::Result<Box<dyn Read + Send>> {
@@ -55,8 +55,9 @@ fn exact_layout(dir: &Path, t: &Tables) -> Result<()> {
     Ok(())
 }
 
-fn expand(
-    opener: &mut Opener,
+pub(super) fn expand(
+    mut fetch: impl FnMut(usize, &Volume) -> Result<File>,
+    selected: impl Fn(usize) -> bool,
     t: &Tables,
     limits: CompanionLimits,
     assets: AssetLimits,
@@ -64,7 +65,7 @@ fn expand(
 ) -> Result<()> {
     let mut out = BufWriter::new(staged.spool.as_file_mut());
     let mut media = BTreeMap::new();
-    let mut fragments = t.fragments.iter();
+    let mut fragments = t.fragments.iter().filter(|f| selected(f.volume));
     let mut written = 0;
     let mut text_bytes = 0;
     let mut media_bytes = 0;
@@ -74,16 +75,10 @@ fn expand(
                 && (1..=limits.volume_bytes).contains(&v.expanded),
             "invalid companion volume size"
         );
-        let mut file = tempfile::tempfile()?;
-        let mut wire = opener
-            .open(&format!("volumes/{}", v.name()?))?
-            .take(v.bytes + 1);
-        let mut reader = DigestReader::new(&mut wire);
-        ensure!(
-            io::copy(&mut reader, &mut file)? == v.bytes
-                && reader.digest.finalize().to_hex().as_str() == v.blake3,
-            "companion volume length or digest mismatch"
-        );
+        if !selected(i) {
+            continue;
+        }
+        let mut file = fetch(i, v)?;
         file.rewind()?;
         let text = v.kind == "jsonl";
         let reader: Box<dyn Read> = if text {
@@ -143,7 +138,7 @@ fn expand(
     }
     out.flush()?;
     ensure!(fragments.next().is_none(), "missing case fragments");
-    for a in &t.assets {
+    for a in t.assets.iter().filter(|a| selected(a.volume)) {
         let span = media
             .get(&(a.volume, a.offset))
             .context("unknown media member")?;
@@ -216,7 +211,26 @@ pub(super) fn check(
         spool: tempfile::NamedTempFile::new()?,
         files: BTreeMap::new(),
     };
-    expand(&mut opener, &tables, limits, assets, &mut staged)?;
+    expand(
+        |_, v| {
+            let mut file = tempfile::tempfile()?;
+            let mut wire = opener
+                .open(&format!("volumes/{}", v.name()?))?
+                .take(v.bytes + 1);
+            let mut reader = DigestReader::new(&mut wire);
+            ensure!(
+                io::copy(&mut reader, &mut file)? == v.bytes
+                    && reader.digest.finalize().to_hex().as_str() == v.blake3,
+                "companion volume length or digest mismatch"
+            );
+            Ok(file)
+        },
+        |_| true,
+        &tables,
+        limits,
+        assets,
+        &mut staged,
+    )?;
     drop(tables);
     let rebuilt = pack::build(
         Opener::Host(Arc::new(staged)),

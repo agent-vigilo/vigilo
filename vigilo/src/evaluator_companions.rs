@@ -5,6 +5,7 @@
 mod inventory;
 mod limits;
 mod pack;
+pub(crate) mod selection;
 mod verify;
 mod volume;
 
@@ -196,6 +197,18 @@ pub fn verify_local_package(
     assets: crate::operations::datasets::AssetLimits,
     proof: Option<LocalSignature<'_>>,
 ) -> anyhow::Result<serde_json::Value> {
+    verify_with_index(path, limits, companions, assets, proof, None)
+}
+
+/// Generate the public ordinal index only from a fully replayed package.
+pub(crate) fn verify_with_index(
+    path: &Path,
+    limits: PackageLimits,
+    companions: CompanionLimits,
+    assets: AssetLimits,
+    proof: Option<LocalSignature<'_>>,
+    index: Option<&Path>,
+) -> anyhow::Result<serde_json::Value> {
     use aws_lc_rs::signature::{
         ML_DSA_87,
         UnparsedPublicKey,
@@ -232,8 +245,32 @@ pub fn verify_local_package(
     drop(package.input);
     let dir = sidecar(path)?;
     if let Some(summary) = &package.summary.cases {
-        verify::check(&dir, summary, &package.files, companions, assets, None)?;
+        if let Some(output) = index {
+            use std::io::BufRead;
+            let verified =
+                VerifiedSuite::prepare(&dir, summary, &package.files, companions, assets)?;
+            let tmp = tempfile::NamedTempFile::new_in(
+                output.parent().context("missing index directory")?,
+            )?;
+            let mut out = std::io::BufWriter::new(tmp.as_file());
+            for row in BufReader::new(verified.index).lines() {
+                let (id, task): (uuid::Uuid, String) = serde_json::from_str(&row?)?;
+                let i = summary
+                    .task_types
+                    .binary_search(&task)
+                    .map_err(|_| anyhow::anyhow!("unknown case task"))?;
+                out.write_all(id.as_bytes())?;
+                out.write_all(&[u8::try_from(i)?])?;
+            }
+            out.flush()?;
+            drop(out);
+            tmp.persist_noclobber(output)?;
+            result["objects"]=serde_json::Value::Array(verified.members.iter().map(|m|serde_json::json!({"bytes":m.bytes,"blake3":m.digest.to_hex().to_string(),"name":m.name})).collect());
+        } else {
+            verify::check(&dir, summary, &package.files, companions, assets, None)?;
+        }
     } else {
+        ensure!(index.is_none(), "no collections to index");
         require_absent(&dir)?;
     }
     Ok(result)

@@ -567,3 +567,60 @@ fn publication_limits_reject_overflow_and_insufficient_scratch() -> Result<()> {
     assert!(limits.validate(AssetLimits::MAX).is_err());
     Ok(())
 }
+
+#[test]
+fn selection_reads_only_requested_json_and_shared_media() -> Result<()> {
+    let fixture = fixture()?;
+    let path = make(fixture.path(), "sample.tar.gz", Default::default())?;
+    let output = fixture.path().join("case-index");
+    let facts = verify_with_index(
+        &path,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        None,
+        Some(&output),
+    )?;
+    let summary: Summary = serde_json::from_value(facts["cases"].clone())?;
+    assert_eq!(
+        output.metadata()?.len(),
+        summary
+            .collections
+            .iter()
+            .map(|c| c.case_count as u64)
+            .sum::<u64>()
+            * 17
+    );
+    let mut reads = vec![];
+    let selected = selection::read(
+        &summary,
+        &["right".into()],
+        Default::default(),
+        Default::default(),
+        &mut Default::default(),
+        |i, n, d| {
+            reads.push(i);
+            let obj = &facts["objects"][i];
+            assert_eq!(obj["bytes"], n);
+            assert_eq!(obj["blake3"], d);
+            Ok(File::open(
+                sidecar(&path)?.join(obj["name"].as_str().unwrap()),
+            )?)
+        },
+    )?;
+    assert_eq!(reads, [0, 2, 3]);
+    assert!(selected.provider.open("cases/left.jsonl").is_err());
+    let mut bytes = vec![];
+    selected
+        .provider
+        .open("cases/right.jsonl")?
+        .read_to_end(&mut bytes)?;
+    assert_eq!(bytes, RIGHT);
+    bytes.clear();
+    selected
+        .provider
+        .open("assets/shared.bin")?
+        .read_to_end(&mut bytes)?;
+    assert_eq!(bytes, [0, 1, 255, 10]);
+    Ok(())
+}

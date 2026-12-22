@@ -64,6 +64,21 @@ struct Binding {
     endpoint: Option<String>,
 }
 
+pub(super) fn transient(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<StorageError>()
+        .is_some_and(|e| matches!(e.kind, ErrorKind::Transient | ErrorKind::Timeout))
+        || error.is::<tokio::time::error::Elapsed>()
+        || error.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::Interrupted
+                    | std::io::ErrorKind::ConnectionReset
+            )
+        })
+}
+
 impl RegistryBinding {
     pub fn new(storage_toml: &str) -> Result<Self, Error> {
         Self::from_owner(owner(storage_toml)?).map_err(Error::Dependency)
@@ -562,6 +577,11 @@ impl PackageRegistry {
         };
         registry.validate(&request)?;
         let digest = prepared.archive_blake3.to_hex().to_string();
+        if prepared.external.is_some() && !matches!(authorization, Authorization::Official(..)) {
+            return Err(Error::InvalidInput(
+                "external cases require a verified official manifest",
+            ));
+        }
         if prepared.suite.is_some() {
             registry
                 .check_suite_authority(&authorization, &request, &digest)
@@ -588,6 +608,7 @@ impl PackageRegistry {
             files,
             archive_blake3,
             suite,
+            external,
             _permit,
             ..
         } = prepared;
@@ -631,17 +652,14 @@ impl PackageRegistry {
                     &digest,
                 )
                 .await?;
-            release.evaluator.collection_count = s.summary.collections.len() as i32;
-            release.evaluator.case_count = s.summary.collections.iter().map(|c| c.case_count).sum();
+        }
+        let summary = suite.as_ref().map(|s| &s.summary).or(external.as_ref());
+        if let Some(s) = summary {
+            release.evaluator.collection_count = s.collections.len() as i32;
+            release.evaluator.case_count = s.collections.iter().map(|c| c.case_count).sum();
         }
         let inserted = registry
-            .commit(
-                attempt,
-                publish_before,
-                &release,
-                &authorization,
-                suite.as_ref().map(|s| &s.summary),
-            )
+            .commit(attempt, publish_before, &release, &authorization, summary)
             .await?;
         let evaluator = if inserted {
             registry.clear_marker(attempt).await;

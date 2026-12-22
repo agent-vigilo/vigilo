@@ -125,6 +125,10 @@ impl DatasetClient {
             let (manifest, fields, mut cursor) = source.open(&publication.manifest).await?;
             let mut remaining = SOURCE_CAP;
             let mut identity = if let Some(path) = path {
+                anyhow::ensure!(
+                    fields.files.iter().filter(|f| f.path == path).count() <= 1,
+                    "ambiguous source path, use the full dataset export"
+                );
                 let index = fields
                     .files
                     .iter()

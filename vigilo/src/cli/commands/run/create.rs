@@ -10,7 +10,7 @@ use super::*;
 use crate::{
     dataset_ingestion::{
         self,
-        input::prepare,
+        input::prepare_file,
     },
     db::workflows::dataset_upload,
 };
@@ -42,7 +42,17 @@ pub(super) async fn exec(
         owner.validate(&limits)?;
         let db = context.dbr().await?.control().await?;
         let input = DatasetInput::new(dataset, dataset_file)?;
-        let mut prepared = prepare(input.path, input.format, limits, &cancel).await?;
+        let mut prepared = prepare_file(
+            input.path,
+            input.format,
+            limits,
+            Some(
+                crate::operations::evaluators::EvaluatorClient::operator(context.clone(), "vigilo")
+                    .await?,
+            ),
+            &cancel,
+        )
+        .await?;
         prepared.require_executable()?;
         let binding = owner.binding_hash()?;
         let upload_id = identity_upload_id(id)?;
@@ -87,6 +97,7 @@ pub(super) async fn exec(
             release?;
             catalog
         };
+        dataset_upload::check_sources(db.into(), &prepared.fields.files).await?;
         let upload = dataset_upload::load(db, catalog.id).await?;
         prepared.reconcile(&upload.identity, &cancel).await?;
         anyhow::ensure!(

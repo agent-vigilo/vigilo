@@ -1,9 +1,11 @@
 flowchart TD
     cli["CLI: regular file, signals and formatting"] --> input
     host["Host: admitted reader, fixed storage and caller"] --> input
-    input["Shared dataset operations: JSON, YAML or versioned JSONL"] --> prepare["Read sources, hash assets and resolve missing IDs<br/>spool records and check duplicates across files"]
+    input["Shared dataset operations: JSON, YAML or versioned JSONL"] --> selection{"Bundled collections?"}
+    selection -->|Yes| registry["Resolve authorized versions and stage verified selected volumes"] --> prepare
+    selection -->|No| prepare["Read sources, hash assets and resolve missing IDs<br/>spool records and check duplicates across files"]
     prepare --> reuse{"Explicit dataset ID and matching<br/>publication and file selection?"}
-    reuse -->|"Yes"| recheck["Recheck asset bytes"] --> ready["Return compact dataset reference"]
+    reuse -->|"Yes"| recheck["Recheck assets and signed source pins"] --> ready["Return compact dataset reference"]
     reuse -->|"No"| claim["Pin base publication and limits or verify retry<br/>claim live generation"]
     claim --> credentials["Resolve pinned signing authority<br/>operator configuration or injected upload request"]
     credentials --> edges["Match base page edges in bounded ID batches<br/>pack local ordinals within each file"]
@@ -21,7 +23,7 @@ flowchart TD
     next -->|"Yes"| edges
     next -->|"No"| verify["Re-read and validate every stored file<br/>renew by elapsed time<br/>build bounded indexes and manifest"]
     verify --> assets["Reopen asset paths and verify reused packs<br/>reserve and verify new objects and index pages"]
-    assets --> fence{"Live generation and current catalog revision?"}
+    assets --> fence{"Live generation, current catalog and eligible release pins?"}
     fence -->|"Yes"| publish["Atomically publish catalog and finalized state"]
     publish --> ready
     fence -->|"No"| stop["Stop publication<br/>retry stale catalog with a new upload ID"]

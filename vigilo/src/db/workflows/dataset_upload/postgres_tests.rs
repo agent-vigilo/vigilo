@@ -737,6 +737,7 @@ async fn interrupted_asset_group_recovers_and_reuses_multiple_index_pages(
         Some(Arc::new(Files)),
         InputFormat::Json,
         limits.clone(),
+        None,
         &cancel,
     )
     .await?;
@@ -894,5 +895,130 @@ async fn abandoned_asset_batch_fences_late_writes_and_competing_cleaners(db: PgP
     let state = memory.0.lock().unwrap();
     assert_eq!(state.objects.len(), 1);
     assert!(state.objects.contains_key(&foreign.key));
+    Ok(())
+}
+
+/// Exercise the signed publication fixture through the real upload ledger.
+/// Lose an asset acknowledgement, withdraw the source, then retry and
+/// clean up a separate upload that shared the finalized publication's pages.
+#[cfg(feature = "evaluator-abi-fixtures")]
+pub(crate) async fn verify_bundled_import(
+    db: &PgPool,
+    prepared: &ingestion::input::Prepared,
+    evaluator: Uuid,
+) -> Result<()> {
+    let cancel = CancellationToken::new();
+    let memory = Memory::default();
+    let store = Store::connect(
+        memory.clone(),
+        "cases".into(),
+        prepared.limits.clone(),
+        Resources::standard(),
+        Budget::standard(),
+        &cancel,
+        "capability-probes/fixture".into(),
+    )
+    .await?;
+    const BINDING: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    let register = |id| {
+        begin(
+            db,
+            id,
+            "cases",
+            BINDING,
+            &prepared.identity,
+            &prepared.limits,
+        )
+    };
+    let row = register(Uuid::now_v7()).await?;
+    let mut changed = prepared.identity.clone();
+    changed.files_hash = Some("0".repeat(64));
+    assert!(
+        begin(db, row.id, "cases", BINDING, &changed, &prepared.limits)
+            .await
+            .is_err()
+    );
+    let lease = claim(db, row.id, false).await?;
+    memory.0.lock().unwrap().stop_after_pack = true;
+    assert!(
+        ingestion::ingest(db, &store, &row, lease, prepared, &cancel)
+            .await
+            .is_err()
+    );
+    assert!(!memory.0.lock().unwrap().stop_after_pack);
+    release(db, lease).await?;
+    assert!(catalog(db, row.id).await?.is_none());
+    sqlx::query("UPDATE evaluators SET state='disabled' WHERE id=$1")
+        .bind(evaluator)
+        .execute(db)
+        .await?;
+    let lease = claim(db, row.id, false).await?;
+    let error = ingestion::ingest(db, &store, &row, lease, prepared, &cancel)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("unavailable bundled"),
+        "{error:#}"
+    );
+    assert!(catalog(db, row.id).await?.is_none());
+    release(db, lease).await?;
+    sqlx::query("UPDATE evaluators SET state='active' WHERE id=$1")
+        .bind(evaluator)
+        .execute(db)
+        .await?;
+    let lease = claim(db, row.id, false).await?;
+    let catalog = ingestion::ingest(db, &store, &row, lease, prepared, &cancel).await?;
+    let stored = load(db, row.id).await?;
+    let retained = memory.0.lock().unwrap().objects.clone();
+    let abandoned = register(Uuid::now_v7()).await?;
+    let lease = claim(db, abandoned.id, false).await?;
+    sqlx::query("UPDATE evaluators SET state='disabled' WHERE id=$1")
+        .bind(evaluator)
+        .execute(db)
+        .await?;
+    assert!(
+        ingestion::ingest(db, &store, &abandoned, lease, prepared, &cancel)
+            .await
+            .is_err()
+    );
+    abort(db, abandoned.id).await?;
+    sqlx::query("UPDATE dataset_uploads SET cleanup_after=now()-interval '1 second' WHERE id=$1")
+        .bind(abandoned.id)
+        .execute(db)
+        .await?;
+    let cleaner = claim(db, abandoned.id, true).await?;
+    let mut done = false;
+    for _ in 0..20 {
+        done = ingestion::cleanup(db, &store, cleaner, 16, &cancel).await?;
+        if done {
+            break;
+        }
+    }
+    assert!(done);
+    let reader = ingestion::reader::Reader {
+        upload: &stored,
+        store: &store,
+        cancel: &cancel,
+        planning: None,
+    };
+    let (_, fields, _) = reader.open(&catalog.manifest).await?;
+    assert_eq!(fields.files, prepared.fields.files);
+    assert!(
+        !crate::db::workflows::run_storage::dataset_inventory(db, &stored, &store)
+            .await?
+            .is_empty()
+    );
+    {
+        let state = memory.0.lock().unwrap();
+        assert!(
+            retained
+                .iter()
+                .all(|(key, v)| state.objects.get(key) == Some(v))
+        );
+    }
+    sqlx::query("UPDATE evaluators SET state='active' WHERE id=$1")
+        .bind(evaluator)
+        .execute(db)
+        .await?;
     Ok(())
 }

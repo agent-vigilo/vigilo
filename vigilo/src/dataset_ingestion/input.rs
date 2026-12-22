@@ -45,18 +45,20 @@ use super::sources::{
     Root,
     Rows,
 };
-use crate::contracts::{
-    case_storage::{
-        identity::{
-            DatasetIdentity,
-            DatasetIdentityBuilder,
-            canonical_json,
+use crate::{
+    contracts::{
+        case_storage::{
+            identity::{
+                DatasetIdentity,
+                DatasetIdentityBuilder,
+                canonical_json,
+            },
+            *,
         },
-        *,
+        run::DatasetCase,
     },
-    run::DatasetCase,
+    operations::evaluators::EvaluatorClient,
 };
-
 static PREPARATION: std::sync::OnceLock<Arc<Semaphore>> = std::sync::OnceLock::new();
 const MIB: u64 = 1024 * 1024;
 const SPOOL_CAP: u64 = 8 * 1024 * MIB;
@@ -85,6 +87,7 @@ pub(crate) struct Prepared {
     pub fields: DatasetSourceFields,
     pub identity: DatasetIdentity,
     pub limits: FormatLimits,
+    pub caller: Option<crate::db::scope::UserContext>,
     _reservation: OwnedSemaphorePermit,
 }
 impl Prepared {
@@ -141,10 +144,20 @@ impl Prepared {
 
 /// Preparation is explicitly admitted once per process, including files retained
 /// during upload. Cancellation also interrupts the blocking parser/sorter.
+#[cfg(test)]
 pub(crate) async fn prepare(
     path: std::path::PathBuf,
     format: InputFormat,
     limits: FormatLimits,
+    cancel: &CancellationToken,
+) -> Result<Prepared> {
+    prepare_file(path, format, limits, None, cancel).await
+}
+pub(crate) async fn prepare_file(
+    path: std::path::PathBuf,
+    format: InputFormat,
+    limits: FormatLimits,
+    registry: Option<EvaluatorClient>,
     cancel: &CancellationToken,
 ) -> Result<Prepared> {
     limits.validate()?;
@@ -156,7 +169,7 @@ pub(crate) async fn prepare(
         cancel,
         reservation,
         None,
-        Root::Manifest,
+        Root::Manifest.registry(registry),
     )
     .await
 }
@@ -177,6 +190,7 @@ pub(crate) async fn prepare_reader<R: tokio::io::AsyncRead + Unpin + Send>(
     files: Option<Arc<dyn CaseFiles>>,
     format: InputFormat,
     limits: FormatLimits,
+    registry: Option<EvaluatorClient>,
     cancel: &CancellationToken,
 ) -> Result<Prepared> {
     use tokio::io::AsyncReadExt;
@@ -207,7 +221,7 @@ pub(crate) async fn prepare_reader<R: tokio::io::AsyncRead + Unpin + Send>(
         cancel,
         reservation,
         Some(source),
-        Root::Reader(files),
+        Root::Reader(files).registry(registry),
     )
     .await
 }
@@ -223,12 +237,17 @@ async fn prepared(
 ) -> Result<Prepared> {
     let token = cancel.child_token();
     let _cancel_on_drop = token.clone().drop_guard();
+    let caller = match &root {
+        Root::Registry(_, r) => r.source_caller(),
+        _ => None,
+    };
     let (output, reservation) = tokio::task::spawn_blocking(move || {
         let _source = source;
         prepare_sync(&path, format, limits, &token, root).map(|o| (o, reservation))
     })
     .await??;
     Ok(Prepared {
+        caller,
         records: output.0,
         ids: output.4,
         assets: output.5,
@@ -304,13 +323,23 @@ pub(crate) async fn inspect<T: Send + 'static>(
     state: T,
     visit: fn(&mut T, &DatasetCase) -> Result<()>,
 ) -> Result<(T, Inspection)> {
-    inspect_with_limits(path, format, FormatLimits::default(), cancel, state, visit).await
+    inspect_with_limits(
+        path,
+        format,
+        FormatLimits::default(),
+        None,
+        cancel,
+        state,
+        visit,
+    )
+    .await
 }
 
 pub(crate) async fn inspect_with_limits<T: Send + 'static>(
     path: std::path::PathBuf,
     format: InputFormat,
     limits: FormatLimits,
+    registry: Option<EvaluatorClient>,
     cancel: &CancellationToken,
     mut state: T,
     visit: fn(&mut T, &DatasetCase) -> Result<()>,
@@ -327,7 +356,7 @@ pub(crate) async fn inspect_with_limits<T: Send + 'static>(
             &token,
             std::io::sink(),
             |case| visit(&mut state, case),
-            Root::Manifest,
+            Root::Manifest.registry(registry),
         )?;
         assets.require_executable()?;
         Ok((
@@ -410,7 +439,7 @@ fn scan(
                         !matches!(format, InputFormat::Inline),
                         "cases.files requires a dataset file"
                     );
-                    rows = Some(Rows::new(cases, root.clone(), path)?);
+                    rows = Some(Rows::new(cases, root.clone(), path, limits.assets, cancel)?);
                     (value, None)
                 }
                 _ => anyhow::bail!("dataset cases must be an array or files selection"),
@@ -469,7 +498,7 @@ fn scan(
             strict_json(&raw).with_context(location)?
         };
         let location = || match &rows {
-            Some(files) => format!("{}:{}", files.ranges.last().unwrap().path, files.line),
+            Some(files) => format!("{}:{}", files.ranges.last().unwrap().label(), files.line),
             None => location(),
         };
         let (record, case) = if source.get("assets").is_some() {
@@ -478,7 +507,13 @@ fn scan(
                 "case assets require an explicit file source"
             );
             let bindings = assets
-                .resolve(&source, &root, path, limits.assets, cancel)
+                .resolve(
+                    &source,
+                    rows.as_ref().map_or(&root, |r| &r.active),
+                    path,
+                    limits.assets,
+                    cancel,
+                )
                 .with_context(location)?;
             identity.push_resolved(source, bindings)
         } else {
@@ -574,7 +609,7 @@ fn unique_ids(
         let index = files.partition_point(|f| f.end <= ordinal);
         if let Some(file) = files.get(index) {
             let start = if index == 0 { 0 } else { files[index - 1].end };
-            format!("{}:{}", file.path, ordinal - start + 1)
+            format!("{}:{}", file.label(), ordinal - start + 1)
         } else if jsonl {
             format!("JSONL line {}", i64::from(ordinal) + 2)
         } else {
@@ -827,6 +862,7 @@ impl SuiteValidation {
     }
     pub fn end_file(&mut self, path: &str) {
         self.files.push(SourceFile {
+            origin: None,
             path: path.into(),
             end: self.count,
         });

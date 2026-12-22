@@ -264,7 +264,7 @@ impl S3Transport {
         self.registry_copy_with(key, length, pin, destination, None)
             .await
     }
-    async fn registry_copy_with(
+    pub(crate) async fn registry_copy_with(
         &self,
         key: &str,
         length: u64,

@@ -254,7 +254,26 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     other.name = other_name.into();
     other.asset = format!("{}-{}.tar.gz", other.name, other.version);
     other.artifact_blake3 = blake3::hash(&other_bytes).to_hex().to_string();
-    crate::evaluator_package::write(
+    let case_dir = directory.path().join("offline");
+    std::fs::create_dir(&case_dir).unwrap();
+    let context = context.with_case_directory(Some(case_dir.clone()));
+    let source = directory.path().join("sentiment.jsonl");
+    std::fs::write(
+        &source,
+        b"{\"task_type\":\"sentiment\",\"input\":\"great\"}\n",
+    )
+    .unwrap();
+    let decl = toml::from_str("[[collections]]\nname='sample'\nfiles=['sentiment.jsonl']").unwrap();
+    let staged = crate::evaluator_companions::stage(
+        directory.path(),
+        &other_path,
+        decl,
+        &Default::default(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    crate::evaluator_package::write_package(
         &other_path,
         crate::evaluator_package::PackageInput {
             name: other.name.clone(),
@@ -267,8 +286,34 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         },
         Default::default(),
         Default::default(),
+        Some(staged),
     )
     .unwrap();
+    let index = directory.path().join("index");
+    let facts = crate::evaluator_companions::verify_with_index(
+        &other_path,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        None,
+        Some(&index),
+    )
+    .unwrap();
+    let mut pins = vec![];
+    let sidecar = crate::evaluator_companions::sidecar(&other_path).unwrap();
+    for obj in facts["objects"].as_array().unwrap() {
+        let digest = obj["blake3"].as_str().unwrap();
+        std::fs::copy(
+            sidecar.join(obj["name"].as_str().unwrap()),
+            case_dir.join(format!("cases-{digest}")),
+        )
+        .unwrap();
+        pins.push(serde_json::json!({"bytes":obj["bytes"],"blake3":digest}));
+    }
+    let index_bytes = std::fs::read(index).unwrap();
+    let digest = blake3::hash(&index_bytes).to_hex().to_string();
+    std::fs::write(case_dir.join(format!("cases-{digest}")), &index_bytes).unwrap();
+    other.cases=Some(serde_json::from_value(serde_json::json!({"objects":pins,"index":[{"bytes":index_bytes.len(),"blake3":digest}]})).unwrap());
     let newer_path = directory.path().join("newer.tar.gz");
     let mut newer_entry = catalog().evaluators.remove(0);
     newer_entry.name = entry.name.clone();
@@ -410,6 +455,44 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     assert_eq!((replay.installed, replay.already_present), (1, 1));
     let complete = install_fixture(&context, &pinned, vec![]).await.unwrap();
     assert_eq!((complete.installed, complete.already_present), (0, 2));
+    // The fixture offered no companion responses during setup. The signed
+    // index remains independently readable with a missing payload volume.
+    let official = crate::operations::evaluators::EvaluatorId::parse(&format!(
+        "vigilo/{}:{}",
+        second.name, second.version
+    ))
+    .unwrap();
+    let volume = case_dir.join(format!("cases-{}", pins[1]["blake3"].as_str().unwrap()));
+    let saved = std::fs::read(&volume).unwrap();
+    std::fs::remove_file(&volume).unwrap();
+    let page = publisher
+        .list_collection_cases(
+            &official,
+            "sample",
+            crate::operations::evaluators::PageLimits::new(1, 4096).unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].task_type, "sentiment");
+    let doc =
+        serde_json::json!({"cases":{"bundled":[{"evaluator":official.to_string()}]}}).to_string();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let prepare = || {
+        crate::operations::datasets::PreparedDataset::prepare_with_sources(
+            doc.as_bytes(),
+            crate::operations::datasets::InputFormat::Json,
+            Default::default(),
+            None,
+            Some(&publisher),
+            &cancel,
+        )
+    };
+    assert!(prepare().await.is_err());
+    std::fs::write(&volume, vec![0; saved.len()]).unwrap();
+    assert!(prepare().await.is_err());
+    std::fs::write(&volume, saved).unwrap();
+    assert_eq!(prepare().await.unwrap().identity().case_count, 1);
     let stored: (i64, i64) = sqlx::query_as(
         "SELECT count(*),count(DISTINCT official_manifest_digest)
            FROM evaluator_package_releases WHERE official_manifest_digest IS NOT NULL",
@@ -469,7 +552,7 @@ async fn install_fixture(
     let digest = blake3::hash(&bytes).to_hex().to_string();
     let (trust, sign) = signing::fixture();
     let signature = sign(&bytes);
-    let assets = [
+    let mut assets = [
         serde_json::json!({"name":MANIFEST_NAME,"size":bytes.len()}),
         serde_json::json!({"name":SIGNATURE_NAME,"size":signature.len()}),
     ]
@@ -481,6 +564,19 @@ async fn install_fixture(
             .map(|entry| serde_json::json!({"name":entry.asset,"size":entry.size_bytes})),
     )
     .collect::<Vec<_>>();
+    for entry in &catalog.evaluators {
+        if let Some(cases) = &entry.cases {
+            let values = serde_json::to_value(cases).unwrap();
+            for pin in values["objects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .chain(values["index"].as_array().unwrap())
+            {
+                assets.push(serde_json::json!({"name":format!("cases-{}",pin["blake3"].as_str().unwrap()),"size":pin["bytes"]}));
+            }
+        }
+    }
     let release = serde_json::json!({"tag_name":format!("evaluators/{}",catalog.collection),"draft":false,"prerelease":false,"assets":assets});
     let mut responses = std::collections::VecDeque::from([
         (true, "", Some(serde_json::to_vec(&release).unwrap())),

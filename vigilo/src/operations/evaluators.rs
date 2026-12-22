@@ -85,6 +85,9 @@ pub struct Options {
     pub http_tls: Option<Arc<crate::tls::ClientPolicy>>,
     pub test_authority: Option<Arc<dyn TestResolver>>,
     pub registry_storage: Option<RegistryBinding>,
+    /// Trusted local directory of signed official assets. Missing files
+    /// fail closed without attempting network retrieval.
+    pub official_case_directory: Option<std::path::PathBuf>,
 }
 struct Runtime {
     options: Options,
@@ -164,6 +167,7 @@ pub struct PreparedPackage {
     authorization: Option<publication_signatures::Authorization>,
     package_fingerprint: String,
     suite: Option<crate::evaluator_companions::VerifiedSuite>,
+    pub(crate) external: Option<crate::evaluator_package::companions::Summary>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl PreparedPackage {
@@ -340,6 +344,7 @@ impl EvaluatorClient {
                 Options {
                     package_limits,
                     companions: context.companions(),
+                    official_case_directory: context.case_directory(),
                     assets: context.dataset_limits().assets,
                     ..Default::default()
                 },
@@ -384,7 +389,7 @@ impl EvaluatorClient {
         reader: R,
         cancel: &CancellationToken,
     ) -> Result<PreparedPackage, Error> {
-        self.prepare_input(reader, None, cancel).await
+        self.prepare_input(reader, None, false, cancel).await
     }
 
     /// Prepare a trusted local archive and its adjacent case directory. Remote
@@ -405,13 +410,14 @@ impl EvaluatorClient {
         let file = tokio::fs::File::open(path)
             .await
             .map_err(|e| Error::Dependency(e.into()))?;
-        self.prepare_input(file, Some(dir), cancel).await
+        self.prepare_input(file, Some(dir), false, cancel).await
     }
 
-    async fn prepare_input<R: tokio::io::AsyncRead + Unpin + Send>(
+    pub(crate) async fn prepare_input<R: tokio::io::AsyncRead + Unpin + Send>(
         &self,
         reader: R,
         dir: Option<std::path::PathBuf>,
+        external: bool,
         cancel: &CancellationToken,
     ) -> Result<PreparedPackage, Error> {
         use tokio::io::{
@@ -466,6 +472,7 @@ impl EvaluatorClient {
                         assets,
                     )?)
                 }
+                (Some(_), None) if external => None,
                 (Some(_), None) => {
                     anyhow::bail!("archive-only publication cannot retain bundled cases")
                 }
@@ -485,6 +492,11 @@ impl EvaluatorClient {
                 archive_blake3,
                 authorization: None,
                 package_fingerprint: verified.summary.fingerprint,
+                external: if external {
+                    verified.summary.cases
+                } else {
+                    None
+                },
                 suite,
                 _permit: permit,
             })

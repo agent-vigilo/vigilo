@@ -200,6 +200,7 @@ struct AgentHttp {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Evaluator {
+    pub(super) official_case_directory: Option<PathBuf>,
     pub(super) companions: crate::operations::evaluators::CompanionLimits,
     pub(super) http: Option<evaluator_requests::Config>,
     http_policy_max_age_seconds: Option<u64>,
@@ -293,6 +294,10 @@ impl SystemConfig {
         let directory = path
             .parent()
             .context("System.toml directory is unavailable")?;
+        if let Some(p) = &mut config.runtime.evaluator.official_case_directory {
+            ensure!(!p.as_os_str().is_empty(), "empty official case directory");
+            *p = directory.join(&*p);
+        }
         for binding in [
             config
                 .services

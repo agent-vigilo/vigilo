@@ -421,19 +421,6 @@ async fn lookup(
     Ok((registry, attempt, binding, object))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn asset_routes_preserve_dot_only_namespaces_without_path_normalization() {
-        assert!(AssetPath::parse("/evaluators/public/%2e%2e/name/1.2.3/archive").is_err());
-        let path = AssetPath::parse("/evaluators/public/~../name/1.2.3/archive").unwrap();
-        assert_eq!(path.id.namespace(), "..");
-        assert!(path.file.is_none());
-    }
-}
-
 #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
 pub(super) async fn check_private_members(
     pool: &sqlx::PgPool,
@@ -458,4 +445,17 @@ pub(super) async fn check_private_members(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_routes_preserve_dot_only_namespaces_without_path_normalization() {
+        assert!(AssetPath::parse("/evaluators/public/%2e%2e/name/1.2.3/archive").is_err());
+        let path = AssetPath::parse("/evaluators/public/~../name/1.2.3/archive").unwrap();
+        assert_eq!(path.id.namespace(), "..");
+        assert!(path.file.is_none());
+    }
 }

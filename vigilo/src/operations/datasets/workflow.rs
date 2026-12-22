@@ -126,6 +126,7 @@ pub(crate) async fn upload(
         .await?
     {
         prepared.inner.verify_assets(cancel).await?;
+        ledger::check_sources(db, &prepared.inner.fields.files).await?;
         return Ok(Published {
             catalog,
             identity: DatasetIdentity::from(&prepared.inner.identity),
@@ -145,6 +146,7 @@ pub(crate) async fn upload(
         .await?;
         if row.status == "finalized" {
             prepared.inner.verify_assets(cancel).await?;
+            ledger::check_sources(db, &prepared.inner.fields.files).await?;
             return ledger::catalog_for(db, id)
                 .await?
                 .context("finalized upload has no catalog reference");

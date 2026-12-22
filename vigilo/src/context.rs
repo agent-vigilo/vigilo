@@ -56,19 +56,32 @@ pub(crate) struct Context(
     resources::Configuration,
     Option<crate::operations::evaluators::RegistryBinding>,
     crate::operations::datasets::AssetOverrides,
-    Arc<crate::operations::evaluators::CompanionLimits>,
+    Arc<CompanionConfig>,
 );
+
+#[derive(Clone, Default)]
+struct CompanionConfig {
+    limits: crate::operations::evaluators::CompanionLimits,
+    directory: Option<PathBuf>,
+}
 
 impl Context {
     pub(crate) fn with_companions(
         mut self,
         limits: crate::operations::evaluators::CompanionLimits,
     ) -> Self {
-        self.7 = Arc::new(limits);
+        Arc::make_mut(&mut self.7).limits = limits;
         self
     }
+    pub(crate) fn with_case_directory(mut self, path: Option<PathBuf>) -> Self {
+        Arc::make_mut(&mut self.7).directory = path;
+        self
+    }
+    pub(crate) fn case_directory(&self) -> Option<PathBuf> {
+        self.7.directory.clone()
+    }
     pub(crate) fn companions(&self) -> crate::operations::evaluators::CompanionLimits {
-        *self.7
+        self.7.limits
     }
     pub(crate) fn with_asset_limits(
         mut self,

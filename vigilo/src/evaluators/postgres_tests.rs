@@ -267,6 +267,48 @@ async fn companion_publication_is_atomic_resumable_and_indexed(pool: PgPool) -> 
             .await
             .is_err()
     );
+    {
+        use tokio_util::sync::CancellationToken;
+
+        use crate::operations::datasets::{
+            InputFormat,
+            PreparedDataset,
+            Segmentation,
+        };
+        let cancel = CancellationToken::new();
+        let document=serde_json::json!({"cases":{"bundled":[{"evaluator":id.to_string(),"collections":["edge","baseline"]}]}}).to_string();
+        let prepared = PreparedDataset::prepare_with_sources(
+            document.as_bytes(),
+            InputFormat::Json,
+            Segmentation::default(),
+            None,
+            Some(&client),
+            &cancel,
+        )
+        .await?;
+        assert_eq!(prepared.identity().case_count, 261);
+        let ranges = &prepared.inner.fields.files;
+        assert_eq!(ranges[0].end, 3);
+        assert_eq!(ranges[0].origin.as_ref().unwrap().collection, "edge");
+        assert_eq!(ranges[1].end, 261);
+        assert_eq!(ranges[1].origin.as_ref().unwrap().collection, "baseline");
+        assert!(prepared.inner.identity.files_hash.is_some());
+        prepared.inner.verify_assets(&cancel).await?;
+        crate::db::workflows::dataset_upload::check_sources((&pool).into(), ranges).await?;
+        crate::db::workflows::dataset_upload::postgres_tests::verify_bundled_import(
+            &pool,
+            &prepared.inner,
+            attempt,
+        )
+        .await?;
+        let mut bad = ranges.clone();
+        bad[1].origin.as_mut().unwrap().fingerprint = "0".repeat(64);
+        assert!(
+            crate::db::workflows::dataset_upload::check_sources((&pool).into(), &bad)
+                .await
+                .is_err()
+        );
+    }
     drop(storage);
     test_storage::check_discovery_access(&pool, &id).await?;
     assert_eq!(client.inspect(&id).await?.collection_count, 2);

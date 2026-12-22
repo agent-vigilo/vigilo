@@ -27,7 +27,7 @@ sequenceDiagram
                 Setup->>Setup: Verify size and BLAKE3 archive digest
                 Setup->>Host: Validate portable package, compile, typed-link ABI
                 Host-->>Setup: Prepared artifact
-                Setup->>Setup: Match prepared artifact to catalog
+                Setup->>Setup: Match artifact and companion summary to signed catalog
                 Setup->>DB: Record missing version and link verified manifest
             else Installed version has conflicting evidence or ABI
                 Setup->>Setup: Fail installation

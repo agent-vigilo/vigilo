@@ -99,6 +99,9 @@ pub(crate) enum SubCommand {
         package_limits: EvaluatorPackageOptions,
         #[arg(value_parser = parse_filepath)]
         archive: PathBuf,
+        /// Write verified UUID and task ordinals for official distribution
+        #[arg(long)]
+        case_index: Option<PathBuf>,
         #[arg(long, requires_all=["signature","namespace"])]
         public_key: Option<PathBuf>,
         #[arg(long, requires = "public_key")]
@@ -279,14 +282,12 @@ impl Executable for SubCommand {
             SubCommand::Verify {
                 package_limits,
                 archive,
+                case_index,
                 public_key,
                 signature,
                 namespace,
             } => {
-                use crate::operations::evaluators::{
-                    LocalSignature,
-                    verify_local_package,
-                };
+                use crate::operations::evaluators::LocalSignature;
                 let companion = context.companions();
                 let assets = context.dataset_limits().assets;
                 let result = tokio::task::spawn_blocking(move || {
@@ -307,12 +308,13 @@ impl Executable for SubCommand {
                         (None, None, None) => None,
                         _ => anyhow::bail!("expected a publisher key, signature and namespace"),
                     };
-                    verify_local_package(
+                    crate::evaluator_companions::verify_with_index(
                         &archive,
                         package_limits.limits(),
                         companion,
                         assets,
                         proof,
+                        case_index.as_deref(),
                     )
                 })
                 .await??;

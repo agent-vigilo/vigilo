@@ -5,9 +5,11 @@
 //! Ledger transactions are short and never span storage/credential I/O. Durable
 //! leases, exact object records and quarantine preserve resume and cleanup after
 //! cancellation or a dropped future. No interface formatting or signals install.
+use super::evaluators::EvaluatorClient;
 mod download;
 mod sources;
 pub use sources::{
+    BundledOrigin,
     ListSourcesRequest,
     SourcePage,
     SourceSummary,
@@ -237,11 +239,24 @@ impl PreparedDataset {
         files: Option<Arc<dyn CaseFiles>>,
         cancel: &CancellationToken,
     ) -> Result<Self, Error> {
+        Self::prepare_with_sources(reader, format, segmentation, files, None, cancel).await
+    }
+    /// Resolve explicitly selected, signed collections under the supplied
+    /// registry caller. File-only inputs need no registry or network access.
+    pub async fn prepare_with_sources<R: tokio::io::AsyncRead + Unpin + Send>(
+        reader: R,
+        format: InputFormat,
+        segmentation: Segmentation,
+        files: Option<Arc<dyn CaseFiles>>,
+        registry: Option<&EvaluatorClient>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Error> {
         let result = input::prepare_reader(
             reader,
             files,
             format.internal(),
             segmentation.limits()?,
+            registry.cloned(),
             cancel,
         )
         .await;
@@ -256,14 +271,24 @@ impl PreparedDataset {
     pub fn identity(&self) -> DatasetIdentity {
         (&self.inner.identity).into()
     }
+    #[cfg(test)]
     pub(crate) async fn file(
         path: std::path::PathBuf,
         format: input::InputFormat,
         limits: FormatLimits,
         cancel: &CancellationToken,
     ) -> anyhow::Result<Self> {
+        Self::file_with_sources(path, format, limits, None, cancel).await
+    }
+    pub(crate) async fn file_with_sources(
+        path: std::path::PathBuf,
+        format: input::InputFormat,
+        limits: FormatLimits,
+        registry: Option<EvaluatorClient>,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
-            inner: input::prepare(path, format, limits, cancel).await?,
+            inner: input::prepare_file(path, format, limits, registry, cancel).await?,
         })
     }
 }
@@ -434,6 +459,18 @@ impl DatasetClient {
         id: Option<Uuid>,
         cancel: &CancellationToken,
     ) -> anyhow::Result<workflow::Published> {
+        if prepared
+            .inner
+            .fields
+            .files
+            .iter()
+            .any(|f| f.origin.is_some())
+        {
+            anyhow::ensure!(
+                self.caller == prepared.inner.caller,
+                "dataset and registry caller differ"
+            );
+        }
         let pool = self.pool().await?;
         // Keep the composed storage/SQL future out of every embedding caller’s
         // async frame; SDK polling also needs stack headroom on ordinary threads.
@@ -467,6 +504,22 @@ impl DatasetClient {
         files: Option<Arc<dyn CaseFiles>>,
         cancel: &CancellationToken,
     ) -> Result<Publication, Error> {
+        self.resume_with_sources(id, reader, format, files, None, cancel)
+            .await
+    }
+    /// Re-resolve selected inputs and compare their exact provenance with the upload.
+    pub async fn resume_with_sources<R: tokio::io::AsyncRead + Unpin + Send>(
+        &self,
+        id: Uuid,
+        reader: R,
+        format: InputFormat,
+        files: Option<Arc<dyn CaseFiles>>,
+        registry: Option<&EvaluatorClient>,
+        cancel: &CancellationToken,
+    ) -> Result<Publication, Error> {
+        if registry.is_some_and(|r| r.source_caller() != self.caller) {
+            return Err(Error::InvalidInput("dataset and registry caller differ"));
+        }
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -487,6 +540,7 @@ impl DatasetClient {
                     files,
                     format.internal(),
                     row.limits.0,
+                    registry.cloned(),
                     cancel,
                 )
                 .await?,
@@ -500,6 +554,7 @@ impl DatasetClient {
     }
     pub(crate) async fn resume_file(
         &self,
+        registry: EvaluatorClient,
         id: Uuid,
         path: std::path::PathBuf,
         format: input::InputFormat,
@@ -507,7 +562,9 @@ impl DatasetClient {
     ) -> anyhow::Result<workflow::Published> {
         let row = self.access(self.pool().await?).load(id).await?;
         self.owner.validate(&row.limits)?;
-        let prepared = PreparedDataset::file(path, format, row.limits.0, cancel).await?;
+        let prepared =
+            PreparedDataset::file_with_sources(path, format, row.limits.0, Some(registry), cancel)
+                .await?;
         self.upload_inner(prepared, Some(id), cancel).await
     }
     /// Deletes at most 1–256 exact data keys plus bounded probe reconciliation.

@@ -237,3 +237,10 @@ queries. The limited non-login function owner needs SELECT on chunks and snapsho
 with appropriate row visibility. Public execution is revoked; only the execution
 credential on execution-capable placements is allowed this entrypoint by the
 binding validator. Setup does not create deployment roles or row policies.
+
+Bundled dataset publication resolves signed release pins under the caller's
+row policies before locking eligible evaluator versions in UUID order.
+Grant authorized importers EXECUTE on `vigilo_lock_case_sources(uuid[])`
+and read access to visible evaluator releases, suite pages and applicable
+official manifests. The function owner must be able to lock evaluator rows.
+Public execution is revoked. Local-only datasets never require this grant.

@@ -78,6 +78,21 @@ the resolved values to `Segmentation::with_asset_limits`.
 | `max_paths` | 65536 | 1048576 | Distinct paths in a dataset |
 | `max_dataset_bytes` | 68719476736 | 1099511627776 | Bytes counted once per distinct path |
 
+## Official case files
+
+By default Vigilo retrieves selected official case assets from the GitHub
+release pinned at setup. To use a local copy exclusively, set a directory
+relative to `System.toml` or supply an absolute path.
+
+```toml
+[runtime.evaluator]
+official_case_directory = "official-cases"
+```
+
+The directory contains the original `cases-*` release files. Missing files
+fail the request without a network fallback. Hosts can set
+`evaluators::Options.official_case_directory` for the same behavior.
+
 ## Evaluator companion limits
 
 Use integer values under `[runtime.evaluator.companions]` for local

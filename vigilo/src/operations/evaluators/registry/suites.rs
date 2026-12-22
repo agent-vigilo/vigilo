@@ -347,21 +347,6 @@ impl PackageRegistry {
     }
 }
 
-fn transient(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<StorageError>()
-        .is_some_and(|e| matches!(e.kind, ErrorKind::Transient | ErrorKind::Timeout))
-        || error.is::<tokio::time::error::Elapsed>()
-        || error.downcast_ref::<std::io::Error>().is_some_and(|e| {
-            matches!(
-                e.kind(),
-                std::io::ErrorKind::TimedOut
-                    | std::io::ErrorKind::Interrupted
-                    | std::io::ErrorKind::ConnectionReset
-            )
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -354,7 +354,15 @@ pub(crate) async fn ingest<'a>(
         &bytes,
     )?;
     put(db, store, lease, &mut root, bytes, cancel).await?;
-    ledger::publish(db, lease, &manifest, &root.reference, asset_revision).await
+    ledger::publish(
+        db,
+        lease,
+        &manifest,
+        &root.reference,
+        asset_revision,
+        &prepared.fields.files,
+    )
+    .await
 }
 
 /// Build one level at a time from bounded SQL pages. Only one encoded page and

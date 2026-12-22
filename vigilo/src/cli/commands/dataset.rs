@@ -205,7 +205,18 @@ async fn exec(operation: Operation, context: Context, cancel: &CancellationToken
             let owner = context
                 .run_storage_owner(source.storage_config.as_deref())
                 .await?;
-            upload(db.await?, output, source, owner, upload_id, limits, cancel).await?;
+            upload(
+                db.await?,
+                output,
+                source,
+                owner,
+                upload_id,
+                limits,
+                crate::operations::evaluators::EvaluatorClient::operator(context.clone(), "vigilo")
+                    .await?,
+                cancel,
+            )
+            .await?;
         }
         Operation::Resume { upload_id, source } => {
             let owner = context
@@ -213,13 +224,24 @@ async fn exec(operation: Operation, context: Context, cancel: &CancellationToken
                 .await?;
             let client = DatasetClient::operator(db.await?.clone(), owner);
             let result = client
-                .resume_file(upload_id, source.input_file, source.input_format, cancel)
+                .resume_file(
+                    crate::operations::evaluators::EvaluatorClient::operator(
+                        context.clone(),
+                        "vigilo",
+                    )
+                    .await?,
+                    upload_id,
+                    source.input_file,
+                    source.input_format,
+                    cancel,
+                )
                 .await?;
             write_publication(output, &result)?;
         }
     }
     Ok(())
 }
+#[allow(clippy::too_many_arguments)]
 async fn upload(
     db: &sqlx::PgPool,
     output: &crate::context::output::Buffer,
@@ -227,11 +249,18 @@ async fn upload(
     owner: OwnerConfig,
     upload_id: Option<Uuid>,
     limits: FormatLimits,
+    registry: crate::operations::evaluators::EvaluatorClient,
     cancel: &CancellationToken,
 ) -> Result<()> {
     owner.validate(&limits)?;
-    let prepared =
-        PreparedDataset::file(source.input_file, source.input_format, limits, cancel).await?;
+    let prepared = PreparedDataset::file_with_sources(
+        source.input_file,
+        source.input_format,
+        limits,
+        Some(registry),
+        cancel,
+    )
+    .await?;
     let client = DatasetClient::operator(db.clone(), owner);
     let result = client.upload_inner(prepared, upload_id, cancel).await?;
     write_publication(output, &result)

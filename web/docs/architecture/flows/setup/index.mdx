@@ -44,6 +44,13 @@ a whole collection. Temporary downloads are cleaned up on success and failure.
 See [Publishing Evaluators](/docs/guides/publishing#core-evaluators) for pins,
 release naming, limits, and retry behavior.
 
+An official scorer with bundled examples keeps the signed catalog and
+collection summaries. Setup checks asset names and lengths without downloading
+the case inventory, case index or media. Case listing reads verified index
+pages on demand. Dataset preparation fetches selected dependencies from the
+exact release or a configured offline directory. Only imported datasets own
+local copies of the case content.
+
 ## Execution Flow
 
 <Mermaid value={execution} />

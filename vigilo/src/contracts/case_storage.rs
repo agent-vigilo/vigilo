@@ -37,6 +37,7 @@ pub(crate) use codec::{
 };
 pub(crate) use formats::*;
 pub use formats::{
+    BundledOrigin,
     ProtectionMode,
     StorageVersion,
 };

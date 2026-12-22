@@ -681,12 +681,74 @@ pub(crate) async fn finalizing<'a>(db: impl Into<Access<'a>> + Send, lease: Leas
 
 /// Publish only a complete manifest under current authority. File and membership
 /// verification precedes this transaction; neither a stale lease nor abort can win.
+/// Recheck the whole selection in the caller transaction. Lock only the
+/// resolved release IDs and recheck visibility after waiting for writers.
+async fn guard_sources(
+    tx: &mut sqlx::PgConnection,
+    files: &[crate::contracts::case_storage::SourceFile],
+) -> Result<()> {
+    let mut pins = std::collections::BTreeMap::new();
+    for origin in files.iter().filter_map(|f| f.origin.as_ref()) {
+        if let Some(previous) = pins.insert(&origin.evaluator, origin) {
+            ensure!(
+                previous.archive_blake3 == origin.archive_blake3
+                    && previous.fingerprint == origin.fingerprint,
+                "conflicting bundled release pins"
+            );
+        }
+    }
+    if pins.is_empty() {
+        return Ok(());
+    }
+    ensure!(pins.len() <= 64, "too many release pins");
+    let expected = pins.len();
+    let input = Json(pins.into_values().collect::<Vec<_>>());
+    const SQL:&str="SELECT e.id FROM jsonb_to_recordset($1) p(evaluator text, fingerprint text, archive_blake3 text)
+    JOIN evaluators e ON (e.namespace,e.name,e.version)=(split_part(p.evaluator,'/',1),split_part(split_part(p.evaluator,'/',2),':',1),split_part(p.evaluator,':',2))
+    JOIN evaluator_package_releases r ON r.attempt_id=e.id
+    WHERE e.state IN ('active','deprecated','yanked') AND e.publisher_compromised_at IS NULL
+      AND r.suite IS NOT NULL AND r.fingerprint=p.fingerprint AND r.descriptor#>>'{archive,blake3}'=p.archive_blake3
+      AND (r.official_manifest_digest IS NOT NULL OR EXISTS(SELECT FROM evaluator_suite_pages s WHERE s.attempt_id=e.id AND s.kind='objects' AND s.page=0))
+    ORDER BY e.id";
+    let ids: Vec<Uuid> = sqlx::query_scalar(SQL)
+        .bind(&input)
+        .fetch_all(&mut *tx)
+        .await?;
+    ensure!(
+        ids.len() == expected,
+        "unavailable bundled evaluator release"
+    );
+    sqlx::query("SELECT vigilo_lock_case_sources($1)")
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+    let current: Vec<Uuid> = sqlx::query_scalar(SQL).bind(&input).fetch_all(tx).await?;
+    ensure!(ids == current, "bundled evaluator visibility changed");
+    Ok(())
+}
+pub(crate) async fn check_sources(
+    db: Access<'_>,
+    files: &[crate::contracts::case_storage::SourceFile],
+) -> Result<()> {
+    if !files.iter().any(|f| f.origin.is_some()) {
+        return Ok(());
+    }
+    bounded(async {
+        let mut tx = db.begin().await?;
+        guard_sources(&mut tx, files).await?;
+        tx.commit().await?;
+        Ok(())
+    })
+    .await
+}
+
 pub(crate) async fn publish<'a>(
     db: impl Into<Access<'a>> + Send,
     lease: Lease,
     manifest: &DatasetManifest,
     reference: &ObjectRef,
     asset_revision: Option<i64>,
+    files: &[crate::contracts::case_storage::SourceFile],
 ) -> Result<Catalog> {
     let db = db.into();
     bounded(async {
@@ -715,6 +777,7 @@ pub(crate) async fn publish<'a>(
                 && manifest.case_count == row.identity.case_count,
             "manifest identity disagrees with upload"
         );
+        guard_sources(&mut tx, files).await?;
         let ready: bool = sqlx::query_scalar(queries::CHECK_PUBLICATION_READY)
             .bind(lease.id)
             .bind(Json(reference))
@@ -820,7 +883,7 @@ pub(crate) async fn finish_cleanup<'a>(
 }
 
 #[cfg(test)]
-mod postgres_tests;
+pub(crate) mod postgres_tests;
 
 /// Mint remote budgets before this renewal. A paused former owner cannot start
 /// I/O after the live lease window because its monotonic request deadline expires.
