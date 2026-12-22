@@ -404,7 +404,7 @@ mod tests {
     -> anyhow::Result<()> {
         let bytes = vec![42; 4 * 1024 * 1024 + 1];
         let length = bytes.len() as u64;
-        let mut writer = Writer::start("video/mp4", length).await?;
+        let mut writer = Writer::start("application/pdf", length).await?;
         for part in bytes.chunks(BLOCK) {
             writer.append(part).await?;
         }
@@ -454,7 +454,7 @@ mod tests {
         else {
             panic!("missing media")
         };
-        assert_eq!(content_type, Some("video/mp4"));
+        assert_eq!(content_type, Some("application/pdf"));
         let loc = response.location().unwrap();
         let mut output = Vec::new();
         let mut corrupt = loc.clone();

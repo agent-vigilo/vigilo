@@ -380,7 +380,10 @@ async fn invoke_media(
         else {
             unreachable!()
         };
-        *response = Some(serde_json::from_value(serde_json::json!({"media_type":media})).unwrap());
+        *response = Some(
+            serde_json::from_value(serde_json::json!({"capture":"streamed","media_type":media}))
+                .unwrap(),
+        );
         target.harness.http_mut().max_response_bytes = Some(limit);
     }
     let response = response.to_owned();
@@ -1602,4 +1605,48 @@ async fn streamed_response_above_inline_limit() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn streamed_capture_matches_successful_headers_and_preserves_opaque_bytes() {
+    for (media, header) in [
+        ("application/pdf", "APPLICATION/PDF"),
+        ("audio/wav", "audio/wav"),
+        ("application/octet-stream", "application/octet-stream"),
+        (
+            "application/vnd.example+binary",
+            "application/vnd.example+binary",
+        ),
+        ("text/plain", "text/plain; charset=UTF-8"),
+        ("application/json", "application/json; charset=\"utf-8\""),
+    ] {
+        let mut reply =
+            format!("HTTP/1.1 200 OK\r\nContent-Type: {header}\r\nContent-Length: 4\r\n\r\n")
+                .into_bytes();
+        let bytes = [0, 255, 128, 1];
+        reply.extend_from_slice(&bytes);
+        let stream = invoke_media(&reply, 4, Some(media))
+            .await
+            .unwrap()
+            .output
+            .streamed_body
+            .unwrap();
+        assert_eq!(stream.media(), media);
+        assert_eq!(stream.read(0, 4).unwrap(), bytes);
+        assert_eq!(stream.digest(), blake3::hash(&bytes).to_hex().as_str());
+    }
+    for header in [
+        "",
+        "Content-Type: application/pdf; charset=utf-8\r\n",
+        "Content-Type: audio/wav\r\n",
+        "Content-Type: application/pdf\r\nContent-Type: application/pdf\r\n",
+    ] {
+        let reply = format!("HTTP/1.1 200 OK\r\n{header}Content-Length: 1\r\n\r\nx");
+        assert!(
+            invoke_media(reply.as_bytes(), 1, Some("application/pdf"))
+                .await
+                .is_err(),
+            "{header}"
+        );
+    }
 }

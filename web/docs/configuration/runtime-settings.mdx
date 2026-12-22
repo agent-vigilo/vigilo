@@ -586,27 +586,33 @@ HTTP requests. Networking tests use the named evaluator HTTP service test tier.
 
 ## Streamed media
 
-Enable the same ceiling during preparation and on every worker. For example,
-to accept up to 16 MiB, set this in `System.toml`.
+By default, Vigilo buffers successful responses up to 4 MiB. To capture a
+larger raw body, enable streaming in `System.toml` during run preparation
+and on every worker. This example sets the maximum of 16 MiB.
 
 ```toml
 [runtime.agent.http]
 max_streamed_response_bytes = 16777216
 ```
 
-Declare the successful response type under `harness` in the profile.
+Choose streaming explicitly in the profile. For example, to score a PDF
+returned by a non-native inline Direct Probe, set this under `harness`.
 
 ```yaml
 response:
-  media_type: image/png
+  capture: streamed
+  media_type: application/pdf
 ```
 
-Use `image/png` or `video/mp4` with a non-native inline Direct Probe. The worker
-checks the response Content-Type and streams the decoded bytes. It does
-not infer the type or validate the media codec. Use an evaluator that
-reads the original body. Omit JSON mapping and executed-agent selectors.
-A profile can lower the media ceiling with `harness.http.max_response_bytes`.
-Error responses remain subject to the buffered limit.
+Use one concrete media type without wildcards or parameters. The worker
+checks the successful [response Content-Type](./run-profile.mdx#explicit-response-contracts)
+and streams the decoded bytes without interpreting the file format.
+Choose an evaluator that reads the original body. Omit response mappings
+and executed-agent extraction.
+
+Lower the limit for a profile with `harness.http.max_response_bytes`.
+If streaming is disabled or the body exceeds the limit, the request cannot
+fall back to buffered capture. Error responses still use the buffered limit.
 
 Reserve temporary disk space for capture and upload. A process can hold
 four decoded media files at once, up to 64 MiB at the maximum setting.

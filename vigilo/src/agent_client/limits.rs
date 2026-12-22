@@ -16,7 +16,7 @@ pub(crate) const MAX_RESPONSE_BYTES: u64 = vigilo::invocation::wire::MAX_EVIDENC
 pub struct Limits {
     pub max_request_bytes: u64,
     pub max_response_bytes: u64,
-    /// Separate opt-in ceiling for explicitly declared raw media.
+    /// Separate opt-in ceiling for streamed capture.
     pub max_streamed_response_bytes: Option<u64>,
 }
 
@@ -91,7 +91,9 @@ impl Limits {
         self.validate_response()?;
         super::validate_request_format(profile)?;
         let cap = self.max_streamed_response_bytes.ok_or_else(|| {
-            anyhow::anyhow!("raw media requires runtime.agent.http.max_streamed_response_bytes")
+            anyhow::anyhow!(
+                "streamed capture requires runtime.agent.http.max_streamed_response_bytes"
+            )
         })?;
         resolve_override(
             "max_response_bytes",

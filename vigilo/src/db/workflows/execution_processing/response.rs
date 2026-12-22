@@ -87,6 +87,10 @@ pub(crate) async fn prepare(
         )?;
         return Ok((output, packet));
     }
+    anyhow::ensure!(
+        profile.harness.streamed_media().is_none(),
+        "missing streamed response"
+    );
     tokio::task::spawn_blocking(move || {
         let body = output
             .captured_body
@@ -172,6 +176,11 @@ mod tests {
             *response = Some(serde_json::from_value(v).unwrap());
         };
         set_response(&mut profile, json!({"media_type":"image/png"}));
+        validate_limits(Default::default(), &profile).unwrap();
+        set_response(
+            &mut profile,
+            json!({"capture":"streamed","media_type":"application/pdf"}),
+        );
         let media = crate::agent_client::limits::Limits {
             max_streamed_response_bytes: Some(16_777_216),
             ..Default::default()
@@ -182,7 +191,6 @@ mod tests {
         profile.harness.http_mut().max_response_bytes = Some(16_777_217);
         assert!(validate_limits(media, &profile).is_err());
         profile.harness.http_mut().max_response_bytes = None;
-        profile = saved;
         assert!(
             serde_json::from_value::<crate::invocation::payload::Response>(
                 json!({"media_type":"image/png","source":"text"})
@@ -199,6 +207,17 @@ mod tests {
             runtime_artifact_digest: "d".repeat(64),
             external_dependencies: ExternalDependencies::None,
         };
+        let mut buffered: AgentOutput = serde_json::from_value(json!({})).unwrap();
+        buffered.captured_body = Some(vigilo::response::CapturedBody::new(
+            vec![255],
+            Some("application/pdf".into()),
+        ));
+        assert!(
+            prepare(buffered, &profile, provenance.clone())
+                .await
+                .is_err()
+        );
+        profile = saved;
         for bytes in [br#"{"text":"hello"}"#.as_slice(), b"malformed", b""] {
             let mut output: AgentOutput = serde_json::from_value(json!({})).unwrap();
             output.captured_body = Some(vigilo::response::CapturedBody::new(bytes.to_vec(), None));

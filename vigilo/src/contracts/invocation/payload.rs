@@ -298,6 +298,12 @@ struct Settings {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
+    capture: Option<Capture>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     media_type: Option<String>,
     #[serde(
         default,
@@ -500,6 +506,13 @@ impl Item {
         })
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Capture {
+    Buffered,
+    Streamed,
+}
+
 impl TryFrom<Settings> for Response {
     type Error = String;
     fn try_from(settings: Settings) -> Result<Self, String> {
@@ -538,6 +551,13 @@ impl TryFrom<Settings> for Response {
                 return Err("harness.response selections require JSON".into());
             }
         }
+        if settings.capture == Some(Capture::Streamed)
+            && (settings.media_type.is_none() || items.is_some())
+        {
+            return Err(
+                "streamed capture requires harness.response.media_type and a raw body".into(),
+            );
+        }
         let interpretation = if let Some(items) = items {
             let mapping = JsonMapping {
                 items,
@@ -572,32 +592,41 @@ impl Response {
     pub fn media_type(&self) -> Option<&str> {
         self.settings.media_type.as_deref()
     }
+    pub(super) fn streamed_media(&self) -> Option<&str> {
+        self.media_type()
+            .filter(|_| self.settings.capture == Some(Capture::Streamed))
+    }
     /// Match the successful evidence, after decoding any native envelope.
     pub fn accepts(&self, actual: Option<&str>) -> bool {
         let Some(expected) = self.media_type() else {
             return true;
         };
-        let Some(actual) = actual else { return false };
-        let mut fields = actual.split(';');
-        if !fields
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .eq_ignore_ascii_case(expected)
-        {
-            return false;
-        }
-        let Some(parameter) = fields.next() else {
-            return true;
-        };
-        let Some((key, value)) = parameter.split_once('=') else {
-            return false;
-        };
-        fields.next().is_none()
-            && (is_json(expected) || expected.to_ascii_lowercase().starts_with("text/"))
-            && key.trim().eq_ignore_ascii_case("charset")
-            && ["utf-8", "\"utf-8\""]
-                .iter()
-                .any(|s| value.trim().eq_ignore_ascii_case(s))
+        matches_media_type(expected, actual)
     }
+}
+
+/// Match a concrete profile type against the successful HTTP or native evidence.
+pub fn matches_media_type(expected: &str, actual: Option<&str>) -> bool {
+    let Some(actual) = actual else { return false };
+    let mut fields = actual.split(';');
+    if !fields
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case(expected)
+    {
+        return false;
+    }
+    let Some(parameter) = fields.next() else {
+        return true;
+    };
+    let Some((key, value)) = parameter.split_once('=') else {
+        return false;
+    };
+    fields.next().is_none()
+        && (is_json(expected) || expected.to_ascii_lowercase().starts_with("text/"))
+        && key.trim().eq_ignore_ascii_case("charset")
+        && ["utf-8", "\"utf-8\""]
+            .iter()
+            .any(|s| value.trim().eq_ignore_ascii_case(s))
 }

@@ -128,15 +128,9 @@ impl Harness {
             || matches!(self, Self::DelegatedTrial { .. })
             || matches!(self.request(), Some(Request::Native { .. }))
     }
+    /// The selected capture path is independent of the declared content type.
     pub fn streamed_media(&self) -> Option<&str> {
-        if self.native() {
-            return None;
-        }
-        match self.response()?.media_type()? {
-            m if m.eq_ignore_ascii_case("image/png") => Some("image/png"),
-            m if m.eq_ignore_ascii_case("video/mp4") => Some("video/mp4"),
-            _ => None,
-        }
+        self.response()?.streamed_media()
     }
 
     /// Endpoint and limits for the initial invocation request.
@@ -179,9 +173,13 @@ impl Harness {
         self.validate_endpoint(callback_available, super::wire::MAX_EVIDENCE_BYTES as u64)
     }
 
-    /// Check an explicitly selected raw media harness. The caller also validates
+    /// Check an explicit request for streamed capture. The caller also validates
     /// the request format, media type and deployment's streaming ceiling.
     fn validate_streamed_media(&self) -> Result<()> {
+        ensure!(
+            !self.native(),
+            "streamed capture requires a non-native inline Direct Probe"
+        );
         ensure!(
             matches!(
                 self,
@@ -192,7 +190,7 @@ impl Harness {
                     ..
                 }
             ),
-            "raw media requires an inline Direct Probe without identity extraction"
+            "streamed capture requires an inline Direct Probe without identity extraction"
         );
         self.validate_endpoint(false, MAX_STREAMED_RESPONSE_BYTES)
     }

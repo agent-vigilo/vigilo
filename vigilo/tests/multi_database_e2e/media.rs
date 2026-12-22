@@ -84,14 +84,17 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
         &config,
         "[stack]\ntls_minimum='classical12'\n[runtime.agent.http]\nmax_streamed_response_bytes=5242880\n",
     )?;
-    for (name, media) in [
-        ("small", "application/octet-stream"),
-        ("png", "image/png"),
-        ("mp4", "video/mp4"),
+    for (name, media, streamed) in [
+        ("small", "application/octet-stream", false),
+        ("opaque", "application/octet-stream", true),
+        ("png", "image/png", true),
+        ("mp4", "video/mp4", true),
     ] {
-        let streamed = name != "small";
         let data = fixture(media)?;
-        assert_eq!(data.len() > 4_194_304, streamed);
+        assert_eq!(
+            data.len() > 4_194_304,
+            matches!(media, "image/png" | "video/mp4")
+        );
         assert!(data.len() <= 5_242_880);
         let digest = blake3::hash(&data).to_hex().to_string();
         // The fifth response needs a permit released by an earlier case.
@@ -103,6 +106,7 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
             name,
             &cluster.agent.url,
             media,
+            streamed,
             &data,
             count,
         )?;
@@ -198,22 +202,19 @@ fn submit(
     name: &str,
     url: &str,
     media: &str,
+    streamed: bool,
     data: &[u8],
     count: usize,
 ) -> anyhow::Result<Uuid> {
-    let streamed = media != "application/octet-stream";
     let digest = blake3::hash(data).to_hex().to_string();
     let profile_path = directory.join("profile.yaml");
     let dataset_path = directory.join("dataset.yaml");
     let mut profile: Value =
         serde_yaml::from_str(&profile_yaml(name, url, "fixture/response-resource:0.1.0"))?;
     profile["defaults"]["request_timeout_secs"] = json!(60);
-    profile["harness"]
-        .as_object_mut()
-        .unwrap()
-        .remove("response");
+    profile["harness"]["response"] = json!({"media_type":media});
     if streamed {
-        profile["harness"]["response"]["media_type"] = json!(media);
+        profile["harness"]["response"]["capture"] = json!("streamed");
         profile["harness"]["http"]["max_response_bytes"] = json!(5_242_880);
     }
     let binding = &mut profile["case_groups"][0]["evaluators"][0];

@@ -336,3 +336,75 @@ fn profile_rejects_conflicting_payload_and_protocol_settings() {
     value["harness"]["request"] = json!({"adapter":"native"});
     validate(value).unwrap();
 }
+
+#[test]
+fn streamed_capture_requires_explicit_raw_inline_media() {
+    let mut doc = json!({"agent":agent(),"harness":{"kind":"direct_probe","http":{"url":"https://example.test/ask"},"completion":{"kind":"inline"}}});
+    for media in [
+        "image/png",
+        "video/mp4",
+        "application/pdf",
+        "audio/wav",
+        "application/octet-stream",
+        "application/vnd.example+binary",
+        "text/plain",
+        "application/json",
+    ] {
+        for capture in [None, Some("buffered"), Some("streamed")] {
+            let mut response = json!({"media_type":media});
+            if let Some(mode) = capture {
+                response["capture"] = json!(mode);
+            }
+            doc["harness"]["response"] = response.clone();
+            let profile = serde_json::from_value::<Profile>(doc.clone()).unwrap();
+            profile.validate(false).unwrap();
+            assert_eq!(
+                profile.harness.streamed_media(),
+                (capture == Some("streamed")).then_some(media)
+            );
+            assert_eq!(
+                serde_json::to_value(profile).unwrap()["harness"]["response"],
+                response
+            );
+        }
+    }
+    for response in [
+        json!({"capture":null}),
+        json!({"capture":"automatic"}),
+        json!({"capture":"streamed"}),
+        json!({"capture":"streamed","media_type":"image/*"}),
+        json!({"capture":"streamed","media_type":"*/*"}),
+        json!({"capture":"streamed","media_type":"text/plain; charset=utf-8"}),
+        json!({"capture":"streamed","media_type":"application/json","source":"text"}),
+        json!({"capture":"streamed","media_type":"application/json","mapping":{"message":"text"}}),
+        json!({"capture":"streamed","media_type":"application/json","items":[{"type":"message","source":"message"}]}),
+    ] {
+        doc["harness"]["response"] = response.clone();
+        assert!(
+            serde_json::from_value::<Profile>(doc.clone()).is_err(),
+            "{response}"
+        );
+    }
+    doc["harness"]["response"] = json!({"capture":"streamed","media_type":"application/pdf"});
+    for (key, value) in [
+        ("kind", json!("delegated_trial")),
+        ("completion", json!({"kind":"callback"})),
+        (
+            "completion",
+            json!({"kind":"polling","status_url":"https://example.test/{provider_reference}"}),
+        ),
+        ("request", json!({"adapter":"native"})),
+        ("require_executed_agent", json!(true)),
+        ("executed_agent_source", json!("agent")),
+    ] {
+        let mut invalid = doc.clone();
+        invalid["harness"][key] = value;
+        assert!(
+            serde_json::from_value::<Profile>(invalid)
+                .unwrap()
+                .validate(true)
+                .is_err(),
+            "{key}"
+        );
+    }
+}

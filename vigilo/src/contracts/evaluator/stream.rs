@@ -85,7 +85,7 @@ pub(crate) struct Writer {
 }
 impl Writer {
     pub(crate) async fn start(media: &str, limit: u64) -> std::io::Result<Self> {
-        if !(1..=MAX_BYTES).contains(&limit) || !matches!(media, "image/png" | "video/mp4") {
+        if !(1..=MAX_BYTES).contains(&limit) || !vigilo::response::valid_media_type(media) {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
         let slot = FILES.acquire().await.map_err(std::io::Error::other)?;

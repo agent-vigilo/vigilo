@@ -4,6 +4,10 @@
 [stack]
 tls_minimum = "classical12"
 
+# Optional ceiling for profiles that select harness.response.capture = streamed.
+# [runtime.agent.http]
+# max_streamed_response_bytes = 16777216
+
 # Optional case asset limits. Byte values are integers.
 # [runtime.assets]
 # max_per_role = 4

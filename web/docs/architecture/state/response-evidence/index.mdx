@@ -139,8 +139,9 @@ payload, 2 MiB of serialized metadata, 4096 mapped items, 8192 content parts,
 63 distinct decoded resources and 16 MiB of logical mapped content.
 Repeated references count against logical limits.
 
-[Explicit raw media](/docs/configuration/runtime-settings#streamed-media)
-uses private files with up to four active captures per process. Each body
+[Streamed capture](/docs/configuration/runtime-settings#streamed-media)
+requires `harness.response.capture: streamed` and a matching Content-Type.
+The media type alone always selects buffered capture. Streaming uses private files with up to four active captures per process. Each body
 can hold up to 16 MiB. Evaluators read at most 64 KiB per call. The last
 handle releases the file. Incomplete transfers cannot produce handles.
 

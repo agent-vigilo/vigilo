@@ -315,7 +315,14 @@ async fn streamed_response_uses_scoped_reads_and_verifies_complete_digest() {
     })
     .unwrap();
     let evaluator = PreparedEvaluator::compile(&runtime, &bytes, &current_identity()).unwrap();
-    for media in ["image/png", "video/mp4"] {
+    for media in [
+        "image/png",
+        "video/mp4",
+        "application/pdf",
+        "audio/wav",
+        "application/octet-stream",
+        "application/vnd.example+binary",
+    ] {
         let mut writer = Writer::start(media, 4_194_305).await.unwrap();
         let mut digest = blake3::Hasher::new();
         for n in 0..64 {

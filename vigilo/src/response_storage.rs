@@ -436,7 +436,14 @@ mod tests {
             "c".repeat(64),
             "tests".into(),
         )?;
-        for media in ["image/png", "video/mp4"] {
+        for media in [
+            "image/png",
+            "video/mp4",
+            "application/pdf",
+            "audio/wav",
+            "application/octet-stream",
+            "application/vnd.example+binary",
+        ] {
             let original = packet(run, Uuid::now_v7(), Uuid::now_v7(), PersistenceMode::Full);
             let mut writer = Writer::start(media, PACK_BYTES as u64 + 1).await?;
             for i in 0..64 {

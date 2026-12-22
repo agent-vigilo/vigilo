@@ -399,7 +399,7 @@ pub(crate) struct AgentHttpOptions {
         value_parser = clap::value_parser!(u64).range(1..=crate::agent_client::limits::MAX_RESPONSE_BYTES)
     )]
     agent_max_response_bytes: u64,
-    /// Enable bounded raw PNG or MP4 response capture for inline Direct Probes
+    /// Enable bounded raw streamed response capture for inline Direct Probes
     #[arg(long, env = "VIGILO_AGENT_MAX_STREAMED_RESPONSE_BYTES", value_parser = clap::value_parser!(u64).range(1..=crate::contracts::evaluator::stream::MAX_BYTES))]
     agent_max_streamed_response_bytes: Option<u64>,
 }

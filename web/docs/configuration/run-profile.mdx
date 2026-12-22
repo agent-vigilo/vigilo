@@ -125,7 +125,7 @@ These fields limit the serialized request and the evidence body. Omission
 uses the worker ceiling. Zero is invalid; a value above the executing worker's
 ceiling fails before HTTP invocation. Run validation cannot determine every worker's
 local ceiling. See [runtime limits](./runtime-settings.mdx#agent-http-bodies) for flags,
-defaults, and failure behavior. For a raw PNG or MP4 response, configure
+defaults, and failure behavior. For raw responses larger than 4 MiB, configure
 [streamed media](./runtime-settings.mdx#streamed-media) on the profile and workers.
 
 ## `harness`
@@ -674,8 +674,12 @@ Omit `harness.response` to capture only the original bytes. Set
 `harness.response.media_type` to require a matching successful Content-Type.
 For native outcomes the check applies to decoded evidence. Text and JSON
 accept an optional UTF-8 charset. The setting does not add an Accept header
-or choose a mapping. See [streamed media](./runtime-settings.mdx#streamed-media)
-for PNG and MP4 capture.
+or choose a mapping.
+
+Capture defaults to `buffered` for every media type. To stream the original
+body to a temporary file, set `capture: streamed` alongside `media_type`
+and [enable streaming](./runtime-settings.mdx#streamed-media) on the workers
+and during run preparation.
 
 To interpret JSON, choose one mode. Selectors start at the reply and use
 the same [field syntax](#request-format-support) as requests.

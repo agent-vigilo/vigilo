@@ -1,9 +1,11 @@
 flowchart TD
-    capture[Capture complete successful agent body] --> mode{Declared raw media?}
-    mode -->|Yes| spool[Bounded private file and digest]
+    capture[Successful agent response] --> mode{Streamed capture selected?}
+    mode -->|Yes| media{Content-Type matches profile?}
+    media -->|No| reject
+    media -->|Yes| spool[Stream complete body into bounded private file and hash]
     spool --> evaluator
     spool --> packet
-    mode -->|No| mapping[Apply explicit mapping once per attempt]
+    mode -->|No| buffer[Buffer and validate response] --> mapping[Apply explicit mapping once per attempt]
     ready[Accepted evidence on the owning execution shard] --> resume[Load evidence under the current attempt claim]
     resume --> mapping
     mapping --> packet[Pack shared evidence and exact provenance]

@@ -124,9 +124,7 @@ async fn decode(
         })
         .transpose()?;
     if let Sink::File(writer) = &sink
-        && !content_type
-            .as_deref()
-            .is_some_and(|ty| ty.eq_ignore_ascii_case(writer.media()))
+        && !vigilo::invocation::payload::matches_media_type(writer.media(), content_type.as_deref())
     {
         return Err(invalid(
             "agent response Content-Type differs from harness.response.media_type",

@@ -283,6 +283,7 @@ impl Campaign<'_> {
         &self,
         name: &str,
         media: &'static str,
+        streamed: bool,
         data: Arc<Vec<u8>>,
         archive: Option<Arc<Archive>>,
     ) -> anyhow::Result<(Uuid, Vec<Value>)> {
@@ -295,6 +296,7 @@ impl Campaign<'_> {
             name,
             &url,
             media,
+            streamed,
             &data,
             CASES,
         )?;
@@ -403,7 +405,6 @@ impl Campaign<'_> {
         .fetch_all(db)
         .await?;
         ensure!(rows.len() == CASES, "only {} of {CASES} scored", rows.len());
-        let streamed = media != "application/octet-stream";
         let digest = blake3::hash(&data).to_hex().to_string();
         let mut keys = std::collections::BTreeSet::new();
         let mut members = Vec::new();
@@ -545,13 +546,14 @@ pub(super) async fn qualify(
         gateway,
         source,
     };
-    for (name, media) in [
-        ("binary", "application/octet-stream"),
-        ("image", "image/png"),
-        ("video", "video/mp4"),
+    for (name, media, streamed) in [
+        ("binary", "application/octet-stream", false),
+        ("image", "image/png", true),
+        ("video", "video/mp4", true),
     ] {
         let data = Arc::new(fixture(media)?);
-        let (run, members) = Box::pin(campaign.run(name, media, data.clone(), None)).await?;
+        let (run, members) =
+            Box::pin(campaign.run(name, media, streamed, data.clone(), None)).await?;
         let prefix = timeout(DEADLINE, Box::pin(campaign.archive(run))).await??;
         // The immutable attempts still identify the original versions.
         // Resolve all physical archive pins in one bounded fixture query.
@@ -581,7 +583,14 @@ pub(super) async fn qualify(
             prefix,
             members,
         });
-        Box::pin(campaign.run(&format!("{name}_replay"), media, data, Some(archive))).await?;
+        Box::pin(campaign.run(
+            &format!("{name}_replay"),
+            media,
+            streamed,
+            data,
+            Some(archive),
+        ))
+        .await?;
     }
     Ok(())
 }

@@ -506,6 +506,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn streamed_capture_requires_runtime_budget_before_dataset_lookup() {
+        let mut profile: serde_json::Value =
+            serde_yaml::from_str(crate::contracts::run::PROFILE_FIXTURE).unwrap();
+        profile["harness"]["response"] =
+            serde_json::json!({"capture":"streamed","media_type":"application/pdf"});
+        let input = PrepareRun {
+            run_id: Uuid::now_v7(),
+            dataset_upload_id: Uuid::now_v7(),
+            profile,
+        };
+        let error = client()
+            .prepare_run(input, &CancellationToken::new())
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(error, Error::AgentHttpLimit(_)), "{error}");
+    }
+
+    #[tokio::test]
     async fn response_limit_rejects_profile_before_dataset_lookup() {
         let mut client = client();
         client.context =
