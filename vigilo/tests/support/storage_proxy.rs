@@ -37,11 +37,13 @@ pub struct Traffic {
     pub objects: BTreeMap<String, (usize, usize)>,
 }
 
+pub const CORRUPT_SECOND_SEGMENT: u8 = 7;
+
 pub struct Proxy {
     pub endpoint: String,
     pub mode: Arc<AtomicU8>,
     pub requests: Arc<AtomicUsize>,
-    /// Lifetime count of injected delayed faults, retained across mode changes.
+    /// Lifetime count of injected faults, retained across mode changes.
     pub faults: watch::Receiver<usize>,
     pub traffic: Arc<Mutex<Traffic>>,
     task: tokio::task::JoinHandle<()>,
@@ -212,7 +214,29 @@ async fn forward(
         // Withhold the body so the client controls timeout or cancellation.
         return std::future::pending().await;
     }
-    socket.write_all(&bytes).await?;
+    // Corrupt the second segment in transit, after the worker has read the
+    // first source. Preserve object length, version and stored bytes.
+    if selected == CORRUPT_SECOND_SEGMENT
+        && method == "GET"
+        && status == 200
+        && path.contains("/segments/")
+        && traffic
+            .lock()
+            .unwrap()
+            .objects
+            .keys()
+            .filter(|key| key.contains("/segments/"))
+            .count()
+            == 2
+    {
+        let mut corrupt = bytes.to_vec();
+        anyhow::ensure!(!corrupt.is_empty());
+        corrupt[0] ^= 1;
+        faults.send_modify(|count| *count += 1);
+        socket.write_all(&corrupt).await?;
+    } else {
+        socket.write_all(&bytes).await?;
+    }
     if method == "GET" {
         let mut observed = traffic.lock().unwrap();
         observed.bytes += bytes.len();

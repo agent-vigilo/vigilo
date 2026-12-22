@@ -354,6 +354,14 @@ pub struct BundledOrigin {
 }
 
 impl SourceFile {
+    /// Translate a global, zero-based case ordinal into its original JSONL location.
+    pub(crate) fn location(files: &[Self], ordinal: i32) -> Option<String> {
+        let index = files.partition_point(|f| f.end <= ordinal);
+        let file = files.get(index)?;
+        let start = if index == 0 { 0 } else { files[index - 1].end };
+        Some(format!("{}:{}", file.label(), ordinal - start + 1))
+    }
+
     pub(crate) fn label(&self) -> String {
         match &self.origin {
             Some(o) => format!("{} [{}] {}", o.evaluator, o.collection, self.path),

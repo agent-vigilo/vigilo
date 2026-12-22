@@ -186,7 +186,12 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
         while let Some((record, _)) = identity.next_record(&mut reader)? {
             ensure!(!session.cancel.is_cancelled(), "run planning cancelled");
 
-            if let Some(chunk) = accumulator.push(&record)? {
+            if let Some(chunk) = accumulator.push(&record).map_err(|error| {
+                match SourceFile::location(&fields.files, record.case_ordinal) {
+                    Some(location) => error.context(location),
+                    None => error,
+                }
+            })? {
                 push_chunk(&mut writer, &mut page, chunk).await?;
             }
         }

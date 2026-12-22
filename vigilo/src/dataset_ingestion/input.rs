@@ -606,10 +606,8 @@ fn unique_ids(
 ) -> Result<()> {
     let location = |key: &[u8; 20]| {
         let ordinal = i32::from_be_bytes(key[16..].try_into().unwrap());
-        let index = files.partition_point(|f| f.end <= ordinal);
-        if let Some(file) = files.get(index) {
-            let start = if index == 0 { 0 } else { files[index - 1].end };
-            format!("{}:{}", file.label(), ordinal - start + 1)
+        if let Some(location) = SourceFile::location(files, ordinal) {
+            location
         } else if jsonl {
             format!("JSONL line {}", i64::from(ordinal) + 2)
         } else {

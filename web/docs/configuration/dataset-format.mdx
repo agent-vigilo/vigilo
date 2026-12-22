@@ -90,6 +90,12 @@ Use `vigilo dataset sources` to see the release, collection and digests for each
 bundled file. Once published, the dataset can be read without the original
 evaluator package.
 
+Local and bundled cases can share a worker chunk. Vigilo routes each case
+using the profile. If a case has no matching group, run creation reports
+its file and line, including the release and collection for a bundled case.
+To repeat a run with the same cases after a new release, use the original
+`--dataset-upload-id`.
+
 ## Case assets
 
 Use `dataset upload` to pin files to a publication. For example, keep an
