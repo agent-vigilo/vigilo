@@ -36,6 +36,7 @@ use crate::{
 };
 
 mod cleanup;
+mod collection;
 mod publish;
 mod publisher_keys;
 mod search;
@@ -147,8 +148,10 @@ pub(crate) enum SubCommand {
     Show {
         /// Fully qualified evaluator identifier (<namespace>/<name>:<version>)
         #[arg()]
-        evaluator: String,
+        evaluator: Option<String>,
     },
+    /// Discover cases on an exact release. Put the evaluator ID before collection.
+    Collection(collection::Command),
     /// Search evaluators
     Search {
         /// Evaluator namespace
@@ -325,46 +328,14 @@ impl Executable for SubCommand {
                 profile,
             } => {
                 let limits = package_limits.limits();
-                let wasm = context.wasm().await?.clone();
-                let companion = context.companions();
-                let assets = context.dataset_limits().assets;
-                let (summary, output) = tokio::task::spawn_blocking(move || {
-                    crate::evaluator_companions::check_destination(&output)?;
-                    let (component, files, cases) = wasm.prepare_packaging(
-                        evaluator_path.clone(),
-                        get_manifest_profile(release, profile),
-                        limits,
-                    )?;
-                    let stage = cases
-                        .map(|decl| {
-                            crate::evaluator_companions::stage(
-                                &evaluator_path,
-                                &output,
-                                decl,
-                                &files,
-                                companion,
-                                assets,
-                            )
-                        })
-                        .transpose()?;
-                    let summary = crate::evaluator_package::write_package(
-                        &output,
-                        crate::evaluator_package::PackageInput {
-                            name: component.name,
-                            version: component.version,
-                            description: component.description,
-                            tags: component.tags,
-                            metadata: component.metadata,
-                            abi: component.abi,
-                            wasm: component.wasm_bytes,
-                        },
-                        files,
-                        limits,
-                        stage,
-                    )?;
-                    Ok::<_, anyhow::Error>((summary, output))
-                })
-                .await??;
+                let (summary, output) = crate::evaluators::package_local(
+                    &context,
+                    evaluator_path,
+                    get_manifest_profile(release, profile),
+                    limits,
+                    output,
+                )
+                .await?;
                 context
                     .out()
                     .await?
@@ -372,7 +343,16 @@ impl Executable for SubCommand {
                 info!("created evaluator package: {}", output.display());
                 Ok(())
             }
-            SubCommand::Show { evaluator } => show::exec(context, evaluator).await,
+            SubCommand::Show { evaluator } => {
+                show::exec(
+                    context,
+                    evaluator.ok_or_else(|| anyhow::anyhow!("missing evaluator ID"))?,
+                )
+                .await
+            }
+            SubCommand::Collection(_) => {
+                anyhow::bail!("expected evaluator <namespace>/<name>:<version> collection ...")
+            }
             SubCommand::Search {
                 namespace,
                 limit,
@@ -448,7 +428,11 @@ async fn list(context: Context) -> anyhow::Result<()> {
 
 #[derive(Debug, Args)]
 /// Arguments for `vigilo evaluator`.
+#[command(subcommand_precedence_over_arg = true)]
 pub(crate) struct CanonicalCommand {
+    /// Exact release for show or collection commands
+    #[arg(value_name = "NAMESPACE/NAME:VERSION")]
+    pub release: Option<String>,
     #[command(subcommand)]
     pub command: SubCommand,
 }
@@ -456,7 +440,12 @@ pub(crate) struct CanonicalCommand {
 #[async_trait]
 impl Executable for CanonicalCommand {
     async fn exec(self, context: Context) -> anyhow::Result<()> {
-        self.command.exec(context).await
+        match (self.release, self.command) {
+            (Some(id), SubCommand::Show { evaluator: None }) => show::exec(context, id).await,
+            (Some(id), SubCommand::Collection(cmd)) => cmd.exec(context, &id).await,
+            (Some(_), _) => anyhow::bail!("unexpected evaluator ID before command"),
+            (None, cmd) => cmd.exec(context).await,
+        }
     }
 }
 

@@ -51,6 +51,7 @@ impl PackageRegistry {
         publish_before: i64,
         release: &PackageRelease,
         authorization: &Authorization,
+        suite: Option<&evaluator_package::companions::Summary>,
     ) -> Result<bool, Error> {
         bounded(async {
             let caller = self.client.caller;
@@ -79,8 +80,8 @@ impl PackageRegistry {
             };
             let inserted = sqlx::query(
                 "INSERT INTO evaluator_package_releases
-                   (namespace, name, version, attempt_id, tenant_id, fingerprint, descriptor, publisher_key_id, official_manifest_digest)
-                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 WHERE clock_timestamp() < to_timestamp($10::bigint)
+                   (namespace, name, version, attempt_id, tenant_id, fingerprint, descriptor, publisher_key_id, official_manifest_digest,suite)
+                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9,$11 WHERE clock_timestamp() < to_timestamp($10::bigint)
                  ON CONFLICT (namespace, name, version) DO NOTHING",
             )
             .bind(&release.evaluator.namespace)
@@ -98,7 +99,7 @@ impl PackageRegistry {
             })))
             .bind(publisher_key)
             .bind(manifest)
-            .bind(publish_before)
+            .bind(publish_before).bind(suite.map(Json))
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -110,12 +111,12 @@ impl PackageRegistry {
                     id, namespace, name, version, content_hash, wasm_size_bytes,
                     interface_name, interface_version, wit_world, abi_contract_hash, abi_adapter,
                     runtime, runtime_version, runtime_fingerprint, description, tags, metadata,
-                    state, state_reason, created_at, updated_at
+                    state, state_reason, created_at, updated_at,collection_count,case_count
                  )
                  SELECT id, namespace, name, version, content_hash, wasm_size_bytes,
                     interface_name, interface_version, wit_world, abi_contract_hash, abi_adapter,
                     runtime, runtime_version, runtime_fingerprint, description, tags, metadata,
-                    state, state_reason, created_at, updated_at
+                    state, state_reason, created_at, updated_at,collection_count,case_count
                    FROM jsonb_populate_record(NULL::evaluators, $1)"
             ).bind(Json(&release.evaluator)).execute(&mut *tx).await?;
             tx.finish().await?;

@@ -10,7 +10,9 @@ flowchart TD
     Owned -->|No| Retry
     Owned -->|Yes| Delete["Delete a bounded page and keep inventory until files are gone"]
     Delete --> Finish{"All objects deleted?"}
-    Finish -->|Yes| Marker
+    Finish -->|Yes| Pages["Remove abandoned index and receipt batches"]
+    Pages -->|More pages| Retry
+    Pages -->|Complete| Marker
     Finish -->|More to delete or failure| Retry["Retain marker for retry"]
     Marker --> Done
     Retry --> Done

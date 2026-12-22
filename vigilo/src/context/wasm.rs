@@ -709,6 +709,7 @@ impl Wasm {
     }
 
     /// Prepare evaluator for execution.
+    #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
     pub fn prepare_evaluator(
         &self,
         package_path: PathBuf,

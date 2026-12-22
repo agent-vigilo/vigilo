@@ -230,6 +230,7 @@ jobs:
           cargo llvm-cov --no-report -p vigilo --locked --lib
           --features evaluator-abi-fixtures --
           evaluators::postgres_tests::portable_publication_matches_source_and_preserves_conflict_guards
+          evaluators::postgres_tests::companion_publication_is_atomic_resumable_and_indexed
           --ignored --exact --nocapture
       - name: Verify core collection publication with coverage
         run: >-

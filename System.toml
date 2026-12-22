@@ -23,6 +23,15 @@ tls_minimum = "classical12"
 # max_volumes = 2048
 # max_groups = 128
 
+# [runtime.evaluator.companions.transfer]
+# concurrency = 4
+# buffer_bytes = 262144
+# disk_bytes = 1073741824
+# attempts = 3
+# idle_seconds = 15
+# request_seconds = 120
+# staging_seconds = 86400
+
 [services.database]
 url_env = "DATABASE_URL"
 

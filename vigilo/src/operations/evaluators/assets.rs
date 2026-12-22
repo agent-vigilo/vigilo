@@ -433,3 +433,29 @@ mod tests {
         assert!(path.file.is_none());
     }
 }
+
+#[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+pub(super) async fn check_private_members(
+    pool: &sqlx::PgPool,
+    id: &EvaluatorId,
+) -> anyhow::Result<()> {
+    let mut c = pool.acquire().await?;
+    for name in [
+        "private.png",
+        "baseline.jsonl",
+        "inventory.jsonl",
+        "cases/00000",
+    ] {
+        let path = AssetPath {
+            public: false,
+            id: id.clone(),
+            file: Some(name.into()),
+        };
+        let error = lookup(&mut c, &path).await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::EvaluatorNotFound(_))
+        ));
+    }
+    Ok(())
+}

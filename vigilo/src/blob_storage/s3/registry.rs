@@ -83,8 +83,14 @@ impl S3Transport {
         bytes: Vec<u8>,
         digest: blake3::Hash,
     ) -> anyhow::Result<StorageVersion> {
-        self.registry_upload(key, bytes.len() as u64, digest, ByteStream::from(bytes))
-            .await
+        self.registry_upload(
+            key,
+            bytes.len() as u64,
+            digest,
+            ByteStream::from(bytes),
+            None,
+        )
+        .await
     }
 
     /// Upload a server-owned scratch file using its verified exact identity.
@@ -96,7 +102,24 @@ impl S3Transport {
         digest: blake3::Hash,
     ) -> anyhow::Result<StorageVersion> {
         let body = ByteStream::read_from().path(path).build().await?;
-        self.registry_upload(key, length, digest, body).await
+        self.registry_upload(key, length, digest, body, None).await
+    }
+    pub(crate) async fn registry_put_companion(
+        &self,
+        key: &str,
+        path: &Path,
+        length: u64,
+        digest: blake3::Hash,
+        buffer: usize,
+        idle: Duration,
+    ) -> anyhow::Result<StorageVersion> {
+        let body = ByteStream::read_from()
+            .path(path)
+            .buffer_size(buffer)
+            .build()
+            .await?;
+        self.registry_upload(key, length, digest, body, Some((buffer, idle)))
+            .await
     }
 
     async fn registry_upload(
@@ -105,6 +128,7 @@ impl S3Transport {
         length: u64,
         digest: blake3::Hash,
         body: ByteStream,
+        transfer: Option<(usize, Duration)>,
     ) -> anyhow::Result<StorageVersion> {
         let until = deadline();
         let result = self
@@ -127,7 +151,7 @@ impl S3Transport {
             Err(e) => return Err(e.into()),
         };
         let (verified, pin) = self
-            .registry_copy(key, length, expected.as_ref(), tokio::io::sink())
+            .registry_copy_with(key, length, expected.as_ref(), tokio::io::sink(), transfer)
             .await?;
         anyhow::ensure!(
             verified == digest,
@@ -235,7 +259,18 @@ impl S3Transport {
         key: &str,
         length: u64,
         pin: Option<&StorageVersion>,
+        destination: impl AsyncWrite + Unpin,
+    ) -> anyhow::Result<(blake3::Hash, StorageVersion)> {
+        self.registry_copy_with(key, length, pin, destination, None)
+            .await
+    }
+    async fn registry_copy_with(
+        &self,
+        key: &str,
+        length: u64,
+        pin: Option<&StorageVersion>,
         mut destination: impl AsyncWrite + Unpin,
+        transfer: Option<(usize, Duration)>,
     ) -> anyhow::Result<(blake3::Hash, StorageVersion)> {
         let response = self
             .client
@@ -252,11 +287,16 @@ impl S3Transport {
             "registry object length mismatch"
         );
         let mut body = response.body.into_async_read().take(length + 1);
-        let mut buffer = vec![0; 32 * 1024];
+        let mut buffer = vec![0; transfer.map_or(32 * 1024, |t| t.0)];
         let mut hasher = blake3::Hasher::new();
         let mut received = 0;
         loop {
-            let count = body.read(&mut buffer).await?;
+            let read = body.read(&mut buffer);
+            let count = if let Some((_, idle)) = transfer {
+                tokio::time::timeout(idle, read).await??
+            } else {
+                read.await?
+            };
             if count == 0 {
                 break;
             }

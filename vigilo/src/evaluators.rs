@@ -31,6 +31,54 @@ pub(crate) enum PublishEvaluatorOutcome {
     Skipped(EvaluatorState),
 }
 
+/// Source publication uses the same deterministic writer as the standalone
+/// package command, including its companion limits and no-overwrite contract.
+pub(crate) async fn package_local(
+    context: &Context,
+    evaluator_path: PathBuf,
+    profile: String,
+    limits: crate::evaluator_package::PackageLimits,
+    output: PathBuf,
+) -> anyhow::Result<(crate::evaluator_package::PackageSummary, PathBuf)> {
+    let wasm = context.wasm().await?.clone();
+    let companion = context.companions();
+    let assets = context.dataset_limits().assets;
+    tokio::task::spawn_blocking(move || {
+        crate::evaluator_companions::check_destination(&output)?;
+        let (component, files, cases) =
+            wasm.prepare_packaging(evaluator_path.clone(), profile, limits)?;
+        let stage = cases
+            .map(|decl| {
+                crate::evaluator_companions::stage(
+                    &evaluator_path,
+                    &output,
+                    decl,
+                    &files,
+                    companion,
+                    assets,
+                )
+            })
+            .transpose()?;
+        let summary = crate::evaluator_package::write_package(
+            &output,
+            crate::evaluator_package::PackageInput {
+                name: component.name,
+                version: component.version,
+                description: component.description,
+                tags: component.tags,
+                metadata: component.metadata,
+                abi: component.abi,
+                wasm: component.wasm_bytes,
+            },
+            files,
+            limits,
+            stage,
+        )?;
+        Ok::<_, anyhow::Error>((summary, output))
+    })
+    .await?
+}
+
 /// Publish the exact archive supplied by an operator. Source and portable
 /// directories are packaged into a private canonical archive first.
 pub(crate) async fn publish_vigilo_evaluator(
@@ -45,37 +93,20 @@ pub(crate) async fn publish_vigilo_evaluator(
         EvaluatorClient::operator_with_limits(context.clone(), namespace, limits).await?;
     let scratch = tempfile::tempdir()?;
     let path = if evaluator_path.is_dir() {
-        let wasm = context.wasm().await?.clone();
-        let output = scratch.path().join("package.tar.gz");
-        tokio::task::spawn_blocking(move || {
-            let (component, files) = wasm.prepare_evaluator(evaluator_path, profile, limits)?;
-            crate::evaluator_package::write(
-                &output,
-                crate::evaluator_package::PackageInput {
-                    name: component.name,
-                    version: component.version,
-                    description: component.description,
-                    tags: component.tags,
-                    metadata: component.metadata,
-                    abi: component.abi,
-                    wasm: component.wasm_bytes,
-                },
-                files,
-                limits,
-            )?;
-            Ok::<_, anyhow::Error>(output)
-        })
-        .await??
+        package_local(
+            context,
+            evaluator_path,
+            profile,
+            limits,
+            scratch.path().join("package.tar.gz"),
+        )
+        .await?
+        .1
     } else {
         evaluator_path
     };
-    let file = tokio::fs::File::open(path).await?;
-    anyhow::ensure!(
-        file.metadata().await?.is_file(),
-        "evaluator archive must be a regular file"
-    );
     let prepared = publisher
-        .prepare_package(file, &tokio_util::sync::CancellationToken::new())
+        .prepare_local_package(&path, &tokio_util::sync::CancellationToken::new())
         .await?;
     Ok(publisher
         .publish(prepared.with_signature(signature))

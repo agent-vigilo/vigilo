@@ -103,9 +103,9 @@ suite, including shared assets. A cases-only edit changes the fingerprint
 and requires a new release version.
 
 **Anyone with the companion can read expected answers.** Keep confidential
-examples in a separate dataset. Registry publication and the official release
-job accept standalone archives only. They reject a package that depends on
-a companion.
+examples in a separate dataset. Use the signed archive and its adjacent
+companion directory for registry publication. A presigned archive upload
+and the official collection job accept standalone archives only.
 
 The local check reports `signature_verified: false` unless you supply a
 trusted public key, the namespace and the signature from the next section.
@@ -150,6 +150,35 @@ For library callers, pass `PreparedPackage::archive_blake3()` and the
 evaluator ID to `PublisherSignature::signing_payload` to build the signed
 statement. Use `package_fingerprint()` for logical package identity across
 equivalent archives.
+
+### Publish and browse case collections
+
+Run the same signing and publication commands above. Keep the archive and
+its `.cases/` directory together until publication succeeds. If a transfer
+stops, repeat the command with the same files, caller and registry. Vigilo
+rechecks the package and reuses verified batches for up to 24 hours by
+default. No collection appears until the entire release commits.
+
+Use the exact release ID and a collection name from the list.
+
+```bash
+id=acme/my-evaluator:0.1.0
+vigilo evaluator "$id" show
+vigilo evaluator "$id" collection list --limit 10
+vigilo evaluator "$id" collection baseline show
+vigilo evaluator "$id" collection baseline case list --limit 10
+```
+
+If a collection name matches a command, use `--name`, as in
+`vigilo evaluator "$id" collection --name list show`.
+
+Pass `--cursor` with the returned `next` value to continue the same list
+as the same caller. A page contains up to 20 items. Case ordinals start
+at zero within each collection. Listings show case IDs and task types.
+Inputs, answers, source paths and media stay out of discovery.
+
+Deprecated and yanked versions include a warning. Disabled and removed
+versions are unavailable for collection discovery.
 
 ### Package Limits
 

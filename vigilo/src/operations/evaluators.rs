@@ -6,6 +6,8 @@
 //! Bounded metadata pages never load Wasm. Blocking compilation/execution hold
 //! shared admission, never SQL connections, and install no interface process state.
 mod assets;
+mod collections;
+pub use collections::*;
 mod db;
 mod http;
 mod publication_signatures;
@@ -64,6 +66,7 @@ pub use crate::{
     evaluator_companions::{
         CompanionLimits,
         LocalSignature,
+        TransferLimits,
         verify_local_package,
     },
     evaluator_package::PackageLimits,
@@ -75,6 +78,8 @@ pub use crate::{
 pub struct Options {
     pub wasm: super::WasmOptions,
     pub package_limits: PackageLimits,
+    pub companions: CompanionLimits,
+    pub assets: crate::operations::datasets::AssetLimits,
     pub http: crate::evaluator_http::transport::Limits,
     /// TLS and trust policy for host-authorized evaluator tests.
     pub http_tls: Option<Arc<crate::tls::ClientPolicy>>,
@@ -89,6 +94,7 @@ struct Runtime {
     http_permits: Arc<tokio::sync::Semaphore>,
     registry_id: tokio::sync::OnceCell<Uuid>,
     registry_protected: tokio::sync::OnceCell<()>,
+    suite_protected: tokio::sync::OnceCell<()>,
 }
 impl Runtime {
     async fn registry_storage(&self) -> anyhow::Result<&RegistryBinding> {
@@ -157,6 +163,7 @@ pub struct PreparedPackage {
     archive_blake3: blake3::Hash,
     authorization: Option<publication_signatures::Authorization>,
     package_fingerprint: String,
+    suite: Option<crate::evaluator_companions::VerifiedSuite>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl PreparedPackage {
@@ -225,6 +232,10 @@ fn namespace(value: &str) -> Result<(), Error> {
 }
 fn runtime(options: Options, cli: Option<Context>) -> Result<Arc<Runtime>, Error> {
     options
+        .companions
+        .validate(options.assets)
+        .map_err(|_| Error::InvalidConfiguration("invalid evaluator companion limits"))?;
+    options
         .package_limits
         .validate()
         .map_err(|_| Error::InvalidConfiguration("invalid evaluator package limits"))?;
@@ -248,6 +259,7 @@ fn runtime(options: Options, cli: Option<Context>) -> Result<Arc<Runtime>, Error
         http_permits: Arc::new(tokio::sync::Semaphore::new(64)),
         registry_id: Default::default(),
         registry_protected: Default::default(),
+        suite_protected: Default::default(),
     }))
 }
 /// Bound the complete short SQL operation, including pool waits and rollback.
@@ -327,6 +339,8 @@ impl EvaluatorClient {
             runtime: runtime(
                 Options {
                     package_limits,
+                    companions: context.companions(),
+                    assets: context.dataset_limits().assets,
                     ..Default::default()
                 },
                 Some(context),
@@ -370,6 +384,36 @@ impl EvaluatorClient {
         reader: R,
         cancel: &CancellationToken,
     ) -> Result<PreparedPackage, Error> {
+        self.prepare_input(reader, None, cancel).await
+    }
+
+    /// Prepare a trusted local archive and its adjacent case directory. Remote
+    /// request bodies must never select paths in the host filesystem.
+    pub async fn prepare_local_package(
+        &self,
+        path: &std::path::Path,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedPackage, Error> {
+        if !tokio::fs::symlink_metadata(path)
+            .await
+            .map_err(|e| Error::Dependency(e.into()))?
+            .is_file()
+        {
+            return Err(Error::InvalidInput("expected a regular evaluator archive"));
+        }
+        let dir = crate::evaluator_companions::sidecar(path).map_err(Error::Dependency)?;
+        let file = tokio::fs::File::open(path)
+            .await
+            .map_err(|e| Error::Dependency(e.into()))?;
+        self.prepare_input(file, Some(dir), cancel).await
+    }
+
+    async fn prepare_input<R: tokio::io::AsyncRead + Unpin + Send>(
+        &self,
+        reader: R,
+        dir: Option<std::path::PathBuf>,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedPackage, Error> {
         use tokio::io::{
             AsyncReadExt,
             AsyncWriteExt,
@@ -408,8 +452,29 @@ impl EvaluatorClient {
         out.flush().await.map_err(|e| Error::Dependency(e.into()))?;
         drop(out);
         let wasm = self.runtime.wasm().await.map_err(Error::Dependency)?;
+        let companions = self.runtime.options.companions;
+        let assets = self.runtime.options.assets;
         let work = tokio::task::spawn_blocking(move || {
-            let mut verified = crate::evaluator_package::load_archive(file.reopen()?, limits)?;
+            let mut verified = crate::evaluator_package::decode(file.reopen()?, limits)?;
+            let suite = match (&verified.summary.cases, dir) {
+                (Some(summary), Some(dir)) => {
+                    Some(crate::evaluator_companions::VerifiedSuite::prepare(
+                        &dir,
+                        summary,
+                        &verified.files,
+                        companions,
+                        assets,
+                    )?)
+                }
+                (Some(_), None) => {
+                    anyhow::bail!("archive-only publication cannot retain bundled cases")
+                }
+                (None, Some(dir)) => {
+                    crate::evaluator_companions::require_absent(&dir)?;
+                    None
+                }
+                (None, None) => None,
+            };
             let files = verified.take_served_files();
             let component = wasm.prepare_portable(verified.input)?;
             Ok::<_, anyhow::Error>(PreparedPackage {
@@ -420,6 +485,7 @@ impl EvaluatorClient {
                 archive_blake3,
                 authorization: None,
                 package_fingerprint: verified.summary.fingerprint,
+                suite,
                 _permit: permit,
             })
         });

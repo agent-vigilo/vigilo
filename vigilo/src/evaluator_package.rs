@@ -378,6 +378,7 @@ fn verify(
 
 /// Writes the already-prepared, canonical artifact without mutating its bytes.
 /// No existing output is replaced, including when validation or writing fails.
+#[cfg(test)]
 pub(crate) fn write(
     path: &Path,
     input: PackageInput,

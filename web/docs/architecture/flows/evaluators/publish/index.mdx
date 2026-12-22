@@ -29,8 +29,10 @@ is rejected.
 `vigilo evaluator package` performs local preparation and writes a deterministic
 portable archive without contacting the database. For declared case collections
 it writes the companion first and commits the archive last. Local verification
-reconstructs the inventory and checks the exact volume bytes. The registry
-rejects companion-dependent archives before release activation. See
+reconstructs the inventory and checks the exact volume bytes. For a signed archive with a companion, the publisher
+checks the namespace key, stages verified volumes and records case index
+pages. It rechecks the key at commit and activates the entire suite with
+its release. Archive-only readers reject incomplete suites. See
 [Publishing Evaluators](/docs/guides/publishing) for commands and package layout.
 
 ## Execution Flow

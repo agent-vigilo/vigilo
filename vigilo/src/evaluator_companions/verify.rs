@@ -163,7 +163,8 @@ pub(super) fn check(
     docs: &evaluator_package::Files,
     limits: CompanionLimits,
     assets: AssetLimits,
-) -> Result<()> {
+    index: Option<&mut BufWriter<File>>,
+) -> Result<Vec<Member>> {
     limits.validate(assets)?;
     ensure!(
         fs::symlink_metadata(dir)?.is_dir(),
@@ -180,6 +181,18 @@ pub(super) fn check(
         ensure!(total <= limits.total_bytes, "companion exceeds total_bytes");
     }
     exact_layout(dir, &tables)?;
+    let mut members = vec![Member {
+        name: "inventory.jsonl".into(),
+        bytes: summary.inventory_bytes,
+        digest: blake3::Hash::from_hex(&summary.inventory_blake3)?,
+    }];
+    for v in &tables.volumes {
+        members.push(Member {
+            name: format!("volumes/{}", v.name()?),
+            bytes: v.bytes,
+            digest: blake3::Hash::from_hex(&v.blake3)?,
+        });
+    }
     let mut decl = Declarations {
         collections: summary
             .collections
@@ -211,11 +224,11 @@ pub(super) fn check(
         docs,
         limits,
         assets,
-        None,
+        pack::Output::Verify(index),
     )?;
     ensure!(
         &rebuilt == summary,
         "noncanonical companion or summary mismatch"
     );
-    Ok(())
+    Ok(members)
 }

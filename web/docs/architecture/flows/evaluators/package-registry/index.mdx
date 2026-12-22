@@ -22,8 +22,9 @@ hosts can also open a presigned-upload publisher through
 The host authenticates the caller and authorizes the bound publication
 namespace before deriving a caller handle with `user(UserContext)`. The
 publisher uses the registry database and a private S3-compatible bucket. The
-database stores only release metadata, the exact archive digest and size, and
-verified references for the Wasm, README, and supporting files. Published
+database stores release metadata, the archive digest and size, case index
+pages and verified references for the Wasm, README, supporting files and
+case companions. Published
 archives are retained indefinitely.
 
 Standalone processes can use `VIGILO_EVALUATOR_REGISTRY_ENDPOINT` for a
@@ -61,6 +62,31 @@ The registry retains publication evidence for contained versions.
 Direct publication computes the archive's BLAKE3 digest while receiving it
 into private scratch. The registry verifies the stored archive against that
 digest before committing the release.
+
+For [bundled cases](../../../../guides/publishing.mdx#publish-and-browse-case-collections),
+use `EvaluatorClient::prepare_local_package` with a trusted local path, attach
+the publisher signature and call `publish`. Never accept a host path from a
+remote caller. The reader-only and presigned paths cannot supply companions.
+
+The publisher checks the signature before storing objects and again at
+activation. Checkpoints bind the caller, registry, storage, evaluator ID
+and exact archive digest. The publisher records up to 16 object receipts
+at a time. It indexes case UUIDs and task types in pages of 256. A release
+transaction verifies coverage and schedules renewal of every pinned version.
+Failed attempts remain invisible.
+
+`inspect` reports collection and case totals. `list_collections`,
+`inspect_collection` and `list_collection_cases` recheck release visibility
+and return immutable pins. Case listing seeks at most two adjacent index
+pages. A cursor binds the caller, release, fingerprint and selection.
+Discovery reads no object bodies. README routes only resolve documentation
+members, even when a caller knows a suite path.
+
+Configure row policies on `evaluator_package_releases` and
+`evaluator_suite_pages` for authorized readers. Publishers also need
+row-protected access to `evaluator_suite_stages`. Scope staging to the
+caller and expose committed pages only through visible releases.
+Keep cleanup authority separate from publisher roles.
 
 `begin_upload` looks up the version with one indexed query. A matching
 fingerprint returns the committed release. A mismatch returns a conflict.
@@ -126,7 +152,7 @@ claims protect every release object, including those of hidden versions.
 
 For abandoned uploads, the marker identifies the archive or connection probe.
 Before writing Wasm and numbered files, the publisher records the attempt path
-and file count in `members.json`. Cleanup checks each listed key against this
+and counts of documentation and companion objects in `members.json`. Cleanup checks each listed key against this
 inventory and keeps it until the extracted files are gone. An unknown key,
 missing proof or denied deletion leaves the marker for retry. Investigate
 repeated failures before resuming cleanup.

@@ -9,6 +9,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 enum AttemptKind {
+    Suite,
     Package,
     Probe,
 }
@@ -17,6 +18,9 @@ impl Extraction {
     fn owns(&self, name: &str) -> bool {
         match name {
             "evaluator.wasm" | "members.json" => true,
+            _ if name.starts_with("cases/") => name[6..].parse::<usize>().is_ok_and(|i| {
+                self.companions <= 8193 && i < self.companions && name == format!("cases/{i:05}")
+            }),
             _ => name
                 .strip_prefix("files/")
                 .and_then(|number| number.parse::<usize>().ok())
@@ -236,7 +240,11 @@ impl RegistryCleanup {
                 && marker.publish_before < attempt.reclaim_after - 60,
             "invalid registry cleanup marker"
         );
-        Ok(AttemptKind::Package)
+        Ok(if marker.suite {
+            AttemptKind::Suite
+        } else {
+            AttemptKind::Package
+        })
     }
 
     /// Listing locates candidates only. The marker owns the exact probe or
@@ -251,7 +259,7 @@ impl RegistryCleanup {
         let (mut keys, mut more) = self.storage.s3.registry_list(&prefix, None, limit).await?;
         let primary = match kind {
             AttemptKind::Probe => "probe",
-            AttemptKind::Package => "package.tar.gz",
+            AttemptKind::Suite | AttemptKind::Package => "package.tar.gz",
         };
         if keys
             .iter()
@@ -259,7 +267,7 @@ impl RegistryCleanup {
         {
             return Ok((keys, more));
         }
-        anyhow::ensure!(matches!(kind, AttemptKind::Package), "unknown probe object");
+        anyhow::ensure!(!matches!(kind, AttemptKind::Probe), "unknown probe object");
         let inventory = format!("{prefix}members.json");
         let bytes = self
             .storage
@@ -267,7 +275,11 @@ impl RegistryCleanup {
             .registry_read(&inventory, MARKER_LIMIT)
             .await?;
         let extraction: Extraction = serde_json::from_slice(&bytes)?;
-        anyhow::ensure!(extraction.prefix == prefix, "foreign extraction inventory");
+        anyhow::ensure!(
+            extraction.prefix == prefix
+                && (matches!(kind, AttemptKind::Suite) == (extraction.companions > 0)),
+            "foreign extraction inventory"
+        );
         for key in &keys {
             let name = key
                 .strip_prefix(&prefix)
@@ -308,6 +320,25 @@ impl RegistryCleanup {
                 return Ok(());
             }
         }
+        if !published && matches!(kind, AttemptKind::Suite) {
+            // A failed sweep keeps the marker. Bound database cleanup too.
+            let pool = self.database.pool().await?;
+            let removed = sqlx::query(
+                "DELETE FROM evaluator_suite_pages WHERE ctid IN
+                (SELECT ctid FROM evaluator_suite_pages WHERE attempt_id=$1 LIMIT 256)",
+            )
+            .bind(attempt.id)
+            .execute(pool)
+            .await?
+            .rows_affected();
+            if removed == 256 {
+                return Ok(());
+            }
+            sqlx::query("DELETE FROM evaluator_suite_stages WHERE attempt_id=$1")
+                .bind(attempt.id)
+                .execute(pool)
+                .await?;
+        }
         *remaining -= 1;
         s3.registry_delete(&[self.storage.marker(attempt)]).await?;
         outcome.deleted_keys += 1;
@@ -317,5 +348,27 @@ impl RegistryCleanup {
             outcome.reclaimed_attempts += 1;
         }
         Ok(())
+    }
+}
+
+#[test]
+fn companion_cleanup_requires_exact_numbered_members() {
+    let proof = Extraction {
+        prefix: "fixture".into(),
+        files: 1,
+        companions: 2,
+    };
+    for key in ["cases/00000", "cases/00001", "files/0000", "members.json"] {
+        assert!(proof.owns(key))
+    }
+    for key in [
+        "cases/00002",
+        "cases/001",
+        "cases/+0001",
+        "cases/../00000",
+        "cases/00001/other",
+        "files/0001",
+    ] {
+        assert!(!proof.owns(key))
     }
 }

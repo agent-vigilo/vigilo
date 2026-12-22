@@ -1,7 +1,7 @@
 flowchart TD
     Published[Published version] --> Hide[Hide version and append audit event]
     Hide --> Block[Block new downloads, tests and plans]
-    Hide --> Keep[Retain archive, Wasm, files and signatures]
+    Hide --> Keep[Retain archive, Wasm, files, case companions and signatures]
     Keep --> Pinned[Existing plans can finish staging]
     Keep --> Renew[Continue renewing the pinned versions]
     Keep --> Results[Completed results and scorecards remain readable]

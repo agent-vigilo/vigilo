@@ -792,7 +792,11 @@ impl SuiteValidation {
             files: Vec::new(),
         })
     }
-    pub fn push(&mut self, source: Value, bindings: Vec<assets::Binding>) -> Result<String> {
+    pub fn push(
+        &mut self,
+        source: Value,
+        bindings: Vec<assets::Binding>,
+    ) -> Result<(String, Vec<u8>)> {
         ensure!(
             source.get("schema").and_then(Value::as_str) != Some("vigilo/dataset-upload/v1"),
             "unexpected upload header"
@@ -808,11 +812,18 @@ impl SuiteValidation {
         let bytes = serde_json::to_vec(&record)?.len();
         // All UUIDs have the same encoded width. Only measure the header here.
         CaseSegmentBuilder::check_single(case.id, self.count, bytes, &FormatLimits::default())?;
-        self.quota.add(bytes + 21)?;
+        // Charge the discovery index at authoring and registry admission alike.
+        ensure!(
+            case.task_type.len() <= 256,
+            "task type longer than 256 bytes"
+        );
+        let mut row = serde_json::to_vec(&(case.id, &case.task_type))?;
+        row.push(b'\n');
+        self.quota.add(bytes + 21 + row.len())?;
         self.ids.write_all(case.id.as_bytes())?;
         self.ids.write_all(&self.count.to_be_bytes())?;
         self.count = self.count.checked_add(1).context("case count overflow")?;
-        Ok(case.task_type)
+        Ok((case.task_type, row))
     }
     pub fn end_file(&mut self, path: &str) {
         self.files.push(SourceFile {

@@ -6,6 +6,7 @@
 
 mod cleanup;
 mod persistence;
+mod suites;
 
 use std::{
     collections::BTreeMap,
@@ -436,6 +437,8 @@ impl EvaluatorService {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Marker {
+    #[serde(default)]
+    suite: bool,
     key: String,
     evaluator: String,
     fingerprint: String,
@@ -453,6 +456,8 @@ struct Marker {
 struct Extraction {
     prefix: String,
     files: usize,
+    #[serde(default)]
+    companions: usize,
 }
 
 impl Marker {
@@ -556,26 +561,40 @@ impl PackageRegistry {
             archive_bytes: prepared.archive_bytes,
         };
         registry.validate(&request)?;
+        let digest = prepared.archive_blake3.to_hex().to_string();
+        if prepared.suite.is_some() {
+            registry
+                .check_suite_authority(&authorization, &request, &digest)
+                .await?;
+        }
         if let Some(release) = registry.existing(&request).await? {
             return Ok(Publication {
                 evaluator: release.evaluator,
                 reused: true,
             });
         }
-        tokio::time::timeout(PUBLISH_BUDGET, async {
-            let (attempt, marker) = registry
-                .record_attempt(&request)
+        let (attempt, publish_before) = if let Some(suite) = &prepared.suite {
+            registry.resume_suite(&request, &digest, suite).await?
+        } else {
+            let (a, m) = tokio::time::timeout(PUBLISH_BUDGET, registry.record_attempt(&request))
                 .await
+                .map_err(|e| Error::Dependency(e.into()))?
                 .map_err(Error::Dependency)?;
+            (a, m.publish_before)
+        };
+        let PreparedPackage {
+            file,
+            component,
+            files,
+            archive_blake3,
+            suite,
+            _permit,
+            ..
+        } = prepared;
+        let member_count = suite.as_ref().map_or(0, |s| s.members.len());
+        let mut release = tokio::time::timeout(PUBLISH_BUDGET, async {
+            Self::check_publication_window(publish_before)?;
             let key = format!("{}package.tar.gz", registry.storage.objects(attempt));
-            let PreparedPackage {
-                file,
-                component,
-                files,
-                archive_blake3,
-                _permit,
-                ..
-            } = prepared;
             let revision = registry
                 .storage
                 .s3
@@ -589,32 +608,51 @@ impl PackageRegistry {
                 blake3: archive_blake3.to_hex().to_string(),
                 media_type: "application/gzip".into(),
             };
-            let release = registry
+            registry
                 .store_release(
                     &request,
                     attempt,
-                    marker.publish_before,
+                    publish_before,
                     archive,
-                    component,
-                    files,
+                    (component, files, member_count),
                 )
-                .await?;
-            let inserted = registry
-                .commit(attempt, marker.publish_before, &release, &authorization)
-                .await?;
-            let evaluator = if inserted {
-                registry.clear_marker(attempt).await;
-                release.evaluator
-            } else {
-                registry.recover(&request).await?.evaluator
-            };
-            Ok(Publication {
-                evaluator,
-                reused: !inserted,
-            })
+                .await
         })
         .await
-        .map_err(|error| Error::Dependency(error.into()))?
+        .map_err(|e| Error::Dependency(e.into()))??;
+        if let Some(s) = &suite {
+            registry
+                .transfer_suite(
+                    attempt,
+                    publish_before,
+                    s,
+                    &authorization,
+                    &request,
+                    &digest,
+                )
+                .await?;
+            release.evaluator.collection_count = s.summary.collections.len() as i32;
+            release.evaluator.case_count = s.summary.collections.iter().map(|c| c.case_count).sum();
+        }
+        let inserted = registry
+            .commit(
+                attempt,
+                publish_before,
+                &release,
+                &authorization,
+                suite.as_ref().map(|s| &s.summary),
+            )
+            .await?;
+        let evaluator = if inserted {
+            registry.clear_marker(attempt).await;
+            release.evaluator
+        } else {
+            registry.recover(&request).await?.evaluator
+        };
+        Ok(Publication {
+            evaluator,
+            reused: !inserted,
+        })
     }
 
     fn validate(&self, request: &PackageUploadRequest) -> Result<(), Error> {
@@ -696,10 +734,20 @@ impl PackageRegistry {
         &self,
         request: &PackageUploadRequest,
     ) -> anyhow::Result<(UploadAttempt, Marker)> {
+        self.record_until(request, PUBLISH_LIFETIME.as_secs(), false)
+            .await
+    }
+    async fn record_until(
+        &self,
+        request: &PackageUploadRequest,
+        lifetime: u64,
+        suite: bool,
+    ) -> anyhow::Result<(UploadAttempt, Marker)> {
         let now = Utc::now().timestamp();
-        let publish_before = now + PUBLISH_LIFETIME.as_secs() as i64;
+        let publish_before = now + lifetime as i64;
         let attempt = self.attempt(publish_before);
         let marker = Marker {
+            suite,
             key: self.storage.marker(attempt),
             evaluator: request.evaluator.to_string(),
             fingerprint: request.fingerprint.clone(),
@@ -776,6 +824,7 @@ impl PackageRegistry {
                 marker.publish_before,
                 &release,
                 &Authorization::Publisher(signature.clone()),
+                None,
             )
             .await?
         {
@@ -866,8 +915,14 @@ impl PackageRegistry {
         .await
         .map_err(|e| Error::Dependency(e.into()))??;
         let (component, files, _permit) = prepared;
-        self.store_release(request, attempt, publish_before, archive, component, files)
-            .await
+        self.store_release(
+            request,
+            attempt,
+            publish_before,
+            archive,
+            (component, files, 0),
+        )
+        .await
     }
 
     async fn store_release(
@@ -876,8 +931,7 @@ impl PackageRegistry {
         attempt: UploadAttempt,
         publish_before: i64,
         archive: PackageObject,
-        component: Component,
-        files: evaluator_package::Files,
+        (component, files, companions): (Component, evaluator_package::Files, usize),
     ) -> Result<PackageRelease, Error> {
         if !(1..=MAX_WASM_ARTIFACT_BYTES).contains(&(component.wasm_bytes.len() as u64)) {
             return Err(Error::InvalidInput(
@@ -889,6 +943,7 @@ impl PackageRegistry {
         let inventory = serde_json::to_vec(&Extraction {
             prefix: prefix.clone(),
             files: files.len(),
+            companions,
         })
         .map_err(|e| Error::Dependency(e.into()))?;
         self.storage
@@ -1048,6 +1103,8 @@ fn descriptor(id: Uuid, identity: &EvaluatorId, component: Component) -> (Descri
     (
         Descriptor {
             id,
+            collection_count: 0,
+            case_count: 0,
             namespace: identity.namespace.clone(),
             name: component.name,
             version: component.version,

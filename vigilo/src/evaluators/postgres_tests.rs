@@ -139,3 +139,215 @@ async fn portable_publication_matches_source_and_preserves_conflict_guards(pool:
         .close()
         .await;
 }
+
+/// Fail after the object receipts are durable, retry the same signed bytes,
+/// then discover across an index boundary with the object server shut down.
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn companion_publication_is_atomic_resumable_and_indexed(pool: PgPool) -> anyhow::Result<()> {
+    use crate::{
+        evaluator_companions,
+        evaluator_package::companions::{
+            Collection,
+            Declarations,
+        },
+        operations::evaluators::{
+            EvaluatorId,
+            PageLimits,
+            State,
+            test_storage,
+        },
+    };
+    let storage = test_storage::Storage::start().await?;
+    let context = Context::new(
+        database::Config::new(
+            pool.connect_options().to_url_lossy().to_string(),
+            5,
+            std::time::Duration::from_secs(10),
+            database::CircuitBreakerConfig::default(),
+            database::PlacementConfig::default_single_database(),
+        ),
+        None,
+        wasm::Config::default(),
+        OutputFormat::Json,
+    )
+    .with_evaluator_registry(storage.binding.clone());
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../evaluators/sentiment-basic-en");
+    let (component, files) =
+        context
+            .wasm()
+            .await?
+            .prepare_evaluator(source, "release".into(), Default::default())?;
+    let id = EvaluatorId::parse(&format!("vigilo/{}:{}", component.name, component.version))?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("scorer.tar.gz");
+    let collections = ["baseline", "edge"].map(|name| Collection {
+        name: name.into(),
+        description: None,
+        files: vec![format!("{name}.jsonl")],
+    });
+    std::fs::write(dir.path().join("private.png"), b"opaque")?;
+    let mut ids = vec![];
+    for (c, count) in collections.iter().zip([258, 3]) {
+        let mut rows = String::new();
+        for _ in 0..count {
+            let uuid = uuid::Uuid::now_v7();
+            ids.push(uuid);
+            rows.push_str(&serde_json::json!({"id":uuid,"input":uuid,"task_type":"classification","expected":"secret-answer","assets":{"input":{"sample":{"path":"private.png","media_type":"image/png"}}}}).to_string());
+            rows.push('\n');
+        }
+        std::fs::write(dir.path().join(&c.files[0]), rows)?;
+    }
+    let staged = evaluator_companions::stage(
+        dir.path(),
+        &path,
+        Declarations {
+            collections: collections.into(),
+        },
+        &files,
+        Default::default(),
+        Default::default(),
+    )?;
+    evaluator_package::write_package(
+        &path,
+        PackageInput {
+            name: component.name,
+            version: component.version,
+            description: component.description,
+            tags: component.tags,
+            metadata: component.metadata,
+            abi: component.abi,
+            wasm: component.wasm_bytes,
+        },
+        files,
+        Default::default(),
+        Some(staged),
+    )?;
+    let client = EvaluatorClient::operator(context.clone(), "vigilo").await?;
+    let signer = publisher_fixture::Signer::register(&pool, "vigilo").await?;
+    let proof = signer.sign(&id, &std::fs::read(&path)?)?;
+    let publish = || {
+        publish_vigilo_evaluator(
+            &context,
+            path.clone(),
+            "release".into(),
+            Default::default(),
+            "vigilo",
+            proof.clone(),
+        )
+    };
+    let limits = PageLimits::new(1, 4096)?;
+    sqlx::query("ALTER TABLE evaluator_suite_pages ADD CONSTRAINT interrupt CHECK(kind<>'cases')")
+        .execute(&pool)
+        .await?;
+    let error = publish().await.unwrap_err();
+    assert!(format!("{error:#?}").contains("interrupt"), "{error:#?}");
+    assert!(client.inspect(&id).await.is_err());
+    assert!(client.list_collections(&id, limits, None).await.is_err());
+    let attempt: uuid::Uuid =
+        sqlx::query_scalar("SELECT attempt_id FROM evaluator_suite_pages WHERE kind='objects'")
+            .fetch_one(&pool)
+            .await?;
+    sqlx::query("ALTER TABLE evaluator_suite_pages DROP CONSTRAINT interrupt")
+        .execute(&pool)
+        .await?;
+    let published = publish().await?;
+    assert_eq!(published.evaluator.id, attempt);
+    assert_eq!(published.evaluator.case_count, 261);
+    assert!(publish().await?.reused);
+    let pins: i64 = sqlx::query_scalar("SELECT count(*) FROM storage_retention WHERE source='release' AND owner_id=$1 AND object_key LIKE '%/cases/%'")
+        .bind(attempt)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(pins, 4);
+    assert!(
+        sqlx::query("DELETE FROM evaluator_suite_pages WHERE attempt_id=$1")
+            .bind(attempt)
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    drop(storage);
+    test_storage::check_discovery_access(&pool, &id).await?;
+    assert_eq!(client.inspect(&id).await?.collection_count, 2);
+    let first = client.list_collections(&id, limits, None).await?;
+    assert_eq!(first.items[0].name, "baseline");
+    let second = client
+        .list_collections(&id, limits, first.next.as_deref())
+        .await?;
+    assert_eq!(second.items[0].name, "edge");
+    assert!(second.next.is_none());
+    assert_eq!(
+        client
+            .inspect_collection(&id, "edge")
+            .await?
+            .collection
+            .case_count,
+        3
+    );
+    assert!(
+        client
+            .list_collection_cases(&id, "baseline", limits, first.next.as_deref())
+            .await
+            .is_err()
+    );
+    let mut cursor = None;
+    let mut actual = Vec::new();
+    loop {
+        let page = client
+            .list_collection_cases(
+                &id,
+                "baseline",
+                PageLimits::new(17, 8192)?,
+                cursor.as_deref(),
+            )
+            .await?;
+        let json = serde_json::to_string(&page)?;
+        assert!(!json.contains("private.png") && !json.contains("secret-answer"));
+        for row in page.items {
+            assert_eq!(row.ordinal, actual.len());
+            actual.push(row.id);
+        }
+        let Some(next) = page.next else { break };
+        if cursor.is_none() {
+            assert!(
+                client
+                    .list_collection_cases(&id, "edge", limits, Some(&next))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                client
+                    .list_collection_cases(&id, "baseline", limits, Some(&format!("{next}0")))
+                    .await
+                    .is_err()
+            );
+        }
+        cursor = Some(next);
+    }
+    assert_eq!(actual, ids[..258]);
+    assert_eq!(
+        client
+            .list_collection_cases(&id, "edge", limits, None)
+            .await?
+            .items[0]
+            .id,
+        ids[258]
+    );
+    for state in [
+        State::Deprecated,
+        State::Yanked,
+        State::Disabled,
+        State::Removed,
+    ] {
+        client.set_state(&id, state, Some("fixture".into())).await?;
+        let result = client.list_collections(&id, limits, None).await;
+        if matches!(state, State::Disabled | State::Removed) {
+            assert!(result.is_err())
+        } else {
+            assert!(result?.release.warning.is_some())
+        }
+    }
+    context.dbr().await?.control().await?.close().await;
+    Ok(())
+}

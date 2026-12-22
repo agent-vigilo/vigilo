@@ -69,6 +69,7 @@ impl Media {
 }
 
 struct Suite<'a> {
+    index: Option<&'a mut BufWriter<File>>,
     vols: Volumes<'a>,
     opener: Opener,
     media: Media,
@@ -134,8 +135,10 @@ impl Suite<'_> {
     fn row(&mut self, raw: &[u8], owner: usize) -> Result<String> {
         let source = strict_json(raw)?;
         let bindings = assets::resolve(&source, self.asset_limits, |p, t| self.asset(p, t, owner))?;
-        let task = self.validation.push(source, bindings)?;
-        ensure!(task.len() <= 256, "task type longer than 256 bytes");
+        let (task, row) = self.validation.push(source, bindings)?;
+        if let Some(index) = &mut self.index {
+            index.write_all(&row)?;
+        }
         Ok(task)
     }
 
@@ -242,13 +245,17 @@ impl Piece {
     }
 }
 
+pub(super) enum Output<'a> {
+    Directory(&'a Path),
+    Verify(Option<&'a mut BufWriter<File>>),
+}
 pub(super) fn build(
     opener: Opener,
     decl: &Declarations,
     docs: &evaluator_package::Files,
     limits: CompanionLimits,
     asset_limits: AssetLimits,
-    out: Option<&Path>,
+    output: Output,
 ) -> Result<Summary> {
     ensure!(
         (1..=64).contains(&decl.collections.len()),
@@ -270,7 +277,12 @@ pub(super) fn build(
             );
         }
     }
+    let (out, index) = match output {
+        Output::Directory(p) => (Some(p), None),
+        Output::Verify(i) => (None, i),
+    };
     let mut suite = Suite {
+        index,
         vols: Volumes {
             limits,
             out,

@@ -17,7 +17,7 @@ sequenceDiagram
         Vigilo->>Vigilo: Package a canonical portable archive
     end
     Vigilo->>Vigilo: Verify package identity, files and exact Wasm ABI
-    break Archive requires case companions
+    break Missing or invalid companion
         Vigilo-->>User: Reject incomplete publication
     end
     Vigilo->>DB: Look up exact version and logical fingerprint
@@ -29,6 +29,11 @@ sequenceDiagram
     else Version available
         Vigilo->>Objects: Record upload attempt
         Vigilo->>Objects: Store and verify exact archive, Wasm and files
+        opt Signed case suite
+            Vigilo->>DB: Check active key and locate caller-bound checkpoints
+            Vigilo->>Objects: Upload missing volumes and verify retained versions
+            Vigilo->>DB: Checkpoint object batches and ordinal pages
+        end
         Vigilo->>DB: Lock active key, verify signature and atomically commit release and evidence
         opt Concurrent version publication
             Vigilo->>DB: Recheck exact version and fingerprint

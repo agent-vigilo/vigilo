@@ -102,6 +102,24 @@ count and byte budgets together. Verification uses the signed packing
 settings within local limits. Allow temporary disk for the expanded case
 and media bytes, validation files and one volume at a time.
 
+### Registry transfers
+
+Use `[runtime.evaluator.companions.transfer]` to tune signed publication.
+The same settings are available through `evaluators::Options.companions.transfer`.
+Reserve at least `concurrency × max(volume_bytes, inventory_bytes)` for
+temporary transfer files. A retry verifies local bytes again. The registry
+keeps the original expiry when a transfer resumes.
+
+| Field | Default | Maximum | Scope |
+| --- | ---: | ---: | --- |
+| `concurrency` | 4 | 8 | Simultaneous object transfers |
+| `buffer_bytes` | 262144 | 1048576 | Streaming buffer per transfer |
+| `disk_bytes` | 1073741824 | 8589934592 | Combined transfer scratch budget |
+| `attempts` | 3 | 8 | Attempts including the first |
+| `idle_seconds` | 15 | 120 | Wait for the next verification read |
+| `request_seconds` | 120 | 600 | Upload and readback timeout per attempt |
+| `staging_seconds` | 86400 | 604800 | Time to resume the same publication |
+
 ## Post-quantum example
 
 This example uses hybrid key exchange or better with ML-DSA-87 certificates for agent, evaluator, and credential-service HTTPS. It requires strict `cnsa2` on RabbitMQ and the two storage bindings. Set `MESSAGING_URL` to an `amqps://` URL. Set `DATABASE_URL` to a PostgreSQL URL with `sslmode=verify-full` and `sslrootcert` pointing to the database CA bundle.

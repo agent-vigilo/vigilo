@@ -40,6 +40,7 @@ placement owns.
 | 0056 | Verified object versions and immutable storage transfer receipts |
 | 0057 | Placement-local retention, publication coverage and renewal checkpoints |
 | 0058 | Bounded archive inventories for immutable dataset asset trees |
+| 0059 | Evaluator case summaries, staging, verified index pages and retained companion versions |
 
 ## Record protection
 

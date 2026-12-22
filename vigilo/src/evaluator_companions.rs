@@ -41,7 +41,10 @@ use inventory::{
     Tables,
     Volume,
 };
-pub use limits::CompanionLimits;
+pub use limits::{
+    CompanionLimits,
+    TransferLimits,
+};
 use limits::{
     MIB,
     framed,
@@ -121,7 +124,7 @@ fn validate_path(path: &str, docs: &evaluator_package::Files) -> Result<()> {
     Ok(())
 }
 
-fn sidecar(path: &Path) -> Result<PathBuf> {
+pub(crate) fn sidecar(path: &Path) -> Result<PathBuf> {
     let mut name = path
         .file_name()
         .context("missing evaluator archive name")?
@@ -130,7 +133,7 @@ fn sidecar(path: &Path) -> Result<PathBuf> {
     Ok(path.with_file_name(name))
 }
 
-fn require_absent(path: &Path) -> Result<()> {
+pub(crate) fn require_absent(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
@@ -165,7 +168,14 @@ pub(crate) fn stage(
         .context("create new .cases directory")?;
     fs::create_dir(dir.path().join("volumes"))?;
     let opener = Opener::new(Root::Manifest, &source.join(evaluator_package::MANIFEST))?;
-    let summary = pack::build(opener, &decl, docs, limits, assets, Some(dir.path()))?;
+    let summary = pack::build(
+        opener,
+        &decl,
+        docs,
+        limits,
+        assets,
+        pack::Output::Directory(dir.path()),
+    )?;
     Ok((dir, summary))
 }
 /// Caller-pinned publisher key for offline checks. Registry authorization
@@ -222,7 +232,7 @@ pub fn verify_local_package(
     drop(package.input);
     let dir = sidecar(path)?;
     if let Some(summary) = &package.summary.cases {
-        verify::check(&dir, summary, &package.files, companions, assets)?;
+        verify::check(&dir, summary, &package.files, companions, assets, None)?;
     } else {
         require_absent(&dir)?;
     }
@@ -231,3 +241,47 @@ pub fn verify_local_package(
 
 #[cfg(test)]
 mod tests;
+
+/// Only local publication retains an index. The caller cannot choose registry
+/// keys or inject receipts. Reopened files are checked again before upload.
+pub(crate) struct VerifiedSuite {
+    pub summary: Summary,
+    pub members: Vec<Member>,
+    pub index: File,
+    root: std::sync::Mutex<Opener>,
+}
+pub(crate) struct Member {
+    pub name: String,
+    pub bytes: u64,
+    pub digest: blake3::Hash,
+}
+impl VerifiedSuite {
+    pub fn open(&self, ordinal: usize) -> Result<Box<dyn Read + Send>> {
+        let member = self
+            .members
+            .get(ordinal)
+            .context("missing companion member")?;
+        self.root
+            .lock()
+            .map_err(|_| anyhow::anyhow!("companion root unavailable"))?
+            .read(&member.name, false)
+    }
+    pub fn prepare(
+        dir: &Path,
+        summary: &Summary,
+        docs: &evaluator_package::Files,
+        limits: CompanionLimits,
+        assets: AssetLimits,
+    ) -> Result<Self> {
+        let mut index = std::io::BufWriter::new(tempfile::tempfile()?);
+        let members = verify::check(dir, summary, docs, limits, assets, Some(&mut index))?;
+        index.rewind()?;
+        let root = Opener::new(Root::Manifest, &dir.join("inventory.jsonl"))?;
+        Ok(Self {
+            summary: summary.clone(),
+            members,
+            index: index.into_inner().map_err(|e| e.into_error())?,
+            root: std::sync::Mutex::new(root),
+        })
+    }
+}

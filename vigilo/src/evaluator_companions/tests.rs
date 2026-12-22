@@ -345,10 +345,17 @@ fn companion_limits_apply_at_write_and_read_boundaries() -> Result<()> {
         total_bytes: 1040 * GIB,
         max_volumes: 8192,
         max_groups: 512,
+        transfer: TransferLimits {
+            disk_bytes: 8 * GIB,
+            ..Default::default()
+        },
     };
     max.validate(AssetLimits::MAX)?;
     let value = serde_json::to_value(max)?;
     for (name, limit) in value.as_object().unwrap() {
+        if name == "transfer" {
+            continue;
+        }
         for bad in [0, limit.as_u64().unwrap() + 1] {
             let mut overrides = value.clone();
             overrides[name] = json!(bad);
@@ -519,5 +526,44 @@ fn conflicting_types_and_unsafe_or_overlapping_files_never_commit() -> Result<()
     .unwrap_err();
     assert!(format!("{err:#}").contains("overlaps case file"));
     assert!(!output.exists() && !sidecar(&output)?.exists());
+    Ok(())
+}
+
+#[test]
+fn publication_limits_reject_overflow_and_insufficient_scratch() -> Result<()> {
+    use limits::GIB;
+    let max = TransferLimits {
+        concurrency: 8,
+        buffer_bytes: 1048576,
+        disk_bytes: 8 * GIB,
+        attempts: 8,
+        idle_seconds: 120,
+        request_seconds: 600,
+        staging_seconds: 604800,
+    };
+    let mut limits = CompanionLimits {
+        transfer: max,
+        volume_bytes: GIB,
+        inventory_bytes: GIB,
+        ..Default::default()
+    };
+    limits.validate(AssetLimits::MAX)?;
+    let raw = serde_json::to_value(max)?;
+    for (name, value) in raw.as_object().unwrap() {
+        for invalid in [0, value.as_u64().unwrap() + 1] {
+            let mut changed = raw.clone();
+            changed[name] = json!(invalid);
+            limits.transfer = serde_json::from_value(changed)?;
+            assert!(
+                limits.validate(AssetLimits::MAX).is_err(),
+                "{name}={invalid}"
+            );
+        }
+    }
+    limits.transfer = max;
+    limits.transfer.disk_bytes -= 1;
+    assert!(limits.validate(AssetLimits::MAX).is_err());
+    limits.inventory_bytes = u64::MAX;
+    assert!(limits.validate(AssetLimits::MAX).is_err());
     Ok(())
 }

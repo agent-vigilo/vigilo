@@ -231,3 +231,79 @@ fn retained_upload_decodes_only_exact_framed_payload() {
     assert!(decode_chunks(&body[..body.len() - 1], 3).is_err());
     assert!(decode_chunks(b"4\r\nab", 4).is_err());
 }
+
+/// Use a restricted read-only database identity and two authorized actors.
+/// The pool has a single connection so caller identity leaks are observable.
+pub(crate) async fn check_discovery_access(
+    pool: &sqlx::PgPool,
+    id: &super::EvaluatorId,
+) -> Result<()> {
+    use super::{
+        Error,
+        PageLimits,
+        UserClient,
+        UserContext,
+        Uuid,
+        assets,
+    };
+    let a = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
+    let b = UserContext::new(a.tenant_id(), Uuid::now_v7()).unwrap();
+    let denied = UserContext::new(Uuid::now_v7(), a.actor_id()).unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY reader ON evaluators FOR SELECT TO pg_read_all_data USING (current_setting('vigilo.tenant_id',true)='{}');
+        CREATE POLICY reader ON evaluator_package_releases FOR SELECT TO pg_read_all_data USING(true);
+        CREATE POLICY reader ON evaluator_suite_pages FOR SELECT TO pg_read_all_data USING(kind='cases');", a.tenant_id())))
+        .execute(pool)
+        .await?;
+    let login = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|c, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE pg_read_all_data").execute(c).await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await?;
+    let root = UserClient::from_fixed_pools(login.clone(), "primary".into(), Default::default());
+    let service = root.evaluators("vigilo", Default::default()).await?;
+    let limits = PageLimits::new(1, 4096)?;
+    let client = service.user(a);
+    let first = client.list_collections(id, limits, None).await?;
+    let rows = client
+        .list_collection_cases(id, "baseline", limits, None)
+        .await?;
+    assert!(matches!(
+        service
+            .user(b)
+            .list_collections(id, limits, first.next.as_deref())
+            .await,
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        service
+            .user(b)
+            .list_collection_cases(id, "baseline", limits, rows.next.as_deref())
+            .await,
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        service
+            .user(denied)
+            .inspect_collection(id, "baseline")
+            .await,
+        Err(Error::EvaluatorNotFound(_))
+    ));
+    sqlx::raw_sql("ALTER POLICY reader ON evaluator_package_releases USING(false)")
+        .execute(pool)
+        .await?;
+    assert!(matches!(
+        client
+            .list_collection_cases(id, "baseline", limits, rows.next.as_deref())
+            .await,
+        Err(Error::EvaluatorNotFound(_))
+    ));
+    login.close().await;
+    assets::check_private_members(pool, id).await?;
+    Ok(())
+}

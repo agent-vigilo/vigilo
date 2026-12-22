@@ -97,7 +97,8 @@ impl Command {
             self,
             Self::Evaluator(evaluators::CanonicalCommand {
                 command: evaluators::SubCommand::Package { .. }
-                    | evaluators::SubCommand::Verify { .. }
+                    | evaluators::SubCommand::Verify { .. },
+                ..
             }) | Self::Evaluators(evaluators::Command {
                 command: Some(
                     evaluators::SubCommand::Package { .. } | evaluators::SubCommand::Verify { .. }
@@ -436,6 +437,7 @@ mod tests {
                 "publisher-keys",
                 "evict",
                 "show",
+                "collection",
                 "search",
                 "test",
                 "restore",
@@ -515,6 +517,21 @@ mod tests {
 
     #[test]
     fn canonical_evaluator_requires_an_explicit_operation() {
+        for args in [
+            "show",
+            "collection list --limit 1",
+            "collection baseline show",
+            "collection --name list show",
+            "collection --name case case list",
+            "collection baseline case list --cursor next",
+        ] {
+            TestCli::try_parse_from(
+                ["vigilo", "evaluator", "vigilo/test:1.0.0"]
+                    .into_iter()
+                    .chain(args.split_whitespace()),
+            )
+            .unwrap();
+        }
         assert!(TestCli::try_parse_from(["vigilo", "evaluator"]).is_err());
         assert!(TestCli::try_parse_from(["vigilo", "evaluators"]).is_ok());
     }

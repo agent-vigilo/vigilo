@@ -91,6 +91,8 @@ impl From<State> for crate::models::evaluator::EvaluatorState {
 /// Verified registry metadata; artifact bytes are loaded only for execution.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Descriptor {
+    pub collection_count: i32,
+    pub case_count: i32,
     pub id: Uuid,
     pub namespace: String,
     pub name: String,
@@ -117,6 +119,8 @@ impl From<crate::models::evaluator::Evaluator> for Descriptor {
     fn from(e: crate::models::evaluator::Evaluator) -> Self {
         Self {
             id: e.id,
+            collection_count: 0,
+            case_count: 0,
             namespace: e.namespace,
             name: e.name,
             version: e.version,
