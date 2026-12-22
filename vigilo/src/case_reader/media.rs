@@ -8,8 +8,8 @@ use std::{
 };
 
 use tokio::sync::{
+    OwnedSemaphorePermit,
     Semaphore,
-    SemaphorePermit,
 };
 
 use super::*;
@@ -82,17 +82,17 @@ impl Limits {
 /// Shared by all shard and run contexts of one worker.
 pub(super) struct BudgetPool {
     limits: Limits,
-    attempts: Semaphore,
-    memory: Semaphore,
-    disk: Semaphore,
+    attempts: Arc<Semaphore>,
+    memory: Arc<Semaphore>,
+    disk: Arc<Semaphore>,
 }
 impl BudgetPool {
     pub(super) fn new(limits: Limits) -> Self {
         Self {
             limits,
-            attempts: Semaphore::new(limits.max_media_attempts),
-            memory: Semaphore::new(limits.memory_bytes as usize),
-            disk: Semaphore::new(limits.spool_bytes as usize),
+            attempts: Arc::new(Semaphore::new(limits.max_media_attempts)),
+            memory: Arc::new(Semaphore::new(limits.memory_bytes as usize)),
+            disk: Arc::new(Semaphore::new(limits.spool_bytes as usize)),
         }
     }
 }
@@ -184,33 +184,75 @@ impl Pinned {
     }
 }
 
-// The content interface stays internal until the HTTP and evaluator adapters
-// can request their own authorized selections. Planning rejects media meanwhile.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Validate the complete set of required inputs at admission and dispatch.
+/// Repeated multipart fields share one grant. Context is never implicit.
+pub(crate) fn selection<'a>(
+    harness: &'a vigilo::invocation::profile::Harness,
+    bindings: &[Binding],
+) -> Result<Vec<(&'a str, &'a str)>> {
+    let mut selected = Vec::new();
+    if let Some(request) = harness.request() {
+        for (role, name) in request.assets() {
+            let binding = bindings
+                .iter()
+                .find(|b| b.role == role && b.name == name)
+                .context("harness.request selects an asset missing from this case")?;
+            if let vigilo::invocation::payload::Request::Generic {
+                media_type: Some(media),
+                source: Some(_),
+                ..
+            } = request
+            {
+                ensure!(
+                    media.eq_ignore_ascii_case("application/octet-stream")
+                        || media.eq_ignore_ascii_case(&binding.media_type),
+                    "raw request media type differs from case asset"
+                );
+            }
+            if !selected.contains(&(role, name)) {
+                selected.push((role, name));
+            }
+        }
+    }
+    ensure!(
+        bindings
+            .iter()
+            .filter(|b| b.role == "input")
+            .all(|b| selected.contains(&("input", b.name.as_str()))),
+        "harness.request must select every input asset"
+    );
+    Ok(selected)
+}
+
+impl Pinned {
+    pub(crate) fn bindings(&self) -> &[Binding] {
+        &self.bindings
+    }
+}
+
 mod attempt {
     use super::*;
 
     enum Body {
-        Memory(Vec<u8>),
+        Memory(bytes::Bytes),
         Disk(AssetSpool),
     }
-    pub(crate) struct Prepared<'a> {
-        grants: Vec<&'a Binding>,
-        bodies: BTreeMap<&'a str, Body>,
-        _permits: [SemaphorePermit<'a>; 3],
+    pub(crate) struct Prepared {
+        grants: Vec<Binding>,
+        bodies: BTreeMap<String, Body>,
+        _permits: [OwnedSemaphorePermit; 3],
     }
-    impl Prepared<'_> {
-        /// Each read starts at byte zero. The borrow prevents a reader outliving
-        /// its attempt and no object key or sibling member is available.
+    impl Prepared {
+        /// Reopen only the granted member at byte zero. The HTTP body keeps
+        /// this preparation alive until its final reader is dropped.
         pub(crate) async fn reader(
             &self,
             role: &str,
             name: &str,
-        ) -> Result<(&Binding, Box<dyn tokio::io::AsyncRead + Send + Unpin + '_>)> {
+        ) -> Result<(&Binding, Box<dyn tokio::io::AsyncRead + Send + Unpin>)> {
             let grant = self
                 .grants
                 .iter()
-                .copied()
                 .find(|b| b.role == role && b.name == name)
                 .context("asset outside attempt selection")?;
             let body = self
@@ -220,10 +262,30 @@ mod attempt {
             Ok((
                 grant,
                 match body {
-                    Body::Memory(bytes) => Box::new(std::io::Cursor::new(bytes.as_slice())),
+                    Body::Memory(bytes) => Box::new(std::io::Cursor::new(bytes.clone())),
                     Body::Disk(file) => Box::new(file.reader().await?),
                 },
             ))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::agent_client::files::Assets for Prepared {
+        fn info(&self, role: &str, name: &str) -> Option<(&str, u64)> {
+            self.grants
+                .iter()
+                .find(|b| b.role == role && b.name == name)
+                .map(|b| (b.media_type.as_str(), b.file.byte_length))
+        }
+        async fn open(
+            &self,
+            role: &str,
+            name: &str,
+        ) -> std::io::Result<crate::agent_client::files::Reader> {
+            self.reader(role, name)
+                .await
+                .map(|(_, r)| r)
+                .map_err(|_| std::io::Error::other("verified asset unavailable"))
         }
     }
 
@@ -234,7 +296,7 @@ mod attempt {
             &self,
             selection: &[(&str, &str)],
             cancel: &CancellationToken,
-        ) -> Result<Prepared<'_>> {
+        ) -> Result<Prepared> {
             ensure!(
                 !selection.is_empty() && selection.len() <= self.bindings.len(),
                 "invalid asset selection"
@@ -247,8 +309,8 @@ mod attempt {
                     .iter()
                     .find(|b| b.role == role && b.name == name)
                     .context("asset not bound to case")?;
-                ensure!(!grants.contains(&b), "duplicate asset selection");
-                grants.push(b);
+                ensure!(!grants.contains(b), "duplicate asset selection");
+                grants.push(b.clone());
                 if let Some(length) = needed.insert(b.file.blake3.as_str(), b.file.byte_length) {
                     ensure!(length == b.file.byte_length, "conflicting asset lengths");
                 }
@@ -273,9 +335,9 @@ mod attempt {
                 // Reserve the whole selection in a fixed order before any I/O.
                 // No attempt waits to grow its reservation while holding files.
                 let permits = [
-                    pool.attempts.acquire().await?,
-                    pool.memory.acquire_many(memory).await?,
-                    pool.disk.acquire_many(disk).await?,
+                    pool.attempts.clone().acquire_owned().await?,
+                    pool.memory.clone().acquire_many_owned(memory).await?,
+                    pool.disk.clone().acquire_many_owned(disk).await?,
                 ];
                 let mut bodies = BTreeMap::new();
                 let publication = &self.publication;
@@ -293,7 +355,8 @@ mod attempt {
                                     Budget::standard(),
                                     cancel,
                                 )
-                                .await?,
+                                .await?
+                                .into(),
                         )
                     } else {
                         ensure!(
@@ -310,7 +373,7 @@ mod attempt {
                                 .into_asset_spool(),
                         )
                     };
-                    bodies.insert(digest, body);
+                    bodies.insert(digest.to_owned(), body);
                 }
                 Ok(Prepared {
                     grants,

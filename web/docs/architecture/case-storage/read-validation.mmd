@@ -26,5 +26,8 @@ flowchart TD
     positions -->|"Asset selection"| scope["Check case role, name, owner and pinned catalog"]
     scope --> member["Verify exact packed range or standalone file"]
     member --> reuse["Share verified bytes within this attempt"]
+    reuse --> delivery["Count raw bytes or complete multipart request"]
+    delivery -->|"Within budget"| send["Stream permitted files to the configured endpoint"]
+    delivery -->|"Oversize or invalid"| reject
     scope -->|"Invalid selection or index"| reject
     member -->|"Missing or corrupt"| reject

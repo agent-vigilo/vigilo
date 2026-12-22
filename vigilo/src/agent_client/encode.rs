@@ -35,7 +35,7 @@ fn limit(error: impl std::fmt::Display) -> Failure {
     Failure::terminal(Kind::BodyLimit, error.to_string())
 }
 
-fn select<'a>(
+pub(super) fn select<'a>(
     case: &'a TestCase,
     source: &Selector,
     forward: bool,
@@ -93,7 +93,7 @@ pub(super) fn encode(
     };
     let resolve = |path: &Selector| select(case, path, forward);
     let mut output = limits::Body::new(max);
-    let mut content_type = media.to_owned();
+    let content_type = media.to_owned();
     match (media, mapping) {
         ("application/json", Some(fields)) => {
             let projection = fields.project(
@@ -120,9 +120,7 @@ pub(super) fn encode(
                 serde_json::to_writer(&mut output, selected).map_err(limit)?
             }
         }
-        ("application/x-www-form-urlencoded" | "multipart/form-data", Some(fields)) => {
-            let boundary = (media == "multipart/form-data")
-                .then(|| format!("{:032x}", rand::random::<u128>()));
+        ("application/x-www-form-urlencoded", Some(fields)) => {
             for (i, (key, path)) in fields.iter().enumerate() {
                 let value = resolve(path)
                     .map_err(|e| configuration(&format!("mapping field {i} {e}")))?
@@ -130,24 +128,12 @@ pub(super) fn encode(
                     .ok_or_else(|| {
                         configuration(&format!("mapping field {i} requires a string"))
                     })?;
-                if let Some(boundary) = &boundary {
-                    output.append(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\nContent-Type: text/plain\r\n\r\n").as_bytes()).map_err(limit)?;
-                    output.append(value.as_bytes()).map_err(limit)?;
-                    output.append(b"\r\n").map_err(limit)?;
-                } else {
-                    if i > 0 {
-                        output.append(b"&").map_err(limit)?;
-                    }
-                    form_component(&mut output, key)?;
-                    output.append(b"=").map_err(limit)?;
-                    form_component(&mut output, value)?;
+                if i > 0 {
+                    output.append(b"&").map_err(limit)?;
                 }
-            }
-            if let Some(boundary) = boundary {
-                output
-                    .append(format!("--{boundary}--\r\n").as_bytes())
-                    .map_err(limit)?;
-                content_type = format!("{media}; boundary={boundary}");
+                form_component(&mut output, key)?;
+                output.append(b"=").map_err(limit)?;
+                form_component(&mut output, value)?;
             }
         }
         _ => return Err(configuration("media_type is incompatible with selection")),

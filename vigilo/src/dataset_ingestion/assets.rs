@@ -74,14 +74,6 @@ impl PreparedAssets {
         self.files.is_empty()
     }
 
-    pub(crate) fn require_executable(&self) -> Result<()> {
-        ensure!(
-            self.files.is_empty(),
-            "run planning cannot consume case assets"
-        );
-        Ok(())
-    }
-
     pub(super) fn resolve(
         &mut self,
         source: &serde_json::Value,
@@ -179,10 +171,6 @@ mod catalog;
 pub(super) use catalog::publish;
 
 impl super::Prepared {
-    pub(crate) fn require_executable(&self) -> Result<()> {
-        self.assets.require_executable()
-    }
-
     /// Reuse skips the upload pass, so repeat source verification explicitly.
     pub(crate) async fn verify_assets(&self, cancel: &CancellationToken) -> Result<()> {
         self.assets.revalidate(cancel).await

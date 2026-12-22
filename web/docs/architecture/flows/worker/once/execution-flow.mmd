@@ -71,7 +71,7 @@ sequenceDiagram
                 end
                 Vigilo->>Queue: Hold delivery unacked while chunk is owned
                 opt Inline harness invocation
-                    Vigilo->>Vigilo: Select authorized fields and encode the request within profile and worker limits
+                    Vigilo->>Vigilo: Verify selected files and count the full encoded request within profile and worker limits
                     Vigilo->>Vigilo: Authorize and pin socket addresses when host policy is configured
                     opt Profile references a credential
                         Vigilo->>Credentials: Resolve trusted binding with runtime IDs and destination
@@ -80,7 +80,7 @@ sequenceDiagram
                     alt Request, destination and credential checks succeed
                         Vigilo->>Vigilo: Authenticate HTTPS connection and enforce the agent TLS minimum
                         Vigilo->>Agent: Invoke bounded request with configured credentials and optional attempt header
-                        Note over Vigilo,Agent: Only a participating recipient receives the native envelope. Native calls never follow redirects.
+                        Note over Vigilo,Agent: Only a participating recipient receives the native envelope. Native calls and file uploads never follow redirects.
                         Agent-->>Vigilo: Response headers and encoded body, native trial outcomes include executed agent
                         Vigilo->>Vigilo: Bound decoded bytes and time, check evidence type and spool explicit raw media
                         Vigilo->>Vigilo: Map buffered evidence once and record attempt provenance

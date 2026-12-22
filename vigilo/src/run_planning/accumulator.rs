@@ -118,6 +118,7 @@ impl<'a> Accumulator<'a> {
             "case ordinal gap or overlap"
         );
         let case = record.validate()?;
+        crate::case_reader::media::selection(&self.profile.harness, &record.bindings)?;
         let count = validate_resolved_case(self.profile, &case)?;
         self.evaluator_count = self
             .evaluator_count

@@ -271,3 +271,36 @@ async fn oversized_selection_fails_before_index_reads() -> Result<()> {
     assert!(memory.1.lock().unwrap().is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn agent_selection_requires_all_inputs_and_keeps_context_and_expected_private() -> Result<()>
+{
+    let memory = Memory::default();
+    let f = fixture(&memory, 10, b"first").await;
+    let assets = pinned(&f).await?;
+    let mut bindings = assets.bindings().to_vec();
+    let mut context = bindings[0].clone();
+    context.role = "context".into();
+    bindings.push(context);
+    let harness = |request: serde_json::Value| -> Result<vigilo::invocation::profile::Harness> {
+        Ok(serde_json::from_value(
+            json!({"kind":"direct_probe","completion":{"kind":"inline"},"http":{"url":"https://example.test/upload"},"request":request}),
+        )?)
+    };
+    let text = harness(json!({"source":"input.prompt","media_type":"text/plain"}))?;
+    assert!(media::selection(&text, &bindings).is_err());
+    assert!(media::selection(&text, &bindings[1..])?.is_empty());
+    let multipart = harness(
+        json!({"media_type":"multipart/form-data","mapping":{"a":"assets.input.sample","b":"assets.input.sample"}}),
+    )?;
+    assert_eq!(media::selection(&multipart, &bindings)?, [INPUT]);
+    assert!(media::selection(&multipart, &bindings[1..]).is_err());
+    let raw = harness(json!({"source":"assets.input.sample","media_type":"image/png"}))?;
+    assert!(media::selection(&raw, &bindings).is_err());
+    bindings[0].media_type = "image/png".into();
+    assert_eq!(media::selection(&raw, &bindings)?, [INPUT]);
+    let generic =
+        harness(json!({"source":"assets.input.sample","media_type":"application/octet-stream"}))?;
+    assert_eq!(media::selection(&generic, &bindings)?, [INPUT]);
+    Ok(())
+}

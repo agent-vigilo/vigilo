@@ -55,7 +55,12 @@ impl Coverage {
             invocations: 0,
         })
     }
-    pub fn observe(&mut self, case: &DatasetCase) -> anyhow::Result<()> {
+    pub fn observe(
+        &mut self,
+        case: &DatasetCase,
+        bindings: &[crate::contracts::case_storage::assets::Binding],
+    ) -> anyhow::Result<()> {
+        crate::case_reader::media::selection(&self.profile.harness, bindings)?;
         let count = validate_resolved_case(&self.profile, case)?;
         self.invocations = self
             .invocations
@@ -751,6 +756,7 @@ mod tests {
                 request: None,
                 response: None,
                 forward_case_context: false,
+                forward_context_assets: false,
             },
             case_groups: vec![CaseGroupProfile {
                 id: "classification".to_string(),

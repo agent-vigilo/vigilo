@@ -12,6 +12,7 @@ sequenceDiagram
     Creator->>Control: Atomically record run identity, frozen inputs and execution intent
     loop Verified dataset segments
         Creator->>Objects: Read and verify index and complete case segment
+        Creator->>Creator: Check request selections against case asset bindings
         Creator->>Creator: Map page ordinals to global positions, fold chunk identity and gate counts
         opt Bounded chunk-file group ready
             Creator->>Control: Register every exact key under creation lease

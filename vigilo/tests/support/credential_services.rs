@@ -147,6 +147,7 @@ async fn invoke(
 ) -> anyhow::Result<contracts::evaluator::AgentOutput> {
     agent_client::invoke(
         agent_client::Services {
+            assets: None,
             destination: None,
             resources: None,
             client: &crate::agent_client::transport::Client::new(fixture_tls()),
@@ -574,6 +575,7 @@ async fn usage_is_adapter_specific_and_attempt_ids_stay_internal_by_default() {
         }
         let invocation = agent_client::invoke(
             agent_client::Services {
+                assets: None,
                 destination: None,
                 resources: None,
                 client: &crate::agent_client::transport::Client::new(fixture_tls()),
@@ -949,6 +951,7 @@ async fn chat_routing_preserves_identity_provider_options_and_original_reply() {
     probe.context = Some(json!({"secret":"canary"}));
     let invocation = agent_client::invoke(
         agent_client::Services {
+            assets: None,
             client: &client(),
             destination: None,
             limits: Limits::default(),

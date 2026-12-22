@@ -249,7 +249,10 @@ impl Policy<Body, Failure> for Redirects {
     }
 
     fn clone_body(&self, body: &Body) -> Option<Body> {
-        Some(body.clone())
+        match body {
+            Body::Buffered(b) => Some(Body::Buffered(b.clone())),
+            Body::Stream { .. } => None,
+        }
     }
 }
 

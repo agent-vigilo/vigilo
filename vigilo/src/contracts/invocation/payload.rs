@@ -178,10 +178,45 @@ impl Chat {
     }
 }
 
+impl Selector {
+    /// Only a whole named asset can supply bytes. Descriptors are never selectable.
+    pub fn asset(&self) -> Option<(&str, &str)> {
+        match self.segments() {
+            [Segment::Key(root), Segment::Key(role), Segment::Key(name)]
+                if root == "assets"
+                    && matches!(role.as_str(), "input" | "context")
+                    && crate::contracts::case_storage::assets::valid_name(name) =>
+            {
+                Some((role, name))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Request {
-    pub fn validate(&self, forward: bool) -> Result<()> {
+    /// Enumerate file selections in wire order, including repeated parts.
+    pub fn assets(&self) -> impl Iterator<Item = (&str, &str)> {
+        let (source, mapping) = match self {
+            Self::Generic {
+                source, mapping, ..
+            } => (source.as_ref(), mapping.as_ref()),
+            _ => (None, None),
+        };
+        source
+            .into_iter()
+            .chain(
+                mapping
+                    .into_iter()
+                    .flat_map(|fields| fields.iter().map(|(_, s)| s)),
+            )
+            .filter_map(Selector::asset)
+    }
+
+    pub fn validate(&self, forward: bool, forward_assets: bool) -> Result<()> {
+        let mut uses_context_assets = false;
         let mut uses_context = false;
-        let mut check = |selector: &Selector| -> Result<()> {
+        let mut check = |selector: &Selector, files: bool| -> Result<()> {
             match selector.segments().first() {
                 Some(Segment::Key(k)) if k == "input" => Ok(()),
                 Some(Segment::Key(k)) if k == "context" && forward => {
@@ -189,7 +224,21 @@ impl Request {
                     Ok(())
                 }
                 Some(Segment::Key(k)) if k == "assets" => {
-                    anyhow::bail!("harness.request requires verified case assets")
+                    let (role, _) = selector.asset().ok_or_else(|| {
+                        anyhow::anyhow!("harness.request requires a named input or context asset")
+                    })?;
+                    ensure!(
+                        files,
+                        "harness.request requires raw or multipart delivery for assets"
+                    );
+                    if role == "context" {
+                        ensure!(
+                            forward_assets,
+                            "context assets require forward_context_assets"
+                        );
+                        uses_context_assets = true;
+                    }
+                    Ok(())
                 }
                 _ => anyhow::bail!(
                     "harness.request source is unauthorized (context requires forward_case_context)"
@@ -209,7 +258,7 @@ impl Request {
                         .is_none_or(|m| m == "application/json"),
                     "harness.request.media_type must be application/json for chat"
                 );
-                check(chat.selection()?)?;
+                check(chat.selection()?, false)?;
                 ensure!(
                     chat.max_tokens != Some(0),
                     "harness.request.max_tokens must be positive"
@@ -237,15 +286,24 @@ impl Request {
                     source.is_none() || mapping.is_none(),
                     "harness.request.source conflicts with mapping"
                 );
+                let media = media_type.as_deref().unwrap_or("application/json");
+                let raw = source.as_ref().is_some_and(|s| s.asset().is_some());
                 if let Some(source) = source {
-                    check(source)?
+                    check(source, raw)?;
                 }
                 if let Some(fields) = mapping {
                     for (_, source) in fields.iter() {
-                        check(source)?
+                        check(source, media == "multipart/form-data")?
                     }
                 }
-                match media_type.as_deref().unwrap_or("application/json") {
+                match media {
+                    _ if raw => ensure!(
+                        media_type.is_some()
+                            && valid_media_type(media)
+                            && !media.to_ascii_lowercase().starts_with("multipart/")
+                            && !media.eq_ignore_ascii_case("application/x-www-form-urlencoded"),
+                        "raw assets require an explicit concrete harness.request.media_type"
+                    ),
                     "application/json" => {
                         if let Some(fields) = mapping {
                             fields
@@ -274,6 +332,10 @@ impl Request {
                 }
             }
         }
+        ensure!(
+            !forward_assets || uses_context_assets,
+            "forward_context_assets requires explicit context asset selection"
+        );
         ensure!(
             !forward || uses_context,
             "forward_case_context requires explicit context selection"

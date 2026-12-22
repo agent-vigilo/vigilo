@@ -408,3 +408,50 @@ fn streamed_capture_requires_explicit_raw_inline_media() {
         );
     }
 }
+
+#[test]
+fn asset_selection_is_explicit_and_separate_from_json_context() {
+    let mut doc = json!({"agent":agent(),"harness":{"kind":"direct_probe","http":{"url":"https://example.test/edit"},"completion":{"kind":"inline"}}});
+    let valid = |doc: &serde_json::Value| {
+        serde_json::from_value::<Profile>(doc.clone()).is_ok_and(|p| p.validate(false).is_ok())
+    };
+    doc["harness"]["request"] = json!({"media_type":"image/png","source":"assets.input.source"});
+    assert!(valid(&doc));
+    for media in [
+        "image/*",
+        "multipart/form-data",
+        "application/x-www-form-urlencoded",
+    ] {
+        doc["harness"]["request"]["media_type"] = json!(media);
+        assert!(!valid(&doc));
+    }
+    doc["harness"]["request"] = json!({"media_type":"multipart/form-data","mapping":{"prompt":"input.prompt","image":"assets.input.source"}});
+    assert!(valid(&doc));
+    for selector in [
+        "assets.expected.answer",
+        "assets.input",
+        "assets.input.source.path",
+        "assets.context.guide",
+        "assets.input[0]",
+    ] {
+        doc["harness"]["request"]["mapping"]["extra"] = json!(selector);
+        assert!(!valid(&doc));
+    }
+    doc["harness"]["request"]["mapping"]["extra"] = json!("assets.context.guide");
+    doc["harness"]["forward_case_context"] = json!(true);
+    assert!(!valid(&doc));
+    doc["harness"]["forward_case_context"] = json!(false);
+    doc["harness"]["forward_context_assets"] = json!(true);
+    assert!(valid(&doc));
+    doc["harness"]["http"]["method"] = json!("GET");
+    assert!(!valid(&doc));
+    doc["harness"]["http"]["method"] = json!("POST");
+    for media in [
+        "application/json",
+        "application/x-www-form-urlencoded",
+        "text/plain",
+    ] {
+        doc["harness"]["request"]["media_type"] = json!(media);
+        assert!(!valid(&doc));
+    }
+}

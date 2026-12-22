@@ -100,6 +100,7 @@ async fn documented_requests_match_the_wire_across_attempts() {
             };
             let send = agent_client::invoke(
                 agent_client::Services {
+                    assets: None,
                     client: &client,
                     destination: None,
                     limits: Limits::default(),

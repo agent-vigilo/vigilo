@@ -126,14 +126,7 @@ pub(crate) fn resolve(
             "case asset count exceeds limits"
         );
         for (name, d) in group {
-            ensure!(
-                (1..=64).contains(&name.len())
-                    && name.as_bytes()[0].is_ascii_lowercase()
-                    && name.bytes().all(|b| b.is_ascii_lowercase()
-                        || b.is_ascii_digit()
-                        || b"_-".contains(&b)),
-                "invalid asset name"
-            );
+            ensure!(valid_name(&name), "invalid asset name");
             validate_source_path(&d.path)?;
             ensure!(!d.path.contains('#'), "invalid asset path");
             ensure!(
@@ -165,6 +158,15 @@ pub(crate) fn resolve(
         "unknown or empty case assets"
     );
     Ok(result)
+}
+
+/// A case-local identifier, shared by the declaration and selector contracts.
+pub(crate) fn valid_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
 }
 
 #[cfg(test)]

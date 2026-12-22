@@ -151,7 +151,7 @@ mod tests {
             InputFormat::Yaml,
             &CancellationToken::new(),
             (),
-            |_, _| Ok(()),
+            |_, _, _| Ok(()),
         )
         .await
         .unwrap_err();
@@ -235,7 +235,7 @@ mod tests {
             file.format,
             &cancel,
             cancel.clone(),
-            |token, _| {
+            |token, _, _| {
                 token.cancel();
                 Ok(())
             },
@@ -247,7 +247,7 @@ mod tests {
             file.format,
             &CancellationToken::new(),
             (),
-            |_, _| Ok(()),
+            |_, _, _| Ok(()),
         )
         .await?;
         assert_eq!(inspection.identity.case_count, 3);
@@ -260,7 +260,7 @@ mod tests {
         profile.scorecard.gates[0].tags_all = vec!["missing".into()];
         let case=serde_json::from_value(json!({"id":Uuid::from_u128(1),"task_type":"classification","case_group":profile.case_groups[0].id,"input":{}})).unwrap();
         let mut coverage = Coverage::new(profile).unwrap();
-        coverage.observe(&case).unwrap();
+        coverage.observe(&case, &[]).unwrap();
         assert!(
             coverage
                 .check_gates()

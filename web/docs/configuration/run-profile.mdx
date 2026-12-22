@@ -440,14 +440,54 @@ incompatible types fail the request before it reaches the endpoint.
 | `application/json` (default) | A typed value or up to 128 mapped fields. Objects, arrays, numbers, booleans and null keep their types. Destinations build objects only. Duplicate or overlapping paths are invalid. |
 | `text/plain` | A single string. Omit `source` if the input itself is a string. |
 | `application/x-www-form-urlencoded` | Map literal field names to strings. Spaces encode as `+`. |
-| `multipart/form-data` | Map literal field names to UTF-8 strings. Vigilo generates the boundary. Use printable ASCII names without spaces, quotes or backslashes. |
+| `multipart/form-data` | Map literal field names to UTF-8 strings or named case assets. Vigilo generates the boundary. Use printable ASCII names without spaces, quotes or backslashes. |
 
 Vigilo sets Content-Type and counts the encoded body, including escaping and
-multipart framing, against `http.max_request_bytes`. Selectors cannot read
-files, fetch URLs or expose case IDs, metadata or expected answers.
+multipart framing, against `http.max_request_bytes`. Selectors cannot open arbitrary
+paths, fetch URLs or expose case IDs, metadata or expected answers.
 To send context, set `harness.forward_case_context: true` and explicitly
 select the fields you need, such as `context.locale`. Native submissions
 include the full context when enabled.
+
+### Send case assets
+
+Use a non-native inline Direct Probe with POST. Select every
+[input asset](./dataset-format.mdx#case-assets) by name. For an image
+editor that accepts an instruction and a file, put this under `harness`.
+
+```yaml
+request:
+  media_type: multipart/form-data
+  mapping:
+    prompt: input.prompt
+    image: assets.input.original
+response:
+  media_type: image/png
+```
+
+The endpoint receives two parts named `prompt` and `image`. The file carries
+its declared media type and a generated filename. Dataset paths and storage
+locations stay private. Repeating a selection adds its bytes again to the
+request limit. A missing selection or oversized request stops before sending.
+
+If the endpoint needs a reference file from `assets.context`, set
+`harness.forward_context_assets: true` and add a mapping such as
+`guide: assets.context.orientation`. This permission is independent of
+`forward_case_context`, which controls JSON context. Expected assets and
+unselected context files never go to the agent.
+
+For an endpoint that accepts one file as the entire body, use a single
+`source` with the declared media type or `application/octet-stream`.
+
+```yaml
+request:
+  media_type: image/png
+  source: assets.input.original
+```
+
+The raw body contains only the file bytes. File uploads do not follow
+redirects. Choose [response capture](#explicit-response-contracts)
+separately from the request format.
 
 ### Chat Completions
 

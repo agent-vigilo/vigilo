@@ -1683,28 +1683,34 @@ fn unavailable_postgres_url() -> anyhow::Result<String> {
     Ok(format!("postgres://vigilo@{address}/vigilo"))
 }
 
-fn read_agent_request(stream: &mut impl Read) -> anyhow::Result<String> {
+fn read_agent_bytes(stream: &mut impl Read) -> anyhow::Result<(String, Vec<u8>)> {
     let mut buffer = [0u8; 16 * 1024];
     let mut read = 0;
     loop {
         let count = stream.read(&mut buffer[read..])?;
         anyhow::ensure!(count > 0, "incomplete mock HTTP request");
         read += count;
-        let request = String::from_utf8_lossy(&buffer[..read]);
-        if let Some((head, body)) = request.split_once("\r\n\r\n") {
+        if let Some(end) = buffer[..read].windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = std::str::from_utf8(&buffer[..end])?.to_owned();
             let length = head
                 .lines()
                 .filter_map(|line| line.split_once(':'))
                 .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                .map(|(_, value)| value.trim().parse::<usize>())
+                .map(|(_, v)| v.trim().parse::<usize>())
                 .transpose()?
                 .unwrap_or_default();
-            if body.len() >= length {
-                break;
-            }
+            let start = &buffer[end + 4..read];
+            anyhow::ensure!(start.len() <= length && length <= 5_242_880);
+            let mut body = vec![0; length];
+            body[..start.len()].copy_from_slice(start);
+            stream.read_exact(&mut body[start.len()..])?;
+            return Ok((head, body));
         }
     }
-    Ok(String::from_utf8_lossy(&buffer[..read]).into_owned())
+}
+fn read_agent_request(stream: &mut impl Read) -> anyhow::Result<String> {
+    let (head, body) = read_agent_bytes(stream)?;
+    Ok(format!("{head}\r\n\r\n{}", String::from_utf8(body)?))
 }
 
 /// The fixture profiles never opt in to correlation headers. Native calls
@@ -1737,7 +1743,11 @@ fn check_agent_headers(head: &str, poll: bool) -> anyhow::Result<()> {
 }
 
 fn handle_agent_request(stream: &mut (impl Read + Write)) -> anyhow::Result<()> {
-    let request = read_agent_request(stream)?;
+    let (head, body) = read_agent_bytes(stream)?;
+    if media::echo(&head, &body, stream)? {
+        return Ok(());
+    }
+    let request = format!("{head}\r\n\r\n{}", String::from_utf8(body)?);
     if let Some(ty) = ["application/octet-stream", "image/png", "video/mp4"]
         .into_iter()
         .find(|ty| request.contains(&format!("return {ty}")))

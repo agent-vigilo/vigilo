@@ -31,7 +31,7 @@ use tokio::io::{
 use uuid::Uuid;
 
 fn assert_no_agent_trace(headers: &str) {
-    for line in headers.lines().skip(1) {
+    for line in headers.trim_end().lines().skip(1) {
         let name = line.split_once(':').unwrap().0.to_ascii_lowercase();
         assert!(
             !name.starts_with("x-vigilo-")
@@ -150,7 +150,7 @@ async fn changed_dns_answer_is_checked_before_a_retry_or_credential_lookup() {
             request.push(stream.read_u8().await.unwrap());
         }
         let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
-        assert_no_agent_trace(request.trim_end());
+        assert_no_agent_trace(&request);
         assert!(request.starts_with("get /invoke http/1.1\r\n"));
         assert!(request.contains(&format!("\r\nhost: agent.invalid:{port}\r\n")));
         stream
@@ -423,6 +423,7 @@ async fn invoke_media(
     });
     let result = agent_client::invoke(
         agent_client::Services {
+            assets: None,
             destination: None,
             resources: None,
             client: &client(),
@@ -511,6 +512,7 @@ async fn oversized_request_and_profile_fail_before_connection() {
     };
     let result = agent_client::invoke(
         agent_client::Services {
+            assets: None,
             destination: None,
             resources: None,
             client: &client(),
@@ -545,6 +547,7 @@ async fn oversized_request_and_profile_fail_before_connection() {
         p.harness.http_mut().max_response_bytes = Some(requested);
         let result = agent_client::invoke(
             agent_client::Services {
+                assets: None,
                 destination: None,
                 resources: None,
                 client: &client(),
@@ -585,6 +588,7 @@ async fn response_timeout_remains_enforced_during_body_read() {
     });
     let result = agent_client::invoke(
         agent_client::Services {
+            assets: None,
             destination: None,
             resources: None,
             client: &client(),
@@ -666,6 +670,7 @@ async fn credential_reference_without_provider_fails_closed() {
     let profile = serde_json::from_value(value).unwrap();
     let err = agent_client::invoke(
         agent_client::Services {
+            assets: None,
             destination: None,
             resources: None,
             client: &client(),
@@ -1063,6 +1068,7 @@ async fn timeout_after_remote_acceptance_can_repeat_effects_with_distinct_attemp
             for (index, attempt) in attempts.iter().enumerate() {
                 let result = agent_client::invoke(
                     agent_client::Services {
+assets:None,
             destination: None,
             resources: None,client: &client, limits: Limits::default(), credentials: &credentials},
                     run, execution, *attempt, &p, &case(),
@@ -1649,4 +1655,105 @@ async fn streamed_capture_matches_successful_headers_and_preserves_opaque_bytes(
             "{header}"
         );
     }
+}
+
+#[tokio::test]
+async fn raw_asset_retries_start_at_zero_and_never_follow_redirects() {
+    use std::{
+        sync::Arc,
+        time::Duration,
+    };
+
+    use agent_client::{
+        failure::{
+            Failure,
+            Kind,
+        },
+        files::{
+            Assets,
+            Reader,
+        },
+    };
+    use serde_json::json;
+    struct Verified;
+    #[async_trait::async_trait]
+    impl Assets for Verified {
+        fn info(&self, role: &str, name: &str) -> Option<(&str, u64)> {
+            assert_eq!((role, name), ("input", "source"));
+            Some(("image/png", 4))
+        }
+        async fn open(&self, role: &str, name: &str) -> std::io::Result<Reader> {
+            self.info(role, name);
+            Ok(Box::new(std::io::Cursor::new([0, 255, 10, 30])))
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/upload", listener.local_addr().unwrap());
+    let mut p = serde_json::to_value(profile(&url)).unwrap();
+    p["harness"]["request"] = json!({"media_type":"image/png","source":"assets.input.source"});
+    let target: RunProfile = serde_json::from_value(p).unwrap();
+    let client = client();
+    let creds = agent_client::credentials::Provider::default();
+    let probe = case();
+    let invoke = |max_request_bytes| {
+        agent_client::invoke(
+            agent_client::Services {
+                assets: Some(Arc::new(Verified)),
+                destination: None,
+                resources: None,
+                client: &client,
+                credentials: &creds,
+                limits: Limits {
+                    max_request_bytes,
+                    ..Default::default()
+                },
+            },
+            Uuid::nil(),
+            Uuid::nil(),
+            Uuid::now_v7(),
+            &target,
+            &probe,
+        )
+    };
+    let oversize = invoke(3).await.unwrap_err();
+    assert_eq!(
+        oversize.downcast_ref::<Failure>().unwrap().kind,
+        Kind::BodyLimit
+    );
+    // With zero sends on overflow the next accepted connection is the retry fixture.
+    for status in [503, 200, 307] {
+        let serve = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let head = String::from_utf8(read_headers(&mut socket).await).unwrap();
+            assert_no_agent_trace(&head);
+            assert!(head.starts_with("POST /upload HTTP/1.1"));
+            assert!(
+                head.to_ascii_lowercase()
+                    .contains("content-type: image/png\r\n")
+            );
+            assert!(head.to_ascii_lowercase().contains("content-length: 4\r\n"));
+            let mut body = [0; 4];
+            socket.read_exact(&mut body).await.unwrap();
+            assert_eq!(body, [0, 255, 10, 30]);
+            socket.write_all(format!("HTTP/1.1 {status} Test\r\nLocation: {url}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").as_bytes()).await.unwrap();
+        };
+        let (_, result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(serve, invoke(4))
+        })
+        .await
+        .unwrap();
+        if status == 200 {
+            result.unwrap();
+        } else {
+            let err = result.unwrap_err();
+            let failure = err.downcast_ref::<Failure>().unwrap();
+            assert_eq!(failure.http_status, Some(status));
+            assert_eq!(failure.retryable, status == 503);
+        }
+    }
+    let listener = listener.into_std().unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

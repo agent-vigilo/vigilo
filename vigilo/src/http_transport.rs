@@ -76,7 +76,77 @@ use crate::tls::{
     Negotiation,
 };
 
-pub(crate) type Body = Full<Bytes>;
+/// Buffered requests remain replayable for ordinary redirect policy. Streaming
+/// requests own their readers and reservations and cannot be cloned.
+pub(crate) enum Body {
+    Buffered(Full<Bytes>),
+    Stream {
+        chunks: Pin<Box<dyn futures_util::Stream<Item = io::Result<Bytes>> + Send>>,
+        remaining: u64,
+        complete: Arc<std::sync::atomic::AtomicBool>,
+    },
+}
+impl Body {
+    /// An early HTTP success must not authorize scoring an incomplete upload.
+    pub(crate) fn completion(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        match self {
+            Self::Buffered(_) => None,
+            Self::Stream { complete, .. } => Some(complete.clone()),
+        }
+    }
+}
+impl From<Bytes> for Body {
+    fn from(bytes: Bytes) -> Self {
+        Self::Buffered(Full::new(bytes))
+    }
+}
+impl Default for Body {
+    fn default() -> Self {
+        Bytes::new().into()
+    }
+}
+impl hyper::body::Body for Body {
+    type Data = Bytes;
+    type Error = io::Error;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Bytes>, io::Error>>> {
+        match self.as_mut().get_mut() {
+            Self::Buffered(body) => Pin::new(body)
+                .poll_frame(cx)
+                .map_err(|never| match never {}),
+            Self::Stream {
+                chunks,
+                remaining,
+                complete,
+            } => match std::task::ready!(chunks.as_mut().poll_next(cx)) {
+                Some(Ok(bytes)) if bytes.len() as u64 <= *remaining => {
+                    *remaining -= bytes.len() as u64;
+                    if *remaining == 0 {
+                        complete.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    Poll::Ready(Some(Ok(hyper::body::Frame::data(bytes))))
+                }
+                Some(Err(e)) => Poll::Ready(Some(Err(e))),
+                None if *remaining == 0 => Poll::Ready(None),
+                _ => Poll::Ready(Some(Err(io::Error::other("invalid request stream length")))),
+            },
+        }
+    }
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Buffered(b) => b.is_end_stream(),
+            Self::Stream { remaining, .. } => *remaining == 0,
+        }
+    }
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        match self {
+            Self::Buffered(b) => b.size_hint(),
+            Self::Stream { remaining, .. } => hyper::body::SizeHint::with_exact(*remaining),
+        }
+    }
+}
 pub(crate) type Client = HyperClient<Connector, Body>;
 type BoxFuture<T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send>>;
 type Hop = Either<TcpStream, TlsStream<TcpStream>>;

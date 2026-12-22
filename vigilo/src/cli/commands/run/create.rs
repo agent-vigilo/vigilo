@@ -53,7 +53,6 @@ pub(super) async fn exec(
             &cancel,
         )
         .await?;
-        prepared.require_executable()?;
         let binding = owner.binding_hash()?;
         let upload_id = identity_upload_id(id)?;
         let existing = crate::db::workflows::run_plan::load(db, id).await?;

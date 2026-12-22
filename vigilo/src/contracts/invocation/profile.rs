@@ -83,6 +83,8 @@ pub enum Harness {
         executed_agent_source: Option<super::selector::Selector>,
         #[serde(default)]
         forward_case_context: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        forward_context_assets: bool,
     },
     DelegatedTrial {
         #[serde(
@@ -211,6 +213,20 @@ impl Harness {
             } => (http, completion, capabilities),
         };
         http.validate(ceiling)?;
+        let forward_assets = matches!(
+            self,
+            Self::DirectProbe {
+                forward_context_assets: true,
+                ..
+            }
+        );
+        ensure!(
+            !forward_assets || !self.native(),
+            "context assets require a non-native inline Direct Probe"
+        );
+        if self.request().is_some_and(|r| r.assets().next().is_some()) {
+            ensure!(http.method == "POST", "asset delivery requires POST");
+        }
         if let Self::DirectProbe {
             require_executed_agent,
             executed_agent_source,
@@ -252,10 +268,10 @@ impl Harness {
         } = self
         {
             if let Some(request) = self.request() {
-                request.validate(*forward_case_context)?
+                request.validate(*forward_case_context, forward_assets)?
             } else {
                 ensure!(
-                    !forward_case_context,
+                    !forward_case_context && !forward_assets,
                     "forward_case_context requires explicit context selection"
                 )
             }

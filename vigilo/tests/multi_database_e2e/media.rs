@@ -75,17 +75,18 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
     let mut append = fs::OpenOptions::new().append(true).open(system.path())?;
     writeln!(
         append,
-        "\n[runtime.agent.http]\nmax_streamed_response_bytes = 5242880\n[runtime.worker.wasm]\nfuel_per_evaluation = 10000000000\ntimeout_ms = 30000"
+        "\n[runtime.agent.http]\nmax_request_bytes = 5242880\nmax_streamed_response_bytes = 5242880\n[runtime.worker.wasm]\nfuel_per_evaluation = 10000000000\ntimeout_ms = 30000"
     )?;
     cluster.config.system_file = Some(Arc::new(system));
     let dir = tempfile::tempdir()?;
     let config = dir.path().join("System.toml");
     fs::write(
         &config,
-        "[stack]\ntls_minimum='classical12'\n[runtime.agent.http]\nmax_streamed_response_bytes=5242880\n",
+        "[stack]\ntls_minimum='classical12'\n[runtime.agent.http]\nmax_request_bytes=5242880\nmax_streamed_response_bytes=5242880\n",
     )?;
     for (name, media, streamed) in [
         ("small", "application/octet-stream", false),
+        ("buffered", "application/octet-stream", false),
         ("opaque", "application/octet-stream", true),
         ("png", "image/png", true),
         ("mp4", "video/mp4", true),
@@ -110,7 +111,7 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
             &data,
             count,
         )?;
-        if !streamed {
+        if name == "small" {
             use vigilo::operations::{
                 Client,
                 Config,
@@ -153,7 +154,7 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
                 .await?,
             0
         );
-        if !streamed {
+        if name == "small" {
             verify_operator_cleanup(&cluster, run, &attempts[0].0, &data.repeat(count)).await?;
             // Keep the nested storage SDK futures off the test thread stack.
             Box::pin(verify_hidden_release_recovery(
@@ -220,10 +221,38 @@ fn submit(
     let binding = &mut profile["case_groups"][0]["evaluators"][0];
     binding["normalization"] = json!({"method":"binary","false_score":0.0,"true_score":1.0});
     binding["config"] = json!(format!("{media}:{}:{digest}", data.len()));
+    let mut dataset: Value = serde_yaml::from_str(
+        &dataset_yaml(count, CaseMode::Passing)
+            .replace("this is good and reliable", &format!("return {media}")),
+    )?;
+    // Keep the response-only soak campaign independent of request delivery.
+    if matches!(name, "buffered" | "opaque" | "png" | "mp4") {
+        fs::write(directory.join("private-source.bin"), data)?;
+        fs::write(directory.join("private-reference.bin"), b"hidden answer")?;
+        fs::write(directory.join("private-context.bin"), b"allowed guide")?;
+        for case in dataset["cases"].as_array_mut().unwrap() {
+            case["input"] = json!({"prompt":"copy exactly"});
+            case["assets"] = json!({
+                "input":{"original":{"path":"private-source.bin","media_type":media}},
+                "expected":{"reference":{"path":"private-reference.bin","media_type":"application/octet-stream"}},
+                "context":{"orientation":{"path":"private-context.bin","media_type":"application/octet-stream"}}
+            });
+        }
+        let h = &mut profile["harness"];
+        h["request"] = if media == "application/octet-stream" {
+            json!({"source":"assets.input.original","media_type":media})
+        } else {
+            json!({"media_type":"multipart/form-data","mapping":{"file":"assets.input.original","prompt":"input.prompt"}})
+        };
+        if name == "mp4" {
+            h["forward_context_assets"] = json!(true);
+            h["request"]["mapping"]["guide"] = json!("assets.context.orientation");
+        } else if name == "png" {
+            h["forward_context_assets"] = json!(false);
+        }
+    }
     fs::write(&profile_path, serde_yaml::to_string(&profile)?)?;
-    let dataset = dataset_yaml(count, CaseMode::Passing)
-        .replace("this is good and reliable", &format!("return {media}"));
-    fs::write(&dataset_path, dataset)?;
+    fs::write(&dataset_path, serde_yaml::to_string(&dataset)?)?;
     let created = run_vigilo_json(
         &cluster.config,
         PRIMARY_ALIAS,
@@ -646,4 +675,48 @@ async fn verify_storage_transfer(
     .await?;
     assert!(unchanged);
     Ok(())
+}
+
+/// Compare the entire request with the permitted representation, including
+/// all framing. Returning only the matched file makes the Wasm digest check
+/// depend on the actual upload.
+pub(super) fn echo(head: &str, body: &[u8], stream: &mut impl Write) -> anyhow::Result<bool> {
+    let Some(content) = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.trim())
+    else {
+        return Ok(false);
+    };
+    let (media, bytes) = if content == "application/octet-stream" {
+        anyhow::ensure!(body == fixture(content)?);
+        (content, body)
+    } else if let Some(boundary) = content.strip_prefix("multipart/form-data; boundary=") {
+        let media=if body.starts_with(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file\"\r\nContent-Type: image/png").as_bytes()){"image/png"}else{"video/mp4"};
+        let prefix = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file\"\r\nContent-Type: {media}\r\n\r\n"
+        );
+        let mut suffix = String::new();
+        if media == "video/mp4" {
+            suffix.push_str(&format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"guide\"; filename=\"file\"\r\nContent-Type: application/octet-stream\r\n\r\nallowed guide"));
+        }
+        suffix.push_str(&format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\nContent-Type: text/plain\r\n\r\ncopy exactly\r\n--{boundary}--\r\n"));
+        let file = body
+            .strip_prefix(prefix.as_bytes())
+            .and_then(|b| b.strip_suffix(suffix.as_bytes()))
+            .ok_or_else(|| anyhow::anyhow!("unexpected multipart framing or content"))?;
+        anyhow::ensure!(file == fixture(media)?);
+        (media, file)
+    } else {
+        return Ok(false);
+    };
+    anyhow::ensure!(head.starts_with("POST ") && !head.to_ascii_lowercase().contains("x-vigilo-"));
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    )?;
+    stream.write_all(bytes)?;
+    Ok(true)
 }

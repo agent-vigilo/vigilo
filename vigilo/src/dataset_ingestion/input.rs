@@ -301,7 +301,7 @@ fn prepare_sync(
         &limits,
         cancel,
         records.reopen()?,
-        |_| Ok(()),
+        |_, _| Ok(()),
         root,
     )?;
     Ok((records, fields, identity, limits, ids, assets))
@@ -321,7 +321,7 @@ pub(crate) async fn inspect<T: Send + 'static>(
     format: InputFormat,
     cancel: &CancellationToken,
     state: T,
-    visit: fn(&mut T, &DatasetCase) -> Result<()>,
+    visit: fn(&mut T, &DatasetCase, &[assets::Binding]) -> Result<()>,
 ) -> Result<(T, Inspection)> {
     inspect_with_limits(
         path,
@@ -342,23 +342,22 @@ pub(crate) async fn inspect_with_limits<T: Send + 'static>(
     registry: Option<EvaluatorClient>,
     cancel: &CancellationToken,
     mut state: T,
-    visit: fn(&mut T, &DatasetCase) -> Result<()>,
+    visit: fn(&mut T, &DatasetCase, &[assets::Binding]) -> Result<()>,
 ) -> Result<(T, Inspection)> {
     let reservation = reserve(cancel).await?;
     let token = cancel.child_token();
     let _guard = token.clone().drop_guard();
     tokio::task::spawn_blocking(move || {
         let _permit = reservation;
-        let (fields, identity, _ids, assets) = scan(
+        let (fields, identity, _ids, _assets) = scan(
             &path,
             format,
             &limits,
             &token,
             std::io::sink(),
-            |case| visit(&mut state, case),
+            |case, bindings| visit(&mut state, case, bindings),
             Root::Manifest.registry(registry),
         )?;
-        assets.require_executable()?;
         Ok((
             state,
             Inspection {
@@ -385,7 +384,7 @@ fn scan(
     limits: &FormatLimits,
     cancel: &CancellationToken,
     output: impl Write,
-    mut visit: impl FnMut(&DatasetCase) -> Result<()>,
+    mut visit: impl FnMut(&DatasetCase, &[assets::Binding]) -> Result<()>,
     root: Root,
 ) -> Result<(
     DatasetSourceFields,
@@ -521,7 +520,7 @@ fn scan(
         }
         .with_context(location)?;
         let id = case.id;
-        visit(&case).with_context(location)?;
+        visit(&case, &record.bindings).with_context(location)?;
         drop(case);
         let encoded = serde_json::to_vec(&canonical_json(&serde_json::to_value(&record)?))?;
         // Include the segment header and both LF delimiters for a case

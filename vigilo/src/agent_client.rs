@@ -26,6 +26,8 @@ use failure::{
     Kind,
 };
 
+#[path = "agent_client/files.rs"]
+pub(crate) mod files;
 #[path = "agent_client/limits.rs"]
 pub(crate) mod limits;
 
@@ -47,6 +49,7 @@ pub(crate) struct Invocation {
 
 /// Process services used for one invocation; contains no resolved secrets.
 pub(crate) struct Services<'a> {
+    pub(crate) assets: Option<std::sync::Arc<dyn files::Assets>>,
     pub(crate) client: &'a transport::Client,
     pub(crate) destination: Option<&'a destination::Guard>,
     pub(crate) limits: limits::Limits,
@@ -268,6 +271,8 @@ async fn invoke_inner(
             ..
         } => *forward_case_context,
     };
+    let request_profile = run_profile.harness.request();
+    let file_request = request_profile.is_some_and(files::handles);
     let (content_type, request_body) = if run_profile.harness.native() {
         let submission = Submission {
             schema_version: wire::SCHEMA_VERSION.into(),
@@ -284,15 +289,31 @@ async fn invoke_inner(
         (
             "application/json".to_string(),
             limits::serialize(&submission, limits.max_request_bytes)
+                .map(bytes::Bytes::from)
+                .map(transport::Body::from)
                 .map_err(|err| Failure::terminal(Kind::BodyLimit, err))?,
         )
+    } else if let Some(request) = request_profile.filter(|_| file_request) {
+        tokio::time::timeout(
+            Duration::from_secs(u64::from(timeout_secs)),
+            files::encode(
+                request,
+                test_case,
+                forward_context,
+                services.assets,
+                limits.max_request_bytes,
+            ),
+        )
+        .await
+        .map_err(|_| Failure::timeout("asset request preparation timed out"))??
     } else {
-        encode::encode(
+        let (media, bytes) = encode::encode(
             run_profile.harness.request(),
             test_case,
             forward_context,
             limits.max_request_bytes,
-        )?
+        )?;
+        (media, transport::Body::from(bytes::Bytes::from(bytes)))
     };
     let timeout = Duration::from_secs(u64::from(timeout_secs));
     let checked_deadline = tokio::time::Instant::now() + timeout;
@@ -364,8 +385,9 @@ async fn invoke_inner(
     if http.send_attempt_id {
         request = request.header(diagnostics::REQUEST_ID_HEADER, attempt_id.to_string());
     }
+    let upload_complete = request_body.completion();
     let request = request
-        .body(transport::Body::from(bytes::Bytes::from(request_body)))
+        .body(request_body)
         .map_err(|_| Failure::terminal(Kind::Configuration, "invalid agent HTTP request"))?;
     let writer = if let Some(media) = run_profile.harness.streamed_media() {
         let limit = limits
@@ -383,13 +405,23 @@ async fn invoke_inner(
         None
     };
     observation.start_http();
-    let response = if run_profile.harness.native() {
+    let response = if run_profile.harness.native() || file_request {
         client.execute_once(request, deadline).await?
     } else {
         client.execute(request, deadline).await?
     };
     let status = response.status();
     observation.data.http_status = Some(status.as_u16());
+    if status.is_success()
+        && upload_complete.is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire))
+    {
+        return Err(Failure::terminal(
+            Kind::InvalidResponse,
+            "agent responded before request body completed",
+        )
+        .with_status(status.as_u16())
+        .into());
+    }
     observation.data.tls = response
         .extensions()
         .get::<crate::tls::Negotiation>()

@@ -914,6 +914,7 @@ async fn evaluate_case_execution(
     evaluator_bindings: &[EvaluatorBinding],
     aggregation: &AggregationSettings,
     allocation: &AttemptAllocation,
+    cancel: &tokio_util::sync::CancellationToken,
 ) -> CaseExecutionOutcome {
     let runtime_started = Instant::now();
     let execution_id = allocation.execution_id;
@@ -975,8 +976,28 @@ async fn evaluate_case_execution(
                     run_profile.harness.is_inline(),
                     "deferred submission requires a delivery adapter"
                 );
+                let mut assets: Option<std::sync::Arc<dyn agent_client::files::Assets>> = None;
+                if let Some(pinned) = &case.assets {
+                    let selection = crate::case_reader::media::selection(
+                        &run_profile.harness,
+                        pinned.bindings(),
+                    )?;
+                    if !selection.is_empty() {
+                        assets = Some(std::sync::Arc::new(
+                            Box::pin(pinned.prepare(&selection, cancel))
+                                .await
+                                .map_err(|_| {
+                                    agent_client::failure::Failure::network(
+                                        "case asset preparation failed",
+                                        None,
+                                    )
+                                })?,
+                        ));
+                    }
+                }
                 let invocation = agent_client::invoke(
                     agent_client::Services {
+                        assets,
                         client: context.http().await?,
                         destination: context.agent_destination(),
                         limits: context.agent_http_limits(),
@@ -1512,7 +1533,10 @@ pub(crate) async fn process_case_batch_execution(
     let evaluation_plans_by_case = cases
         .iter()
         .map(|case| {
-            anyhow::ensure!(case.assets.is_none(), "case asset delivery is unavailable");
+            crate::case_reader::media::selection(
+                &run_profile.harness,
+                case.assets.as_ref().map_or(&[][..], |p| p.bindings()),
+            )?;
             evaluation_plan_for_case(run_profile, case)
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -1704,6 +1728,7 @@ pub(crate) async fn process_case_batch_execution(
                         &evaluation_plan.evaluator_bindings,
                         &evaluation_plan.aggregation,
                         allocation,
+                        &control.revoked,
                     )
                     .await
                 } else {
@@ -2213,6 +2238,7 @@ mod tests {
                 request: None,
                 response: None,
                 forward_case_context: false,
+                forward_context_assets: false,
             },
             case_groups: groups,
         }

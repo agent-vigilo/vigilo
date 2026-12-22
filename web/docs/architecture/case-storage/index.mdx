@@ -317,8 +317,10 @@ before releasing data.
 Two names can share verified bytes within an attempt. Each reader has its
 own position and can access only a selected role and name. Dropping the
 attempt releases its [worker budgets](../../configuration/system-toml.mdx#case-asset-limits)
-and temporary files. [Run planning](../../configuration/dataset-format.mdx#case-assets)
-rejects asset-bearing datasets because agent and evaluator delivery is unavailable.
+and temporary files. For [agent delivery](../../configuration/run-profile.mdx#send-case-assets),
+only selected inputs and explicitly authorized context enter the request.
+The worker counts all selected bytes and multipart framing before sending.
+A retry opens fresh readers for the same pinned publication.
 
 ### Publication and activation
 
