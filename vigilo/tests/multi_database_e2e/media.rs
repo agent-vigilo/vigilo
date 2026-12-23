@@ -4,8 +4,9 @@
 
 use super::*;
 
-/// A stored DEFLATE stream keeps the generated PNG above the buffered limit.
-fn png() -> anyhow::Result<Vec<u8>> {
+/// Use stored DEFLATE blocks for predictable size and optional ancillary padding.
+fn png(side: u32, target: Option<usize>) -> anyhow::Result<Vec<u8>> {
+    use anyhow::Context;
     use flate2::{
         Compression,
         Crc,
@@ -21,16 +22,24 @@ fn png() -> anyhow::Result<Vec<u8>> {
         out.extend_from_slice(&crc.sum().to_be_bytes());
     }
     let mut image = b"\x89PNG\r\n\x1a\n".to_vec();
-    let side = 1200u32;
     let mut header = side.to_be_bytes().repeat(2);
     header.extend_from_slice(&[8, 2, 0, 0, 0]);
     chunk(&mut image, b"IHDR", &header);
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+    let mut row = vec![0; 3 * side as usize];
     for y in 0..side {
         encoder.write_all(&[0])?;
-        encoder.write_all(&[y as u8; 3600])?;
+        row.fill(y as u8);
+        encoder.write_all(&row)?;
     }
     chunk(&mut image, b"IDAT", &encoder.finish()?);
+    if let Some(bytes) = target {
+        // Two 12-byte chunk envelopes remain, including IEND.
+        let padding = bytes
+            .checked_sub(image.len() + 24)
+            .context("PNG target too small")?;
+        chunk(&mut image, b"vpAg", &vec![0; padding]);
+    }
     chunk(&mut image, b"IEND", &[]);
     Ok(image)
 }
@@ -38,7 +47,7 @@ fn png() -> anyhow::Result<Vec<u8>> {
 pub(super) fn fixture(media: &str) -> anyhow::Result<Vec<u8>> {
     match media {
         "application/octet-stream" => Ok(vec![0, 255, 42, 10]),
-        "image/png" => png(),
+        "image/png" => png(1200, None),
         "video/mp4" => Ok(video::clip(4_194_304)),
         _ => anyhow::bail!("unknown media fixture"),
     }
@@ -114,6 +123,16 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
         &config,
         "[stack]\ntls_minimum='classical12'\n[runtime.agent.http]\nmax_request_bytes=5242880\nmax_streamed_response_bytes=5242880\n",
     )?;
+    if std::env::var_os("VIGILO_E2E_ASSET_DELIVERY").is_some() {
+        let gateway = std::env::var("VIGILO_E2E_MEDIA_GATEWAY")?;
+        return Box::pin(soak::delivery::qualify(
+            &cluster,
+            &config,
+            dir.path(),
+            &gateway,
+        ))
+        .await;
+    }
     for (name, media, streamed) in [
         ("small", "application/octet-stream", false),
         ("buffered", "application/octet-stream", false),

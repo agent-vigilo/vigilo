@@ -36,6 +36,12 @@ happens when an upload stops, a lease expires or cleanup has to restart.
 [Compare whole packs and ranges](workers.md) for dense, edited and sparse
 reads. See peak memory, request counts and the CLI creation query budgets.
 
+## Agent delivery and response retention
+
+[Compare raw and multipart requests](delivery.md) with one or two copies of
+an asset. See how buffered and streamed capture affect writes and the cost
+of reading one response.
+
 ## CLI publication
 
 [Measure dataset uploads](scale.md) with 30,000 distinct 2 MiB files,

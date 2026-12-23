@@ -28,6 +28,9 @@ use vigilo::operations::{
 
 use super::*;
 
+#[path = "asset_delivery.rs"]
+pub(super) mod delivery;
+
 const CASES: usize = 120;
 const DEADLINE: Duration = Duration::from_secs(300);
 

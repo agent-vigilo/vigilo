@@ -13,9 +13,9 @@ if [[ ${1:-} == --coverage ]]; then
     shift
 fi
 
-unset VIGILO_E2E_MEDIA_GATEWAY
+unset VIGILO_E2E_MEDIA_GATEWAY VIGILO_E2E_ASSET_DELIVERY
 case "${1:-}" in
-    media-soak)
+    media-soak|asset-delivery)
         [[ $# == 1 ]] || exit 2
         selector=(--exact media::raw_media_scores_and_retains_verified_objects)
         ;;
@@ -28,7 +28,7 @@ case "${1:-}" in
         selector=("$1" "$2")
         ;;
     *)
-        echo "Usage: bash scripts/testing/distributed-e2e.sh [--coverage] {all|media-soak|distributed-1|distributed-2|distributed-3|distributed-storage|--exact TEST}" >&2
+        echo "Usage: bash scripts/testing/distributed-e2e.sh [--coverage] {all|media-soak|asset-delivery|distributed-1|distributed-2|distributed-3|distributed-storage|--exact TEST}" >&2
         exit 2
         ;;
 esac
@@ -44,8 +44,8 @@ scratch=$(mktemp -d)
 started=0
 replay=$(printf '%q ' bash scripts/testing/distributed-e2e.sh "${coverage[@]}" "${selector[@]}")
 
-if [[ $1 == media-soak ]]; then
-    replay=$(printf '%q ' bash scripts/testing/distributed-e2e.sh "${coverage[@]}" media-soak)
+if [[ $1 == media-soak || $1 == asset-delivery ]]; then
+    replay=$(printf '%q ' bash scripts/testing/distributed-e2e.sh "${coverage[@]}" "$1")
 fi
 
 cleanup() {
@@ -144,10 +144,11 @@ primary=$("${compose[@]}" port e2e-primary 5432)
 shard=$("${compose[@]}" port e2e-shard 5432)
 broker=$("${compose[@]}" port e2e-broker 5672)
 storage=$("${compose[@]}" port ceph 3900)
-if [[ $1 == media-soak ]]; then
+if [[ $1 == media-soak || $1 == asset-delivery ]]; then
     VIGILO_E2E_MEDIA_GATEWAY=$("${compose[@]}" ps -q ceph)
     [[ $VIGILO_E2E_MEDIA_GATEWAY =~ ^[a-f0-9]{64}$ ]]
     export VIGILO_E2E_MEDIA_GATEWAY
+    if [[ $1 == asset-delivery ]]; then export VIGILO_E2E_ASSET_DELIVERY=1; fi
 fi
 tenant_options='options=-c%20vigilo.tenant_id%3D00000000-0000-0000-0000-000000000000'
 export DATABASE_URL="postgresql://postgres:password@$primary/agent_vigilo?$tenant_options"
