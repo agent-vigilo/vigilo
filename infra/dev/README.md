@@ -191,6 +191,14 @@ VIGILO_E2E_MULTI_DATABASE=1 \
 cargo test -p vigilo --locked --test multi_database_e2e -- --nocapture
 ```
 
+To run just the video integrity test, append `media::video::` after
+`--nocapture`. The local agent echoes a one-second MP4. A test-only Wasm
+evaluator reads at most 64 KiB at a time and checks the media type, length
+and BLAKE3 digest. The test covers buffered and streamed capture, including a
+16 MiB streamed response with a raised Wasm budget. A complete but altered
+clip scores `false`. Interrupted, oversized and wrong-type responses leave an
+attempt record without a stored body or score.
+
 The E2E harness uses a per-run `VIGILO_MQ_NAMESPACE`, so it does not consume
 messages left by a previous local runtime stack.
 

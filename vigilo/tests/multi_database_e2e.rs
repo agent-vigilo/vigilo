@@ -2683,6 +2683,33 @@ case_groups:
     )
 }
 
+fn upload_dataset(f: &E2eFixture, path: &Path) -> anyhow::Result<String> {
+    let id = Uuid::now_v7();
+    upload_dataset_as(f, path, id)?;
+    Ok(id.to_string())
+}
+
+fn upload_dataset_as(f: &E2eFixture, path: &Path, id: Uuid) -> anyhow::Result<()> {
+    run_vigilo_ok(
+        &f.config,
+        PRIMARY_ALIAS,
+        "single-default",
+        [
+            "dataset",
+            "upload",
+            "--upload-id",
+            &id.to_string(),
+            "--input-file",
+            path_arg(path)?,
+            "--input-format",
+            "yaml",
+            "--storage-config",
+            &std::env::var("VIGILO_STORAGE_CONFIG")?,
+        ],
+    )?;
+    Ok(())
+}
+
 fn dataset_yaml(case_count: usize, case_mode: CaseMode) -> String {
     let dataset_id = Uuid::now_v7();
     let mut raw = format!("dataset_id: {dataset_id}\ndataset_version: 1.0.0\ncases:\n");

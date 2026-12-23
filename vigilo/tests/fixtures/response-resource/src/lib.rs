@@ -80,16 +80,20 @@ impl Guest for Evaluator {
                 .unwrap()
                 .is_empty()
         );
-        let large = body.byte_length > 4 * 1024 * 1024;
+        // Only the four-byte ABI sample needs fragmented three-byte reads.
+        // Replay replaces the digest pin with a prior handle to test isolation,
+        // so the read size must remain bounded independently of the config.
+        let tiny = body.byte_length <= 4;
+        let check_digest = !tiny || input.evaluator_config_json.starts_with('"');
         let mut hash = blake3::Hasher::new();
         let mut bytes = Vec::new();
         let mut offset = 0;
         while offset < body.byte_length {
             let chunk =
-                executor::read_resource(handle, offset, if large { 65536 } else { 3 }).unwrap();
+                executor::read_resource(handle, offset, if tiny { 3 } else { 65536 }).unwrap();
             assert!(!chunk.is_empty());
             offset += chunk.len() as u64;
-            if large {
+            if check_digest {
                 hash.update(&chunk);
             } else {
                 bytes.extend(chunk);
@@ -112,16 +116,18 @@ impl Guest for Evaluator {
                 content_hash: None,
                 interface_version: Some("1.0.0".into()),
             },
-            outcome: EvaluatorOutcome::Completed(Measurement::Binary(if large {
+            outcome: EvaluatorOutcome::Completed(Measurement::Binary(if mapped {
+                true
+            } else if check_digest {
                 let expected = format!(
                     r#""{}:{}:{}""#,
-                    body.content_type.unwrap(),
+                    body.content_type.as_deref().unwrap_or_default(),
                     body.byte_length,
                     hash.finalize().to_hex()
                 );
                 input.evaluator_config_json == expected
             } else {
-                mapped || bytes == [0, 255, 42, 10]
+                bytes == [0, 255, 42, 10]
             })),
             diagnostics: vec![],
             metadata_json: handle.to_string(),

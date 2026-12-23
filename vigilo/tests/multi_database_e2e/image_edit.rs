@@ -71,28 +71,6 @@ async fn install(f: &E2eFixture, root: &Path, dir: &Path) -> anyhow::Result<()> 
     Ok(())
 }
 
-fn upload(f: &E2eFixture, path: &Path) -> anyhow::Result<String> {
-    let id = Uuid::now_v7().to_string();
-    run_vigilo_ok(
-        &f.config,
-        PRIMARY_ALIAS,
-        POLICY,
-        [
-            "dataset",
-            "upload",
-            "--upload-id",
-            &id,
-            "--input-file",
-            path_arg(path)?,
-            "--input-format",
-            "yaml",
-            "--storage-config",
-            &std::env::var("VIGILO_STORAGE_CONFIG")?,
-        ],
-    )?;
-    Ok(id)
-}
-
 struct Editor<'a> {
     fixture: &'a E2eFixture,
     profile: Value,
@@ -220,7 +198,7 @@ async fn signed_image_edits_preserve_references_and_distinguish_errors() -> anyh
         path: dir.join("profile.yaml"),
         port: port.trim().parse()?,
     };
-    let local = upload(&f, &example.join("dataset.yaml"))?;
+    let local = upload_dataset(&f, &example.join("dataset.yaml"))?;
     for (mode, expected) in [
         ("edit", Some(true)),
         ("unchanged", Some(false)),
@@ -232,14 +210,14 @@ async fn signed_image_edits_preserve_references_and_distinguish_errors() -> anyh
         Box::pin(editor.check(&local, mode, 1, expected)).await?;
     }
 
-    let selected = upload(&f, &example.join("bundled.yaml"))?;
+    let selected = upload_dataset(&f, &example.join("bundled.yaml"))?;
     Box::pin(editor.check(&selected, "edit", 3, Some(true))).await?;
     let path = dir.join("dataset.yaml");
     fs::write(
         &path,
         format!("cases:\n  bundled:\n    - evaluator: {ID}\n"),
     )?;
-    let all = upload(&f, &path)?;
+    let all = upload_dataset(&f, &path)?;
     Box::pin(editor.check(&all, "edit", 8, Some(true))).await?;
 
     // A local case and a different collection must coexist. Neither the
@@ -257,14 +235,14 @@ async fn signed_image_edits_preserve_references_and_distinguish_errors() -> anyh
             "cases:\n  files: [local.jsonl]\n  bundled:\n    - evaluator: {ID}\n      collections: [identity]\n"
         ),
     )?;
-    let mixed = upload(&f, &path)?;
+    let mixed = upload_dataset(&f, &path)?;
     Box::pin(editor.check(&mixed, "edit", 2, Some(true))).await?;
 
     fs::write(&path, serde_yaml::to_string(&json!({"cases":[case]}))?)?;
-    let first = upload(&f, &path)?;
+    let first = upload_dataset(&f, &path)?;
     Box::pin(editor.check(&first, "edit", 1, Some(true))).await?;
     fs::copy(example.join("source.png"), dir.join("clockwise.png"))?;
-    let changed = upload(&f, &path)?;
+    let changed = upload_dataset(&f, &path)?;
     Box::pin(editor.check(&changed, "edit", 1, Some(false))).await?;
     Box::pin(editor.check(&first, "guided", 1, Some(true))).await?;
     server.kill().await?;

@@ -39,25 +39,15 @@ pub(super) fn fixture(media: &str) -> anyhow::Result<Vec<u8>> {
     match media {
         "application/octet-stream" => Ok(vec![0, 255, 42, 10]),
         "image/png" => png(),
-        "video/mp4" => {
-            // One second of a 32x32 MPEG-4 test pattern at four frames per
-            // second. A standards-defined free space box preserves playback.
-            let mut clip = include_bytes!("../fixtures/media/pattern.mp4").to_vec();
-            let size = 4_194_304u32;
-            clip.extend_from_slice(&size.to_be_bytes());
-            clip.extend_from_slice(b"free");
-            clip.resize(clip.len() + size as usize - 8, 0);
-            Ok(clip)
-        }
+        "video/mp4" => Ok(video::clip(4_194_304)),
         _ => anyhow::bail!("unknown media fixture"),
     }
 }
 
-#[tokio::test]
-async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
-    let Some(mut cluster) = E2eFixture::setup().await? else {
-        return Ok(());
-    };
+#[path = "video.rs"]
+mod video;
+
+async fn seed_response_evaluator(cluster: &E2eFixture) -> anyhow::Result<()> {
     let wasm = std::env::var_os("VIGILO_E2E_RESPONSE_WASM_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -70,7 +60,15 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
         "response-resource",
         &wasm,
     )
-    .await?;
+    .await
+}
+
+#[tokio::test]
+async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
+    let Some(mut cluster) = E2eFixture::setup().await? else {
+        return Ok(());
+    };
+    seed_response_evaluator(&cluster).await?;
     let guest = std::env::var_os("VIGILO_E2E_CASE_ASSET_WASM_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -731,16 +729,22 @@ pub(super) fn echo(head: &str, body: &[u8], stream: &mut impl Write) -> anyhow::
     else {
         return Ok(false);
     };
-    let (media, bytes) = if content == "application/octet-stream" {
-        anyhow::ensure!(body == fixture(content)?);
-        (content, body)
-    } else if let Some(boundary) = content.strip_prefix("multipart/form-data; boundary=") {
+    let boundary = content.strip_prefix("multipart/form-data; boundary=");
+    if content != "application/octet-stream" && boundary.is_none() {
+        return Ok(false);
+    }
+    anyhow::ensure!(head.starts_with("POST ") && !head.to_ascii_lowercase().contains("x-vigilo-"));
+    let (media, bytes) = if let Some(boundary) = boundary {
         let media=if body.starts_with(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file\"\r\nContent-Type: image/png").as_bytes()){"image/png"}else{"video/mp4"};
         let prefix = format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file\"\r\nContent-Type: {media}\r\n\r\n"
         );
+        let video_mode = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|path| path.strip_prefix("/v1/agent/invoke/video/"));
         let mut suffix = String::new();
-        if media == "video/mp4" {
+        if media == "video/mp4" && video_mode.is_none() {
             suffix.push_str(&format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"guide\"; filename=\"file\"\r\nContent-Type: application/octet-stream\r\n\r\nallowed guide"));
         }
         suffix.push_str(&format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\nContent-Type: text/plain\r\n\r\ncopy exactly\r\n--{boundary}--\r\n"));
@@ -748,12 +752,17 @@ pub(super) fn echo(head: &str, body: &[u8], stream: &mut impl Write) -> anyhow::
             .strip_prefix(prefix.as_bytes())
             .and_then(|b| b.strip_suffix(suffix.as_bytes()))
             .ok_or_else(|| anyhow::anyhow!("unexpected multipart framing or content"))?;
+        if let Some(mode) = video_mode {
+            anyhow::ensure!(media == "video/mp4");
+            video::respond(mode, file, stream)?;
+            return Ok(true);
+        }
         anyhow::ensure!(file == fixture(media)?);
         (media, file)
     } else {
-        return Ok(false);
+        anyhow::ensure!(body == fixture(content)?);
+        (content, body)
     };
-    anyhow::ensure!(head.starts_with("POST ") && !head.to_ascii_lowercase().contains("x-vigilo-"));
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

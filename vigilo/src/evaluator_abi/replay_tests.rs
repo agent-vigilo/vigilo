@@ -315,28 +315,27 @@ async fn streamed_response_uses_scoped_reads_and_verifies_complete_digest() {
     })
     .unwrap();
     let evaluator = PreparedEvaluator::compile(&runtime, &bytes, &current_identity()).unwrap();
-    for media in [
-        "image/png",
-        "video/mp4",
-        "application/pdf",
-        "audio/wav",
-        "application/octet-stream",
-        "application/vnd.example+binary",
+    for (media, length) in [
+        ("video/mp4", 133_197_u64),
+        ("image/png", 4_194_305),
+        ("video/mp4", 4_194_305),
+        ("application/pdf", 4_194_305),
+        ("audio/wav", 4_194_305),
+        ("application/octet-stream", 4_194_305),
+        ("application/vnd.example+binary", 4_194_305),
     ] {
-        let mut writer = Writer::start(media, 4_194_305).await.unwrap();
+        let mut writer = Writer::start(media, length).await.unwrap();
         let mut digest = blake3::Hasher::new();
-        for n in 0..64 {
-            let chunk = vec![n; 65536];
+        for n in 0..length.div_ceil(65536) {
+            let chunk = vec![n as u8; (length - n * 65536).min(65536) as usize];
             writer.append(&chunk).await.unwrap();
             digest.update(&chunk);
         }
-        writer.append(&[13]).await.unwrap();
-        digest.update(&[13]);
         let body = writer.finish().await.unwrap();
         let mut sample: EvaluatorInput = serde_json::from_value(json!({
             "run_id":"run","execution_id":"execution","attempt_id":"attempt",
             "case":{"id":"case","task_type":"media","input":"test"},
-            "actual":{},"evaluator_config":format!("{media}:4194305:{}",digest.finalize().to_hex())
+            "actual":{},"evaluator_config":format!("{media}:{length}:{}",digest.finalize().to_hex())
         }))
         .unwrap();
         sample.actual.streamed_body = Some(body);
