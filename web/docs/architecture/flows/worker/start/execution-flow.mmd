@@ -69,7 +69,7 @@ sequenceDiagram
                 end
                 Vigilo->>Queue: Hold delivery unacked while chunk is owned
                 opt Inline harness invocation
-                    Vigilo->>Vigilo: Verify selected files and count the full encoded request within profile and worker limits
+                    Vigilo->>Vigilo: Verify agent and evaluator files once and bound the encoded agent request
                     opt Profile references a credential
                         Vigilo->>Credentials: Resolve trusted binding with runtime IDs and destination
                         Credentials-->>Vigilo: Transient header or typed failure
@@ -96,8 +96,8 @@ sequenceDiagram
                 end
                 opt Complete successful agent invocation
                     Vigilo->>Vigilo: Acquire Wasm evaluation semaphore permits
-                    Vigilo->>WASM: Install scoped shared-body resources and check evidence requirements
-                    alt Required response evidence unavailable
+                    Vigilo->>WASM: Check declared files and evidence, bind invocation handles
+                    alt Required asset or response evidence unavailable
                         WASM-->>Vigilo: Evaluation error without calling evaluate
                     else Requirements satisfied
                         Vigilo->>WASM: Dispatch pinned ABI adapter evaluate

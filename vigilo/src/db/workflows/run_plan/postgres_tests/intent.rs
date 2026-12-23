@@ -120,13 +120,13 @@ async fn acceptance_fences_compromised_versions_without_revoking_existing_approv
     let abi = crate::evaluator_abi::current_identity();
     let evaluator_id: Uuid = sqlx::query_scalar(
         "INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint)
-         VALUES('vigilo','sentiment-basic-en','0.1.0',$1,1,$2,$3,$4,$5,$6,'wasmtime','test','test') RETURNING id",
+         VALUES('vigilo','sentiment-basic-en','0.2.0',$1,1,$2,$3,$4,$5,$6,'wasmtime','test','test') RETURNING id",
     )
     .bind("a".repeat(64)).bind(format!("{}/{}", abi.package, abi.interface)).bind(&abi.version)
     .bind(&abi.world).bind(&abi.contract_hash).bind(&abi.adapter).fetch_one(&db).await.unwrap();
     let evaluator = crate::contracts::evaluator_abi::ResolvedEvaluator {
         http_rules: vec![],
-        evaluator_ref: "vigilo/sentiment-basic-en:0.1.0".into(),
+        evaluator_ref: "vigilo/sentiment-basic-en:0.2.0".into(),
         evaluator_id,
         content_hash: "a".repeat(64),
         wasm_size_bytes: 1,

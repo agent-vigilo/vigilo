@@ -9,6 +9,8 @@
 //! It also owns evaluator runtime lookup and single-flight component loading so
 //! concurrent workers do not repeatedly compile the same evaluator artifact.
 
+#[path = "execution_processing/assets.rs"]
+mod assets;
 pub(crate) mod deferred;
 pub(crate) mod deferred_jobs;
 pub(crate) mod response;
@@ -963,6 +965,19 @@ async fn evaluate_case_execution(
         );
         response::validate_limits(context.agent_http_limits(), run_profile)?;
         let test_case = make_test_case(case)?;
+        let mut grants = if let Some(pinned) = &case.assets {
+            Box::pin(assets::prepare(
+                context,
+                pinned,
+                &run_profile.harness,
+                evaluator_catalog,
+                evaluator_bindings,
+                cancel,
+            ))
+            .await?
+        } else {
+            Default::default()
+        };
         let output = match &allocation.deferred_output {
             Some(input) => {
                 let output = input.output()?;
@@ -976,28 +991,9 @@ async fn evaluate_case_execution(
                     run_profile.harness.is_inline(),
                     "deferred submission requires a delivery adapter"
                 );
-                let mut assets: Option<std::sync::Arc<dyn agent_client::files::Assets>> = None;
-                if let Some(pinned) = &case.assets {
-                    let selection = crate::case_reader::media::selection(
-                        &run_profile.harness,
-                        pinned.bindings(),
-                    )?;
-                    if !selection.is_empty() {
-                        assets = Some(std::sync::Arc::new(
-                            Box::pin(pinned.prepare(&selection, cancel))
-                                .await
-                                .map_err(|_| {
-                                    agent_client::failure::Failure::network(
-                                        "case asset preparation failed",
-                                        None,
-                                    )
-                                })?,
-                        ));
-                    }
-                }
                 let invocation = agent_client::invoke(
                     agent_client::Services {
-                        assets,
+                        assets: grants.agent.take(),
                         client: context.http().await?,
                         destination: context.agent_destination(),
                         limits: context.agent_http_limits(),
@@ -1074,6 +1070,7 @@ async fn evaluate_case_execution(
                     .cloned()
                     .ok_or_else(|| anyhow::anyhow!("evaluator policy snapshot missing"))?;
                 let context = context.clone();
+                let case_assets = grants.evaluators.remove(&binding.id).unwrap_or_default();
                 let test_case = test_case.clone();
                 let agent_output = agent_output.clone();
                 let profile_id = profile_id.clone();
@@ -1099,6 +1096,7 @@ async fn evaluate_case_execution(
                         )
                         .await?;
                     let evaluator_input = EvaluatorInput {
+                        case_assets,
                         http_invocation: Some(http_invocation),
                         http_policy: Some(http_policy),
                         run_id: run_id.to_string(),
@@ -2266,7 +2264,7 @@ mod tests {
                 "sentiment_classification",
                 "classification",
                 vec!["sentiment"],
-                "vigilo/sentiment-basic-en:0.1.0",
+                "vigilo/sentiment-basic-en:0.2.0",
                 AggregationMethod::WeightedMean,
             ),
             case_group(
@@ -2310,7 +2308,7 @@ mod tests {
         assert_eq!(plan.profile_group_id, "sentiment_classification");
         assert_eq!(
             plan.evaluator_bindings[0].evaluator_ref,
-            "vigilo/sentiment-basic-en:0.1.0"
+            "vigilo/sentiment-basic-en:0.2.0"
         );
     }
 
@@ -2475,8 +2473,8 @@ mod tests {
 
         let manifest = persisted_evaluator_manifest(&profile, &plan.evaluator_bindings).unwrap();
 
-        assert_eq!(manifest[0]["ref"], json!("vigilo/sentiment-basic-en:0.1.0"));
-        assert_eq!(manifest[0]["id"], json!("vigilo_sentiment-basic-en_0.1.0"));
+        assert_eq!(manifest[0]["ref"], json!("vigilo/sentiment-basic-en:0.2.0"));
+        assert_eq!(manifest[0]["id"], json!("vigilo_sentiment-basic-en_0.2.0"));
         assert_eq!(manifest[0]["required"], json!(true));
         assert_eq!(manifest[0]["pass_threshold"], json!(0.8));
         assert_eq!(manifest[0]["normalization"]["method"], json!("numeric"));

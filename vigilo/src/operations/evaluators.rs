@@ -207,7 +207,7 @@ impl PreparedPackage {
         &self.package_fingerprint
     }
 }
-/// Decoded local fixture with host-generated response handles. It contains no
+/// Decoded local fixture with host-generated asset and response handles. It contains no
 /// outbound authority and performs no agent call.
 pub struct TestInput {
     inner: crate::contracts::evaluator::EvaluatorInput,

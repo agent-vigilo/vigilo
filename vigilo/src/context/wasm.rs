@@ -154,7 +154,26 @@ impl EvaluatorHost {
             .0)
     }
 
-    pub(crate) fn read_response_resource(
+    /// Asset-only evaluations have no original response to initialize the table.
+    /// Otherwise charge all handles to the existing response resource budget.
+    pub(crate) fn install_asset(
+        &mut self,
+        asset: crate::contracts::evaluator::Asset,
+    ) -> anyhow::Result<u64> {
+        if self.resources.is_none() {
+            self.resources = Some(
+                resources::Resources::new(self.resource_max_bytes, self.resource_timeout)
+                    .map_err(|e| anyhow::anyhow!("case resource budget unavailable: {e:?}"))?,
+            );
+        }
+        let table = self.resources.as_mut().expect("initialized above");
+        Ok(table
+            .insert(resources::Source::Asset(asset))
+            .map_err(|e| anyhow::anyhow!("case asset resource limit exceeded: {e:?}"))?
+            .0)
+    }
+
+    pub(crate) fn read_evaluator_resource(
         &mut self,
         handle: u64,
         offset: u64,
@@ -1100,14 +1119,14 @@ mod tests {
         let raw =
             fs::read(root.join("../target/wasm32-wasip2/release/sentiment_basic_en.wasm")).unwrap();
         let bytes =
-            ensure_embedded_package_metadata(raw.clone(), "sentiment-basic-en", "0.1.0").unwrap();
+            ensure_embedded_package_metadata(raw.clone(), "sentiment-basic-en", "0.2.0").unwrap();
         let abi = resolve_declaration("vigilo:evaluator", "evaluator-world", "evaluator", "1.0.0")
             .unwrap()
             .identity()
             .clone();
         let package = |wasm, name: &str| crate::evaluator_package::PackageInput {
             name: name.into(),
-            version: "0.1.0".into(),
+            version: "0.2.0".into(),
             description: None,
             tags: serde_json::json!([]),
             metadata: serde_json::json!({}),
@@ -1157,7 +1176,7 @@ mod tests {
                 ensure_embedded_package_metadata(
                     b"\0asm\x0d\0\x01\0".to_vec(),
                     "sentiment-basic-en",
-                    "0.1.0",
+                    "0.2.0",
                 )
                 .unwrap(),
                 "sentiment-basic-en",

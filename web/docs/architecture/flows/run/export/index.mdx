@@ -189,7 +189,7 @@ result ID order. Pass the exact evaluator identifier to see every matching
 binding for that version, or `None` to include all evaluators.
 
 ```rust
-let evaluator = Some("vigilo/sentiment-basic-en:0.1.0");
+let evaluator = Some("vigilo/sentiment-basic-en:0.2.0");
 let page = client.list_evaluator_results(
     caller, reference, attempt_id, evaluator, limits, None,
 ).await?;

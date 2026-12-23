@@ -28,6 +28,31 @@ Use this WIT file for both the generated bindings and the declaration in
 `output` with one binary, numeric, or ordinal measurement, or an abstention.
 It can also return diagnostic findings. The profile owns scoring and gates.
 
+## Case assets
+
+Declare each file in `requirements.case-assets` by role, name and concrete
+media type. To compare an edited image with a reference, request the
+[expected file](../configuration/dataset-format.mdx#case-assets) and set
+`original-body` to `true` for the agent's response.
+
+```rust
+case_assets: vec![AssetRequirement {
+    role: AssetRole::Expected,
+    name: "reference".into(),
+    media_type: "image/png".into(),
+}],
+```
+
+Read the reference from `input.test-case.assets` and the actual image from
+`input.response-evidence.body`. Each asset includes its role, name, media
+type, byte length and a read-only resource handle. The list follows declaration
+order. Use an empty list for a text-only evaluator.
+
+A missing file, wrong role or incompatible type produces `missing_case_asset`
+before `evaluate` runs. Requests for the same role and name must be unique.
+The evaluator receives no storage paths or credentials. Declaring a file
+doesn't send it to the agent.
+
 ## Response Evidence Contract
 
 Use `requirements` to declare whether the evaluator needs the original response
@@ -43,7 +68,7 @@ preserve content order, and tool calls and results carry correlation IDs. A
 completed response can still report a refusal as its stop reason.
 
 Use `executor.read-resource(handle, offset, max-bytes)` for the original body
-or a mapped resource. The host copies only the requested range into Wasm
+or a mapped resource, and for each declared case asset. The host copies only the requested range into Wasm
 memory. A handle belongs to one invocation and expires with it. The [response evidence policy](../architecture/state/response-evidence/index.mdx)
 determines which bytes the host retains after execution.
 
@@ -55,7 +80,7 @@ determines which bytes the host retains after execution.
 | No resource table | `unavailable` |
 | Zero or oversized read, exhausted budget, or expired deadline | `limit-exceeded` |
 
-Each invocation allows up to 64 resources and 4,096 reads, including failed
+Case assets and response evidence share the same limits. Each invocation allows up to 64 resources and 4,096 reads, including failed
 and EOF reads. A single request allows up to 64 KiB. The configured Wasm
 memory ceiling also caps the total bytes the host retains for resources,
 separately from guest memory. Returned bytes count toward a cumulative limit
@@ -92,10 +117,10 @@ and host types, execution, and its Wasm fixture. Workers cache the compiled
 component and linker plan using the resolved adapter and staged generation.
 Scoring and persistence use the host contracts.
 
-Build the two Wasm fixtures, then run the compatibility tests:
+Build the Wasm fixtures, then run the compatibility tests:
 
 ```bash
-cargo build -p sentiment-basic-en -p response-resource-fixture --locked --target wasm32-wasip2 --release
+cargo build -p sentiment-basic-en -p response-resource-fixture -p case-asset-fixture -p http-request-fixture --locked --target wasm32-wasip2 --release
 cargo test -p vigilo --locked --features evaluator-abi-fixtures --lib evaluator_abi::
 ```
 

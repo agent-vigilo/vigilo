@@ -9,7 +9,7 @@ flowchart TD
     ready[Accepted evidence on the owning execution shard] --> resume[Load evidence under the current attempt claim]
     resume --> mapping
     mapping --> packet[Pack shared evidence and exact provenance]
-    mapping --> evaluator[Check each evaluator requirements and bind scoped resources]
+    mapping --> evaluator[Check required files and evidence, bind scoped resources]
     evaluator --> outcome[Evaluate available evidence and release resources]
     packet --> pack[Bound and validate metadata and bytes]
     outcome --> retain

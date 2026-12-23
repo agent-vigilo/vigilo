@@ -117,8 +117,9 @@ summary. Terminal invocation failures are operational errors, not quality scores
 
 For [file uploads](/docs/configuration/run-profile#send-case-assets), the worker
 opens verified inputs and authorized context from the pinned publication.
-HTTP reads one block at a time and holds the attempt's storage reservations
-until the request body is released.
+The worker verifies shared bytes once and gives HTTP and each evaluator
+separate access. Only a matching evaluator declaration can grant an expected
+file. The last reader releases the attempt's storage reservations.
 
 The agent client resolves credential references through a process-local provider.
 Local bindings use operator-supplied environment variables or secret files; the

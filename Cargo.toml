@@ -5,6 +5,7 @@ members = [
     "vigilo",
     "vigilo/tests/fixtures/response-resource",
     "vigilo/tests/fixtures/http-request",
+    "vigilo/src/evaluator_abi/fixtures/case-asset",
 ]
 resolver = "2"
 

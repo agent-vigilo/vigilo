@@ -1,4 +1,4 @@
-//! Per-invocation ownership and budgets for evaluator response resources.
+//! Per-invocation ownership and budgets for response and case resources.
 //!
 //! Tables share immutable captured allocations, but never handles or read budgets.
 //! Anonymous files are read only in bounded ranges on the evaluator executor.
@@ -30,6 +30,7 @@ pub(crate) const MAX_READ_CALLS: u32 = 4096;
 static NEXT_RANGE: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) enum Source {
+    Asset(crate::contracts::evaluator::Asset),
     Memory(CapturedBody),
     File(crate::contracts::evaluator::stream::StreamedBody),
 }
@@ -46,12 +47,14 @@ impl From<crate::contracts::evaluator::stream::StreamedBody> for Source {
 impl Source {
     pub(super) fn len(&self) -> u64 {
         match self {
+            Self::Asset(a) => a.length,
             Self::Memory(body) => body.bytes().len() as u64,
             Self::File(body) => body.len(),
         }
     }
     pub(super) fn content_type(&self) -> Option<&str> {
         match self {
+            Self::Asset(a) => Some(&a.descriptor.media_type),
             Self::Memory(body) => body.content_type(),
             Self::File(body) => Some(body.media()),
         }
@@ -161,6 +164,12 @@ impl Resources {
         }
         self.remaining_read_bytes -= length as u64;
         let bytes = match body {
+            Source::Asset(a) => a
+                .reader
+                .read(offset as u64, length)
+                .ok()
+                .filter(|bytes| bytes.len() == length)
+                .ok_or(ResourceReadError::Unavailable)?,
             Source::Memory(body) => body.bytes()[offset..offset + length].to_vec(),
             Source::File(body) => body
                 .read(offset as u64, length)

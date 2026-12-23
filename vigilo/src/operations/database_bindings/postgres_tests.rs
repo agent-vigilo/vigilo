@@ -26,7 +26,6 @@ async fn fixed_roles_validate_and_reject_unsafe_deployments(pool: PgPool) {
     }
     let mut config = tests::config();
     config.max_connections = 1;
-    config.acquire_timeout = Duration::from_secs(1);
     let binding = config.databases.get_mut("primary").unwrap();
     binding.function_owner = roles[3].clone();
     for (credential, role) in [
@@ -130,7 +129,10 @@ async fn fixed_roles_validate_and_reject_unsafe_deployments(pool: PgPool) {
         let definition:String=sqlx::query_scalar("SELECT pg_get_functiondef('vigilo_dispatch_backlog()'::regprocedure)").fetch_one(&pool).await.unwrap();
         sqlx::raw_sql("CREATE OR REPLACE FUNCTION vigilo_dispatch_backlog() RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS 'SELECT 0::bigint'").execute(&pool).await.unwrap();
         assert!(pools.validate().await.is_err(),"changed body must be rejected");
-        let fresh=DatabasePools::new(config.clone()).unwrap();
+        // SQLx retries rejected connections. Bound only that negative path
+        // so valid cold connections have the normal initialization budget.
+        config.acquire_timeout = Duration::from_secs(1);
+        let fresh=DatabasePools::new(config).unwrap();
         assert!(fresh.validate().await.is_err(),"new connections must fail closed too");
         fresh.close().await;
         sqlx::raw_sql(sqlx::AssertSqlSafe(definition)).execute(&pool).await.unwrap();

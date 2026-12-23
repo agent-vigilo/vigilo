@@ -3260,7 +3260,7 @@ fn prepare_terminal_run(
                 raw_evaluator_output
             )
             SELECT execution.run_id, execution.run_shard, execution.id,
-                   attempt.id, 'sentiment-00', gen_random_uuid(), 'vigilo/sentiment-basic-en:0.1.0', '0.1.0',
+                   attempt.id, 'sentiment-00', gen_random_uuid(), 'vigilo/sentiment-basic-en:0.2.0', '0.2.0',
                    execution.evaluation_profile_id,
                    execution.evaluation_profile_version, '1.0.0',
                    'fixture', 'quality', 'completed'::evaluator_outcome,

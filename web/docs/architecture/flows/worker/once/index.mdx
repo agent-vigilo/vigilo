@@ -29,6 +29,9 @@ Revocation cancels supported in-flight work while lease-fenced persistence retai
 safely completed results. See [cancellation](/docs/architecture/flows/run/cancel/).
 
 The worker [selects and encodes the request](/docs/configuration/run-profile/#request-format-support) before resolving credentials. Missing fields, unavailable [case assets](/docs/configuration/run-profile/#send-case-assets) and oversized requests prevent the call.
+The worker shares verified bytes with [evaluators](/docs/guides/evaluator-compatibility#case-assets).
+Each invocation receives handles only for its declared files. A missing
+requirement fails that evaluation before the guest scores the case.
 [Native submissions](/docs/configuration/run-profile/#native-recipients) stop at the configured recipient.
 A failed response mapping preserves original evidence and never triggers another call.
 

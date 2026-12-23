@@ -2,7 +2,23 @@ package vigilo:evaluator@1.0.0;
 
 // data types
 interface types {
+    type resource-handle = u64;
+    enum asset-role { input, context, expected }
+    record asset-requirement {
+        role: asset-role,
+        name: string,
+        media-type: string,
+    }
+    record case-asset {
+        role: asset-role,
+        name: string,
+        media-type: string,
+        byte-length: u64,
+        %resource: resource-handle,
+    }
+
     record test-case {
+        assets: list<case-asset>,
         id: string,
         task-type: string,
         case-group: option<string>,
@@ -35,7 +51,6 @@ interface types {
     }
 
     // Ordered interpreted evidence. None differs from an observed empty list.
-    type resource-handle = u64;
     record body-metadata {
         %resource: resource-handle,
         byte-length: u64,
@@ -80,6 +95,8 @@ interface types {
         stop-reason: option<stop-reason>,
     }
     record evidence-requirements {
+        // Required case files. Only matching declarations receive handles.
+        case-assets: list<asset-requirement>,
         original-body: bool,
         mapped-items: bool,
         content-media-types: list<string>,

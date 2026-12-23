@@ -34,6 +34,9 @@ for that worker.
 Both worker modes use the same [chunk processing and settlement rules](../index.mdx#processing-a-chunk).
 
 The worker [selects and encodes the request](/docs/configuration/run-profile/#request-format-support) before resolving credentials. Missing fields, unavailable [case assets](/docs/configuration/run-profile/#send-case-assets) and oversized requests prevent the call.
+The worker shares verified bytes with [evaluators](/docs/guides/evaluator-compatibility#case-assets).
+Each invocation receives handles only for its declared files. A missing
+requirement fails that evaluation before the guest scores the case.
 [Native submissions](/docs/configuration/run-profile/#native-recipients) stop at the configured recipient.
 A failed response mapping preserves original evidence and never triggers another call.
 

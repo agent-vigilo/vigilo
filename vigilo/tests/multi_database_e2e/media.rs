@@ -71,6 +71,38 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
         &wasm,
     )
     .await?;
+    let guest = std::env::var_os("VIGILO_E2E_CASE_ASSET_WASM_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../target/wasm32-wasip2/release/case_asset_fixture.wasm")
+        });
+    seed_evaluator(&cluster.config.primary_url, "fixture", "case-asset", &guest).await?;
+    let input=json!({
+        "run_id":"test","execution_id":"test","attempt_id":"test",
+        "case":{"id":"one","task_type":"binary","input":{}},"actual":{},
+        "assets":[
+            {"role":"input","name":"sample","media_type":"application/octet-stream","base64":"Bw=="},
+            {"role":"context","name":"orientation","media_type":"application/octet-stream","base64":"Bw=="},
+            {"role":"expected","name":"answer","media_type":"application/octet-stream","base64":"Bw=="}
+        ]
+    }).to_string();
+    let result = run_vigilo_json(
+        &cluster.config,
+        PRIMARY_ALIAS,
+        "single-default",
+        [
+            "evaluator",
+            "test",
+            "fixture/case-asset:0.1.0",
+            "--input",
+            &input,
+        ],
+    )?;
+    assert_eq!(
+        result["data"]["output"]["outcome"],
+        json!({"kind":"completed","value":{"kind":"binary","value":true}})
+    );
     let system = cluster.config.write_runtime_config(None)?;
     let mut append = fs::OpenOptions::new().append(true).open(system.path())?;
     writeln!(
@@ -221,6 +253,16 @@ fn submit(
     let binding = &mut profile["case_groups"][0]["evaluators"][0];
     binding["normalization"] = json!({"method":"binary","false_score":0.0,"true_score":1.0});
     binding["config"] = json!(format!("{media}:{}:{digest}", data.len()));
+    if matches!(name, "buffered" | "opaque") {
+        let mut guest = binding.clone();
+        guest["id"] = json!("case-asset");
+        guest["ref"] = json!("fixture/case-asset:0.1.0");
+        guest["config"] = json!({});
+        profile["case_groups"][0]["evaluators"]
+            .as_array_mut()
+            .unwrap()
+            .push(guest);
+    }
     let mut dataset: Value = serde_yaml::from_str(
         &dataset_yaml(count, CaseMode::Passing)
             .replace("this is good and reliable", &format!("return {media}")),
@@ -233,16 +275,16 @@ fn submit(
         for case in dataset["cases"].as_array_mut().unwrap() {
             case["input"] = json!({"prompt":"copy exactly"});
             case["assets"] = json!({
-                "input":{"original":{"path":"private-source.bin","media_type":media}},
-                "expected":{"reference":{"path":"private-reference.bin","media_type":"application/octet-stream"}},
+                "input":{"sample":{"path":"private-source.bin","media_type":media}},
+                "expected":{"answer":{"path":"private-reference.bin","media_type":"application/octet-stream"}},
                 "context":{"orientation":{"path":"private-context.bin","media_type":"application/octet-stream"}}
             });
         }
         let h = &mut profile["harness"];
         h["request"] = if media == "application/octet-stream" {
-            json!({"source":"assets.input.original","media_type":media})
+            json!({"source":"assets.input.sample","media_type":media})
         } else {
-            json!({"media_type":"multipart/form-data","mapping":{"file":"assets.input.original","prompt":"input.prompt"}})
+            json!({"media_type":"multipart/form-data","mapping":{"file":"assets.input.sample","prompt":"input.prompt"}})
         };
         if name == "mp4" {
             h["forward_context_assets"] = json!(true);

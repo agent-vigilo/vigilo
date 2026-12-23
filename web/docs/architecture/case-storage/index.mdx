@@ -314,7 +314,10 @@ read. A packed member is read by exact range. A larger asset streams to a
 private temporary file. Both paths verify the byte count and BLAKE3 digest
 before releasing data.
 
-Two names can share verified bytes within an attempt. Each reader has its
+The worker prepares the union of agent selections and [evaluator requirements](../../guides/evaluator-compatibility.mdx#case-assets).
+Two names can share verified bytes within an attempt. Each evaluator has
+its own handles and read budget. Wasm reads use memory or the local spool
+without another storage request. Each reader has its
 own position and can access only a selected role and name. Dropping the
 attempt releases its [worker budgets](../../configuration/system-toml.mdx#case-asset-limits)
 and temporary files. For [agent delivery](../../configuration/run-profile.mdx#send-case-assets),

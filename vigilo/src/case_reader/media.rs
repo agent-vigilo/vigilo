@@ -239,10 +239,89 @@ mod attempt {
     }
     pub(crate) struct Prepared {
         grants: Vec<Binding>,
+        shared: Arc<Verified>,
+    }
+    struct Verified {
+        cancel: CancellationToken,
         bodies: BTreeMap<String, Body>,
         _permits: [OwnedSemaphorePermit; 3],
     }
+    /// Each Wasm grant identifies just one verified member. The shared
+    /// owner keeps the worker permits live through traps and cancellation.
+    struct Grant {
+        shared: Arc<Verified>,
+        digest: String,
+    }
+    impl crate::contracts::evaluator::AssetReader for Grant {
+        fn read(&self, offset: u64, length: usize) -> std::io::Result<Vec<u8>> {
+            if self.shared.cancel.is_cancelled() {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+            match self.shared.bodies.get(&self.digest).ok_or_else(invalid)? {
+                Body::Memory(bytes) => {
+                    let start = usize::try_from(offset).map_err(|_| invalid())?;
+                    let end = start.checked_add(length).ok_or_else(invalid)?;
+                    Ok(bytes.get(start..end).ok_or_else(invalid)?.to_vec())
+                }
+                Body::Disk(file) => file.read_range(offset, length),
+            }
+        }
+    }
     impl Prepared {
+        /// Project only the explicitly selected HTTP grants. Reject expected
+        /// files here even if a caller accidentally passes the full union.
+        pub(crate) fn for_agent(
+            &self,
+            selected: &[(&str, &str)],
+        ) -> Result<Arc<dyn crate::agent_client::files::Assets>> {
+            let grants = self
+                .grants
+                .iter()
+                .filter(|b| {
+                    matches!(b.role.as_str(), "input" | "context")
+                        && selected.contains(&(b.role.as_str(), b.name.as_str()))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            ensure!(grants.len() == selected.len(), "invalid agent asset grant");
+            Ok(Arc::new(AgentFiles(Self {
+                grants,
+                shared: self.shared.clone(),
+            })))
+        }
+
+        pub(crate) fn for_evaluator(
+            &self,
+            requirements: &[vigilo::response::AssetRequirement],
+        ) -> Result<Vec<crate::contracts::evaluator::Asset>> {
+            requirements
+                .iter()
+                .map(|req| {
+                    let b = self
+                        .grants
+                        .iter()
+                        .find(|b| {
+                            b.role == req.role.as_str()
+                                && b.name == req.name
+                                && b.media_type.eq_ignore_ascii_case(&req.media_type)
+                        })
+                        .context("case asset outside evaluator grant")?;
+                    Ok(crate::contracts::evaluator::Asset {
+                        descriptor: vigilo::response::AssetRequirement {
+                            media_type: b.media_type.clone(),
+                            ..req.clone()
+                        },
+                        length: b.file.byte_length,
+                        reader: Arc::new(Grant {
+                            shared: self.shared.clone(),
+                            digest: b.file.blake3.clone(),
+                        }),
+                    })
+                })
+                .collect()
+        }
+
         /// Reopen only the granted member at byte zero. The HTTP body keeps
         /// this preparation alive until its final reader is dropped.
         pub(crate) async fn reader(
@@ -256,6 +335,7 @@ mod attempt {
                 .find(|b| b.role == role && b.name == name)
                 .context("asset outside attempt selection")?;
             let body = self
+                .shared
                 .bodies
                 .get(grant.file.blake3.as_str())
                 .context("missing prepared asset")?;
@@ -269,10 +349,12 @@ mod attempt {
         }
     }
 
+    struct AgentFiles(Prepared);
     #[async_trait::async_trait]
-    impl crate::agent_client::files::Assets for Prepared {
+    impl crate::agent_client::files::Assets for AgentFiles {
         fn info(&self, role: &str, name: &str) -> Option<(&str, u64)> {
-            self.grants
+            self.0
+                .grants
                 .iter()
                 .find(|b| b.role == role && b.name == name)
                 .map(|b| (b.media_type.as_str(), b.file.byte_length))
@@ -282,7 +364,8 @@ mod attempt {
             role: &str,
             name: &str,
         ) -> std::io::Result<crate::agent_client::files::Reader> {
-            self.reader(role, name)
+            self.0
+                .reader(role, name)
                 .await
                 .map(|(_, r)| r)
                 .map_err(|_| std::io::Error::other("verified asset unavailable"))
@@ -377,8 +460,11 @@ mod attempt {
                 }
                 Ok(Prepared {
                     grants,
-                    bodies,
-                    _permits: permits,
+                    shared: Arc::new(Verified {
+                        cancel: cancel.clone(),
+                        bodies,
+                        _permits: permits,
+                    }),
                 })
             };
             tokio::select! {biased;

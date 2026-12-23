@@ -13,6 +13,7 @@ struct Evaluator;
 impl Guest for Evaluator {
     fn requirements() -> EvidenceRequirements {
         EvidenceRequirements {
+            case_assets: vec![],
             original_body: false,
             mapped_items: false,
             content_media_types: vec![],

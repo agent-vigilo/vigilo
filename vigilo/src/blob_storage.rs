@@ -177,8 +177,27 @@ pub(crate) struct VerifiedFile {
 }
 /// A verified standalone object charged to the attempt budget. Holding the
 /// transfer reservation while fetching another file could stall all readers.
-pub(crate) struct AssetSpool(tempfile::NamedTempFile);
+pub(crate) struct AssetSpool(tempfile::NamedTempFile, std::sync::Mutex<()>);
 impl AssetSpool {
+    /// Evaluators run on blocking threads. Serialize seek and read together
+    /// on the original descriptor. HTTP opens its own independent cursor.
+    pub(crate) fn read_range(&self, offset: u64, length: usize) -> std::io::Result<Vec<u8>> {
+        use std::io::{
+            Read,
+            Seek,
+            SeekFrom,
+        };
+        let _lock = self
+            .1
+            .lock()
+            .map_err(|_| std::io::Error::other("asset unavailable"))?;
+        let mut file = self.0.as_file();
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = vec![0; length];
+        file.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+
     pub(crate) async fn reader(&self) -> Result<tokio::fs::File> {
         tokio::fs::File::open(self.0.path())
             .await
@@ -187,7 +206,7 @@ impl AssetSpool {
 }
 impl VerifiedFile {
     pub(crate) fn into_asset_spool(self) -> AssetSpool {
-        AssetSpool(self.file)
+        AssetSpool(self.file, std::sync::Mutex::new(()))
     }
 
     pub fn reference(&self) -> &ObjectRef {

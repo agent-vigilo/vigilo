@@ -23,10 +23,39 @@ pub enum EvidenceVersion {
     V1,
 }
 
+/// Case file role within the publication pinned to the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetRole {
+    Input,
+    Context,
+    Expected,
+}
+
+impl AssetRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Context => "context",
+            Self::Expected => "expected",
+        }
+    }
+}
+
+/// A required named case file. Media types are concrete and parameter-free.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetRequirement {
+    pub role: AssetRole,
+    pub name: String,
+    pub media_type: String,
+}
+
 /// Evidence requirements declared by an evaluator, not inferred from its code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EvidenceRequirements {
+    pub case_assets: Vec<AssetRequirement>,
     pub original_body: bool,
     pub mapped_items: bool,
     pub content_media_types: Vec<String>,

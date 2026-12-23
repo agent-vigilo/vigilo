@@ -80,6 +80,20 @@ impl EvaluatorAbiAdapter for V1Adapter {
         Ok(instance_pre)
     }
 
+    fn asset_requirements(
+        &self,
+        runtime: &Wasm,
+        instance_pre: &component::InstancePre<EvaluatorHost>,
+    ) -> anyhow::Result<Vec<vigilo::response::AssetRequirement>> {
+        let mut store = runtime.evaluator_store()?;
+        let instance = instance_pre.instantiate(&mut store)?;
+        let bindings = bindings::EvaluatorWorld::new(&mut store, &instance)?;
+        let requirements = bindings
+            .vigilo_evaluator_evaluator()
+            .call_requirements(&mut store)?;
+        evidence::asset_requirements(&requirements)
+    }
+
     fn execute(
         &self,
         runtime: &Wasm,
@@ -87,8 +101,6 @@ impl EvaluatorAbiAdapter for V1Adapter {
         input: EvaluatorInput,
     ) -> anyhow::Result<EvaluatorOutput> {
         let mut store = runtime.evaluator_store()?;
-        store.data_mut().http_policy = input.http_policy.clone();
-        store.data_mut().http_invocation = input.http_invocation.clone();
         let instance = instance_pre.instantiate(&mut store)?;
         let bindings = bindings::EvaluatorWorld::new(&mut store, &instance)?;
         let requirements = bindings
@@ -96,7 +108,11 @@ impl EvaluatorAbiAdapter for V1Adapter {
             .call_requirements(&mut store)?;
         evidence::validate(&requirements, &input.actual)?;
         let response_evidence = evidence::bind(store.data_mut(), &input.actual)?;
+        let assets = evidence::bind_assets(store.data_mut(), &requirements, &input.case_assets)?;
+        store.data_mut().http_policy = input.http_policy.clone();
+        store.data_mut().http_invocation = input.http_invocation.clone();
         let mut input = map_input(input)?;
+        input.test_case.assets = assets;
         input.response_evidence = response_evidence;
         let output = bindings
             .vigilo_evaluator_evaluator()
@@ -123,7 +139,7 @@ impl bindings::vigilo::evaluator::executor::Host for EvaluatorHost {
         offset: u64,
         max_bytes: u32,
     ) -> Result<Vec<u8>, bindings::vigilo::evaluator::types::ResourceReadError> {
-        self.read_response_resource(handle, offset, max_bytes)
+        self.read_evaluator_resource(handle, offset, max_bytes)
             .map_err(|error| {
                 use bindings::vigilo::evaluator::types::ResourceReadError as WitError;
                 use vigilo::response::ResourceReadError as HostError;
@@ -265,6 +281,7 @@ fn map_input(input: EvaluatorInput) -> anyhow::Result<bindings::vigilo::evaluato
         execution_id: input.execution_id,
         attempt_id: input.attempt_id,
         test_case: bindings::vigilo::evaluator::types::TestCase {
+            assets: vec![],
             id: input.case.id,
             task_type: input.case.task_type,
             case_group: input.case.case_group,
@@ -382,6 +399,7 @@ mod tests {
 
     fn evaluator_input() -> EvaluatorInput {
         EvaluatorInput {
+            case_assets: vec![],
             http_policy: None,
             http_invocation: None,
             run_id: "run-1".to_string(),

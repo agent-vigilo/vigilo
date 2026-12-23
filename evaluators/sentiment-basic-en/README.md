@@ -68,21 +68,21 @@ cargo build --manifest-path evaluators/sentiment-basic-en/Cargo.toml --target wa
 
 ```bash
 vigilo evaluator package evaluators/sentiment-basic-en --release \
-  --output sentiment-basic-en-0.1.0.tar.gz
+  --output sentiment-basic-en-0.2.0.tar.gz
 ```
 
 Packaging uses the source manifest and prebuilt Wasm without a database.
 To publish the archive, set `DATABASE_URL` and sign it for
-`vigilo/sentiment-basic-en:0.1.0` with a registered publisher key. See
+`vigilo/sentiment-basic-en:0.2.0` with a registered publisher key. See
 [Sign and Publish an Archive](https://agentvigilo.com/docs/guides/publishing#sign-and-publish-an-archive).
 
 ## Test
 
 ```bash
-vigilo evaluator test 'vigilo/sentiment-basic-en:0.1.0' --input-file evaluators/sentiment-basic-en/example-input.json
+vigilo evaluator test 'vigilo/sentiment-basic-en:0.2.0' --input-file evaluators/sentiment-basic-en/example-input.json
 ```
 
-The example file includes a `response` fixture with a UTF-8 `body`, optional
+This evaluator requests no case assets. The example file includes a `response` fixture with a UTF-8 `body`, optional
 `content_type`, and explicit `configuration`. The test command applies that mapping
 and installs fresh host resources, without calling an agent. It does not accept
 live resource handles from JSON.

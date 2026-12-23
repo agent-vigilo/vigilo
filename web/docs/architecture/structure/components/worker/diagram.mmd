@@ -117,7 +117,7 @@ flowchart TD
     InputByteCache -->|"Bounded verified reads on miss"| Objects
     MessageHandler -->|"Processes claimed chunk cases with"| ExecutionProcessor
 
-    ExecutionProcessor -->|"Verify selected input and context files"| CaseSegmentLoader
+    ExecutionProcessor -->|"Verify agent selections and declared evaluator files"| CaseSegmentLoader
     ExecutionProcessor -->|"Invokes inline harness with permitted data"| AgentClient
     ExecutionProcessor -->|"Submits or resumes deferred work through"| DeferredInvocation
     DeferredInvocation -->|"Stores intent and reads saved outcomes"| Database

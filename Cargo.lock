@@ -990,6 +990,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "case-asset-fixture"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen 0.57.1",
+]
+
+[[package]]
 name = "cbc"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3913,7 +3920,7 @@ dependencies = [
 
 [[package]]
 name = "sentiment-basic-en"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "wit-bindgen 0.57.1",

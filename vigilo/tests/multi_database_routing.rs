@@ -1050,7 +1050,7 @@ case_groups:
       task_type: classification
     evaluators:
       - id: response_schema
-        ref: test/sentiment-basic-en:0.1.0
+        ref: test/sentiment-basic-en:0.2.0
         required: true
         dimension: format
         blocking: true

@@ -23,7 +23,7 @@ flowchart TD
     Context[Bind verified resources and load run context]
     Warm[Reuse prepared evaluators or admit one verified cold load at a time]
     Cases[Read exact immutable bytes from bounded cache or storage; verify complete files and membership]
-    Limits[Verify selected assets and bound the complete encoded request]
+    Limits[Verify shared files and bound the encoded agent request]
     Credentials{Credential absent or trusted resolution succeeds?}
     Http[Invoke configured harness, validate target identity and bound evidence]
     Permit[Acquire Wasm evaluation permits]
@@ -97,7 +97,7 @@ flowchart TD
     Http -. Native or upload redirect, invocation, media type or byte limit error .-> Persist
     Cases -. Load fails .-> Release
 
-    Permit --> Resources[Install scoped original-body resources]
+    Permit --> Resources[Bind scoped case files and response resources]
     Resources --> Evidence{Declared evidence available?}
     Evidence -- Yes --> Execute
     Evidence -- No: evaluation error --> Retain

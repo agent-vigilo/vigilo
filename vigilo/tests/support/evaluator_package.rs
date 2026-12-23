@@ -15,7 +15,12 @@ pub fn package(name: &str, artifact: &str, files: &[(&str, &[u8])]) -> Result<Ve
 }
 
 pub fn archive(name: &str, path: &std::path::Path, files: &[(&str, &[u8])]) -> Result<Vec<u8>> {
-    archive_version(name, "0.1.0", path, files)
+    let version = if name == "sentiment-basic-en" {
+        "0.2.0"
+    } else {
+        "0.1.0"
+    };
+    archive_version(name, version, path, files)
 }
 
 pub fn archive_version(

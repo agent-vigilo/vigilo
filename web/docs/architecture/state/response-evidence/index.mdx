@@ -137,6 +137,8 @@ response packet. See [persistence settings](/docs/configuration/run-profile#pers
 Buffered responses allow 4 MiB of original bytes, 20 MiB of total binary
 payload, 2 MiB of serialized metadata, 4096 mapped items, 8192 content parts,
 63 distinct decoded resources and 16 MiB of logical mapped content.
+The original body, decoded resources and [declared case assets](../../../guides/evaluator-compatibility.mdx#case-assets)
+share the invocation's 64 handles and byte budget.
 Repeated references count against logical limits.
 
 [Streamed capture](/docs/configuration/runtime-settings#streamed-media)

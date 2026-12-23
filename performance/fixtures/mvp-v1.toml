@@ -1,6 +1,6 @@
 schema_id = "performance-fixtures/v1"
 id = "mvp-v1"
-evaluator_ref = "vigilo/sentiment-basic-en:0.1.0"
+evaluator_ref = "vigilo/sentiment-basic-en:0.2.0"
 agent_response_text = "good reliable response"
 agent_payload_bytes = 1024
 

@@ -304,3 +304,54 @@ async fn agent_selection_requires_all_inputs_and_keeps_context_and_expected_priv
     assert_eq!(media::selection(&generic, &bindings)?, [INPUT]);
     Ok(())
 }
+
+#[tokio::test]
+async fn agent_and_guest_share_verified_data_but_never_grants() -> Result<()> {
+    use vigilo::response::{
+        AssetRequirement,
+        AssetRole,
+    };
+    for length in [32, SMALL as usize + 1] {
+        let memory = Memory::default();
+        let f = fixture(&memory, 10, &vec![7; length]).await;
+        let assets = pinned(&f).await?;
+        memory.1.lock().unwrap().clear();
+        let cancel = CancellationToken::new();
+        let prepared = assets.prepare(&[INPUT, EXPECTED], &cancel).await?;
+        let agent = prepared.for_agent(&[INPUT])?;
+        assert!(agent.info("expected", "answer").is_none());
+        assert!(agent.open("expected", "answer").await.is_err());
+        assert!(prepared.for_agent(&[EXPECTED]).is_err());
+        let mut reader = agent.open("input", "sample").await?;
+        let mut req = AssetRequirement {
+            role: AssetRole::Expected,
+            name: "answer".into(),
+            media_type: "application/octet-stream".into(),
+        };
+        let grants = prepared.for_evaluator(std::slice::from_ref(&req))?;
+        let second = prepared.for_evaluator(std::slice::from_ref(&req))?;
+        assert_eq!(second[0].reader.read(1, 2)?, [7; 2]);
+        req.role = AssetRole::Input;
+        assert!(prepared.for_evaluator(&[req]).is_err());
+        drop(prepared);
+        for _ in 0..3 {
+            assert_eq!(grants[0].reader.read(length as u64 - 2, 2)?, [7; 2]);
+        }
+        let mut bytes = vec![];
+        reader.read_to_end(&mut bytes).await?;
+        assert_eq!(bytes, vec![7; length]);
+        assert_eq!(
+            memory
+                .1
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(kind, _)| *kind == StorageFormat::AssetPack)
+                .count(),
+            1
+        );
+        cancel.cancel();
+        assert!(grants[0].reader.read(0, 1).is_err());
+    }
+    Ok(())
+}

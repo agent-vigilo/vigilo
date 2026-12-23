@@ -99,7 +99,8 @@ trap 'exit 143' TERM
 
 # Build into Cargo's normal target directory so each local run can reuse it.
 target_dir=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
-cargo build -p sentiment-basic-en -p response-resource-fixture --target wasm32-wasip2 --release --locked 2>&1 | tee "$logs/wasm.log"
+cargo build -p sentiment-basic-en -p response-resource-fixture -p case-asset-fixture --target wasm32-wasip2 --release --locked 2>&1 | tee "$logs/wasm.log"
+export VIGILO_E2E_CASE_ASSET_WASM_PATH="$target_dir/wasm32-wasip2/release/case_asset_fixture.wasm"
 export VIGILO_E2E_RESPONSE_WASM_PATH="$target_dir/wasm32-wasip2/release/response_resource_fixture.wasm"
 export VIGILO_E2E_SENTIMENT_WASM_PATH="$target_dir/wasm32-wasip2/release/sentiment_basic_en.wasm"
 if [[ ! -s $VIGILO_E2E_SENTIMENT_WASM_PATH ]]; then

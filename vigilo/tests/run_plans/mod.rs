@@ -67,7 +67,7 @@ async fn plan_scenario(db: sqlx::PgPool) -> Result<()> {
             .await?;
     let mut profile: Value = serde_yaml::from_str(include_str!("../fixtures/run-profile.yaml"))?;
     profile["case_groups"][0]["evaluators"][0]["ref"] =
-        json!(format!("{namespace}/sentiment-basic-en:0.1.0"));
+        json!(format!("{namespace}/sentiment-basic-en:0.2.0"));
     profile["harness"]["http"]["url"] = json!("http://127.0.0.1:1");
     tokio::fs::write(&profile_file, serde_json::to_vec(&profile)?).await?;
     let upload = Uuid::now_v7();
@@ -216,7 +216,7 @@ async fn plan_scenario(db: sqlx::PgPool) -> Result<()> {
         let rejected_result = output(&plan_args(restaged)).await;
         sqlx::raw_sql("DROP TRIGGER interrupt_staging ON cell_evaluator_artifacts; DROP FUNCTION interrupt_staging()").execute(&db).await?;
         ensure!(!rejected_result?.status.success(), "interrupted staging was admitted");
-        let id = EvaluatorId::parse(&format!("{namespace}/sentiment-basic-en:0.1.0"))?;
+        let id = EvaluatorId::parse(&format!("{namespace}/sentiment-basic-en:0.2.0"))?;
         publisher.set_state(&id, State::Removed, Some("withdraw version".into())).await?;
         let pins:i64=sqlx::query_scalar("SELECT count(*) FROM evaluator_package_preparations WHERE evaluator_id=$1")
             .bind(evaluator).fetch_one(&db).await?;

@@ -166,7 +166,7 @@ fn retained_provider_shapes_reproduce_mapped_inputs_and_wasm_scores() {
         hash(b"frozen scoring policy"),
         vec![ResolvedEvaluator {
             http_rules: vec![],
-            evaluator_ref: "vigilo/sentiment-basic-en:0.1.0".into(),
+            evaluator_ref: "vigilo/sentiment-basic-en:0.2.0".into(),
             evaluator_id: Uuid::nil(),
             content_hash: evaluator_digest.clone(),
             wasm_size_bytes: 1,

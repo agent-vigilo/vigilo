@@ -53,9 +53,32 @@ pub(crate) struct TestCase {
     pub(crate) metadata: BTreeMap<String, Value>,
 }
 
+/// Verified local content. A reader owns one immutable file grant and keeps
+/// the attempt's storage reservations alive until the last store drops.
+pub(crate) trait AssetReader: Send + Sync {
+    fn read(&self, offset: u64, length: usize) -> std::io::Result<Vec<u8>>;
+}
+
+#[derive(Clone)]
+pub(crate) struct Asset {
+    pub descriptor: vigilo::response::AssetRequirement,
+    pub length: u64,
+    pub reader: std::sync::Arc<dyn AssetReader>,
+}
+impl fmt::Debug for Asset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Asset")
+            .field("length", &self.length)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Input envelope passed into a WASM evaluator invocation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct EvaluatorInput {
+    /// Host-only, preselected capabilities. Never deserialize grants from JSON.
+    #[serde(skip)]
+    pub(crate) case_assets: Vec<Asset>,
     /// Host-owned attempt authorization, never part of evaluator-controlled input.
     #[serde(skip)]
     pub(crate) http_policy: Option<std::sync::Arc<vigilo::evaluator_http::Snapshot>>,

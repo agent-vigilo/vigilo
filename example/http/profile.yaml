@@ -19,7 +19,7 @@ case_groups:
     applies_to: {task_type: classification}
     evaluators:
       - id: sentiment_score
-        ref: vigilo/sentiment-basic-en:0.1.0
+        ref: vigilo/sentiment-basic-en:0.2.0
         required: true
         dimension: quality
         blocking: false

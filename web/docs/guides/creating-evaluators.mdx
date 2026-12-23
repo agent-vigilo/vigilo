@@ -104,7 +104,7 @@ Evaluators can return raw `binary`, `numeric`, or `ordinal` measurements. See
 [Measurement Normalization](/docs/configuration/measurement-normalization) for
 copyable evaluator returns and the matching profile policy for every type.
 
-Declare the response evidence your evaluator reads in `requirements`. The host checks availability before calling `evaluate`. See the [response evidence contract](./evaluator-compatibility.mdx#response-evidence-contract).
+Declare the [case assets](./evaluator-compatibility.mdx#case-assets) and response evidence your evaluator reads in `requirements`. The host checks availability before calling `evaluate`. See the [response evidence contract](./evaluator-compatibility.mdx#response-evidence-contract).
 
 ## Build and Test Loop
 
@@ -125,6 +125,21 @@ Test the published version with its sample input:
 ```bash
 vigilo evaluator test 'acme/my-evaluator:0.1.0' --input-file evaluators/my-evaluator/example-input.json
 ```
+
+To test a file locally, add an `assets` array at the top level of the input
+file. Supply one entry for each declared file. Here `AP8=` encodes two bytes.
+
+```json
+{
+  "assets": [
+    { "role": "expected", "name": "answer", "media_type": "application/octet-stream", "base64": "AP8=" }
+  ]
+}
+```
+
+Use standard padded Base64. Local fixtures use the [default case limits](../configuration/system-toml.mdx#case-asset-limits)
+and a 32 MiB limit on the whole JSON input. Vigilo issues fresh handles for
+each test. File paths and handles are invalid fixture fields.
 
 For response-aware evaluators, the input file may include a `response` fixture:
 

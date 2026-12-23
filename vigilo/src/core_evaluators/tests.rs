@@ -7,8 +7,8 @@ fn catalog() -> Catalog {
     serde_json::from_value(serde_json::json!({
         "format": FORMAT, "collection": "2026.10.28.1",
         "source_commit": "a".repeat(40),
-        "evaluators": [{"name":"sentiment-basic-en", "version":"0.1.0",
-            "asset":"sentiment-basic-en-0.1.0.tar.gz", "size_bytes":123,
+        "evaluators": [{"name":"sentiment-basic-en", "version":"0.2.0",
+            "asset":"sentiment-basic-en-0.2.0.tar.gz", "size_bytes":123,
             "archive_blake3":"a".repeat(64), "artifact_blake3":"b".repeat(64),
             "wit": {"package":abi.package,"world":abi.world,"interface":abi.interface,
                 "version":abi.version,"contract_hash":abi.contract_hash}}]
@@ -103,10 +103,10 @@ fn unsupported_abi_can_be_skipped_but_changed_known_contract_fails_closed() {
 
 #[test]
 fn asset_urls_have_fixed_origin_and_encode_tag_as_one_segment() {
-    let url = asset_url("2026.10.28.1", "sentiment-basic-en-0.1.0.tar.gz").unwrap();
+    let url = asset_url("2026.10.28.1", "sentiment-basic-en-0.2.0.tar.gz").unwrap();
     assert_eq!(
         url.as_str(),
-        "https://github.com/agent-vigilo/vigilo/releases/download/evaluators%2F2026.10.28.1/sentiment-basic-en-0.1.0.tar.gz"
+        "https://github.com/agent-vigilo/vigilo/releases/download/evaluators%2F2026.10.28.1/sentiment-basic-en-0.2.0.tar.gz"
     );
 }
 
@@ -614,7 +614,7 @@ async fn install_fixture(
 fn release_json(collection: &str) -> serde_json::Value {
     serde_json::json!({"tag_name":format!("evaluators/{collection}"), "draft":false,
         "prerelease":false, "assets":[{"name":MANIFEST_NAME,"size":2000},
-            {"name":"sentiment-basic-en-0.1.0.tar.gz","size":123},
+            {"name":"sentiment-basic-en-0.2.0.tar.gz","size":123},
             {"name":SIGNATURE_NAME,"size":MAX_SIGNATURE_BYTES}]})
 }
 

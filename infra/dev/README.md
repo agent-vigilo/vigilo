@@ -108,7 +108,7 @@ docker compose --env-file infra/dev/.env.single \
 ```
 
 Use the sharded stack's Compose files and environment file for that topology.
-The bootstrap writes `local/sentiment-basic-en:0.1.0` to the control database
+The bootstrap writes `vigilo/sentiment-basic-en:0.2.0` to the control database
 and the Compose Ceph registry. Repeating it reuses a version with matching
 content.
 

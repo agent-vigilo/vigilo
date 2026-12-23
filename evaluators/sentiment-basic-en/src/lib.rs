@@ -162,6 +162,7 @@ fn label_from_score(score: i32) -> &'static str {
 impl Guest for Evaluator {
     fn requirements() -> vigilo::evaluator::types::EvidenceRequirements {
         vigilo::evaluator::types::EvidenceRequirements {
+            case_assets: vec![],
             original_body: false,
             mapped_items: true,
             content_media_types: vec!["text/plain".into()],
@@ -287,6 +288,7 @@ mod tests {
             execution_id: "execution".into(),
             attempt_id: "attempt".into(),
             test_case: TestCase {
+                assets: vec![],
                 id: "case".into(),
                 task_type: "classification".into(),
                 case_group: None,
@@ -382,6 +384,7 @@ mod tests {
             Guest,
         };
         let requirements = Evaluator::requirements();
+        assert!(requirements.case_assets.is_empty());
         assert!(requirements.mapped_items);
         assert_eq!(requirements.content_media_types, ["text/plain"]);
     }

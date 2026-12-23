@@ -20,6 +20,87 @@ use crate::{
     },
 };
 
+/// Reject ambiguity before any worker selects storage. The same logical name
+/// may appear under different roles, but each (role, name) has exactly one type.
+pub(super) fn asset_requirements(
+    requirements: &w::EvidenceRequirements,
+) -> anyhow::Result<Vec<r::AssetRequirement>> {
+    use crate::contracts::case_storage::assets::{
+        AssetLimits,
+        valid_name,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut counts = BTreeMap::new();
+    anyhow::ensure!(
+        requirements.case_assets.len() <= AssetLimits::MAX.max_per_case,
+        "too many case asset requirements"
+    );
+    requirements
+        .case_assets
+        .iter()
+        .map(|a| {
+            let role = match a.role {
+                w::AssetRole::Input => r::AssetRole::Input,
+                w::AssetRole::Expected => r::AssetRole::Expected,
+                w::AssetRole::Context => r::AssetRole::Context,
+            };
+            let count = counts.entry(role).or_insert(0usize);
+            *count += 1;
+            anyhow::ensure!(
+                *count <= AssetLimits::MAX.max_per_role
+                    && valid_name(&a.name)
+                    && r::valid_media_type(&a.media_type)
+                    && seen.insert((role, &a.name)),
+                "invalid or duplicate case asset requirement"
+            );
+            Ok(r::AssetRequirement {
+                role,
+                name: a.name.clone(),
+                media_type: a.media_type.clone(),
+            })
+        })
+        .collect()
+}
+
+pub(super) fn bind_assets(
+    host: &mut EvaluatorHost,
+    requirements: &w::EvidenceRequirements,
+    assets: &[crate::contracts::evaluator::Asset],
+) -> anyhow::Result<Vec<w::CaseAsset>> {
+    let needed = asset_requirements(requirements)?;
+    let missing = || EvaluatorReportedError {
+        code: "missing_case_asset".into(),
+        message: "required case asset missing or incompatible by role, name or media type".into(),
+    };
+    if needed.len() != assets.len() {
+        return Err(missing().into());
+    }
+    requirements
+        .case_assets
+        .iter()
+        .zip(needed)
+        .map(|(required, need)| {
+            let asset = assets
+                .iter()
+                .find(|asset| {
+                    need.role == asset.descriptor.role
+                        && need.name == asset.descriptor.name
+                        && need
+                            .media_type
+                            .eq_ignore_ascii_case(&asset.descriptor.media_type)
+                })
+                .ok_or_else(missing)?;
+            Ok(w::CaseAsset {
+                role: required.role,
+                name: required.name.clone(),
+                media_type: asset.descriptor.media_type.clone(),
+                byte_length: asset.length,
+                resource: host.install_asset(asset.clone())?,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn validate(
     requirements: &w::EvidenceRequirements,
     output: &AgentOutput,
@@ -229,6 +310,7 @@ mod tests {
     }
     fn requirements() -> w::EvidenceRequirements {
         w::EvidenceRequirements {
+            case_assets: vec![],
             original_body: true,
             mapped_items: false,
             content_media_types: vec![],
@@ -242,6 +324,35 @@ mod tests {
             {"mode":"single","item":{"type":"tool_call","name":{"source":"literal","value":"tool"},"arguments":{"media_type":"application/octet-stream","source":{"representation":"base64","selection":{"source": "data"}}}}}
         ]}}})).unwrap()
     }
+    #[test]
+    fn invalid_asset_declarations_fail_before_storage_selection() {
+        let mut r = requirements();
+        let declaration = |name: &str, media: &str| w::AssetRequirement {
+            role: w::AssetRole::Input,
+            name: name.into(),
+            media_type: media.into(),
+        };
+        for (name, media) in [
+            ("../sample", "image/png"),
+            ("sample", "image/*"),
+            ("sample", ""),
+        ] {
+            r.case_assets = vec![declaration(name, media)];
+            assert!(asset_requirements(&r).is_err());
+        }
+        r.case_assets = vec![
+            declaration("sample", "image/png"),
+            declaration("sample", "image/jpeg"),
+        ];
+        assert!(asset_requirements(&r).is_err());
+        r.case_assets[1].role = w::AssetRole::Expected;
+        assert!(asset_requirements(&r).is_ok());
+        r.case_assets = (0..17)
+            .map(|i| declaration(&format!("sample{i}"), "image/png"))
+            .collect();
+        assert!(asset_requirements(&r).is_err());
+    }
+
     #[test]
     fn requirements_distinguish_absence_empty_mapping_and_atomic_failure() {
         let mut output = output();
@@ -313,7 +424,7 @@ mod tests {
         assert_eq!(
             first
                 .data_mut()
-                .read_response_resource(resource.handle, 0, 4)
+                .read_evaluator_resource(resource.handle, 0, 4)
                 .unwrap(),
             [0, 255, 42, 10]
         );
@@ -322,14 +433,14 @@ mod tests {
         assert_eq!(
             second
                 .data_mut()
-                .read_response_resource(resource.handle, 0, 4),
+                .read_evaluator_resource(resource.handle, 0, 4),
             Err(r::ResourceReadError::InvalidHandle)
         );
         drop(first);
         assert_eq!(
             second
                 .data_mut()
-                .read_response_resource(resource.handle, 0, 4),
+                .read_evaluator_resource(resource.handle, 0, 4),
             Err(r::ResourceReadError::InvalidHandle)
         );
     }

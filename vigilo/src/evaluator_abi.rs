@@ -41,6 +41,12 @@ pub(crate) trait EvaluatorAbiAdapter: Send + Sync {
         component: &Component,
     ) -> anyhow::Result<InstancePre<EvaluatorHost>>;
 
+    fn asset_requirements(
+        &self,
+        runtime: &Wasm,
+        instance_pre: &InstancePre<EvaluatorHost>,
+    ) -> anyhow::Result<Vec<vigilo::response::AssetRequirement>>;
+
     fn execute(
         &self,
         runtime: &Wasm,
@@ -57,6 +63,7 @@ pub(crate) struct PreparedEvaluator {
     component: Component,
     instance_pre: InstancePre<EvaluatorHost>,
     adapter: &'static dyn EvaluatorAbiAdapter,
+    assets: std::sync::Arc<tokio::sync::OnceCell<Vec<vigilo::response::AssetRequirement>>>,
 }
 
 impl PreparedEvaluator {
@@ -72,7 +79,32 @@ impl PreparedEvaluator {
             component,
             instance_pre,
             adapter,
+            assets: Default::default(),
         })
+    }
+
+    /// Discover file requirements only for asset-backed attempts. The isolated
+    /// store has no HTTP or file grants. Every execution rechecks its own guest
+    /// declaration against the selected grants before it can evaluate.
+    pub(crate) async fn asset_requirements(
+        &self,
+        runtime: &Wasm,
+    ) -> anyhow::Result<&[vigilo::response::AssetRequirement]> {
+        let requirements = self
+            .assets
+            .get_or_try_init(|| async {
+                let permit = runtime.acquire_evaluation_permit().await?;
+                let runtime = runtime.clone();
+                let instance = self.instance_pre.clone();
+                let adapter = self.adapter;
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    adapter.asset_requirements(&runtime, &instance)
+                })
+                .await?
+            })
+            .await?;
+        Ok(requirements)
     }
 
     pub(crate) fn execute(
@@ -179,6 +211,7 @@ mod tests {
     #[cfg(feature = "evaluator-abi-fixtures")]
     fn evaluator_input() -> EvaluatorInput {
         EvaluatorInput {
+            case_assets: vec![],
             http_policy: None,
             http_invocation: None,
             run_id: "run-1".to_string(),
@@ -254,6 +287,69 @@ mod tests {
         identity = current_identity();
         identity.adapter = "vigilo-evaluator-v1@2".to_string();
         assert!(resolve_identity(&identity).is_err());
+    }
+
+    #[cfg(feature = "evaluator-abi-fixtures")]
+    #[test]
+    fn named_assets_are_exact_and_scoped_to_one_guest_invocation() -> anyhow::Result<()> {
+        use crate::contracts::evaluator::{
+            EvaluatorReportedError,
+            test_input,
+        };
+        let bytes = fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../target/wasm32-wasip2/release/case_asset_fixture.wasm"),
+        )?;
+        let runtime = Wasm::new(Config {
+            timeout_ms: 0,
+            fuel_per_evaluation: 10_000_000_000,
+            ..Config::default()
+        })?;
+        let evaluator = PreparedEvaluator::compile(&runtime, &bytes, &current_identity())?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let needs = rt.block_on(evaluator.asset_requirements(&runtime))?;
+        assert_eq!(needs.len(), 3);
+        assert_eq!(needs, rt.block_on(evaluator.asset_requirements(&runtime))?);
+        let mut local = serde_json::to_value(evaluator_input())?;
+        local["assets"]=json!(needs.iter().rev().map(|d|json!({"role":d.role,"name":d.name,"media_type":d.media_type,"base64":"AAc="})).collect::<Vec<_>>());
+        let mut input = test_input::decode_input(&local.to_string())?;
+        let mut forged = serde_json::to_value(&input)?;
+        forged["case_assets"] = json!([{"resource":1}]);
+        assert!(
+            serde_json::from_value::<EvaluatorInput>(forged)?
+                .case_assets
+                .is_empty()
+        );
+        for invalid in 0..5 {
+            let mut bad = input.clone();
+            match invalid {
+                0 => {
+                    bad.case_assets.pop();
+                }
+                1 => bad.case_assets[0].descriptor.role = vigilo::response::AssetRole::Input,
+                2 => bad.case_assets[0].descriptor.name = "other".into(),
+                3 => bad.case_assets[0].descriptor.media_type = "text/plain".into(),
+                _ => bad.case_assets.push(input.case_assets[0].clone()),
+            }
+            let err = evaluator.execute(&runtime, bad).unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<EvaluatorReportedError>().unwrap().code,
+                "missing_case_asset"
+            );
+        }
+        let first = evaluator.execute(&runtime, input.clone())?;
+        for config in [first.metadata, json!("exhaust")] {
+            input.evaluator_config = config;
+            let output = evaluator.execute(&runtime, input.clone())?;
+            assert!(matches!(output.outcome, EvaluatorOutcome::Completed(_)));
+        }
+        input.evaluator_config = json!("trap");
+        let reader = std::sync::Arc::downgrade(&input.case_assets[0].reader);
+        assert!(evaluator.execute(&runtime, input).is_err());
+        assert!(reader.upgrade().is_none());
+        Ok(())
     }
 
     #[cfg(feature = "evaluator-abi-fixtures")]
