@@ -624,6 +624,51 @@ async fn streaming_input_never_requests_more_than_the_fixed_buffer() {
     );
 }
 
+/// Exercise the storage ceiling independently of the smaller worker attempt
+/// pool. The queued read must neither reach transport nor leak its reservation.
+#[tokio::test]
+async fn sixty_four_stalled_transfers_queue_the_next_and_recover_on_cancel() {
+    let fake = Fake::default();
+    let mut store = store(fake.clone()).await;
+    store.resources = Resources::new(64, 1024, 1024).unwrap();
+    let object = reference(b"data");
+    {
+        let mut state = fake.0.lock().unwrap();
+        state.calls.clear();
+        state.stall = true;
+        state.objects.insert(object.key.clone(), b"data".to_vec());
+    }
+    let cancel = CancellationToken::new();
+    let batch = futures_util::future::join_all(
+        (0..65).map(|_| store.read(&object, Budget::standard(), &cancel)),
+    );
+    let controller = async {
+        while fake.0.lock().unwrap().calls.len() < 64 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(fake.0.lock().unwrap().calls.len(), 64);
+        cancel.cancel();
+    };
+    let (results, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(biased;batch,controller)
+    })
+    .await
+    .unwrap();
+    for result in results {
+        assert_eq!(kind(result).kind, ErrorKind::Cancelled);
+    }
+    {
+        let mut state = fake.0.lock().unwrap();
+        assert_eq!(state.calls.len(), 64);
+        state.stall = false;
+    }
+    let file = store
+        .read(&object, Budget::standard(), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(bytes(&file).await, b"data");
+}
+
 #[tokio::test]
 async fn shared_disk_admission_times_out_without_another_remote_read() {
     let fake = Fake::default();

@@ -557,3 +557,9 @@ impl IndexCursor {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+pub(crate) use tests::{
+    capacity_grants,
+    image_reference,
+};

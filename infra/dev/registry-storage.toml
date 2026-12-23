@@ -5,6 +5,7 @@ bucket = "vigilo-dev"
 prefix = "vigilo-registry"
 region = "us-east-1"
 endpoint = "http://127.0.0.1:3900"
+owner_endpoint_variable = "VIGILO_EVALUATOR_REGISTRY_ENDPOINT"
 allow_http = true
 path_style = true
 

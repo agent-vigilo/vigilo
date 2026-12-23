@@ -78,6 +78,9 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
         return Ok(());
     };
     seed_response_evaluator(&cluster).await?;
+    if std::env::var_os("VIGILO_E2E_ASSET_CAPACITY").is_some() {
+        return Box::pin(soak::capacity::qualify(&mut cluster)).await;
+    }
     if std::env::var_os("VIGILO_E2E_ASSET_SATURATION").is_some() {
         return Box::pin(soak::saturation::qualify(&mut cluster)).await;
     }

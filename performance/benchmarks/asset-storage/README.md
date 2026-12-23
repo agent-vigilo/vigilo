@@ -40,6 +40,15 @@ reads. See peak memory, request counts and the CLI creation query budgets.
 and concurrent text traffic. Check what happens to queued calls and partial
 responses when the worker loses its claim.
 
+[Check Wasm resource capacity](wasm.md) for an 80 MiB selection. Compare
+full scans, fragmented and repeated reads, and eight parallel evaluators.
+
+[Size image and video evaluations](media.md) using streamed replies. See
+how file format, pixel count and image content affect memory and fuel.
+
+[Compare text and media on one worker](capacity.md) with four concurrent
+media cases, a text-only baseline and constrained staging.
+
 ## Agent delivery and response retention
 
 [Compare raw and multipart requests](delivery.md) with one or two copies of

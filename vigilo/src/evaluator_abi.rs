@@ -375,6 +375,18 @@ mod tests {
     }
     #[cfg(feature = "evaluator-abi-fixtures")]
     #[test]
+    fn media_capacity_in_real_stores() -> anyhow::Result<()> {
+        super::v1::pressure::media::run(evaluator_input())
+    }
+
+    #[cfg(feature = "evaluator-abi-fixtures")]
+    #[test]
+    fn resource_pressure_in_real_stores() -> anyhow::Result<()> {
+        super::v1::pressure::run(evaluator_input())
+    }
+
+    #[cfg(feature = "evaluator-abi-fixtures")]
+    #[test]
     fn named_assets_are_exact_and_scoped_to_one_guest_invocation() -> anyhow::Result<()> {
         use crate::contracts::evaluator::{
             EvaluatorReportedError,

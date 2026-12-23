@@ -32,6 +32,40 @@ fuel_per_evaluation=10000000000
 timeout_ms=30000
 "#;
 
+/// Verify the raw request before holding the last byte of its response.
+pub(super) async fn hold_reply(
+    listener: &TcpListener,
+    media: &str,
+    data: &[u8],
+) -> anyhow::Result<TcpStream> {
+    let size = data.len();
+    let (socket, _) = listener.accept().await?;
+    let mut reader = BufReader::new(socket).take(16384);
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        ensure!(
+            reader.read_line(&mut head).await? > 0,
+            "incomplete HTTP headers"
+        );
+    }
+    let head = head.to_ascii_lowercase();
+    ensure!(
+        head.starts_with("post /echo ")
+            && head.contains(&format!("\r\ncontent-length: {size}\r\n"))
+            && head.contains(&format!("\r\ncontent-type: {media}\r\n"))
+    );
+    let mut reader = reader.into_inner();
+    let mut buffer = vec![0; 65536];
+    for chunk in data.chunks(buffer.len()) {
+        reader.read_exact(&mut buffer[..chunk.len()]).await?;
+        ensure!(&buffer[..chunk.len()] == chunk, "unexpected input bytes");
+    }
+    let mut socket = reader.into_inner();
+    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {media}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
+    socket.write_all(&data[..size - 1]).await?;
+    Ok(socket)
+}
+
 struct Probe<'a> {
     cluster: &'a E2eFixture,
     dir: &'a Path,
@@ -101,34 +135,6 @@ impl Probe<'_> {
         Ok(serde_json::from_value(out["data"]["run_id"].clone())?)
     }
 
-    async fn hold(&self, listener: &TcpListener) -> anyhow::Result<TcpStream> {
-        let (socket, _) = listener.accept().await?;
-        let mut reader = BufReader::new(socket).take(16384);
-        let mut head = String::new();
-        while !head.ends_with("\r\n\r\n") {
-            ensure!(
-                reader.read_line(&mut head).await? > 0,
-                "incomplete HTTP headers"
-            );
-        }
-        let head = head.to_ascii_lowercase();
-        ensure!(
-            head.starts_with("post /echo ")
-                && head.contains(&format!("\r\ncontent-length: {SIZE}\r\n"))
-                && head.contains(&format!("\r\ncontent-type: {MEDIA}\r\n"))
-        );
-        let mut reader = reader.into_inner();
-        let mut buffer = vec![0; 65536];
-        for chunk in self.data.chunks_exact(buffer.len()) {
-            reader.read_exact(&mut buffer).await?;
-            ensure!(buffer == chunk, "unexpected input bytes");
-        }
-        let mut socket = reader.into_inner();
-        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {MEDIA}\r\nContent-Length: {SIZE}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
-        socket.write_all(&self.data[..SIZE - 1]).await?;
-        Ok(socket)
-    }
-
     async fn completed(&self, run: Uuid, count: i64) -> anyhow::Result<()> {
         let db = &self.cluster.primary;
         while run_chunk_status_count(db, run, "completed").await? != 1 {
@@ -153,7 +159,7 @@ impl Probe<'_> {
         let mut held = Vec::new();
         timeout(Duration::from_secs(60), async {
             for _ in 0..SLOTS {
-                held.push(self.hold(&listener).await?);
+                held.push(hold_reply(&listener, MEDIA, &self.data).await?);
             }
             while self.partial()? != SLOTS {
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -203,7 +209,7 @@ impl Probe<'_> {
                     socket.write_all(&self.data[SIZE - 1..]).await?;
                 }
                 for _ in 0..SLOTS {
-                    self.hold(&listener)
+                    hold_reply(&listener, MEDIA, &self.data)
                         .await?
                         .write_all(&self.data[SIZE - 1..])
                         .await?;

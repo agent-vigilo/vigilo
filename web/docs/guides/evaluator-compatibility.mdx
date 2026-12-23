@@ -81,11 +81,18 @@ determines which bytes the host retains after execution.
 | No resource table | `unavailable` |
 | Zero or oversized read, exhausted budget, or expired deadline | `limit-exceeded` |
 
-Case assets and response evidence share the same limits. Each invocation allows up to 64 resources and 4,096 reads, including failed
-and EOF reads. A single request allows up to 64 KiB. The configured Wasm
+Case assets and response evidence share the same limits. Each invocation
+allows up to 64 resources and 4,096 reads, including failed and EOF reads.
+A single request allows up to 64 KiB. The configured Wasm
 memory ceiling also caps the total bytes the host retains for resources,
 separately from guest memory. Returned bytes count toward a cumulative limit
 of four times that ceiling, including repeated reads of the same range.
+
+For large files, request 64 KiB at a time and stop at the declared length.
+Two passes over 80 MiB require at least 2,560 calls at that size. At 32 KiB
+they require at least 5,120 calls, more than the invocation allows. Smaller
+files can add partial reads. Check the [worker memory setting](../configuration/runtime-settings.mdx#wasm-evaluator-isolation)
+before combining large files with a streamed response.
 
 ## Publication
 
@@ -121,10 +128,10 @@ Scoring and persistence use the host contracts.
 Build the Wasm fixtures, then run the compatibility tests:
 
 ```bash
-cargo build -p image-exact -p sentiment-basic-en -p response-resource-fixture -p case-asset-fixture -p http-request-fixture --locked --target wasm32-wasip2 --release
+cargo build -p image-exact -p sentiment-basic-en -p response-resource-fixture -p case-asset-fixture -p resource-pressure-fixture -p http-request-fixture --locked --target wasm32-wasip2 --release
 cargo test -p vigilo --locked --features evaluator-abi-fixtures --lib evaluator_abi::
 ```
 
-The fixtures exercise real Wasm imports, including invalid ranges and expired
-handles. An evaluator error, trap, or guest-requested WASI exit fails that
+The fixtures exercise real Wasm imports, including read limits, invalid
+ranges and expired handles. An evaluator error, trap, or guest-requested WASI exit fails that
 invocation while leaving the worker available for subsequent evaluations.

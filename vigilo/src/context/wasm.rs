@@ -727,6 +727,24 @@ impl Wasm {
             .map_err(|err| anyhow::anyhow!("wasm evaluation semaphore closed: {}", err))
     }
 
+    /// Compare store budgets without recompiling the same component or
+    /// starting an epoch ticker per sample. The shared engine already ticks.
+    #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+    pub(crate) fn with_store_budgets(
+        &self,
+        memory: u64,
+        fuel: u64,
+        timeout_ms: u64,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(self.config.timeout_ms > 0);
+        let mut runtime = self.clone();
+        runtime.config.max_memory_bytes = memory;
+        runtime.config.fuel_per_evaluation = fuel;
+        runtime.config.timeout_ms = timeout_ms;
+        runtime.config.validate()?;
+        Ok(runtime)
+    }
+
     /// Prepare evaluator for execution.
     #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
     pub fn prepare_evaluator(

@@ -207,11 +207,22 @@ bindings for host publication and runtime reads. [storage.toml](./storage.toml)
 and [registry-storage.toml](./registry-storage.toml) describe the local Ceph
 gateway and also supply bindings to the embedded API integration harnesses. Export
 `DEV_S3_ACCESS_KEY_ID` and `DEV_S3_SECRET_ACCESS_KEY` from the selected env file
-for host commands. Containers use `VIGILO_S3_READ_ENDPOINT=http://ceph:3900`
-through the owner's `read_endpoint_variable`. Workers send response writes and
-verification reads to the same gateway via `VIGILO_S3_RESPONSE_ENDPOINT`.
-The canonical endpoint still pins
-the same namespace as the host. Every read verifies immutable object hashes.
+for host commands. The host reaches Ceph at `127.0.0.1:3900`. Inside
+Compose, that address points back at the caller. The services use
+`http://ceph:3900` for four distinct purposes.
+
+| Container setting | Purpose |
+| --- | --- |
+| `VIGILO_S3_OWNER_ENDPOINT` | Dataset publication, run storage maintenance and retention |
+| `VIGILO_S3_READ_ENDPOINT` | Input reads |
+| `VIGILO_S3_RESPONSE_ENDPOINT` | Response writes and verification |
+| `VIGILO_EVALUATOR_REGISTRY_ENDPOINT` | Evaluator publication, retrieval and registry retention |
+
+All routes must reach the same physical storage as their respective host
+bindings. If upload fails during the capability probe or the coordinator
+reports a failed retention audit, check the owner route and Ceph health.
+Changing the read route alone cannot fix a failed write.
+
 When changing the development bucket, prefix or published port, update the
 owner file to match. Coordinators and workers wait for healthy object storage.
 
@@ -311,7 +322,9 @@ the disposable local HTTP endpoint.
 
 To verify service restart persistence, set `VIGILO_BLOB_TEST_RESTART_CONTAINER`
 to the exact disposable Ceph container name and select `signed_storage_contract`.
-This test restarts that container, so run it without other users of that service.
+Use a fixed, unused loopback port for `DEV_S3_PORT` when starting this stack.
+Docker can reassign an automatic port on restart, leaving the client connected
+to the old address. Run the restart test without other users of the service.
 For AWS acceptance, set the endpoint variable to `aws`, select
 `signed_storage_contract`, and supply a disposable general-purpose bucket with Object Lock enabled,
 `VIGILO_BLOB_TEST_REGION`, and credentials scoped to that test namespace. Temporary

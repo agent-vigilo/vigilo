@@ -30,6 +30,10 @@ use crate::{
 #[path = "v1/evidence.rs"]
 mod evidence;
 
+#[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+#[path = "v1/pressure.rs"]
+pub(super) mod pressure;
+
 const WIT: &[u8] = include_bytes!("../../wit/evaluator/v1.0.0/evaluator.wit");
 
 mod bindings {

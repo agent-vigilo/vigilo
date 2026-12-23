@@ -81,6 +81,8 @@ anyhow = "1.0.102"
 cargo_metadata = "0.23.1"
 
 [dev-dependencies]
+image-webp = { version = "0.2.4", default-features = false }
+png = "0.18.1"
 anstream = { version = "1.0.0", default-features = false }
 h2 = "0.4.20"
 sha2 = "0.10"

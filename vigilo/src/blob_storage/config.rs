@@ -52,6 +52,8 @@ pub(crate) enum OwnerConfig {
         prefix: String,
         region: String,
         endpoint: Option<String>,
+        /// Trusted route for publication and maintenance of this same namespace.
+        owner_endpoint_variable: Option<String>,
         /// Optional environment variable for a read route to the same namespace. The canonical
         /// endpoint remains the binding identity; every read verifies its hash.
         read_endpoint_variable: Option<String>,
@@ -75,6 +77,7 @@ impl OwnerConfig {
     pub(crate) fn validate_injected(&self) -> Result<()> {
         let Self::S3 {
             credential_variables,
+            owner_endpoint_variable,
             read_endpoint_variable,
             response_endpoint_variable,
             tls_ca_file,
@@ -82,6 +85,7 @@ impl OwnerConfig {
         } = self;
         ensure!(
             credential_variables.is_none()
+                && owner_endpoint_variable.is_none()
                 && read_endpoint_variable.is_none()
                 && response_endpoint_variable.is_none(),
             "injected storage cannot use environment bindings"
@@ -209,6 +213,7 @@ impl OwnerConfig {
                 prefix,
                 region,
                 endpoint,
+                owner_endpoint_variable,
                 read_endpoint_variable,
                 response_endpoint_variable,
                 allow_http,
@@ -238,8 +243,9 @@ impl OwnerConfig {
                             .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
                     "invalid storage region"
                 );
-                for variable in read_endpoint_variable
+                for variable in owner_endpoint_variable
                     .iter()
+                    .chain(read_endpoint_variable)
                     .chain(response_endpoint_variable)
                 {
                     ensure!(
@@ -248,7 +254,7 @@ impl OwnerConfig {
                             && variable
                                 .bytes()
                                 .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-                        "invalid read endpoint variable"
+                        "invalid storage endpoint variable"
                     );
                 }
                 if let Some(endpoint) = endpoint {
@@ -284,6 +290,7 @@ impl OwnerConfig {
             prefix,
             region,
             endpoint,
+            owner_endpoint_variable: _,
             read_endpoint_variable,
             response_endpoint_variable: _,
             allow_http,
@@ -298,17 +305,7 @@ impl OwnerConfig {
         let read_endpoint = if let Some(endpoint) = read_endpoint_override {
             Some(endpoint.clone())
         } else {
-            read_endpoint_variable
-                .as_ref()
-                .map(|name| match std::env::var(name) {
-                    Ok(value) => Ok(Some(value)),
-                    Err(std::env::VarError::NotPresent) => Ok(None),
-                    Err(error) => Err(anyhow::anyhow!(
-                        "invalid read endpoint variable {name}: {error}"
-                    )),
-                })
-                .transpose()?
-                .flatten()
+            endpoint_from_variable(read_endpoint_variable.as_deref())?
         };
         Ok(Box::new(
             S3Storage::reader(
@@ -342,7 +339,7 @@ impl OwnerConfig {
             .await?,
         ))
     }
-    /// Operator transfers use the pinned physical endpoint for both directions.
+    /// Operator transfers use the trusted owner route for both directions.
     /// Worker read replicas must never receive a write or attest to a cutover.
     pub(crate) async fn transfer_store(
         &self,
@@ -414,6 +411,7 @@ impl OwnerConfig {
                 prefix,
                 region,
                 endpoint,
+                owner_endpoint_variable,
                 read_endpoint_variable: _,
                 response_endpoint_variable: _,
                 allow_http,
@@ -431,7 +429,13 @@ impl OwnerConfig {
                 bucket: bucket.clone(),
                 prefix: prefix.clone(),
                 region: region.clone(),
-                endpoint: endpoint.clone(),
+                endpoint: match endpoint_from_variable(owner_endpoint_variable.as_deref())? {
+                    Some(route) => {
+                        validate_endpoint(&route, *allow_http && self.tls_minimum().allows_http())?;
+                        Some(route)
+                    }
+                    None => endpoint.clone(),
+                },
                 allow_http: *allow_http,
                 path_style: *path_style,
                 tls_minimum: *tls_minimum,
@@ -447,6 +451,23 @@ impl OwnerConfig {
                 }),
             },
         })
+    }
+}
+
+/// An absent variable leaves the canonical endpoint in effect. Never fall
+/// back after an invalid value or include the value in an error.
+fn endpoint_from_variable(name: Option<&str>) -> Result<Option<String>> {
+    let Some(name) = name else { return Ok(None) };
+    match std::env::var(name) {
+        Ok(value) => {
+            ensure!(
+                !value.is_empty() && value.len() <= 64 * 1024,
+                "invalid storage endpoint length"
+            );
+            Ok(Some(value))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => anyhow::bail!("invalid storage endpoint variable {name}"),
     }
 }
 
@@ -497,6 +518,38 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn only_explicit_owner_routes_can_redirect_publication() -> Result<()> {
+        let base = "adapter='s3'\nalias='cases'\nbucket='cases'\nprefix='data'\nregion='us-east-1'\nendpoint='https://storage.example'\n";
+        let owner: OwnerConfig = toml::from_str(base)?;
+        let read_only = owner
+            .clone()
+            .with_read_endpoint("https://reader.example".into())?;
+        assert_eq!(
+            read_only
+                .s3_write_config(String::new())?
+                .endpoint
+                .as_deref(),
+            Some("https://storage.example")
+        );
+        let routed: OwnerConfig = toml::from_str(&format!(
+            "{base}owner_endpoint_variable='VIGILO_TEST_UNSET_OWNER_ROUTE'"
+        ))?;
+        routed.validate(&FormatLimits::default())?;
+        assert_eq!(owner.binding_hash()?, routed.binding_hash()?);
+        assert_eq!(
+            routed.s3_write_config(String::new())?.endpoint.as_deref(),
+            Some("https://storage.example")
+        );
+        assert!(routed.validate_injected().is_err());
+        for name in ["", "bad-name"] {
+            let invalid: OwnerConfig =
+                toml::from_str(&format!("{base}owner_endpoint_variable='{name}'"))?;
+            assert!(invalid.validate(&FormatLimits::default()).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn unsafe_endpoint_and_owner_configuration_is_rejected() {
         for endpoint in [

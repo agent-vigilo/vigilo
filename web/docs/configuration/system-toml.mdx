@@ -69,6 +69,12 @@ vigilo --config System.toml dataset limits
 Library callers use `operations::datasets::AssetOverrides::report` and pass
 the resolved publication limits to `Segmentation::with_asset_limits`. Worker budgets stay local and do not change dataset identity.
 
+The report covers the ten asset settings below. Check
+[HTTP capture](./runtime-settings.mdx#streamed-media) and
+[Wasm memory and fuel](./runtime-settings.mdx#sizing-image-evaluations)
+separately. Raising a file limit does not increase the HTTP body limit
+or the amount of work an evaluator can do.
+
 | Field | Default | Maximum | Counts |
 | --- | ---: | ---: | --- |
 | `max_per_role` | 4 | 16 | Names in one role |
@@ -88,6 +94,20 @@ An attempt reserves its selected bytes before downloading them.
 | `preparation_seconds` | 30 | 600 | Seconds for admission, lookup and transfer together |
 | `memory_bytes` | 134217728 | 1073741824 | Retained packed member bytes |
 | `spool_bytes` | 536870912 | 1073741824 | Retained standalone file bytes |
+
+For example, an image case with a 16 MiB source and a 16 MiB reference
+needs both of these changes. References count separately even if the files
+have identical contents.
+
+```toml
+[runtime.assets]
+max_file_bytes = 16777216
+max_case_bytes = 33554432
+```
+
+These limits control which uploads Vigilo accepts. Plan storage for the
+dataset, its indexes and retained versions. Test representative uploads
+against your storage service before raising the limits.
 
 ## Official case files
 
@@ -176,6 +196,10 @@ presigned_uploads = "disabled"
 ca_file = "/etc/vigilo/ca/https-peers.pem"
 server_certificate = "ml-dsa-87"
 ```
+
+If the host and containers reach the same storage at different addresses,
+configure [storage routes](../architecture/case-storage/ingestion.mdx#reach-the-same-storage-from-different-networks)
+in the binding file.
 
 The HTTPS peer bundle and certificate requirement also apply to evaluator
 and standalone credential-service requests. Configure both storage bindings

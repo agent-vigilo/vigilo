@@ -18,6 +18,10 @@ use crate::contracts::case_storage::{
 pub(super) enum Payload<'a> {
     Shared(&'a [u8]),
     FourFiles(usize),
+    #[cfg(feature = "evaluator-abi-fixtures")]
+    Capacity(usize),
+    #[cfg(feature = "evaluator-abi-fixtures")]
+    Reference(&'a [u8], &'a str),
 }
 
 pub(super) struct Version<'a> {
@@ -72,6 +76,58 @@ impl Version<'_> {
         };
         let body = match self.payload {
             Payload::Shared(body) => body,
+            #[cfg(feature = "evaluator-abi-fixtures")]
+            Payload::Reference(body, _) => body,
+            #[cfg(feature = "evaluator-abi-fixtures")]
+            Payload::Capacity(size) => {
+                // Fill exactly four file equivalents. The last large member
+                // leaves one byte for each of the 44 packed members.
+                let pack = create(StorageFormat::AssetPack, (4..48).collect());
+                let mut entries = BTreeMap::new();
+                let mut hashes = BTreeMap::new();
+                for i in 0..48u8 {
+                    let role = ["input", "context", "expected"][usize::from(i / 16)];
+                    let name = format!("file{}", i % 16);
+                    let path = format!("{i}.bin");
+                    record.source["assets"][role][&name] =
+                        json!({"path":path,"media_type":"application/octet-stream"});
+                    let (digest, loc) = if i < 4 {
+                        let length = if i == 3 { size - 44 } else { size };
+                        let object = create(StorageFormat::AssetPack, vec![i; length]);
+                        (
+                            object.digest.clone(),
+                            Location {
+                                object,
+                                offset: 0,
+                                length: length as u64,
+                            },
+                        )
+                    } else {
+                        (
+                            blake3::hash(&[i]).to_hex().to_string(),
+                            Location {
+                                object: pack.clone(),
+                                offset: u64::from(i - 4),
+                                length: 1,
+                            },
+                        )
+                    };
+                    hashes.insert(path, (digest.clone(), loc.length));
+                    entries.insert(digest, loc);
+                }
+                record.bindings = assets::resolve(&record.source, limits.assets, |path, _| {
+                    let (hash, len) = &hashes[path];
+                    Ok(Fingerprint {
+                        blake3: hash.clone(),
+                        byte_length: *len,
+                    })
+                })
+                .unwrap();
+                return create(
+                    StorageFormat::AssetIndex,
+                    serde_json::to_vec(&Page::Leaf(entries)).unwrap(),
+                );
+            }
             Payload::FourFiles(size) => {
                 let mut entries = BTreeMap::new();
                 let mut hashes = BTreeMap::new();
@@ -113,6 +169,11 @@ impl Version<'_> {
         let declaration = json!({"path":"same.bin","media_type":"application/octet-stream"});
         record.source["assets"] =
             json!({"input":{"sample":declaration},"expected":{"answer":declaration}});
+        #[cfg(feature = "evaluator-abi-fixtures")]
+        if let Payload::Reference(_, media) = self.payload {
+            record.source["assets"] =
+                json!({"expected":{"reference":{"path":"reference.bin","media_type":media}}});
+        }
         record.bindings = assets::resolve(&record.source, limits.assets, |_, _| {
             Ok(Fingerprint {
                 blake3: digest.clone(),

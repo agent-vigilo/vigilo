@@ -680,3 +680,83 @@ async fn retry_reuses_complete_verified_files_without_remote_reads() {
 
 #[path = "tests/cache.rs"]
 mod cache_tests;
+
+/// Prepare one pinned selection through the worker. Keep the transport log
+/// alive so guest reads can be checked against the post-preparation baseline.
+#[cfg(feature = "evaluator-abi-fixtures")]
+pub(crate) async fn capacity_grants(
+    size: usize,
+    requirements: &[vigilo::response::AssetRequirement],
+) -> Result<(
+    Vec<crate::contracts::evaluator::Asset>,
+    impl Fn() -> usize + use<>,
+)> {
+    let memory = Memory::default();
+    let limits = FormatLimits {
+        assets: crate::contracts::case_storage::assets::AssetLimits::MAX,
+        ..Default::default()
+    };
+    let f = Fixture::build(
+        1,
+        0,
+        limits,
+        memory.clone(),
+        Some(pinned::Version {
+            run: Uuid::from_u128(10),
+            version: Uuid::from_u128(11),
+            payload: pinned::Payload::Capacity(size),
+        }),
+    )
+    .await;
+    let assets = pinned::pinned(&f).await?;
+    let selected = requirements
+        .iter()
+        .map(|r| (r.role.as_str(), r.name.as_str()))
+        .collect::<Vec<_>>();
+    let log = memory.1;
+    log.lock().unwrap().clear();
+    let prepared = assets.prepare(&selected, &CancellationToken::new()).await?;
+    let grants = prepared.for_evaluator(requirements)?;
+    {
+        let gets = log.lock().unwrap();
+        assert_eq!(
+            gets.iter()
+                .filter(|(s, _)| *s == StorageFormat::AssetIndex)
+                .count(),
+            1
+        );
+        let payloads = gets.iter().filter(|(s, _)| *s == StorageFormat::AssetPack);
+        assert_eq!(payloads.clone().count(), 48);
+        assert_eq!(payloads.map(|(_, len)| len).sum::<u64>(), 4 * size as u64);
+    }
+    Ok((grants, move || log.lock().unwrap().len()))
+}
+
+/// Use the same verified packed or file-backed reference as worker scoring.
+#[cfg(feature = "evaluator-abi-fixtures")]
+pub(crate) async fn image_reference(
+    media: &str,
+    body: &[u8],
+    requirements: &[vigilo::response::AssetRequirement],
+) -> Result<Vec<crate::contracts::evaluator::Asset>> {
+    let f = Fixture::build(
+        1,
+        0,
+        FormatLimits {
+            assets: crate::contracts::case_storage::assets::AssetLimits::MAX,
+            ..Default::default()
+        },
+        Memory::default(),
+        Some(pinned::Version {
+            run: Uuid::from_u128(10),
+            version: Uuid::from_u128(11),
+            payload: pinned::Payload::Reference(body, media),
+        }),
+    )
+    .await;
+    pinned::pinned(&f)
+        .await?
+        .prepare(&[("expected", "reference")], &CancellationToken::new())
+        .await?
+        .for_evaluator(requirements)
+}

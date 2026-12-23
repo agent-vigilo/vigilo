@@ -140,8 +140,10 @@ async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
     let source = root.path().join("dataset.jsonl");
     let config = root.path().join("storage.toml");
     let prefix = format!("ingestion-acceptance/{}", Uuid::now_v7());
+    // Model Compose: the host endpoint identifies the binding but cannot
+    // be reached from the publisher. Both routes must be explicitly granted.
     let owner = format!(
-        "adapter='s3'\nalias='cases'\nbucket='{}'\nprefix='{prefix}'\nregion='us-east-1'\nendpoint='{endpoint}'\nallow_http=true\npath_style=true\n[credential_variables]\naccess_key='VIGILO_BLOB_TEST_ACCESS_KEY_ID'\nsecret_key='VIGILO_BLOB_TEST_SECRET_ACCESS_KEY'\n",
+        "adapter='s3'\nalias='cases'\nbucket='{}'\nprefix='{prefix}'\nregion='us-east-1'\nendpoint='http://127.0.0.1:1'\nowner_endpoint_variable='VIGILO_BLOB_TEST_ENDPOINT'\nread_endpoint_variable='VIGILO_BLOB_TEST_ENDPOINT'\nallow_http=true\npath_style=true\n[credential_variables]\naccess_key='VIGILO_BLOB_TEST_ACCESS_KEY_ID'\nsecret_key='VIGILO_BLOB_TEST_SECRET_ACCESS_KEY'\n",
         env("VIGILO_BLOB_TEST_BUCKET")?
     );
     tokio::fs::write(&config, owner).await?;

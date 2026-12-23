@@ -124,9 +124,43 @@ for fresh creation, 285/300 for reuse and 283/300 for a finalized reference.
 Four concurrent creators used 1,129/1,200. The closest absolute margin
 was eight statements at 99 and 101 cases (292/300).
 
-These profiles measure run creation without assets. The release snapshot
-rejects runs with asset bindings. Dataset publication has its own database
-work and the creation ceilings do not apply to it.
+These profiles measure run creation without assets. They do not cover
+the cost of publishing files during `run create`.
+
+### Creation with shared files
+
+A separate diagnostic used one local PostgreSQL database and Ceph. Each
+row compares the same classification cases, first as text alone and then
+with the same two PNGs attached to every case. Counts include publication
+when the CLI receives a fresh dataset.
+
+| Cases | Fresh text | Fresh with files | Reused text | Reused with files |
+| ---: | ---: | ---: | ---: | ---: |
+| 99 | 306 | 327 | 211 | 211 |
+| 101 | 297 | 327 | 211 | 211 |
+| 1,000 | 297 | 327 | 211 | 211 |
+
+**Fresh creation with files exceeded the 300-statement comparison point
+at 99 and 101 cases.** The first text invocation also exceeded it. Each
+cell is a single observation, with the first text call on a cold registry
+cache. These are diagnostic counts outside the frozen profiles.
+
+At 101 and 1,000 cases the extra 30 statements covered five transaction
+pairs, five lease checks, six lease updates, eight object claim and
+acknowledgment operations and one catalog revision pin. Sharing the same
+files kept the number of objects fixed. Unique files and larger catalogs
+can add work. Reuse avoided this publication cost.
+
+To repeat the comparison on an isolated stack, enable `pg_stat_statements`
+with top-level and utility tracking. Install the signed sentiment evaluator
+and leave the worker and coordinator stopped. Use the HTTP echo profile
+and explicit dataset and case UUIDs. Add 1,024 bytes of padding to each
+positive case input. For the second dataset use a new dataset UUID and
+attach the image example’s source as context and clockwise image as expected.
+Run `run create --dataset-file` twice for each dataset. Reset the counters
+before each command, sum calls for the target database excluding queries
+that mention `pg_stat_statements`, then verify that the planned shard counts
+sum to the input count. Discard the isolated stack after the comparison.
 
 ## Method
 

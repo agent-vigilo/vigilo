@@ -5,6 +5,7 @@ bucket = "vigilo-dev"
 prefix = "vigilo"
 region = "us-east-1"
 endpoint = "http://127.0.0.1:3900"
+owner_endpoint_variable = "VIGILO_S3_OWNER_ENDPOINT"
 read_endpoint_variable = "VIGILO_S3_READ_ENDPOINT"
 response_endpoint_variable = "VIGILO_S3_RESPONSE_ENDPOINT"
 allow_http = true

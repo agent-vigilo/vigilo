@@ -294,13 +294,23 @@ Credential-variable names and credential values can rotate without changing the
 physical binding. The connector returns the provider-neutral storage interface;
 ingestion does not depend on an SDK or provider-specific file type.
 
-An optional S3 `read_endpoint_variable` names an environment variable containing
-an alternate read URL, such as an internal container address. If unset, reads use
-`endpoint`. It affects only read connections; publication and the immutable
-physical binding use the canonical endpoint. The alternate route must serve the
-same bucket/prefix and exact immutable objects. It undergoes the same URL
-validation, and every object read still verifies its expected digest and size.
-This lets host creators and container workers share one owner configuration.
+### Reach the same storage from different networks
+
+Host and container processes can have different addresses for the same
+storage. Keep the canonical `endpoint` in the binding and name the environment
+variable for each permitted route in the S3 settings.
+
+| Setting | What can use the route |
+| --- | --- |
+| `owner_endpoint_variable` | Publication, cleanup, transfers and retention checks |
+| `read_endpoint_variable` | Input reads only |
+| `response_endpoint_variable` | Response writes and verification reads |
+
+Only set the owner route to a trusted address with write access to the same
+bucket and prefix. A read replica cannot serve as the owner. An unset variable
+uses the canonical endpoint. An invalid address fails the operation. Routes
+do not change the pinned binding hash. Injected storage configurations
+reject these environment bindings.
 
 ## Authority and Publication
 

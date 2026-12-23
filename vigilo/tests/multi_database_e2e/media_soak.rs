@@ -28,6 +28,8 @@ use vigilo::operations::{
 
 use super::*;
 
+#[path = "asset_capacity.rs"]
+pub(super) mod capacity;
 #[path = "asset_delivery.rs"]
 pub(super) mod delivery;
 #[path = "asset_saturation.rs"]

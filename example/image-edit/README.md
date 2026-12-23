@@ -22,7 +22,7 @@ Inside the shell, publish the [dataset](dataset.yaml) and both PNGs together.
 cargo run --locked -p vigilo -- dataset upload --input-file example/image-edit/dataset.yaml --input-format yaml --storage-config infra/dev/storage.toml
 ```
 
-Use the returned upload ID for `UPLOAD_ID`, then the new run ID for `RUN_ID`.
+Use `data.id` from the upload for `UPLOAD_ID`, then `data.run_id` from creation for `RUN_ID`.
 
 ```sh
 cargo run --locked -p vigilo -- run create --profile-file example/image-edit/profile.yaml --dataset-upload-id UPLOAD_ID

@@ -276,6 +276,7 @@ async fn trusted_storage_factory_rejects_ambient_bindings_without_opening_a_conn
     .unwrap();
     assert!(client.datasets(OWNER, Arc::new(Denied)).is_ok());
     for config in [
+        format!("{OWNER}owner_endpoint_variable='UNUSED_ENDPOINT'\n"),
         format!("{OWNER}read_endpoint_variable='UNUSED_ENDPOINT'\n"),
         format!(
             "{OWNER}[credential_variables]\naccess_key='UNUSED_ACCESS'\nsecret_key='UNUSED_SECRET'\n"

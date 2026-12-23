@@ -472,7 +472,7 @@ valid evaluators cannot exhaust host resources. These flags are scoped to
 
 | Flag | Environment | Default | Purpose |
 | --- | --- | ---: | --- |
-| `--wasm-max-memory-bytes` | `VIGILO_WASM_MAX_MEMORY_BYTES` | `67108864` | Maximum linear memory bytes per evaluator invocation. |
+| `--wasm-max-memory-bytes` | `VIGILO_WASM_MAX_MEMORY_BYTES` | `67108864` | Caps guest linear memory and retained resource bytes separately per invocation. |
 | `--wasm-max-table-elements` | `VIGILO_WASM_MAX_TABLE_ELEMENTS` | `10000` | Maximum table elements per evaluator invocation. |
 | `--wasm-max-instances` | `VIGILO_WASM_MAX_INSTANCES` | `3` | Maximum component instances per evaluator invocation. |
 | `--wasm-max-memories` | `VIGILO_WASM_MAX_MEMORIES` | `1` | Maximum linear memories per evaluator invocation. |
@@ -483,6 +483,34 @@ valid evaluators cannot exhaust host resources. These flags are scoped to
 | `--wasm-max-concurrent-evaluations` | `VIGILO_WASM_MAX_CONCURRENT_EVALUATIONS` | `8` | Hard process-local cap on active Wasm evaluator invocations. |
 | `--wasm-max-log-message-bytes` | `VIGILO_WASM_MAX_LOG_MESSAGE_BYTES` | `4096` | Maximum bytes retained from each evaluator host log message. |
 | `--wasm-max-log-messages` | `VIGILO_WASM_MAX_LOG_MESSAGES` | `128` | Maximum evaluator host log messages per invocation. |
+
+Add up the bytes of the case files granted to an evaluator, the original
+response and any separately retained mapped resources. Even files read
+from disk count toward the resource limit. For example, 64 MiB of case
+files and a 16 MiB streamed response require at least 80 MiB. To allow
+that combination in `System.toml` with no additional resources, set
+
+```toml
+[runtime.worker.wasm]
+max_memory_bytes = 83886080
+```
+
+The evaluator may need more linear memory to decode its inputs. Raising
+this setting also increases the memory each guest can allocate. Check
+[resource read limits](../guides/evaluator-compatibility.mdx) separately.
+
+### Sizing image evaluations
+
+A small encoded image can still take substantial work to decode. For
+`vigilo/image-exact:0.1.0`, budget for both decoded images, the encoded
+input and decoder scratch space. Check fuel independently of memory.
+
+An image can fit the evaluator’s dimension and pixel limits and still
+exhaust its Wasm budget. Test representative files at the concurrency you
+expect on each worker. If an evaluation runs out of fuel, reduce the image
+size or adjust `fuel_per_evaluation`. Increasing `timeout_ms` alone cannot
+resolve fuel exhaustion. Changes under `[runtime.worker.wasm]` apply to
+every evaluator on that worker.
 
 ### Cold evaluator loading
 

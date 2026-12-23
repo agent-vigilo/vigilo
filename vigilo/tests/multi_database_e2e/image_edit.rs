@@ -18,7 +18,7 @@ use super::*;
 const POLICY: &str = "single-default";
 const ID: &str = "vigilo/image-exact:0.1.0";
 
-async fn install(f: &E2eFixture, root: &Path, dir: &Path) -> anyhow::Result<()> {
+pub(super) async fn install(f: &E2eFixture, root: &Path, dir: &Path) -> anyhow::Result<()> {
     let src = root.join("evaluators/image-exact");
     let archive = dir.join("image.tar.gz");
     let mut command = vigilo_command(&f.config, PRIMARY_ALIAS, POLICY);
