@@ -18,11 +18,16 @@ use crate::blob_storage::{
 };
 
 mod pinned;
+mod saturation;
 
 type GetLog = Arc<Mutex<Vec<(StorageFormat, u64)>>>;
 
 #[derive(Clone, Default)]
-struct Memory(Arc<Mutex<BTreeMap<String, Vec<u8>>>>, GetLog);
+struct Memory(
+    Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    GetLog,
+    Option<Arc<saturation::Gate>>,
+);
 fn error(kind: ErrorKind) -> StorageError {
     StorageError {
         kind,
@@ -55,6 +60,11 @@ impl Transport for Memory {
         Ok(None)
     }
     async fn get(&self, r: &ObjectRef, _: Duration) -> std::result::Result<Download, StorageError> {
+        if r.schema == StorageFormat::AssetPack
+            && let Some(gate) = &self.2
+        {
+            gate.enter().await;
+        }
         let bytes = self
             .0
             .lock()
@@ -152,7 +162,10 @@ impl Fixture {
                 memory.clone(),
                 "cases".into(),
                 limits.clone(),
-                Resources::standard(),
+                memory
+                    .2
+                    .as_ref()
+                    .map_or_else(Resources::standard, |gate| gate.resources.clone()),
                 Budget::standard(),
                 &cancel,
                 "capability-probes/test".into(),

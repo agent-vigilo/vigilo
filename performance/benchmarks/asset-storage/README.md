@@ -36,6 +36,10 @@ happens when an upload stops, a lease expires or cleanup has to restart.
 [Compare whole packs and ranges](workers.md) for dense, edited and sparse
 reads. See peak memory, request counts and the CLI creation query budgets.
 
+[Measure worker saturation](saturation.md) with slow reads, a full spool
+and concurrent text traffic. Check what happens to queued calls and partial
+responses when the worker loses its claim.
+
 ## Agent delivery and response retention
 
 [Compare raw and multipart requests](delivery.md) with one or two copies of

@@ -30,6 +30,8 @@ use super::*;
 
 #[path = "asset_delivery.rs"]
 pub(super) mod delivery;
+#[path = "asset_saturation.rs"]
+pub(super) mod saturation;
 
 const CASES: usize = 120;
 const DEADLINE: Duration = Duration::from_secs(300);
@@ -258,7 +260,7 @@ async fn serve(
 
 /// Count open files in the worker's private temporary directory, including
 /// anonymous capture files. A file may close between enumeration and stat.
-fn spool_bytes(pid: u32, dir: &Path) -> anyhow::Result<u64> {
+fn spool_files(pid: u32, dir: &Path) -> anyhow::Result<impl Iterator<Item = u64>> {
     let mut files = std::collections::BTreeMap::new();
     for entry in fs::read_dir(format!("/proc/{pid}/fd"))? {
         let path = entry?.path();
@@ -270,7 +272,11 @@ fn spool_bytes(pid: u32, dir: &Path) -> anyhow::Result<u64> {
             files.insert(name, metadata.len());
         }
     }
-    Ok(files.values().sum())
+    Ok(files.into_values())
+}
+
+fn spool_bytes(pid: u32, dir: &Path) -> anyhow::Result<u64> {
+    Ok(spool_files(pid, dir)?.sum())
 }
 
 struct Campaign<'a> {

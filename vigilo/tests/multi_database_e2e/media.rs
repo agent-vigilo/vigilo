@@ -78,6 +78,9 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
         return Ok(());
     };
     seed_response_evaluator(&cluster).await?;
+    if std::env::var_os("VIGILO_E2E_ASSET_SATURATION").is_some() {
+        return Box::pin(soak::saturation::qualify(&mut cluster)).await;
+    }
     let guest = std::env::var_os("VIGILO_E2E_CASE_ASSET_WASM_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| {

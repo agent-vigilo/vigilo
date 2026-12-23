@@ -7,6 +7,7 @@
 //! snapshots are read from that execution placement, while evaluator registry
 //! metadata remains a control-database read. Retryable database failures are
 //! contained per alias so the process can continue serving healthy placements.
+//! Losing a claim cancels local case work for that chunk only.
 
 use std::{
     sync::Arc,
@@ -189,6 +190,9 @@ impl ChunkLeaseGuard {
         )
         .await?
         else {
+            // The heartbeat stop token does not reach admitted cases. Withdraw
+            // their local authority without changing durable run permissions.
+            self.control.revoked.cancel();
             return Ok(None);
         };
         self.control.update(renewed.execution_control);
@@ -1686,8 +1690,7 @@ mod tests {
         output::OutputFormat,
     };
 
-    #[tokio::test]
-    async fn dropping_a_chunk_heartbeat_stops_its_owned_task() {
+    fn unowned_chunk() -> std::sync::Arc<super::ChunkLeaseGuard> {
         let chunk = serde_json::from_value(json!({
             "tenant_id": Uuid::nil(), "execution_control": "enabled", "id": Uuid::nil(),
             "run_id": Uuid::nil(), "run_shard": 0, "dataset_version_id": Uuid::nil(),
@@ -1699,11 +1702,29 @@ mod tests {
         let pool = PgPoolOptions::new()
             .connect_lazy("postgresql://localhost:1/vigilo")
             .unwrap();
+        super::ChunkLeaseGuard::new(&pool, chunk, 60)
+    }
+
+    #[tokio::test]
+    async fn lost_claim_revokes_inflight_cases_and_closes_batch_admission() {
+        let guard = unowned_chunk();
+        let batch = guard.control.clone();
+        assert!(batch.enabled());
+        assert!(guard.renew(Uuid::now_v7()).await.unwrap().is_none());
+        assert!(
+            batch.revoked.is_cancelled(),
+            "in-flight work still has authority"
+        );
+        assert!(!batch.enabled());
+    }
+
+    #[tokio::test]
+    async fn dropping_a_chunk_heartbeat_stops_its_owned_task() {
         let cancel = tokio_util::sync::CancellationToken::new();
         let handle = tokio::spawn(std::future::pending());
         let abort = handle.abort_handle();
         let heartbeat = super::ChunkHeartbeat {
-            guard: super::ChunkLeaseGuard::new(&pool, chunk, 60),
+            guard: unowned_chunk(),
             cancel: cancel.clone(),
             handle: Some(handle),
         };

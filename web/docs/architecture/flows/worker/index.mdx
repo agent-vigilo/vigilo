@@ -28,6 +28,11 @@ token, lease deadline and placement write epoch, and renews the chunk and the
 worker's current running attempts in one transaction. Terminal attempt
 settlement also locks the chunk before updating attempts.
 
+If renewal confirms that the worker lost its claim, the worker stops admitting
+cases for that chunk and cancels in-flight work locally. It releases partial
+response files and asset reservations. This cannot retract a request that
+already reached the agent. Other chunks continue independently.
+
 Workers verify cached case segments and exact chunk membership before writing execution evidence. A cache miss reads immutable objects through the storage adapter. [Run preparation and storage ownership](/docs/architecture/case-storage/run-preparation).
 
 Workers track attempts internally. The [optional attempt header](/docs/configuration/run-profile#agent-invocation-diagnostics)

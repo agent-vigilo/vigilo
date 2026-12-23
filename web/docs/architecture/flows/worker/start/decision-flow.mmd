@@ -74,6 +74,7 @@ flowchart TD
     Claim -- Yes --> ExtendLease
     Claim -. Claim fails .-> ServiceFail
     ExtendLease -- Yes, start heartbeat --> Context
+    Context -. Heartbeat confirms lost claim .-> Lost[Stop local case admission and cancel in-flight work for this chunk] --> Ack
     ExtendLease -- No --> Ack
     ExtendLease -. Extension fails .-> ServiceFail
 

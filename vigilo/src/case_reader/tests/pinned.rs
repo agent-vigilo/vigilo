@@ -15,10 +15,15 @@ use crate::contracts::case_storage::{
     },
 };
 
+pub(super) enum Payload<'a> {
+    Shared(&'a [u8]),
+    FourFiles(usize),
+}
+
 pub(super) struct Version<'a> {
     pub run: Uuid,
     pub version: Uuid,
-    body: &'a [u8],
+    pub(super) payload: Payload<'a>,
 }
 pub(super) fn binding() -> String {
     "2".repeat(64)
@@ -65,12 +70,44 @@ impl Version<'_> {
             rename(memory, &mut r, key);
             r
         };
-        let digest = blake3::hash(self.body).to_hex().to_string();
-        let length = self.body.len() as u64;
+        let body = match self.payload {
+            Payload::Shared(body) => body,
+            Payload::FourFiles(size) => {
+                let mut entries = BTreeMap::new();
+                let mut hashes = BTreeMap::new();
+                for (i, name) in ["a", "b", "c", "d"].iter().enumerate() {
+                    let object = create(StorageFormat::AssetPack, vec![i as u8; size]);
+                    record.source["assets"]["input"][*name] =
+                        json!({"path":name,"media_type":"application/octet-stream"});
+                    hashes.insert(*name, object.digest.clone());
+                    entries.insert(
+                        object.digest.clone(),
+                        Location {
+                            object,
+                            offset: 0,
+                            length: size as u64,
+                        },
+                    );
+                }
+                record.bindings = assets::resolve(&record.source, limits.assets, |path, _| {
+                    Ok(Fingerprint {
+                        blake3: hashes[path].clone(),
+                        byte_length: size as u64,
+                    })
+                })
+                .unwrap();
+                return create(
+                    StorageFormat::AssetIndex,
+                    serde_json::to_vec(&Page::Leaf(entries)).unwrap(),
+                );
+            }
+        };
+        let digest = blake3::hash(body).to_hex().to_string();
+        let length = body.len() as u64;
         let (pack, offset) = if length <= SMALL {
-            ([b"private".as_slice(), self.body, b"sibling"].concat(), 7)
+            ([b"private".as_slice(), body, b"sibling"].concat(), 7)
         } else {
-            (self.body.to_vec(), 0)
+            (body.to_vec(), 0)
         };
         let object = create(StorageFormat::AssetPack, pack);
         let declaration = json!({"path":"same.bin","media_type":"application/octet-stream"});
@@ -111,12 +148,12 @@ async fn fixture(memory: &Memory, n: u128, body: &[u8]) -> Fixture {
         Some(Version {
             run: Uuid::from_u128(n),
             version: Uuid::from_u128(n + 1),
-            body,
+            payload: Payload::Shared(body),
         }),
     )
     .await
 }
-async fn pinned(f: &Fixture) -> Result<media::Pinned> {
+pub(super) async fn pinned(f: &Fixture) -> Result<media::Pinned> {
     let mut rows = f
         .reader
         .cases(&f.chunks[0], &CancellationToken::new())

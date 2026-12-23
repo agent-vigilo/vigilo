@@ -13,9 +13,9 @@ if [[ ${1:-} == --coverage ]]; then
     shift
 fi
 
-unset VIGILO_E2E_MEDIA_GATEWAY VIGILO_E2E_ASSET_DELIVERY
+unset VIGILO_E2E_MEDIA_GATEWAY VIGILO_E2E_ASSET_DELIVERY VIGILO_E2E_ASSET_SATURATION
 case "${1:-}" in
-    media-soak|asset-delivery)
+    media-soak|asset-delivery|asset-saturation)
         [[ $# == 1 ]] || exit 2
         selector=(--exact media::raw_media_scores_and_retains_verified_objects)
         ;;
@@ -28,7 +28,7 @@ case "${1:-}" in
         selector=("$1" "$2")
         ;;
     *)
-        echo "Usage: bash scripts/testing/distributed-e2e.sh [--coverage] {all|media-soak|asset-delivery|distributed-1|distributed-2|distributed-3|distributed-storage|--exact TEST}" >&2
+        echo "Usage: bash scripts/testing/distributed-e2e.sh [--coverage] {all|media-soak|asset-delivery|asset-saturation|distributed-1|distributed-2|distributed-3|distributed-storage|--exact TEST}" >&2
         exit 2
         ;;
 esac
@@ -44,7 +44,7 @@ scratch=$(mktemp -d)
 started=0
 replay=$(printf '%q ' bash scripts/testing/distributed-e2e.sh "${coverage[@]}" "${selector[@]}")
 
-if [[ $1 == media-soak || $1 == asset-delivery ]]; then
+if [[ $1 == media-soak || $1 == asset-delivery || $1 == asset-saturation ]]; then
     replay=$(printf '%q ' bash scripts/testing/distributed-e2e.sh "${coverage[@]}" "$1")
 fi
 
@@ -64,7 +64,7 @@ cleanup() {
         if [[ -f $logs/tests.log ]]; then
             failed_test=$(sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' "$logs/tests.log")
         fi
-        if [[ -z ${VIGILO_E2E_MEDIA_GATEWAY:-} && -n $failed_test && $failed_test != *$'\n'* ]]; then
+        if [[ -z ${VIGILO_E2E_MEDIA_GATEWAY:-} && -z ${VIGILO_E2E_ASSET_SATURATION:-} && -n $failed_test && $failed_test != *$'\n'* ]]; then
             replay=$(printf '%q ' bash scripts/testing/distributed-e2e.sh "${coverage[@]}" --exact "$failed_test")
         fi
         printf 'Distributed E2E failed. Replay: %s\nLogs: %s\n' "$replay" "$logs" >&2
@@ -132,6 +132,12 @@ if (( ${#selected[@]} == 0 )); then
     exit 1
 fi
 printf 'selected %s\n' "${selected[@]}" | tee "$logs/selected.log"
+
+if [[ $1 == asset-saturation ]]; then
+    export VIGILO_E2E_ASSET_SATURATION=1
+    cargo test -p vigilo --locked --lib -- --exact case_reader::tests::saturation::saturated_reads_cancel_and_refill --nocapture 2>&1 | tee "$logs/pressure.log"
+    grep -q '^asset_pressure=' "$logs/pressure.log"
+fi
 
 # Use disposable databases and loopback ports, including on the CI runner.
 export DEV_S3_ACCESS_KEY_ID=vigilo-ci-runtime
