@@ -1,0 +1,1 @@
+{"task_type":"image_edit","input":{"prompt":"Keep the image unchanged."},"assets":{"input":{"source":{"path":"cases/images/source.png","media_type":"image/png"}},"expected":{"reference":{"path":"cases/images/unchanged.png","media_type":"image/png"}}}}

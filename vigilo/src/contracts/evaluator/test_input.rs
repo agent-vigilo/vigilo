@@ -4,13 +4,13 @@
 #[cfg(test)]
 use serde_json::json;
 use vigilo::response::{
-    AssetRequirement,
     AssetRole,
     valid_media_type,
 };
 
 use super::{
     Asset,
+    AssetDescriptor,
     AssetReader,
     EvaluatorInput,
 };
@@ -81,7 +81,7 @@ fn decode_assets(files: Vec<File>) -> anyhow::Result<Vec<Asset>> {
                 "invalid fixture asset size"
             );
             Ok(Asset {
-                descriptor: AssetRequirement {
+                descriptor: AssetDescriptor {
                     role: file.role,
                     name: file.name,
                     media_type: file.media_type,
@@ -108,7 +108,8 @@ pub(crate) fn decode_input(raw: &str) -> anyhow::Result<EvaluatorInput> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Response {
-        body: String,
+        body: Option<String>,
+        base64: Option<String>,
         content_type: Option<String>,
         configuration: Option<vigilo::response::ResponseConfiguration>,
     }
@@ -116,8 +117,23 @@ pub(crate) fn decode_input(raw: &str) -> anyhow::Result<EvaluatorInput> {
         .map_err(|error| anyhow::anyhow!("invalid evaluator test input JSON: {error}"))?;
     fixture.input.case_assets = decode_assets(fixture.assets)?;
     if let Some(response) = fixture.response {
+        let bytes = match (response.body, response.base64) {
+            (Some(body), None) => body.into_bytes(),
+            (None, Some(encoded)) => {
+                use base64::{
+                    Engine,
+                    engine::general_purpose::STANDARD,
+                };
+                anyhow::ensure!(
+                    encoded.len() <= (4usize * 1024 * 1024).div_ceil(3) * 4,
+                    "response fixture exceeds 4 MiB"
+                );
+                STANDARD.decode(encoded)?
+            }
+            _ => anyhow::bail!("response fixture requires exactly one of body or base64"),
+        };
         anyhow::ensure!(
-            response.body.len() <= 4 * 1024 * 1024,
+            bytes.len() <= 4 * 1024 * 1024,
             "response fixture exceeds 4 MiB"
         );
         anyhow::ensure!(
@@ -127,8 +143,7 @@ pub(crate) fn decode_input(raw: &str) -> anyhow::Result<EvaluatorInput> {
                 .is_none_or(|value| value.len() <= 1024),
             "response content type exceeds metadata limit"
         );
-        let body =
-            vigilo::response::CapturedBody::new(response.body.into_bytes(), response.content_type);
+        let body = vigilo::response::CapturedBody::new(bytes, response.content_type);
         fixture.input.actual.mapping =
             Some(std::sync::Arc::new(vigilo::response_mapping::map_response(
                 &body,
@@ -192,6 +207,24 @@ mod tests {
                 .captured_body
                 .is_none()
         );
+        value["response"] = json!({"base64":"AP8="});
+        assert_eq!(
+            decode_input(&value.to_string())
+                .unwrap()
+                .actual
+                .captured_body
+                .unwrap()
+                .bytes(),
+            &[0, 255]
+        );
+        for invalid in [
+            json!({}),
+            json!({"body":"x","base64":"AA=="}),
+            json!({"base64":"!"}),
+        ] {
+            value["response"] = invalid;
+            assert!(decode_input(&value.to_string()).is_err());
+        }
         value["response"] = json!({"body":"x", "unknown":true});
         assert!(decode_input(&value.to_string()).is_err());
     }

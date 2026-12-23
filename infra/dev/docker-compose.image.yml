@@ -1,0 +1,17 @@
+# Overlay for docker-compose.single.yml. Keep the example on the Compose network.
+services:
+  agent:
+    image: python:3.13-alpine
+    command: ["python", "/edit.py", "--host", "0.0.0.0"]
+    ports: !reset []
+    volumes: !override
+      - ../../example/image-edit/edit.py:/edit.py:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2).close()"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+  worker:
+    depends_on:
+      agent:
+        condition: service_healthy

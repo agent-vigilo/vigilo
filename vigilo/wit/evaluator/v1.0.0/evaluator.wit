@@ -7,7 +7,8 @@ interface types {
     record asset-requirement {
         role: asset-role,
         name: string,
-        media-type: string,
+        // One or more distinct concrete alternatives for this file.
+        media-types: list<string>,
     }
     record case-asset {
         role: asset-role,

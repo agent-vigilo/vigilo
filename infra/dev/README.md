@@ -108,9 +108,10 @@ docker compose --env-file infra/dev/.env.single \
 ```
 
 Use the sharded stack's Compose files and environment file for that topology.
-The bootstrap writes `vigilo/sentiment-basic-en:0.2.0` to the control database
-and the Compose Ceph registry. Repeating it reuses a version with matching
-content.
+The bootstrap publishes `local/sentiment-basic-en:0.2.0` for registry tests.
+Repeating it reuses a version with matching content. The quickstart and
+[image editing example](../../example/image-edit/README.md) require the
+official `vigilo` namespace installed by `vigilo setup`.
 
 The provisioning service reaches PostgreSQL through the Compose volume's Unix
 socket. It installs a capability for a passwordless, peer-authenticated login
@@ -181,10 +182,10 @@ cargo test -p vigilo --locked --test multi_database_routing -- --nocapture
 ```
 
 Run the end-to-end multi-database harness when RabbitMQ is also running and the
-bundled evaluator WASM has been built:
+Wasm components have been built. The example targets use Python 3.
 
 ```bash
-cargo build -p sentiment-basic-en --target wasm32-wasip2 --release --locked
+cargo build -p sentiment-basic-en -p image-exact -p response-resource-fixture -p case-asset-fixture --target wasm32-wasip2 --release --locked
 
 VIGILO_E2E_MULTI_DATABASE=1 \
 cargo test -p vigilo --locked --test multi_database_e2e -- --nocapture

@@ -1,0 +1,4 @@
+cases:
+  bundled:
+    - evaluator: vigilo/image-exact:0.1.0
+      collections: [rotation]

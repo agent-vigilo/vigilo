@@ -22,6 +22,8 @@ mod bundled;
 mod deferred;
 #[path = "multi_database_e2e/http_example.rs"]
 mod http_example;
+#[path = "multi_database_e2e/image_edit.rs"]
+mod image_edit;
 #[path = "multi_database_e2e/media.rs"]
 mod media;
 

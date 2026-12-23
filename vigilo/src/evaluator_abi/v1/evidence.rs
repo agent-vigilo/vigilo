@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// Reject ambiguity before any worker selects storage. The same logical name
-/// may appear under different roles, but each (role, name) has exactly one type.
+/// may appear under different roles, but each (role, name) has a bounded set of alternatives.
 pub(super) fn asset_requirements(
     requirements: &w::EvidenceRequirements,
 ) -> anyhow::Result<Vec<r::AssetRequirement>> {
@@ -49,14 +49,21 @@ pub(super) fn asset_requirements(
             anyhow::ensure!(
                 *count <= AssetLimits::MAX.max_per_role
                     && valid_name(&a.name)
-                    && r::valid_media_type(&a.media_type)
+                    && (1..=16).contains(&a.media_types.len())
+                    && a.media_types
+                        .iter()
+                        .enumerate()
+                        .all(|(i, t)| r::valid_media_type(t)
+                            && !a.media_types[..i]
+                                .iter()
+                                .any(|prev| prev.eq_ignore_ascii_case(t)))
                     && seen.insert((role, &a.name)),
                 "invalid or duplicate case asset requirement"
             );
             Ok(r::AssetRequirement {
                 role,
                 name: a.name.clone(),
-                media_type: a.media_type.clone(),
+                media_types: a.media_types.clone(),
             })
         })
         .collect()
@@ -85,9 +92,7 @@ pub(super) fn bind_assets(
                 .find(|asset| {
                     need.role == asset.descriptor.role
                         && need.name == asset.descriptor.name
-                        && need
-                            .media_type
-                            .eq_ignore_ascii_case(&asset.descriptor.media_type)
+                        && need.accepts(&asset.descriptor.media_type)
                 })
                 .ok_or_else(missing)?;
             Ok(w::CaseAsset {
@@ -330,8 +335,17 @@ mod tests {
         let declaration = |name: &str, media: &str| w::AssetRequirement {
             role: w::AssetRole::Input,
             name: name.into(),
-            media_type: media.into(),
+            media_types: vec![media.into()],
         };
+        r.case_assets = vec![declaration("sample", "image/png")];
+        for types in [
+            vec![],
+            vec!["image/png".into(), "IMAGE/PNG".into()],
+            (0..17).map(|i| format!("image/type{i}")).collect(),
+        ] {
+            r.case_assets[0].media_types = types;
+            assert!(asset_requirements(&r).is_err());
+        }
         for (name, media) in [
             ("../sample", "image/png"),
             ("sample", "image/*"),

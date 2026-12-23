@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 #[path = "../src/agent_client.rs"]
 mod agent_client;
-#[path = "support/agent_contracts.rs"]
+#[path = "support/storage_contracts.rs"]
 mod contracts;
 #[path = "../src/http_transport.rs"]
 #[allow(dead_code)]

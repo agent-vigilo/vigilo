@@ -1,0 +1,25 @@
+{
+  "run_id": "example",
+  "execution_id": "edit",
+  "attempt_id": "one",
+  "case": {
+    "id": "clockwise",
+    "task_type": "image_edit",
+    "input": {
+      "prompt": "Rotate 90 degrees clockwise."
+    }
+  },
+  "actual": {},
+  "assets": [
+    {
+      "role": "expected",
+      "name": "reference",
+      "media_type": "image/png",
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAADAAAABACAIAAADTQmMRAAAAhklEQVR4nO3OoQ2AMABFwU6CxeA6AaGWINkAhyFBMgEJqSKpxDIElhkQnQJDHTN8U/WSG+BMuRwSf42SVDuJIUSIECFChAgRyhyydpA05yp5p0pCiBAhQoQIESKUOxRckLR+k3x7ISFEiBAhQoQIEcodivGR9LOXpLuTECJEiBAhQoQIZQ79gkvfD8DDz+oAAAAASUVORK5CYII="
+    }
+  ],
+  "response": {
+    "content_type": "image/png",
+    "base64": "iVBORw0KGgoAAAANSUhEUgAAADAAAABACAIAAADTQmMRAAAAhklEQVR4nO3OoQ2AMABFwU6CxeA6AaGWINkAhyFBMgEJqSKpxDIElhkQnQJDHTN8U/WSG+BMujtJP3tJjI/EECJEiBAhQoQIZQ59eyFp/SYJLkgIESJEiBAhQoRyh96pkjTnKrF2kBAiRIgQIUKECOUOpdpJ/DVKyuWQECJEiBAhQoQIZQ79y7vfDyyjf4wAAAAASUVORK5CYII="
+  }
+}

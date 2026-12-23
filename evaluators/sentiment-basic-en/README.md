@@ -82,7 +82,7 @@ To publish the archive, set `DATABASE_URL` and sign it for
 vigilo evaluator test 'vigilo/sentiment-basic-en:0.2.0' --input-file evaluators/sentiment-basic-en/example-input.json
 ```
 
-This evaluator requests no case assets. The example file includes a `response` fixture with a UTF-8 `body`, optional
+This evaluator has no optional case collections and requests no case assets. The example file includes a `response` fixture with a UTF-8 `body`, optional
 `content_type`, and explicit `configuration`. The test command applies that mapping
 and installs fresh host resources, without calling an agent. It does not accept
 live resource handles from JSON.

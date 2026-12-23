@@ -326,7 +326,7 @@ async fn agent_and_guest_share_verified_data_but_never_grants() -> Result<()> {
         let mut req = AssetRequirement {
             role: AssetRole::Expected,
             name: "answer".into(),
-            media_type: "application/octet-stream".into(),
+            media_types: vec!["image/png".into(), "application/octet-stream".into()],
         };
         let grants = prepared.for_evaluator(std::slice::from_ref(&req))?;
         let second = prepared.for_evaluator(std::slice::from_ref(&req))?;

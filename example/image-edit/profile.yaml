@@ -1,0 +1,47 @@
+profile_id: image_edit
+profile_version: 1.0.0
+description: Check every pixel of an edited image.
+agent: {provider: example, name: image-editor, version: 1.0.0}
+harness:
+  kind: direct_probe
+  completion: {kind: inline}
+  http: {url: 'http://agent:8080/edit', method: POST}
+  request:
+    media_type: multipart/form-data
+    mapping:
+      image: assets.input.source
+      prompt: input.prompt
+  response: {media_type: image/png}
+
+defaults:
+  max_attempts: 1
+  request_timeout_secs: 10
+  fail_on_any_blocking_failure: true
+  min_execution_score: 1.0
+persistence:
+  mode: full
+  persist_raw_outputs: all
+  persist_evaluator_evidence: true
+scorecard:
+  gates:
+    - id: exact_edit
+      dimension: quality
+      min_mean_score: 1.0
+      min_coverage: 1.0
+      max_error_rate: 0.0
+case_groups:
+  - id: edits
+    description: Compare the response with the expected image.
+    applies_to: {task_type: image_edit}
+    evaluators:
+      - id: pixels
+        ref: vigilo/image-exact:0.1.0
+        required: true
+        dimension: quality
+        blocking: true
+        weight: 1.0
+        normalization: {method: binary, false_score: 0.0, true_score: 1.0}
+        pass_threshold: 1.0
+    aggregation:
+      dimensions:
+        quality: {method: min_score, blocking: true, weight: 1.0}

@@ -1,0 +1,2 @@
+{"task_type":"image_edit","input":{"prompt":"Flip horizontally."},"assets":{"input":{"source":{"path":"cases/images/source.png","media_type":"image/png"}},"expected":{"reference":{"path":"cases/images/horizontal.png","media_type":"image/png"}}}}
+{"task_type":"image_edit","input":{"prompt":"Flip vertically."},"assets":{"input":{"source":{"path":"cases/images/source.png","media_type":"image/png"}},"expected":{"reference":{"path":"cases/images/vertical.png","media_type":"image/png"}}}}

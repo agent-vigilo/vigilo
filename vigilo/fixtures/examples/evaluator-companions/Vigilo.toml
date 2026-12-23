@@ -16,7 +16,7 @@ package = "vigilo:evaluator"
 world = "evaluator-world"
 interface = "evaluator"
 version = "1.0.0"
-contract_hash = "d3b5669c4f0fb793643248b0a7a95ce1a685f54d885d7bcfd6121ae60dbd78df"
+contract_hash = "5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1"
 
 [cases]
 inventory_bytes = 1811

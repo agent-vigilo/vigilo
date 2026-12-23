@@ -75,6 +75,46 @@ fn source() -> DatasetSourceFields {
     )
     .unwrap()
 }
+
+#[test]
+fn local_and_bundled_image_files_preserve_distinct_locations_and_pins() {
+    let limits = FormatLimits::default();
+    let mut fields = source();
+    let path = "cases/rotation.jsonl";
+    fields.files = vec![
+        SourceFile {
+            path: path.into(),
+            origin: None,
+            end: 1,
+        },
+        SourceFile {
+            path: path.into(),
+            origin: Some(BundledOrigin {
+                evaluator: "vigilo/image-exact:0.1.0".into(),
+                collection: "rotation".into(),
+                fingerprint: "a".repeat(64),
+                archive_blake3: "b".repeat(64),
+            }),
+            end: 4,
+        },
+    ];
+    fields.validate(&limits).unwrap();
+    assert_eq!(
+        SourceFile::location(&fields.files, 0).as_deref(),
+        Some("cases/rotation.jsonl:1")
+    );
+    assert_eq!(
+        SourceFile::location(&fields.files, 1).as_deref(),
+        Some("vigilo/image-exact:0.1.0 [rotation] cases/rotation.jsonl:1")
+    );
+    assert!(SourceFile::location(&fields.files, 4).is_none());
+    let pinned = fields.files_hash().unwrap();
+    fields.files[1].origin.as_mut().unwrap().archive_blake3 = "c".repeat(64);
+    assert_ne!(fields.files_hash().unwrap(), pinned);
+    fields.files[1].origin = None;
+    assert!(fields.validate(&limits).is_err());
+}
+
 fn index() -> IndexPage {
     read_document(
         &reference(StorageFormat::OrdinalIndex, INDEX),

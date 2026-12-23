@@ -1,4 +1,8 @@
-# Sentiment evaluation example
+# Evaluation examples
+
+Try the [image editor](image-edit/README.md) for a model-free test of an exact image transformation and its release gate.
+
+## Sentiment evaluation
 
 The [quickstart](https://agentvigilo.com/docs/guides/getting-started) runs this example from the repository root. It starts the Compose services, installs the signed official evaluator collection with `vigilo setup`, and walks through validation, execution, and reading the gate result.
 

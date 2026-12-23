@@ -1,0 +1,3 @@
+{"task_type":"image_edit","input":{"prompt":"Rotate 90 degrees clockwise."},"assets":{"input":{"source":{"path":"cases/images/source.png","media_type":"image/png"}},"expected":{"reference":{"path":"cases/images/clockwise.png","media_type":"image/png"}}}}
+{"task_type":"image_edit","input":{"prompt":"Rotate 180 degrees."},"assets":{"input":{"source":{"path":"cases/images/source.png","media_type":"image/png"}},"expected":{"reference":{"path":"cases/images/half.png","media_type":"image/png"}}}}
+{"task_type":"image_edit","input":{"prompt":"Rotate 270 degrees clockwise."},"assets":{"input":{"source":{"path":"cases/images/source.png","media_type":"image/png"}},"expected":{"reference":{"path":"cases/images/counterclockwise.png","media_type":"image/png"}}}}

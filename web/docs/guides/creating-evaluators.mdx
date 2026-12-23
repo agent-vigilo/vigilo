@@ -31,7 +31,8 @@ A minimal evaluator crate should:
 - build as a `cdylib` for
   <GlossaryTerm term="wasi-preview-2">`wasm32-wasip2`</GlossaryTerm>
 
-Use `evaluators/sentiment-basic-en` as the concrete reference implementation.
+Start with [Sentiment Basic EN](https://github.com/agent-vigilo/vigilo/tree/main/evaluators/sentiment-basic-en) for mapped text or
+[Image Exact](https://github.com/agent-vigilo/vigilo/tree/main/evaluators/image-exact) for binary responses and expected files.
 The repository's public evaluators and templates are [Apache 2.0 licensed](https://github.com/agent-vigilo/vigilo/blob/main/evaluators/LICENSE),
 as are the [WIT interface definitions](https://github.com/agent-vigilo/vigilo/blob/main/vigilo/wit/LICENSE).
 You can copy, adapt, and redistribute them under those terms. Your independently
@@ -170,14 +171,16 @@ For response-aware evaluators, the input file may include a `response` fixture:
 }
 ```
 
-This is the response portion of the file; include the usual run, execution, attempt,
-case, `actual`, and evaluator configuration fields as shown in the bundled
-`evaluators/sentiment-basic-en/example-input.json`. `body` is a UTF-8 fixture string,
-limited to 4 MiB. `content_type` and `configuration` are optional; absent mapping
-means raw-only evidence. The host runs the same bounded mapping engine and creates
-fresh resource handles. A mapping failure remains available to raw-only evaluators
-and fails mapped consumers. No agent is contacted and fixture JSON cannot supply
-live handles. Binary resource behavior is covered by the Wasm compatibility fixture.
+Include the run, execution, attempt, case and `actual` fields shown in
+`evaluators/sentiment-basic-en/example-input.json`. Supply exactly one of
+`response.body` for UTF-8 text or `response.base64` for binary data. Both
+allow up to 4 MiB of decoded bytes. For example, see the
+[complete image fixture](https://github.com/agent-vigilo/vigilo/blob/main/evaluators/image-exact/example-input.json).
+
+Set `content_type` when the evaluator checks the response type. Omit
+`configuration` for raw evidence only. Mapping failures affect consumers of
+mapped evidence. Raw evaluators can still read the original body. Local
+tests create fresh resource handles without contacting an agent.
 
 If publication reports an ABI error, confirm the manifest points to the same
 frozen WIT version used to build the component.

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "evaluators/sentiment-basic-en",
+    "evaluators/image-exact",
     "xtask",
     "vigilo",
     "vigilo/tests/fixtures/response-resource",

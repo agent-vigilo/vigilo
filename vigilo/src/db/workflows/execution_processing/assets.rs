@@ -52,9 +52,7 @@ pub(super) async fn prepare(
             .iter()
             .map(|r| {
                 bindings.iter().find(|b| {
-                    b.role == r.role.as_str()
-                        && b.name == r.name
-                        && b.media_type.eq_ignore_ascii_case(&r.media_type)
+                    b.role == r.role.as_str() && b.name == r.name && r.accepts(&b.media_type)
                 })
             })
             .collect::<Option<Vec<_>>>();

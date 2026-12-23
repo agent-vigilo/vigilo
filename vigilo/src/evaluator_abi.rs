@@ -291,6 +291,90 @@ mod tests {
 
     #[cfg(feature = "evaluator-abi-fixtures")]
     #[test]
+    fn image_exact_compares_all_nine_format_pairs_and_distinguishes_errors() -> anyhow::Result<()> {
+        use base64::{
+            Engine,
+            engine::general_purpose::STANDARD,
+        };
+
+        use crate::contracts::evaluator::{
+            EvaluatorReportedError,
+            Measurement,
+            test_input,
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let dir = root.join("evaluators/image-exact");
+        let wasm = fs::read(root.join("target/wasm32-wasip2/release/image_exact.wasm"))?;
+        let runtime = Wasm::new(Config::default())?;
+        let evaluator = PreparedEvaluator::compile(&runtime, &wasm, &current_identity())?;
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("example-input.json"))?)?;
+        let formats = [
+            ("image/png", "cases/images/clockwise.png"),
+            ("image/webp", "src/decode/fixtures/clockwise.webp"),
+            ("image/bmp", "src/decode/fixtures/clockwise.bmp"),
+        ];
+        for (expected, path) in formats {
+            let mut local = fixture.clone();
+            local["assets"][0]["media_type"] = json!(expected);
+            local["assets"][0]["base64"] = json!(STANDARD.encode(fs::read(dir.join(path))?));
+            for (actual, file) in formats {
+                local["response"] = json!({"content_type":actual,"base64":STANDARD.encode(fs::read(dir.join(file))?)});
+                let output =
+                    evaluator.execute(&runtime, test_input::decode_input(&local.to_string())?)?;
+                assert!(
+                    matches!(
+                        output.outcome,
+                        EvaluatorOutcome::Completed(Measurement::Binary { value: true })
+                    ),
+                    "{expected} vs {actual}"
+                );
+            }
+        }
+        let mismatch =
+            test_input::decode_input(&fs::read_to_string(dir.join("example-mismatch.json"))?)?;
+        assert!(matches!(
+            evaluator.execute(&runtime, mismatch)?.outcome,
+            EvaluatorOutcome::Completed(Measurement::Binary { value: false })
+        ));
+        for (field, value, code) in [
+            ("response", json!(null), "missing_response_evidence"),
+            (
+                "response",
+                json!({"base64":"AA==","content_type":"image/png"}),
+                "invalid_response_image",
+            ),
+            (
+                "response",
+                json!({"base64":fixture["response"]["base64"],"content_type":"image/webp"}),
+                "invalid_response_image",
+            ),
+            (
+                "assets",
+                json!([{"role":"expected","name":"reference","media_type":"image/png","base64":"AA=="}]),
+                "invalid_reference_image",
+            ),
+            ("assets", json!([]), "missing_case_asset"),
+            (
+                "evaluator_config",
+                json!({"max_pixels":0}),
+                "invalid_image_limits",
+            ),
+        ] {
+            let mut local = fixture.clone();
+            local[field] = value;
+            let error = evaluator
+                .execute(&runtime, test_input::decode_input(&local.to_string())?)
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<EvaluatorReportedError>().unwrap().code,
+                code
+            );
+        }
+        Ok(())
+    }
+    #[cfg(feature = "evaluator-abi-fixtures")]
+    #[test]
     fn named_assets_are_exact_and_scoped_to_one_guest_invocation() -> anyhow::Result<()> {
         use crate::contracts::evaluator::{
             EvaluatorReportedError,
@@ -313,7 +397,7 @@ mod tests {
         assert_eq!(needs.len(), 3);
         assert_eq!(needs, rt.block_on(evaluator.asset_requirements(&runtime))?);
         let mut local = serde_json::to_value(evaluator_input())?;
-        local["assets"]=json!(needs.iter().rev().map(|d|json!({"role":d.role,"name":d.name,"media_type":d.media_type,"base64":"AAc="})).collect::<Vec<_>>());
+        local["assets"]=json!(needs.iter().rev().map(|d|json!({"role":d.role,"name":d.name,"media_type":d.media_types[0],"base64":"AAc="})).collect::<Vec<_>>());
         let mut input = test_input::decode_input(&local.to_string())?;
         let mut forged = serde_json::to_value(&input)?;
         forged["case_assets"] = json!([{"resource":1}]);

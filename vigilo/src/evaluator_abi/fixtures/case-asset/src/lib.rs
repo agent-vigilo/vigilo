@@ -23,7 +23,7 @@ impl Guest for Evaluator {
             .map(|(role, name)| AssetRequirement {
                 role,
                 name: name.into(),
-                media_type: "application/octet-stream".into(),
+                media_types: vec!["application/octet-stream".into()],
             })
             .collect(),
             original_body: false,
@@ -40,7 +40,7 @@ impl Guest for Evaluator {
         for (asset, requirement) in assets.iter().zip(Self::requirements().case_assets) {
             assert_eq!(asset.name, requirement.name);
             assert_eq!(asset.role, requirement.role);
-            assert_eq!(asset.media_type, requirement.media_type);
+            assert_eq!(asset.media_type, requirement.media_types[0]);
             let h = asset.resource;
             let end = asset.byte_length;
             assert!(read_resource(h, end, 1).unwrap().is_empty());

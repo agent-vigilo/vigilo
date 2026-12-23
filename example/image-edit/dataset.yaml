@@ -1,0 +1,9 @@
+cases:
+  - task_type: image_edit
+    input:
+      prompt: Rotate 90 degrees clockwise.
+    assets:
+      input:
+        source: {path: source.png, media_type: image/png}
+      expected:
+        reference: {path: clockwise.png, media_type: image/png}

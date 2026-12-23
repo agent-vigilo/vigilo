@@ -48,7 +48,15 @@ impl AssetRole {
 pub struct AssetRequirement {
     pub role: AssetRole,
     pub name: String,
-    pub media_type: String,
+    pub media_types: Vec<String>,
+}
+
+impl AssetRequirement {
+    pub fn accepts(&self, media_type: &str) -> bool {
+        self.media_types
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(media_type))
+    }
 }
 
 /// Evidence requirements declared by an evaluator, not inferred from its code.

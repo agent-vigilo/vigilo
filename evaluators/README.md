@@ -13,6 +13,13 @@ and host policy normalizes measurements and applies gates. The bundled sentiment
 evaluator is a Code Scorer. See the
 [canonical vocabulary](https://agentvigilo.com/docs/glossary#harnesses-and-evaluators).
 
+## Official evaluators
+
+| Evaluator | Measurement | Optional cases |
+| --- | --- | --- |
+| [Image Exact](image-exact/README.md) | Binary equality of decoded pixels | Rotation, reflection, cropping and identity |
+| [Sentiment Basic EN](sentiment-basic-en/README.md) | English sentiment label | None |
+
 ## Build Instructions
 
 Build evaluators for the WASI Preview 2 target (`wasm32-wasip2`).

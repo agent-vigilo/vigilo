@@ -1,0 +1,2 @@
+{"task_type":"image_edit","input":{"prompt":"Crop x=16 y=0 width=32 height=48."},"assets":{"input":{"source":{"path":"cases/images/source.png","media_type":"image/png"}},"expected":{"reference":{"path":"cases/images/center.png","media_type":"image/png"}}}}
+{"task_type":"image_edit","input":{"prompt":"Crop x=32 y=16 width=32 height=32."},"assets":{"input":{"source":{"path":"cases/images/source.png","media_type":"image/png"}},"expected":{"reference":{"path":"cases/images/corner.png","media_type":"image/png"}}}}

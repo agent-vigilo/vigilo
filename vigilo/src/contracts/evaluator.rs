@@ -60,8 +60,15 @@ pub(crate) trait AssetReader: Send + Sync {
 }
 
 #[derive(Clone)]
+pub(crate) struct AssetDescriptor {
+    pub role: vigilo::response::AssetRole,
+    pub name: String,
+    pub media_type: String,
+}
+
+#[derive(Clone)]
 pub(crate) struct Asset {
-    pub descriptor: vigilo::response::AssetRequirement,
+    pub descriptor: AssetDescriptor,
     pub length: u64,
     pub reader: std::sync::Arc<dyn AssetReader>,
 }

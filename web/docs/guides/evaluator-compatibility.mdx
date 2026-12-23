@@ -30,8 +30,9 @@ It can also return diagnostic findings. The profile owns scoring and gates.
 
 ## Case assets
 
-Declare each file in `requirements.case-assets` by role, name and concrete
-media type. To compare an edited image with a reference, request the
+Declare each file in `requirements.case-assets` by role, name and a list of
+1 to 16 distinct concrete media types. The host grants one matching file
+and reports its actual media type. To compare an edited image with a reference, request the
 [expected file](../configuration/dataset-format.mdx#case-assets) and set
 `original-body` to `true` for the agent's response.
 
@@ -39,7 +40,7 @@ media type. To compare an edited image with a reference, request the
 case_assets: vec![AssetRequirement {
     role: AssetRole::Expected,
     name: "reference".into(),
-    media_type: "image/png".into(),
+    media_types: vec!["image/png".into(), "image/webp".into(), "image/bmp".into()],
 }],
 ```
 
@@ -120,7 +121,7 @@ Scoring and persistence use the host contracts.
 Build the Wasm fixtures, then run the compatibility tests:
 
 ```bash
-cargo build -p sentiment-basic-en -p response-resource-fixture -p case-asset-fixture -p http-request-fixture --locked --target wasm32-wasip2 --release
+cargo build -p image-exact -p sentiment-basic-en -p response-resource-fixture -p case-asset-fixture -p http-request-fixture --locked --target wasm32-wasip2 --release
 cargo test -p vigilo --locked --features evaluator-abi-fixtures --lib evaluator_abi::
 ```
 

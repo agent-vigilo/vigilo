@@ -304,13 +304,14 @@ mod attempt {
                         .find(|b| {
                             b.role == req.role.as_str()
                                 && b.name == req.name
-                                && b.media_type.eq_ignore_ascii_case(&req.media_type)
+                                && req.accepts(&b.media_type)
                         })
                         .context("case asset outside evaluator grant")?;
                     Ok(crate::contracts::evaluator::Asset {
-                        descriptor: vigilo::response::AssetRequirement {
+                        descriptor: crate::contracts::evaluator::AssetDescriptor {
                             media_type: b.media_type.clone(),
-                            ..req.clone()
+                            role: req.role,
+                            name: req.name.clone(),
                         },
                         length: b.file.byte_length,
                         reader: Arc::new(Grant {
