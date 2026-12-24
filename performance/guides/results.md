@@ -36,8 +36,8 @@ interval exits `1`.
 
 ## Creation Statement Budgets
 
-Run creation measurements with `creation-query-v1` and
-`creation-query-matrix-v1`, then check their frozen statement budgets:
+Run creation measurements with `creation-query-v1`, `creation-query-matrix-v1`
+or `creation-assets-v1`. Check each campaign's frozen statement budgets.
 
 ```bash
 cargo perf check-queries --run-dir target/perf/runs/<campaign>
@@ -50,6 +50,22 @@ sample must fit its absolute ceiling. Exit `0` means the statement budgets pass,
 The separate report records source digests and the exact budget registry without
 modifying the campaign. A normal `cargo perf run` pass establishes correctness;
 it does not establish statement-budget acceptance.
+
+For `creation-assets-v1`, every asset sample must also fit a limit on
+additional statements over its text control. Match the same case count,
+payload size, creation mode, block and pair. The execution position can
+differ because the schedule balances each tuple independently.
+
+* Fresh publication allows `8 + 11 × expected batches` extra statements.
+  The eight cover five for the catalog pin and three of headroom.
+* Exact reuse allows zero extra statements. Fewer statements pass.
+* Both modes require the exact published batch count in the frozen
+  registry. On reuse this counts the original publication. A larger
+  observed inventory cannot increase the allowance.
+
+The report shows the maximum excess over matched text and the range of
+observed batch counts. Missing controls or incomplete inventory counters
+invalidate the check. See the [isolated measurements](../benchmarks/asset-storage/scale.md#isolated-creation-with-assets).
 
 The 50,000-case / 1 KiB-padding ceilings are 600 statements for fresh creation
 and 300 for reused-source or finalized-reference creation. These are acceptance

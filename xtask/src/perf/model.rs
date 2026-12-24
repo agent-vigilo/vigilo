@@ -187,6 +187,9 @@ pub struct Workload {
     /// Evaluated independently of informative wall-time comparisons.
     #[serde(default)]
     pub statement_budgets: BTreeMap<String, u64>,
+    /// Published batch inventory for each asset fixture, including exact reuse.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub expected_asset_batches: BTreeMap<String, u32>,
     /// Outer deadline for one workload execution.
     pub watchdog_ms: u64,
     /// Conservative per-execution duration used for campaign planning.

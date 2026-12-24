@@ -1,10 +1,11 @@
-//! Absolute statement-budget acceptance for completed creation campaigns.
+//! Absolute and matched statement-budget acceptance for completed creation campaigns.
 //!
 //! Reads frozen registry budgets and correctness-verified samples without changing
 //! their verdict or bytes. Complete per-database categories must reconcile with
 //! the historical total. Retrospective checks explicitly apply today's budgets
 //! to old total-only evidence and cannot establish plane-specific acceptance.
 //! Reports own a new artifact directory and retain source and policy provenance.
+mod assets;
 use std::{
     collections::{
         BTreeMap,
@@ -32,12 +33,14 @@ use super::{
     artifact,
     config,
     model::{
+        BinaryRole,
         CampaignManifest,
         ExternalMeasurements,
         Sample,
         SampleState,
     },
     provenance,
+    schedule,
 };
 
 #[derive(Debug, Args)]
@@ -53,6 +56,11 @@ pub struct QueryBudgetArgs {
     retrospective: bool,
 }
 
+// Each balanced block has one single-binary observation per adjacent pair.
+// Its position within that pair depends on the tuple's orientation.
+type Repetitions = BTreeMap<(u32, u8), ExternalMeasurements>;
+type Groups = BTreeMap<(String, String), Repetitions>;
+
 #[derive(Serialize)]
 struct Verdict {
     workload: String,
@@ -62,6 +70,8 @@ struct Verdict {
     minimum: u64,
     maximum: u64,
     passed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assets: Option<assets::Comparison>,
     /// Maxima are independent per role, not additive maxima from one sample.
     role_maxima: BTreeMap<String, u64>,
 }
@@ -88,8 +98,7 @@ pub fn execute(args: QueryBudgetArgs) -> Result<u8> {
         fs::metadata(&input)?.len() <= 64 * 1024 * 1024,
         "sample evidence exceeds 64 MiB"
     );
-    let mut groups = BTreeMap::<(String, String), Vec<ExternalMeasurements>>::new();
-    let mut identities = BTreeSet::new();
+    let mut groups = Groups::new();
     let mut measured = 0_u64;
     for line in BufReader::new(fs::File::open(&input)?).lines() {
         let line = line?;
@@ -112,20 +121,33 @@ pub fn execute(args: QueryBudgetArgs) -> Result<u8> {
                 && !sample.process.stderr_truncated,
             "invalid or failed sample cannot satisfy a query budget"
         );
+        let orientation = schedule::orientation(
+            campaign.schedule_seed,
+            &sample.workload_id,
+            &sample.tuple_id,
+            sample.block_id,
+        );
         ensure!(
-            identities.insert((
-                sample.workload_id.clone(),
-                sample.tuple_id.clone(),
-                sample.block_id,
-                sample.position
-            )),
-            "duplicate measured sample"
+            sample.role == BinaryRole::Single
+                && sample.profile_id == campaign.profile_id
+                && sample.orientation == orientation
+                && schedule::executions(orientation).iter().any(|scheduled| {
+                    scheduled.role == BinaryRole::Candidate
+                        && scheduled.position == sample.position
+                        && scheduled.pair_id == sample.pair_id
+                }),
+            "invalid single-binary sample identity"
+        );
+        let repetitions = groups
+            .entry((sample.workload_id, sample.tuple_id))
+            .or_default();
+        ensure!(
+            repetitions
+                .insert((sample.block_id, sample.pair_id), sample.external)
+                .is_none(),
+            "duplicate measured pair"
         );
         measured += 1;
-        groups
-            .entry((sample.workload_id, sample.tuple_id))
-            .or_default()
-            .push(sample.external);
     }
     ensure!(
         measured == campaign.planned_measured_executions && measured > 0,
@@ -138,11 +160,13 @@ pub fn execute(args: QueryBudgetArgs) -> Result<u8> {
     let mut verdicts = Vec::new();
     for selected in &frozen.profile.workloads {
         let samples = groups
-            .remove(&(selected.id.clone(), selected.tuple.clone()))
+            .get(&(selected.id.clone(), selected.tuple.clone()))
             .context("missing selected tuple")?;
         // Single-binary balanced schedules measure two positions per block.
         ensure!(
-            samples.len() == selected.blocks as usize * 2 && samples.len() >= 4,
+            samples.len() == selected.blocks as usize * 2
+                && samples.len() >= 4
+                && samples.keys().all(|(block, _)| *block < selected.blocks),
             "missing required repetitions"
         );
         let workload = registry
@@ -154,13 +178,19 @@ pub fn execute(args: QueryBudgetArgs) -> Result<u8> {
             .statement_budgets
             .get(&selected.tuple)
             .context("missing tuple statement budget")?;
-        verdicts.push(assess(
+        let mut verdict = assess(
             &selected.id,
             &selected.tuple,
             ceiling,
-            &samples,
+            samples.values(),
             !args.retrospective,
-        )?);
+        )?;
+        if let Some(rule) = config::asset_budget::rule(workload, &selected.tuple)? {
+            let comparison = rule.compare(workload, samples, &groups)?;
+            verdict.passed &= comparison.passed;
+            verdict.assets = Some(comparison);
+        }
+        verdicts.push(verdict);
     }
     let passed = verdicts.iter().all(|v| v.passed);
     let output = artifact::create_run_dir(&root, args.output.as_deref(), "query-budget")?;
@@ -189,6 +219,7 @@ pub fn execute(args: QueryBudgetArgs) -> Result<u8> {
             if v.passed { "PASS" } else { "FAIL" }
         ));
     }
+    assets::append_summary(&mut text, &verdicts);
     artifact::atomic_text(&output.join("summary.md"), &text)?;
     print!("{text}");
     println!("Report: {}", output.display());
@@ -196,17 +227,14 @@ pub fn execute(args: QueryBudgetArgs) -> Result<u8> {
 }
 
 /// Every repetition must fit: a low median cannot conceal one over-budget run.
-fn assess(
+fn assess<'a>(
     workload: &str,
     tuple: &str,
     ceiling: u64,
-    samples: &[ExternalMeasurements],
+    samples: impl IntoIterator<Item = &'a ExternalMeasurements>,
     require_details: bool,
 ) -> Result<Verdict> {
-    ensure!(
-        ceiling > 0 && samples.len() >= 4,
-        "missing budget or repetitions"
-    );
+    ensure!(ceiling > 0, "missing budget");
     let mut counts = Vec::new();
     let mut role_maxima = BTreeMap::<String, u64>::new();
     for sample in samples {
@@ -217,16 +245,18 @@ fn assess(
             *maximum = (*maximum).max(count);
         }
     }
+    ensure!(counts.len() >= 4, "missing repetitions");
     let minimum = *counts.iter().min().context("empty tuple")?;
     let maximum = *counts.iter().max().context("empty tuple")?;
     Ok(Verdict {
         workload: workload.into(),
         tuple: tuple.into(),
-        samples: samples.len(),
+        samples: counts.len(),
         ceiling,
         minimum,
         maximum,
         passed: maximum <= ceiling,
+        assets: None,
         role_maxima,
     })
 }

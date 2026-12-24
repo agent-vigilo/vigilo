@@ -65,6 +65,7 @@ profiles.
 | `oracle` | Stable name of the exact correctness validation required after execution. Timing is invalid if the oracle fails. |
 | `required_metrics` | External observations required for a valid result. Missing required measurements cannot be treated as a pass. |
 | `statement_budgets` | Optional map from registered tuple to positive absolute SQL statement ceiling. Frozen with the registry; checked by `cargo perf check-queries` independently of timing. |
+| `expected_asset_batches` | Positive publication batch counts keyed by budgeted asset tuple. Fresh and exact reuse both count the published inventory. Text controls have zero batches. |
 | `watchdog_ms` | Hard outer deadline for one execution. Exceeding it terminates the process tree. |
 | `planning_duration_ms` | Conservative duration estimate used to prove the campaign fits its profile cap. It is not an execution timeout. |
 | `preconditioning` | `none`, or `one-per-binary` for one unmeasured execution of each binary before sampling. |
@@ -192,7 +193,7 @@ The harness owns these additive machine-readable contracts:
 | `service-topology/v1` | Run-owned Compose inventory and redacted service endpoint provenance. |
 | `rabbitmq-tls/v1` | Verified fresh RabbitMQ handshake timings in milliseconds, collected after the recovery oracle passes. |
 | `sample/v1` | Raw execution position, process and scoped external measurements, durable counts, and validation state. |
-| `query-budget-check/v1` | Frozen absolute statement ceilings, source digests, per-tuple counts, database-role maxima, and acceptance verdicts. |
+| `query-budget-check/v1` | Frozen statement ceilings, matched asset checks, source digests, per-tuple counts, database-role maxima and acceptance verdicts. |
 | `comparison/v1` | Balanced estimator inputs, effects, confidence intervals, diagnostics, and verdict. |
 | `report/v1` | Campaign status, failures, comparison summaries, and artifact links. |
 | `calibration/v1` | Canonical no-change noise bounds, approximate power, repeatability, and recommended independent block counts. |
@@ -235,6 +236,10 @@ Missing detailed counters cannot satisfy a normal query-budget check.
 `query-budget-check/v1` reports source campaign/sample and registry digests,
 whether budgets were applied retrospectively, and each tuple's repetition count,
 ceiling, observed minimum/maximum, independent per-role maxima and pass/fail result.
+Asset verdicts include an `assets` object with the text `control` tuple,
+`expected_batches`, `minimum_batches`, `maximum_batches`, the SQL `allowance`,
+`maximum_extra` and the matched check's `passed` result. The tuple must pass
+both its absolute ceiling and its matched check.
 Reports occupy a separate directory; source campaigns remain unchanged. See
 [Creation Statement Budgets](../guides/results.md#creation-statement-budgets).
 

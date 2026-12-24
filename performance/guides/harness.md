@@ -82,6 +82,7 @@ environment, and generated-artifact field reference.
 | `ingestion-reference-v1` | Creation from finalized dataset references, without submitting source files again. |
 | `creation-query-v1` | 50,000-case fresh, reused-source and finalized-reference creation with absolute SQL statement budgets. |
 | `creation-query-matrix-v1` | File/checkpoint/index-page boundaries, gates, separate execution databases and four concurrent creators. |
+| `creation-assets-v1` | Fresh publication and exact reuse with matched text controls, shared files and distinct files. Checks [SQL overhead and batch counts](results.md#creation-statement-budgets). |
 | `ingestion-baseline-v1` | Initial run creation across case counts, payload sizes, and reuse of a finalized dataset, with physical row-write counters and independently verified immutable case files. |
 | `pr-v1` | Pull-request correctness checks and short, informative timing canaries. |
 | `reference-v1` | Broader repeatable comparison across the complete MVP workload matrix. |

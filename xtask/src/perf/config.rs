@@ -4,6 +4,8 @@
 //! registered tuples and execution budgets. Resolution is strict: unknown,
 //! out-of-profile, or unavailable selections fail rather than being skipped.
 
+pub(super) mod asset_budget;
+
 use std::{
     collections::BTreeSet,
     fs,
@@ -120,6 +122,7 @@ pub fn validate_registry(registry: &WorkloadRegistry) -> Result<()> {
         if tuples.len() != workload.tuples.len() {
             bail!("workload {} contains a duplicate tuple", workload.id);
         }
+        asset_budget::validate_policy(workload)?;
         for (tuple, ceiling) in &workload.statement_budgets {
             if *ceiling == 0
                 || !workload.tuples.contains(tuple)
@@ -426,6 +429,22 @@ pub fn validate_profile_registry(profile: &Profile, registry: &WorkloadRegistry)
                     profile.id, profile_workload.id
                 )
             })?;
+        if workload
+            .statement_budgets
+            .contains_key(&profile_workload.tuple)
+            && let Some(rule) = asset_budget::rule(workload, &profile_workload.tuple)?
+            && !profile.workloads.iter().any(|other| {
+                other.id == workload.id
+                    && other.tuple == rule.control
+                    && other.blocks == profile_workload.blocks
+            })
+        {
+            bail!(
+                "asset tuple {} requires matched control {} with equal blocks",
+                profile_workload.tuple,
+                rule.control
+            );
+        }
         if !workload.tuples.contains(&profile_workload.tuple) {
             bail!(
                 "profile {} references unknown tuple {} for {}",

@@ -727,3 +727,36 @@ preconditioning = "none"
 "cases-50000-payload-1024-fresh-gates-8-placements-0-creators-1" = 700
 "cases-50000-payload-1024-fresh-gates-0-placements-2-creators-1" = 750
 "cases-50000-payload-1024-reference-gates-0-placements-0-creators-4" = 1200
+
+# Isolated creation controls and asset-bearing runs.
+"cases-99-payload-1024-fresh-assets-text-0" = 300
+"cases-99-payload-1024-fresh-assets-shared-2" = 330
+"cases-99-payload-1024-reuse-assets-text-0" = 210
+"cases-99-payload-1024-reuse-assets-shared-2" = 210
+"cases-101-payload-1024-fresh-assets-text-0" = 300
+"cases-101-payload-1024-fresh-assets-shared-2" = 330
+"cases-512-payload-1024-fresh-assets-text-0" = 300
+"cases-512-payload-1024-fresh-assets-distinct-2" = 330
+"cases-513-payload-1024-fresh-assets-text-0" = 300
+"cases-513-payload-1024-fresh-assets-distinct-2" = 341
+"cases-513-payload-1024-reuse-assets-text-0" = 210
+"cases-513-payload-1024-reuse-assets-distinct-2" = 210
+"cases-10000-payload-1024-fresh-assets-text-0" = 400
+"cases-10000-payload-1024-fresh-assets-shared-3" = 430
+"cases-10000-payload-1024-fresh-assets-distinct-3" = 782
+"cases-10000-payload-1024-reuse-assets-text-0" = 250
+"cases-10000-payload-1024-reuse-assets-shared-3" = 250
+"cases-10000-payload-1024-reuse-assets-distinct-3" = 250
+
+# Fixed publication inventory, including the original batches on reuse.
+[workloads.expected_asset_batches]
+"cases-99-payload-1024-fresh-assets-shared-2" = 2
+"cases-99-payload-1024-reuse-assets-shared-2" = 2
+"cases-101-payload-1024-fresh-assets-shared-2" = 2
+"cases-512-payload-1024-fresh-assets-distinct-2" = 2
+"cases-513-payload-1024-fresh-assets-distinct-2" = 3
+"cases-513-payload-1024-reuse-assets-distinct-2" = 3
+"cases-10000-payload-1024-fresh-assets-shared-3" = 2
+"cases-10000-payload-1024-fresh-assets-distinct-3" = 34
+"cases-10000-payload-1024-reuse-assets-shared-3" = 2
+"cases-10000-payload-1024-reuse-assets-distinct-3" = 34

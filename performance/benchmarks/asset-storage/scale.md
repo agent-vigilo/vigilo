@@ -628,6 +628,7 @@ target/release/xtask perf run --profile creation-assets-v1 \
   --workload run.create-ingestion.v1 --bin "$build/release/vigilo" \
   --build-manifest "$build/build-manifest.json" \
   --output target/perf/runs/creation-assets
+target/release/xtask perf check-queries --run-dir target/perf/runs/creation-assets
 ```
 
 The measured executable from `fb0327d` matches the
@@ -639,6 +640,46 @@ BLAKE3 digests identify the local campaign inputs and output.
 | Release xtask | `e29ca640d11f206271ac2f38cf939fb6d62cfd7f93ff969174835cd9c797f605` |
 | Profile | `c2ee77552037925d398637434d49c9c1098e8bcb477310fe597e5150139ea6ad` |
 | samples.jsonl | `1aecf9f57f13feab121cec221173f5995294ca041406198634a339649e4753e9` |
+
+#### Frozen asset statement checks
+
+A second campaign used the same executable and profile with the
+[statement budgets](../../guides/results.md#creation-statement-budgets)
+frozen before measurement. All 72 samples passed. The table shows maxima
+over four repetitions per scenario. The extra SQL column uses each
+sample's own text control in the same block and pair.
+
+| Cases and files | SQL max / ceiling | Extra SQL max / allowance | Published batches |
+|---|---:|---:|---:|
+| 99 shared | 317 / 330 | 29 / 30 | 2 |
+| 101 shared | 315 / 330 | 27 / 30 | 2 |
+| 512 distinct | 315 / 330 | 27 / 30 | 2 |
+| 513 distinct | 326 / 341 | 38 / 41 | 3 |
+| 10,000 shared | 344 / 430 | 27 / 30 | 2 |
+| 10,000 distinct | 696 / 782 | 379 / 382 | 34 |
+| 99 shared reuse | 197 / 210 | 0 / 0 | 2 |
+| 513 distinct reuse | 197 / 210 | 0 / 0 | 3 |
+| 10,000 shared reuse | 210 / 250 | 0 / 0 | 2 |
+| 10,000 distinct reuse | 210 / 250 | 0 / 0 | 34 |
+
+At 99 cases, two fresh shared samples used 317 statements and two used
+315. One text reuse sample used 199 and three used 197. Both variations
+were two extra reads. The retained top queries do not identify them.
+All other totals matched the first campaign.
+
+Checks on disposable copies reversed the sample order and changed one
+repetition per check. SQL changes updated the read category and total
+together except in the reconciliation test. All three inclusive boundaries
+passed. Eight regressions returned exit 1, including a 700-statement run
+with 30,000 files that exceeded its matched allowance by one, a single
+extra reuse statement and incorrect batch inventories. Four invalid inputs
+returned exit 2 for missing inventory, nonzero text inventory, a mismatched
+pair and inconsistent SQL counters.
+
+The frozen registry has BLAKE3
+`2920ef542b594a0b253c4c44a444aece7db258ff0c6458d119a1c88a9527595e`.
+The second campaign's `samples.jsonl` has BLAKE3
+`4137ff559eec3865af13bc21863f8ea970ceb2f35bf4da22f02dd386ac92a6bb`.
 
 ## Method
 
