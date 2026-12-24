@@ -43,7 +43,7 @@ use super::{
     schedule,
 };
 
-const PROFILES: [&str; 16] = [
+const PROFILES: [&str; 17] = [
     "developer-v1",
     "pr-v1",
     "reference-v1",
@@ -60,6 +60,7 @@ const PROFILES: [&str; 16] = [
     "ingestion-reference-v1",
     "creation-query-v1",
     "creation-query-matrix-v1",
+    "creation-assets-v1",
 ];
 
 #[derive(Debug, Deserialize)]

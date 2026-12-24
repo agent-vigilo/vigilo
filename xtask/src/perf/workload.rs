@@ -49,6 +49,10 @@ use postgres::{
 use serde_json::Value;
 
 use super::{
+    asset_scale::creation::{
+        Layout,
+        Publication,
+    },
     fixture::{
         FixtureCatalog,
         RunInputs,
@@ -410,12 +414,8 @@ impl WorkloadRunner {
         let run_id = if shape.create_run {
             let identity = format!("{workload_id}:{tuple}");
             let inputs = if workload_id == "run.create-ingestion.v1" {
-                self.inputs_with_payload(
-                    &identity,
-                    shape.cases,
-                    shape.evaluators,
-                    parse_ingestion_tuple(tuple)?.payload_bytes,
-                )?
+                self.ingestion_inputs(&identity, parse_ingestion_tuple(tuple)?, None)?
+                    .0
             } else if workload_id == "shard.move.v1" {
                 self.inputs_with_payload(
                     &identity,
@@ -561,11 +561,10 @@ impl WorkloadRunner {
         match workload_id {
             "run.create-ingestion.v1" => {
                 let shape = parse_ingestion_tuple(tuple)?;
-                let inputs = self.inputs_with_payload(
+                let (inputs, publication) = self.ingestion_inputs(
                     &format!("{workload_id}:{tuple}"),
-                    cases,
-                    evaluators,
-                    shape.payload_bytes,
+                    shape,
+                    Some(&scope.mq_namespace),
                 )?;
                 let upload = if shape.reference {
                     let mut db = Client::connect(&scope.database_url, NoTls)?;
@@ -611,6 +610,7 @@ impl WorkloadRunner {
                         placement_urls,
                         &run_id,
                         shape,
+                        publication.as_ref(),
                         cases.div_ceil(fixture.coordinator.cases_per_chunk) as i64,
                     ))?;
                     for (name, count) in counts {
@@ -1702,6 +1702,51 @@ impl WorkloadRunner {
         )
     }
 
+    fn ingestion_inputs(
+        &self,
+        identity: &str,
+        shape: IngestionShape,
+        scope: Option<&str>,
+    ) -> Result<(RunInputs, Option<Publication>)> {
+        let Some(layout) = shape.assets else {
+            return Ok((
+                self.inputs_with_payload(identity, shape.cases, 1, shape.payload_bytes)?,
+                None,
+            ));
+        };
+        let fixture = self.fixture.as_ref().context("fixture was not loaded")?;
+        let service = self
+            .service
+            .as_ref()
+            .context("service topology was not started")?;
+        let directory = self
+            .run_dir
+            .join("fixtures")
+            .join(identity.replace([':', '\\', '/'], "_"));
+        // Match case IDs across layouts. A fresh sample needs its own storage
+        // keys even when the database is cloned. Reuse must match its template.
+        let mut dataset = super::fixture::dataset_value(
+            &format!("creation-assets:{}", shape.cases),
+            shape.cases,
+            shape.payload_bytes,
+        );
+        let namespace = if shape.reuse {
+            identity
+        } else {
+            scope.context("missing fresh sample namespace")?
+        };
+        let publication = layout.prepare(&directory, namespace, &mut dataset)?;
+        let inputs = super::fixture::write_documents(
+            &directory,
+            fixture,
+            identity,
+            service.agent_url(),
+            1,
+            dataset,
+        )?;
+        Ok((inputs, Some(publication)))
+    }
+
     fn inputs_with_payload(
         &self,
         identity: &str,
@@ -1886,6 +1931,7 @@ fn workload_shape(
 /// Bounded orthogonal input and reuse dimensions for initial creation measurement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct IngestionShape {
+    assets: Option<Layout>,
     cases: usize,
     payload_bytes: usize,
     reuse: bool,
@@ -1898,7 +1944,7 @@ struct IngestionShape {
 /// Caps fixture allocation and keeps the registered ingestion campaign bounded.
 fn parse_ingestion_tuple(tuple: &str) -> Result<IngestionShape> {
     let parts = tuple.split('-').collect::<Vec<_>>();
-    if !matches!(parts.len(), 5 | 11)
+    if !matches!(parts.len(), 5 | 8 | 11)
         || parts[0] != "cases"
         || parts[2] != "payload"
         || !matches!(parts[4], "fresh" | "reuse" | "reference")
@@ -1935,7 +1981,20 @@ fn parse_ingestion_tuple(tuple: &str) -> Result<IngestionShape> {
     {
         bail!("ingestion fixture exceeds case, payload, or aggregate byte bounds");
     }
+    let assets = if parts.len() == 8 {
+        ensure!(
+            parts[5] == "assets"
+                && cases <= 10000
+                && payload_bytes == 1024
+                && parts[4] != "reference",
+            "unsupported asset fixture"
+        );
+        Some(Layout::parse(parts[6], parts[7])?)
+    } else {
+        None
+    };
     Ok(IngestionShape {
+        assets,
         cases,
         payload_bytes,
         reuse: parts[4] != "fresh",
@@ -3795,6 +3854,7 @@ fn oracle_ingestion(
     placements: &[String],
     run_id: &str,
     shape: IngestionShape,
+    publication: Option<&Publication>,
     chunks: i64,
 ) -> Result<DurableCounts> {
     let mut counts = if placements.is_empty() {
@@ -3820,9 +3880,8 @@ fn oracle_ingestion(
         counts
     };
     verify_ingestion_chunks(database_url, placements, run_id, shape)?;
-    service
-        .storage_reader()?
-        .gate_counts(database_url, run_id, shape.gates, shape.cases)?;
+    let reader = service.storage_reader()?;
+    reader.gate_counts(database_url, run_id, shape.gates, shape.cases)?;
     let mut client = Client::connect(database_url, NoTls)?;
     let cases = i64::try_from(shape.cases)?;
     for (name, query, expected) in [
@@ -3851,22 +3910,39 @@ fn oracle_ingestion(
         counts.insert(name.into(), actual);
         require_count(&counts, name, expected)?;
     }
-    let stored = service
-        .storage_reader()?
-        .segments(database_url, run_id, |records| {
-            for record in records {
-                let payload = record["source"]["input"]["payload"]
-                    .as_str()
-                    .context("fixture payload missing")?;
-                if payload.len() != shape.payload_bytes || !payload.bytes().all(|c| c == b'x') {
-                    bail!("stored fixture payload changed");
-                }
-                if record["source"]["metadata"]["ordinal"] != record["case_ordinal"] {
-                    bail!("stored fixture order changed");
-                }
+    let stored = reader.segments(database_url, run_id, |records| {
+        for record in records {
+            if let Some(publication) = publication {
+                publication.record(&record)?;
             }
-            Ok(())
-        })?;
+            let payload = record["source"]["input"]["payload"]
+                .as_str()
+                .context("fixture payload missing")?;
+            if payload.len() != shape.payload_bytes || !payload.bytes().all(|c| c == b'x') {
+                bail!("stored fixture payload changed");
+            }
+            if record["source"]["metadata"]["ordinal"] != record["case_ordinal"] {
+                bail!("stored fixture order changed");
+            }
+        }
+        Ok(())
+    })?;
+    if let Some(publication) = publication {
+        let stats = publication.audit(&mut client, &reader, run_id)?;
+        for (key, name) in [
+            ("unique", "asset_digests"),
+            ("new_packs", "asset_packs"),
+            ("pages", "asset_pages"),
+            ("reservations", "asset_batches"),
+        ] {
+            counts.insert(
+                name.into(),
+                stats[key]
+                    .as_i64()
+                    .context("missing asset inventory count")?,
+            );
+        }
+    }
     counts.insert("stored_cases".into(), stored);
     require_count(&counts, "stored_cases", cases)?;
     let sql_cases:i64=client.query_one("SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name=ANY(ARRAY['case_blobs','dataset_version_cases','run_shard_cases'])",&[])?.get(0);
@@ -4478,6 +4554,25 @@ mod tests {
             "cases-100-payload-1024-reference-gates-0-placements-5-creators-1",
             "cases-100-payload-1024-reference-gates-0-placements-0-creators-3",
             "cases-100-payload-1024-reference-wrong-0-placements-0-creators-1",
+        ] {
+            assert!(parse_ingestion_tuple(tuple).is_err(), "{tuple}");
+        }
+    }
+
+    #[test]
+    fn asset_creation_is_bounded_and_requires_explicit_layout() {
+        assert_eq!(
+            parse_ingestion_tuple("cases-10000-payload-1024-fresh-assets-distinct-3")
+                .unwrap()
+                .assets,
+            Some(Layout::Distinct(3))
+        );
+        for tuple in [
+            "cases-10001-payload-1024-fresh-assets-distinct-3",
+            "cases-99-payload-1024-reference-assets-shared-2",
+            "cases-99-payload-1024-fresh-assets-text-2",
+            "cases-99-payload-1024-fresh-assets-distinct-4",
+            "cases-99-payload-1024-fresh-other-shared-2",
         ] {
             assert!(parse_ingestion_tuple(tuple).is_err(), "{tuple}");
         }

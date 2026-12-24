@@ -579,6 +579,67 @@ The candidate executable has BLAKE3
 The ordered sample summary including warmup has BLAKE3
 `b2abb7d19a9178be9f4111e30737346095f43a0140031e1925c530bcad839200`.
 
+### Isolated creation with assets
+
+The [creation profile](../../profiles/creation-assets-v1.toml) runs the
+`run.create-ingestion.v1` driver with no preconditioning. Each sample starts
+a new CLI process, clones a prepared PostgreSQL database and uses a fresh
+RabbitMQ vhost and namespace. Fresh publications have unique dataset IDs.
+Exact reuse starts from a clone containing one completed publication and
+its seed run. Cold here refers to the application and fixture state.
+Service processes and host caches persist across samples.
+
+Each layout uses matching case IDs and 1,024-byte payloads. Files contain
+a little-endian 64-bit index followed by zeros to 1,024 bytes. Each case
+has a context and an expected file, plus a second context file at 10,000
+cases. Shared cases reference the same files throughout. Text controls
+omit the declarations. Fixture preparation precedes counter reset. After
+counters freeze, the driver checks the stored cases, bindings, catalog tree,
+pack contents, ownership and run plan.
+
+| Cases | Files | Packs | Pages | Batches | Fresh text SQL | Fresh asset SQL | Extra |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 99 | 2 shared | 1 | 1 | 2 | 288 | 315 | 27 |
+| 101 | 2 shared | 1 | 1 | 2 | 288 | 315 | 27 |
+| 512 | 1,024 distinct | 16 | 1 | 2 | 288 | 315 | 27 |
+| 513 | 1,026 distinct | 24 | 17 | 3 | 288 | 326 | 38 |
+| 10,000 | 3 shared | 1 | 1 | 2 | 317 | 344 | 27 |
+| 10,000 | 30,000 distinct | 544 | 273 | 34 | 317 | 696 | 379 |
+
+All 72 measured samples passed. Each of the 18 scenarios produced the
+same SQL and inventory counts in all four samples. Fresh overhead matched
+five statements for the catalog pin plus eleven per asset batch. Crossing
+the first split added one batch. At 10,000 cases, the two asset layouts
+differed by 32 batches and 352 statements.
+
+Exact reuse matched text at 197 statements for 99 cases with shared files
+and 513 cases with distinct files. At 10,000 cases all three layouts used
+210 statements. Reuse retained one dataset version and one catalog with
+zero writes to `dataset_upload_objects`. Batch counts on reuse describe
+the retained publication. Run creation still writes a new plan.
+
+Reproduce in a clean checkout with unused output directories.
+
+```bash
+cargo build --release --locked -p xtask
+build=target/perf/builds/creation-assets
+target/release/xtask perf build --output "$build"
+target/release/xtask perf run --profile creation-assets-v1 \
+  --workload run.create-ingestion.v1 --bin "$build/release/vigilo" \
+  --build-manifest "$build/build-manifest.json" \
+  --output target/perf/runs/creation-assets
+```
+
+The measured executable from `fb0327d` matches the
+[catalog renewal candidate](#reusing-the-catalog-renewal).
+BLAKE3 digests identify the local campaign inputs and output.
+
+| Artifact | BLAKE3 |
+|---|---|
+| Release xtask | `e29ca640d11f206271ac2f38cf939fb6d62cfd7f93ff969174835cd9c797f605` |
+| Profile | `c2ee77552037925d398637434d49c9c1098e8bcb477310fe597e5150139ea6ad` |
+| samples.jsonl | `1aecf9f57f13feab121cec221173f5995294ca041406198634a339649e4753e9` |
+
 ## Method
 
 Each profile starts isolated performance services, runs setup, calibrates

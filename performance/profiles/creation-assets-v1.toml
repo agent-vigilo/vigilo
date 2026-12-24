@@ -1,0 +1,117 @@
+schema_id = "profile/v1"
+id = "creation-assets-v1"
+description = "Isolated creation measurements for text, shared files and distinct files."
+requires_workload_selection = true
+campaign_cap_secs = 10800
+schedule_seed = 20261026
+max_artifact_bytes = 1073741824
+max_stdout_bytes = 262144
+max_stderr_bytes = 262144
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-99-payload-1024-fresh-assets-text-0"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-99-payload-1024-fresh-assets-shared-2"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-99-payload-1024-reuse-assets-text-0"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-99-payload-1024-reuse-assets-shared-2"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-101-payload-1024-fresh-assets-text-0"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-101-payload-1024-fresh-assets-shared-2"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-512-payload-1024-fresh-assets-text-0"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-512-payload-1024-fresh-assets-distinct-2"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-513-payload-1024-fresh-assets-text-0"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-513-payload-1024-fresh-assets-distinct-2"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-513-payload-1024-reuse-assets-text-0"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-513-payload-1024-reuse-assets-distinct-2"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-10000-payload-1024-fresh-assets-text-0"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-10000-payload-1024-fresh-assets-shared-3"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-10000-payload-1024-fresh-assets-distinct-3"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-10000-payload-1024-reuse-assets-text-0"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-10000-payload-1024-reuse-assets-shared-3"
+blocks = 2
+timing = "informative"
+
+[[workloads]]
+id = "run.create-ingestion.v1"
+tuple = "cases-10000-payload-1024-reuse-assets-distinct-3"
+blocks = 2
+timing = "informative"

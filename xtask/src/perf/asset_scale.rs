@@ -1,6 +1,7 @@
 //! Production case asset publication benchmarks. Keep source generation,
 //! evidence verification and exact fixture cleanup outside CLI measurement.
 //! Transfer size and source cardinality are separate opt-in campaigns.
+pub(super) mod creation;
 mod distribution;
 pub(super) use distribution::selection::oci::execute as evaluator_oci;
 mod fixture;

@@ -162,8 +162,24 @@ impl History {
             result["meta"]["case_count"] == f.count() && result["meta"]["reused"] == reused,
             "publication mismatch"
         );
+        records(db, reader, f, id)?;
+        self.catalog(db, reader, f, id, label, Some(&result["data"]))
+    }
+
+    /// Audit the published tree and its exact ownership after the counters freeze.
+    /// Direct upload also supplies a receipt to cross-check against the catalog.
+    pub(super) fn catalog(
+        &mut self,
+        db: &mut Client,
+        reader: &Reader,
+        f: &Fixture,
+        id: &str,
+        label: &str,
+        receipt: Option<&Value>,
+    ) -> Result<Value> {
+        let reused = label == "unchanged";
         let row = db.query_one(
-            "SELECT c.manifest, c.asset_root, c.asset_revision FROM dataset_catalog c
+            "SELECT c.manifest, c.asset_root, c.asset_revision, c.dataset_version_id::text FROM dataset_catalog c
              JOIN dataset_uploads u USING(tenant_id,id)
              WHERE c.id=$1::text::uuid AND u.status='finalized' AND c.asset_dataset_id=$2::text::uuid",
             &[&id, &f.id.to_string()],
@@ -172,15 +188,19 @@ impl History {
         let root: Value = row.get(1);
         let revision: i64 = row.get(2);
         let doc: Value = serde_json::from_slice(&reader.read(&manifest)?)?;
-        let version = &result["data"]["dataset_version_id"];
+        let version = &doc["dataset_version_id"];
+        if let Some(data) = receipt {
+            ensure!(
+                manifest == data["manifest"] && *version == data["dataset_version_id"],
+                "publication receipt mismatch"
+            );
+        }
         ensure!(
-            manifest == result["data"]["manifest"]
-                && doc["asset_root"] == root
-                && doc["dataset_version_id"] == *version
+            doc["asset_root"] == root
+                && *version == row.get::<_, String>(3)
                 && doc["case_count"] == f.count(),
             "manifest does not pin catalog"
         );
-        records(db, reader, f, id)?;
         let mut pages = vec![(String::new(), root.clone())];
         let mut entries = BTreeMap::new();
         let mut depth = 0;

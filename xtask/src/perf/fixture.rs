@@ -198,6 +198,24 @@ pub fn write_run_inputs_with_payload(
     if case_count == 0 || evaluator_count == 0 {
         bail!("run inputs require positive case and evaluator counts");
     }
+    write_documents(
+        directory,
+        fixture,
+        identity,
+        agent_url,
+        evaluator_count,
+        dataset_value(identity, case_count, payload_bytes),
+    )
+}
+
+pub(super) fn write_documents(
+    directory: &Path,
+    fixture: &FixtureCatalog,
+    identity: &str,
+    agent_url: &str,
+    evaluator_count: usize,
+    dataset_value: Value,
+) -> Result<RunInputs> {
     fs::create_dir_all(directory)?;
     let profile = directory.join("profile.yaml");
     let mut dataset = directory.join("dataset.yaml");
@@ -208,7 +226,6 @@ pub fn write_run_inputs_with_payload(
             .expect("harness object")
             .remove("response");
     }
-    let dataset_value = dataset_value(identity, case_count, payload_bytes);
     fs::write(&profile, serde_yaml::to_string(&profile_value)?)?;
     let encoded = serde_yaml::to_string(&dataset_value)?;
     if encoded.len() <= 8 * 1024 * 1024 {
@@ -299,7 +316,7 @@ fn profile_value(
     })
 }
 
-fn dataset_value(identity: &str, case_count: usize, payload_bytes: usize) -> Value {
+pub(super) fn dataset_value(identity: &str, case_count: usize, payload_bytes: usize) -> Value {
     let dataset_id = stable_uuid(&format!("{identity}:dataset"));
     let padding = "x".repeat(payload_bytes);
     let cases = (0..case_count)
