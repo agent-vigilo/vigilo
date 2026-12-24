@@ -34,7 +34,8 @@ use crate::{
 #[derive(Debug, Args)]
 #[command(after_help = "Use dataset <UPLOAD_ID> source list to inspect published files.")]
 pub(crate) struct Command {
-    /// UUID of the upload or finalized publication
+    /// Nonnil UUID of the upload or finalized publication
+    #[arg(value_parser = super::args::parsers::parse_upload_id)]
     upload_id: Option<Uuid>,
     #[command(subcommand)]
     operation: Operation,
@@ -57,7 +58,8 @@ enum Operation {
     Upload {
         #[command(flatten)]
         source: Source,
-        #[arg(long)]
+        /// Nonnil UUID for this upload
+        #[arg(long, value_parser = super::args::parsers::parse_upload_id)]
         upload_id: Option<Uuid>,
         #[arg(long,default_value_t=100,value_parser=clap::value_parser!(u32).range(1..=65536))]
         segment_cases: u32,

@@ -4,6 +4,8 @@
 //! databases are global, run shards belong to runs, and rebalances span runs.
 //! Stored control placements and resolved routes are distinct reads.
 
+use std::num::NonZeroUsize;
+
 use async_trait::async_trait;
 use clap::{
     Args,
@@ -43,7 +45,7 @@ pub(crate) enum DatabaseSubCommand {
     )]
     Register {
         /// Environment variable containing this placement's database URL
-        #[arg(long, value_name = "ENV")]
+        #[arg(long, value_name = "ENV", value_parser = nonblank)]
         database_url_env: String,
 
         /// Add the placement even when database_url_env is not set in this process
@@ -72,16 +74,16 @@ pub(crate) enum RebalanceSubCommand {
     /// Create a persisted rebalance plan
     Plan {
         /// Optional source placement to drain
-        #[arg(long)]
+        #[arg(long, value_parser = nonblank)]
         from: Option<String>,
 
         /// Target database placement alias
-        #[arg(long = "to", alias = "target")]
+        #[arg(long = "to", alias = "target", value_parser = nonblank)]
         target: String,
 
         /// Maximum items to include in this plan
-        #[arg(long, default_value_t = 100)]
-        max_items: usize,
+        #[arg(long, default_value = "100")]
+        max_items: NonZeroUsize,
 
         /// Build and print the plan without persisting it
         #[arg(long, default_value_t = false)]
@@ -92,8 +94,8 @@ pub(crate) enum RebalanceSubCommand {
     #[command(override_usage = "vigilo rebalance <OPERATION_ID> apply [OPTIONS]")]
     Apply {
         /// Maximum pending items to apply in this pass
-        #[arg(long, default_value_t = 25)]
-        max_items: usize,
+        #[arg(long, default_value = "25")]
+        max_items: NonZeroUsize,
 
         /// Seconds before an interrupted item claim can be recovered
         #[arg(long, env = "VIGILO_REBALANCE_LEASE_SECONDS", default_value_t = REBALANCE_LEASE_SECONDS, value_parser = clap::value_parser!(i32).range(1..=86400))]
@@ -108,8 +110,8 @@ pub(crate) enum RebalanceSubCommand {
     #[command(override_usage = "vigilo rebalance <OPERATION_ID> verify [OPTIONS]")]
     Verify {
         /// Maximum completed items to verify in this pass
-        #[arg(long, default_value_t = 25)]
-        max_items: usize,
+        #[arg(long, default_value = "25")]
+        max_items: NonZeroUsize,
     },
 
     /// Cancel unapplied items in a persisted rebalance plan
@@ -127,7 +129,7 @@ pub(crate) struct DatabaseCommand {
     #[arg(value_parser = positional_alias)]
     alias: Option<String>,
     /// Select an alias that collides with a command or flag
-    #[arg(long="alias", value_name="ALIAS", conflicts_with="alias",value_parser=nonempty_alias)]
+    #[arg(long="alias", value_name="ALIAS", conflicts_with="alias",value_parser=nonblank)]
     explicit_alias: Option<String>,
 
     #[command(flatten)]
@@ -154,7 +156,7 @@ pub(crate) enum RunShardSubCommand {
     )]
     Assign {
         /// Target database placement alias
-        #[arg(long = "to")]
+        #[arg(long = "to", value_parser = nonblank)]
         target: String,
     },
 
@@ -164,7 +166,7 @@ pub(crate) enum RunShardSubCommand {
     )]
     Move {
         /// Target database placement alias
-        #[arg(long = "to", alias = "alias")]
+        #[arg(long = "to", alias = "alias", value_parser = nonblank)]
         target: String,
 
         /// Validate and report the move plan without writing data
@@ -186,11 +188,11 @@ pub(crate) enum RunShardSubCommand {
     )]
     AbortMove {
         /// Expected source database placement alias
-        #[arg(long = "from", alias = "source")]
+        #[arg(long = "from", alias = "source", value_parser = nonblank)]
         source: String,
 
         /// Expected target database placement alias
-        #[arg(long = "to", alias = "target")]
+        #[arg(long = "to", alias = "target", value_parser = nonblank)]
         target: String,
     },
     /// Inspect the stored placement without resolving a route
@@ -233,9 +235,9 @@ pub(crate) struct RebalanceCommand {
     pub(crate) command: RebalanceSubCommand,
 }
 
-fn nonempty_alias(value: &str) -> Result<String, String> {
+fn nonblank(value: &str) -> Result<String, String> {
     if value.trim().is_empty() {
-        return Err("expected a nonempty database alias".into());
+        return Err("expected a nonblank value".into());
     }
     Ok(value.to_owned())
 }
@@ -248,7 +250,7 @@ fn positional_alias(value: &str) -> Result<String, String> {
     {
         return Err(format!("use --alias={value} to select this database"));
     }
-    nonempty_alias(value)
+    nonblank(value)
 }
 
 impl DatabaseCommand {
@@ -542,7 +544,7 @@ async fn exec_rebalance_command(
                 shard_admin::ShardRebalancePlanOptions {
                     source_database_alias: from,
                     target_database_alias: target,
-                    max_items,
+                    max_items: max_items.get(),
                     dry_run,
                 },
             )
@@ -566,7 +568,7 @@ async fn exec_rebalance_command(
                 database_router,
                 operation_id,
                 shard_admin::ShardRebalanceApplyOptions {
-                    max_items,
+                    max_items: max_items.get(),
                     lease_seconds,
                     force,
                 },
@@ -584,7 +586,7 @@ async fn exec_rebalance_command(
             let operation_id =
                 operation_id.ok_or_else(|| anyhow::anyhow!("missing rebalance operation UUID"))?;
             let outcome =
-                shard_admin::verify_shard_rebalance(database_router, operation_id, max_items)
+                shard_admin::verify_shard_rebalance(database_router, operation_id, max_items.get())
                     .await?;
             info!(
                 operation_id = %outcome.operation.id,
@@ -913,7 +915,7 @@ mod tests {
             panic!()
         };
         assert!(
-            matches!(cmd.command,RebalanceSubCommand::Plan{from:Some(from),target,max_items:12,dry_run:true} if from=="west" && target=="east")
+            matches!(cmd.command,RebalanceSubCommand::Plan{from:Some(from),target,max_items,dry_run:true} if max_items.get()==12 && from=="west" && target=="east")
         );
     }
 
@@ -951,10 +953,10 @@ mod tests {
         assert!(matches!(
             cmd.command,
             RebalanceSubCommand::Apply {
-                max_items: 4,
+                max_items,
                 lease_seconds: 90,
                 force: true
-            }
+            } if max_items.get() == 4
         ));
     }
 

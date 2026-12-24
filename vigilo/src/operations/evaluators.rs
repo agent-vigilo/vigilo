@@ -223,7 +223,7 @@ impl TestInput {
         })
     }
 }
-fn namespace(value: &str) -> Result<(), Error> {
+pub(crate) fn namespace(value: &str) -> Result<(), Error> {
     if value.is_empty()
         || value.len() > 128
         || !value

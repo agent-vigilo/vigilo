@@ -151,6 +151,10 @@ mod tests {
             "evaluator",
             "publish",
             dir.path().to_str().unwrap(),
+            "--publisher-key",
+            &"a".repeat(64),
+            "--signature",
+            path,
         ])
         .unwrap();
         publish.database_url = None;

@@ -34,7 +34,10 @@ use super::{
         DatabaseOperationTimeoutOptions,
         PlacementOptions,
         RunCreationOptions,
-        parsers::parse_filepath,
+        parsers::{
+            parse_filepath,
+            parse_upload_id,
+        },
     },
     shard,
 };
@@ -455,7 +458,7 @@ pub(crate) enum SubCommand {
         )]
         dataset_file: Option<PathBuf>,
         /// Finalized dataset upload UUID. Use --prepare-only to defer execution
-        #[arg(long, conflicts_with_all=["dataset","dataset_file"])]
+        #[arg(long, value_parser = parse_upload_id, conflicts_with_all=["dataset","dataset_file"])]
         dataset_upload_id: Option<Uuid>,
 
         /// Storage owner TOML used to resolve the finalized dataset and plan files

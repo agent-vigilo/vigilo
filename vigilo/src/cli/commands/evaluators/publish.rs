@@ -10,20 +10,14 @@ use tokio::io::AsyncReadExt;
 use super::*;
 use crate::operations::evaluators::PublisherSignature;
 
-pub(super) async fn read_signature(
-    key: Option<String>,
-    path: Option<PathBuf>,
-) -> anyhow::Result<PublisherSignature> {
-    let (Some(key), Some(path)) = (key, path) else {
-        anyhow::bail!("evaluator publish requires --publisher-key and --signature");
-    };
+pub(super) async fn read_signature(key: &str, path: PathBuf) -> anyhow::Result<PublisherSignature> {
     let mut signature = Vec::new();
     tokio::fs::File::open(path)
         .await?
         .take(4628)
         .read_to_end(&mut signature)
         .await?;
-    Ok(PublisherSignature::new(&key, &signature)?)
+    Ok(PublisherSignature::new(key, &signature)?)
 }
 
 pub(super) async fn exec(

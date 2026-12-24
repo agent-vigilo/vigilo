@@ -45,7 +45,7 @@ pub(crate) enum Command {
             conflicts_with = "versions"
         )]
         all_versions: bool,
-        /// Contain an affected version by fully qualified ID (repeat for additional versions)
+        /// Select up to 64 distinct evaluator IDs in the publisher namespace (repeat per version)
         #[arg(long = "version", value_name = "EVALUATOR_ID",value_parser=EvaluatorId::parse)]
         versions: Vec<EvaluatorId>,
     },
@@ -57,12 +57,21 @@ pub(super) fn parse_key(raw: &str) -> Result<String, crate::operations::Error> {
 }
 
 impl Command {
-    pub(super) fn validate(&self, selected: bool) -> anyhow::Result<()> {
+    pub(super) fn validate(&self, namespace: &str, selected: bool) -> anyhow::Result<()> {
         super::super::selector(
             selected,
             matches!(self, Self::Revoke | Self::ContainCompromise { .. }),
             "publisher key ID",
-        )
+        )?;
+        if let Self::ContainCompromise {
+            all_versions: false,
+            versions,
+            ..
+        } = self
+        {
+            crate::operations::evaluators::publisher_trust::distinct_versions(namespace, versions)?;
+        }
+        Ok(())
     }
 
     pub(super) async fn exec(

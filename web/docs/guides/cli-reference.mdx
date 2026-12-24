@@ -101,7 +101,10 @@ worker once
 Use `vigilo database --alias=drain disable` to disable a database named
 `drain`. Use `vigilo evaluator EVALUATOR_ID collection --name=list show`
 to inspect a collection named `list`. Supply each selector only once.
-Missing, duplicate or ambiguous selections fail with exit code 2.
+Missing, duplicate or ambiguous selections fail with exit code 2 before
+Vigilo loads the deployment configuration. Database aliases and environment
+variable names must contain non-whitespace characters. Rebalance commands
+require a positive `--max-items` value when supplied.
 
 Use `run RUN_ID status` for a snapshot and `run RUN_ID results` for a
 summary. Use `run RUN_ID export --format jsonl` to stream evidence.
@@ -119,7 +122,8 @@ before disabling it.
 
 ## Dataset Uploads
 
-Use the upload UUID from `data.id` for `UPLOAD_ID`. The logical dataset
+Use the upload UUID from `data.id` for `UPLOAD_ID`. Vigilo rejects an all-zero
+upload UUID, including for `--upload-id` and `--dataset-upload-id`. The logical dataset
 and dataset version have separate IDs. Use `dataset UPLOAD_ID source list`
 with `--page-size` and `--cursor` to browse files, then
 `dataset UPLOAD_ID download --source PATH --output-file FILE` to retrieve

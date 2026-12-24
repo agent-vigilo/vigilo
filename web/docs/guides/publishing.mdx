@@ -28,7 +28,8 @@ registry binding file through `VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG`.
 
 The publisher keeps the private ML-DSA-87 key in their signing system. A
 registry operator registers its public half in the namespace that will own the
-evaluator. Supply one PEM `PUBLIC KEY` block.
+evaluator. A publisher namespace contains 1–128 ASCII letters, digits,
+periods, underscores or hyphens. Supply one PEM `PUBLIC KEY` block.
 
 ```bash
 vigilo evaluator publisher-key --namespace acme register publisher-public.pem
@@ -137,6 +138,8 @@ vigilo evaluator publish "$archive" --namespace acme \
   --publisher-key "$KEY_ID" --signature evaluator.sig
 ```
 
+The `publish` command requires both `--publisher-key` and `--signature`.
+Use the 64 lowercase hexadecimal digits of the registered key ID.
 The registry verifies the signature and the namespace key’s active status before
 committing a new version. For a presigned upload, supply the detached signature
 to `finish_upload`. To inspect and exercise the published version, run:
@@ -281,7 +284,8 @@ vigilo evaluator publisher-key "$KEY_ID" --namespace acme contain-compromise \
 
 Use `--all-versions` when the scope is unknown. When the scope is known,
 repeat `--version acme/my-evaluator:0.1.0` for up to 64 distinct affected
-versions. Vigilo verifies that each selected version was signed by that key.
+versions in the selected namespace. Vigilo verifies that each selected
+version was signed by that key.
 It retains the incident reason, published archives, and signature evidence.
 A contained version cannot return to a runnable state. Publish a trusted
 replacement as a new version.

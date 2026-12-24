@@ -77,14 +77,14 @@ pub(crate) enum SubCommand {
         #[arg(value_parser = parse_package_path)]
         evaluator_path: PathBuf,
         /// Evaluator namespace
-        #[arg(long, default_value = DEFAULT_NAMESPACE)]
+        #[arg(long, default_value = DEFAULT_NAMESPACE, value_parser = parse_namespace)]
         namespace: String,
-        /// Registered publisher key fingerprint
-        #[arg(long, requires = "signature")]
-        publisher_key: Option<String>,
+        /// Lowercase BLAKE3-256 fingerprint of the registered publisher key
+        #[arg(long, value_name = "KEY_ID", value_parser = publisher_keys::parse_key)]
+        publisher_key: String,
         /// File containing the raw detached ML-DSA-87 signature
-        #[arg(long, requires = "publisher_key", value_parser = parse_filepath)]
-        signature: Option<PathBuf>,
+        #[arg(long, value_name = "FILE", value_parser = parse_filepath)]
+        signature: PathBuf,
 
         /// Publish evaluator built in release mode, with optimizations
         #[arg(short, long)]
@@ -141,7 +141,7 @@ pub(crate) enum SubCommand {
         #[arg(value_parser=publisher_keys::parse_key)]
         key_id: Option<String>,
         /// Evaluator namespace
-        #[arg(long)]
+        #[arg(long, value_parser = parse_namespace)]
         namespace: String,
         #[command(subcommand)]
         command: publisher_keys::Command,
@@ -281,7 +281,7 @@ impl Executable for Command {
                 release,
                 profile,
             } => {
-                let signature = publish::read_signature(publisher_key, signature).await?;
+                let signature = publish::read_signature(&publisher_key, signature).await?;
                 publish::exec(
                     context,
                     evaluator_path,
@@ -472,11 +472,18 @@ impl Command {
             }
             SubCommand::Collection(cmd) => cmd.validate(),
             SubCommand::PublisherKey {
-                command, key_id, ..
-            } => command.validate(key_id.is_some()),
+                command,
+                key_id,
+                namespace,
+            } => command.validate(namespace, key_id.is_some()),
             _ => Ok(()),
         }
     }
+}
+
+fn parse_namespace(raw: &str) -> Result<String, crate::operations::Error> {
+    crate::operations::evaluators::namespace(raw)?;
+    Ok(raw.to_owned())
 }
 
 fn required_reason(raw: &str) -> Result<String, String> {

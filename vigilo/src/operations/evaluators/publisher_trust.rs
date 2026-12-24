@@ -68,6 +68,28 @@ pub enum CompromiseScope<'a> {
     Versions(&'a [EvaluatorId]),
 }
 
+/// Validate the explicit incident scope without consulting the registry.
+/// The operation uses the ordered pairs for its bounded database query.
+pub(crate) fn distinct_versions<'a>(
+    namespace: &str,
+    ids: &'a [EvaluatorId],
+) -> Result<BTreeSet<(&'a str, &'a str)>, Error> {
+    if ids.is_empty() || ids.len() > MAX_COMPROMISE_VERSIONS {
+        return Err(Error::InvalidInput(
+            "select between 1 and 64 evaluator versions",
+        ));
+    }
+    let mut distinct = BTreeSet::new();
+    for id in ids {
+        if id.namespace() != namespace || !distinct.insert((id.name(), id.version())) {
+            return Err(Error::InvalidInput(
+                "select distinct evaluator versions in the publisher namespace",
+            ));
+        }
+    }
+    Ok(distinct)
+}
+
 /// Result of revoking the key and recording containment on the affected versions.
 #[derive(Debug, Serialize)]
 pub struct PublisherCompromise {
@@ -187,21 +209,7 @@ impl PublisherTrust {
         let (names, versions) = match scope {
             CompromiseScope::AllVersions => (None, None),
             CompromiseScope::Versions(ids) => {
-                if ids.is_empty() || ids.len() > MAX_COMPROMISE_VERSIONS {
-                    return Err(Error::InvalidInput(
-                        "select between 1 and 64 evaluator versions",
-                    ));
-                }
-                let mut distinct = BTreeSet::new();
-                for id in ids {
-                    if id.namespace() != self.namespace
-                        || !distinct.insert((id.name(), id.version()))
-                    {
-                        return Err(Error::InvalidInput(
-                            "select distinct evaluator versions in the publisher namespace",
-                        ));
-                    }
-                }
+                let distinct = distinct_versions(&self.namespace, ids)?;
                 let (names, versions): (Vec<_>, Vec<_>) = distinct.into_iter().unzip();
                 (Some(names), Some(versions))
             }

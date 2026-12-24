@@ -365,6 +365,14 @@ impl Default for WasmOptions {
 pub mod parsers {
     use std::path::PathBuf;
 
+    pub(crate) fn parse_upload_id(raw: &str) -> Result<uuid::Uuid, String> {
+        let id = uuid::Uuid::parse_str(raw).map_err(|e| e.to_string())?;
+        if id.is_nil() {
+            return Err("dataset upload ID must be nonnil".into());
+        }
+        Ok(id)
+    }
+
     pub(crate) fn parse_dir(s: &str) -> Result<PathBuf, String> {
         let p = PathBuf::from(s);
         if p.is_dir() {

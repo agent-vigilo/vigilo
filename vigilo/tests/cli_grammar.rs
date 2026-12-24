@@ -55,6 +55,8 @@ impl Fixture {
             .kill_on_drop(true)
             .args(line.split_ascii_whitespace().map(|word| match word {
                 "ID" => ID,
+                "NIL" => "00000000-0000-0000-0000-000000000000",
+                "BLANK" => "  ",
                 "E" => EVALUATOR,
                 "KEY" => KEY,
                 other => other,
@@ -508,4 +510,153 @@ async fn help_requires_an_operation_and_keeps_parent_selectors() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// An absent file proves the discovery parse rejects the request before loading
+// configuration. A readable file and no file exercise the final parse as well.
+async fn check_preflight(invalid: &[&str], valid: &[&str]) {
+    let fixture = Fixture::new();
+    let mut failures = Vec::new();
+    for prefix in ["", "--config System.toml ", "--config absent.toml "] {
+        for (cases, accepted) in [(invalid, false), (valid, true)] {
+            for case in cases {
+                let line = format!("{prefix}{case}");
+                let output = fixture.run(&line).await;
+                let error = String::from_utf8_lossy(&output.stderr);
+                let code = output.status.code();
+                let ok = if accepted {
+                    let expected = if prefix.contains("absent") {
+                        "absent.toml"
+                    } else {
+                        "DATABASE_URL"
+                    };
+                    code == Some(1) && error.contains(expected)
+                } else {
+                    code == Some(2)
+                        && !error.trim().is_empty()
+                        && !error.contains("invalid System.toml")
+                        && !error.contains("DATABASE_URL")
+                };
+                if !ok || !output.stdout.is_empty() {
+                    failures.push(format!("{line} -> {code:?}: {error}"));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} mismatches\n{}",
+        failures.len(),
+        3 * (invalid.len() + valid.len()),
+        failures.join("\n")
+    );
+}
+
+#[tokio::test]
+async fn publication_requires_both_signing_arguments_before_configuration() {
+    check_preflight(
+        &[
+            "evaluator publish .",
+            "evaluator publish . --publisher-key KEY",
+            "evaluator publish . --signature public.pem",
+            "evaluator publish . --publisher-key malformed --signature public.pem",
+            "evaluator publish . --namespace bad/name --publisher-key KEY --signature public.pem",
+        ],
+        &["evaluator publish . --publisher-key KEY --signature public.pem"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn publication_usage_includes_required_signing_arguments() {
+    let fixture = Fixture::new();
+    for line in [
+        "evaluator publish -h",
+        "evaluator publish --help",
+        "help evaluator publish",
+    ] {
+        let output = fixture.run(line).await;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let usage = text.lines().find(|s| s.starts_with("Usage:")).unwrap();
+        assert!(
+            output.status.success()
+                && usage.contains("--publisher-key <")
+                && usage.contains("--signature <")
+                && usage.contains("<EVALUATOR_PATH>"),
+            "{line}: {usage}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn publisher_scope_is_validated_before_configuration() {
+    let scope =
+        "evaluator publisher-key KEY --namespace vigilo contain-compromise --reason incident";
+    let mut full = scope.to_owned();
+    for version in 0..64 {
+        full.push_str(&format!(" --version vigilo/test:1.0.{version}"));
+    }
+    check_preflight(
+        &[
+            "evaluator publisher-key --namespace= list",
+            "evaluator publisher-key --namespace bad/name list",
+            &format!("{scope} --version E --version E"),
+            &format!("{scope} --version other/test:1.0.0"),
+            &format!("{full} --version vigilo/test:1.0.64"),
+        ],
+        &[
+            &full,
+            &format!("{scope} --all-versions"),
+            &format!("{scope} --version E"),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn routing_operands_and_budgets_are_validated_before_configuration() {
+    check_preflight(
+        &[
+            "database east register --database-url-env=",
+            "database east register --database-url-env BLANK --defer-env-validation",
+            "run ID shard 0 assign --to=",
+            "run ID shard 0 move --to BLANK",
+            "run ID shard 0 move --alias=",
+            "run ID shard 0 abort-move --from= --to east",
+            "run ID shard 0 abort-move --from west --to=",
+            "rebalance plan --to=",
+            "rebalance plan --from BLANK --to east",
+            "rebalance plan --to east --max-items 0",
+            "rebalance ID apply --max-items 0",
+            "rebalance ID verify --max-items 0",
+        ],
+        &[
+            "database east register --database-url-env DB_EAST",
+            "run ID shard 0 move --alias east",
+            "run ID shard 0 assign --to east",
+            "run ID shard 0 abort-move --source west --target east",
+            "rebalance plan --from west --target east --max-items 1",
+            "rebalance ID apply --max-items 1",
+            "rebalance ID verify --max-items 1",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn dataset_upload_ids_are_nonnil_before_configuration() {
+    check_preflight(
+        &[
+            "dataset NIL status",
+            "dataset NIL abort",
+            "dataset NIL download --storage-config storage.toml --output-file new.jsonl",
+            "dataset upload --input-file input.json --input-format json --storage-config storage.toml --upload-id NIL",
+            "run create --profile {} --dataset-upload-id NIL --storage-config storage.toml",
+        ],
+        &[
+            "dataset ID status",
+            "dataset upload --input-file input.json --input-format json --storage-config storage.toml --upload-id ID",
+            "run create --profile {} --dataset-upload-id ID --storage-config storage.toml",
+        ],
+    ).await;
 }
