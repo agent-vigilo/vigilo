@@ -436,7 +436,7 @@ async fn public_registry_preserves_artifacts_and_injects_only_verified_test_auth
     }
 }
 
-async fn cli(pool: &PgPool, args: &[&str]) -> Result<Value> {
+async fn cli_output(pool: &PgPool, args: &[&str]) -> Result<std::process::Output> {
     let out = tokio::time::timeout(
         Duration::from_secs(30),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_vigilo"))
@@ -450,6 +450,11 @@ async fn cli(pool: &PgPool, args: &[&str]) -> Result<Value> {
             .output(),
     )
     .await??;
+    Ok(out)
+}
+
+async fn cli(pool: &PgPool, args: &[&str]) -> Result<Value> {
+    let out = cli_output(pool, args).await?;
     ensure!(
         out.status.success(),
         "CLI failed: {}",
@@ -480,6 +485,15 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
         show["data"] == serde_json::to_value(&published.evaluator)?,
         "inspection JSON changed"
     );
+    let compact = cli_output(&pool, &["evaluator", &id.to_string(), "show", "-f", "toon"]).await?;
+    ensure!(
+        compact.status.success() && compact.stderr.is_empty(),
+        "{compact:?}"
+    );
+    let text = std::str::from_utf8(&compact.stdout)?;
+    for field in ["namespace: fixture", "name: http-request", "version: 0.1.0"] {
+        assert!(text.lines().any(|line| line.trim() == field), "{text}");
+    }
     let expected = client.test(&id, input(json!([])), &cancel).await?;
     let raw=json!({"run_id":"fixture","execution_id":"fixture","attempt_id":"fixture","case":{"id":"case","task_type":"text","input":{}},"actual":{},"evaluator_config":[]}).to_string();
     let tested = cli(
@@ -529,7 +543,9 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
         ],
     )
     .await?;
-    assert!(cli(&pool, &["evaluator", &address, "show"]).await.is_err());
+    let removed = cli_output(&pool, &["evaluator", &address, "show"]).await?;
+    assert_eq!(removed.status.code(), Some(1));
+    assert!(removed.stdout.is_empty() && !removed.stderr.is_empty());
     assert!(client.test(&id, input(json!([])), &cancel).await.is_err());
     let replay = signer.attach(client.prepare_package(package.as_slice(), &cancel).await?)?;
     assert!(client.publish(replay).await.is_err());

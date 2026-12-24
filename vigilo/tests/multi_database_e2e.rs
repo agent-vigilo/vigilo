@@ -385,6 +385,31 @@ async fn cross_shard_run_completes_and_exports_results() -> anyhow::Result<()> {
         assert_eq!(retained, count);
     }
 
+    let id = completed_run_id.to_string();
+    let watched = run_vigilo_json(
+        &fixture.config,
+        PRIMARY_ALIAS,
+        "spread-active",
+        ["run", &id, "watch", "--timeout-seconds", "10"],
+    )?;
+    assert_eq!(watched["meta"]["terminal"], true);
+    assert_eq!(watched["meta"]["gate_passed"], true);
+    let compact = run_vigilo_ok(
+        &fixture.config,
+        PRIMARY_ALIAS,
+        "spread-active",
+        ["-f", "toon", "run", &id, "status"],
+    )?;
+    assert!(compact.stderr.is_empty());
+    let text = std::str::from_utf8(&compact.stdout)?;
+    for field in [
+        "status: completed",
+        "gate_status: pass",
+        "terminal_execution_count: 101",
+    ] {
+        assert!(text.lines().any(|line| line.trim() == field), "{text}");
+    }
+
     let results = run_vigilo_json(
         &fixture.config,
         PRIMARY_ALIAS,
@@ -810,6 +835,22 @@ async fn agent_failure_completes_run_with_failed_gate() -> anyhow::Result<()> {
     assert_eq!(failed_status["data"]["status"].as_str(), Some("completed"));
     assert_eq!(failed_status["data"]["gate_status"].as_str(), Some("fail"));
     assert_eq!(failed_status["data"]["errored_execution_count"], 1);
+    let id = failing_run_id.to_string();
+    let watch = ["run", &id, "watch", "--timeout-seconds", "10"];
+    let failed = run_vigilo_output(&fixture.config, PRIMARY_ALIAS, "single-default", watch)?;
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("gate_status=fail"));
+    let snapshot: Value = serde_json::from_slice(&failed.stdout)?;
+    assert_eq!(snapshot["meta"]["terminal"], true);
+    assert_eq!(snapshot["data"]["gate_status"], "fail");
+    let observed = run_vigilo_json(
+        &fixture.config,
+        PRIMARY_ALIAS,
+        "single-default",
+        watch.into_iter().chain(["--no-fail-on-gate"]),
+    )?;
+    assert_eq!(observed["meta"]["gate_passed"], false);
+    assert_eq!(observed["data"]["gate_status"], "fail");
     assert_eq!(
         execution_status_count(&fixture.primary, failing_run_id, "failed").await?,
         1
@@ -958,12 +999,35 @@ async fn run_cancellation_updates_routed_storage() -> anyhow::Result<()> {
             evaluator_ref: SENTIMENT_EVALUATOR_REF,
         },
     )?;
+    // No worker or coordinator is running for this fixture, so the run cannot finish.
+    let id = cancel_run_id.to_string();
+    let watch = [
+        "run",
+        &id,
+        "watch",
+        "--interval-seconds",
+        "5",
+        "--timeout-seconds",
+        "1",
+        "--no-fail-on-gate",
+    ];
+    let waiting = run_vigilo_output(&fixture.config, SHARD_ALIAS, "single-default", watch)?;
+    assert_eq!(waiting.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&waiting.stderr).contains("timed out watching run"));
+    let snapshot: Value = serde_json::from_slice(&waiting.stdout)?;
+    assert_eq!(snapshot["meta"]["terminal"], false);
     let cancel_payload = run_vigilo_json(
         &fixture.config,
         SHARD_ALIAS,
         "single-default",
         ["run", &cancel_run_id.to_string(), "cancel"],
     )?;
+    let cancelled = run_vigilo_output(&fixture.config, SHARD_ALIAS, "single-default", watch)?;
+    assert_eq!(cancelled.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&cancelled.stderr).contains("was cancelled"));
+    let snapshot: Value = serde_json::from_slice(&cancelled.stdout)?;
+    assert_eq!(snapshot["meta"]["terminal"], true);
+    assert_eq!(snapshot["data"]["status"], "cancelled");
     assert_eq!(cancel_payload["meta"]["cancelled"], true);
     assert_eq!(
         run_chunk_status_count(&fixture.shard, cancel_run_id, "cancelled").await?,
@@ -2590,7 +2654,7 @@ fn vigilo_command_with_binary(
             default_execution_alias,
         )
         .env("VIGILO_SHARD_ASSIGNMENT_POLICY", shard_assignment_policy)
-        .args(["-q", "-f", "json"]);
+        .arg("-q");
     command
 }
 

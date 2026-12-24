@@ -211,13 +211,16 @@ async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
         let reuse_elapsed_ms=reused_at.elapsed().as_millis();
         eprintln!("recovery_observation={}",json!({"cases":count,"input_bytes":tokio::fs::metadata(&source).await?.len(),"acknowledged_segments_before_crash":saved,"resume_elapsed_ms":resume_elapsed_ms,"reuse_elapsed_ms":reuse_elapsed_ms,"timing":"local diagnostic; includes process startup and input validation; no pre-change resume baseline"}));
         ensure!(reused["data"]["id"]==id.to_string() && reused["meta"]["reused"]==true,"unchanged dataset was uploaded again");
-        ensure!(!output(&["dataset".into(),id.to_string(),"abort".into()]).await?.status.success(),"published dataset was abortable");
+        let abort = output(&["dataset".into(), id.to_string(), "abort".into()]).await?;
+        ensure!(abort.status.code() == Some(1), "expected runtime refusal to abort a published upload");
         let wrong=root.path().join("wrong.toml");tokio::fs::write(&wrong,tokio::fs::read_to_string(&config).await?.replace(&prefix,"redirected")).await?;
-        ensure!(!output(&args("resume",Some(id),&source,&wrong)).await?.status.success(),"changed owner redirected an upload");
+        let redirect = output(&args("resume", Some(id), &source, &wrong)).await?;
+        ensure!(redirect.status.code() == Some(1), "expected runtime rejection of changed storage ownership");
+        check_finalized_status(id).await?;
         let mut child=command().args(args("upload",Some(abandoned),&source,&config)).spawn()?;kill_after_progress(&db,abandoned,&mut child).await?;
         success(&["dataset".into(),abandoned.to_string(),"abort".into()]).await?;
         let cleanup=vec!["dataset".into(),abandoned.to_string(),"cleanup".into(),"--storage-config".into(),config.display().to_string(),"--limit".into(),"7".into()];
-        ensure!(!output(&cleanup).await?.status.success(),"cleanup skipped the stale-write quarantine");
+        ensure!(output(&cleanup).await?.status.code() == Some(1),"cleanup skipped the stale-write quarantine");
         sqlx::query("UPDATE dataset_uploads SET cleanup_after=clock_timestamp()-interval '1 second' WHERE id=$1").bind(abandoned).execute(&db).await?;
         let appended=root.path().join("appended.jsonl");
         let mut revised=tokio::fs::read_to_string(&source).await?.replacen("acceptance","acceptance-append",1);
@@ -291,6 +294,23 @@ async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
         }
     }
     result
+}
+
+async fn check_finalized_status(id: Uuid) -> Result<()> {
+    let mut args = vec!["dataset".into(), id.to_string(), "status".into()];
+    let status = success(&args).await?;
+    assert_eq!(status["data"]["id"], id.to_string());
+    assert_eq!(status["data"]["status"], "finalized");
+    args.extend(["-f".into(), "toon".into()]);
+    let compact = output(&args).await?;
+    ensure!(
+        compact.status.success() && compact.stderr.is_empty(),
+        "{compact:?}"
+    );
+    let text = std::str::from_utf8(&compact.stdout)?;
+    assert!(text.lines().any(|line| line.trim() == "status: finalized"));
+    assert!(text.contains(&id.to_string()));
+    Ok(())
 }
 
 // A delete marker hides the latest segment. Metadata and the other

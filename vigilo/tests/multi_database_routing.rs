@@ -108,6 +108,21 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
         ("seeded".to_string(), 2)
     );
 
+    let id = default_run_id.to_string();
+    let move_args = ["run", &id, "shard", "0", "move", "--alias", SHARD_ALIAS];
+    let before = shard_route_state(&primary, default_run_id, 0).await?;
+    for (flag, field) in [("--dry-run", "dry_run"), ("--verify-only", "verify_only")] {
+        let report = run_vigilo(&config, PRIMARY_ALIAS, move_args.into_iter().chain([flag]))?;
+        assert_eq!(report["meta"][field], true);
+        assert_eq!(report["meta"]["moved"], false);
+        assert_eq!(
+            shard_route_state(&primary, default_run_id, 0).await?,
+            before
+        );
+        assert_eq!(snapshot_case_count(&shard, default_run_id).await?, 0);
+        assert_eq!(plan_reference_count(&shard, default_run_id).await?, 0);
+    }
+
     let moved_default_payload = run_vigilo(
         &config,
         PRIMARY_ALIAS,
@@ -122,6 +137,10 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
         ],
     )?;
     assert_eq!(moved_default_payload["meta"]["moved"], true);
+    let moved = shard_route_state(&primary, default_run_id, 0).await?;
+    let replay = run_vigilo(&config, PRIMARY_ALIAS, move_args)?;
+    assert_eq!(replay["meta"]["moved"], false);
+    assert_eq!(shard_route_state(&primary, default_run_id, 0).await?, moved);
     assert_eq!(
         shard_placement_alias(&primary, default_run_id, 0).await?,
         SHARD_ALIAS
@@ -435,6 +454,7 @@ async fn shard_move_replays_cross_database_updates_and_deletes() -> anyhow::Resu
                 "move",
                 "--to",
                 SHARD_ALIAS,
+                "--force",
             ],
         )?;
         assert!(
@@ -1004,9 +1024,7 @@ fn run_vigilo_failure<'a>(
         .args(["-q", "-f", "json"])
         .args(&args)
         .output()?;
-    if output.status.success() {
-        anyhow::bail!("vigilo command {:?} unexpectedly succeeded", args);
-    }
+    assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
     Ok(format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
