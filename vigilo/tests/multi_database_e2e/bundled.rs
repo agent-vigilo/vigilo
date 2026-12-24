@@ -24,11 +24,12 @@ fn case(prompt: &str, task: &str) -> Value {
 
 /// Reuse the built scorer component. Packaging embeds the fixture release
 /// identity, so the test needs neither a compiler invocation nor a network.
-async fn publish(
+pub(super) async fn publish(
     f: &E2eFixture,
     signer: &publisher_fixture::Signer,
     version: &str,
     rows: &[Value],
+    files: &[(&str, String)],
 ) -> anyhow::Result<String> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -54,6 +55,9 @@ edition = "2024"
         src.join("Vigilo.toml"),
         format!("{manifest}\n[[cases.collections]]\nname='baseline'\nfiles=['suite.jsonl']\n"),
     )?;
+    for (path, contents) in files {
+        fs::write(src.join(path), contents)?;
+    }
     let mut file = fs::File::create(src.join("suite.jsonl"))?;
     for row in rows {
         writeln!(file, "{row}")?;
@@ -125,7 +129,7 @@ async fn mixed_sources_route_retry_and_replay() -> anyhow::Result<()> {
     let signer = publisher_fixture::Signer::register(&f.primary, "fixture").await?;
     let local = case("local", "classification");
     let original = case("original", "review");
-    let first = publish(&f, &signer, "1.0.0", std::slice::from_ref(&original)).await?;
+    let first = publish(&f, &signer, "1.0.0", std::slice::from_ref(&original), &[]).await?;
     let upload_id = upload(&f, &first, &local)?;
     let dir = tempfile::tempdir()?;
     let profile = dir.path().join("profile.yaml");
@@ -202,7 +206,7 @@ async fn mixed_sources_route_retry_and_replay() -> anyhow::Result<()> {
     let mut added = case("additional", "classification");
     added["case_group"] = json!("reviews");
     let changed = [edited, added];
-    let second = publish(&f, &signer, "1.1.0", &changed).await?;
+    let second = publish(&f, &signer, "1.1.0", &changed, &[]).await?;
     let newer = upload(&f, &second, &local)?;
     // A disabled source cannot be newly imported. The scorer is independent.
     let disabled = sqlx::query("UPDATE evaluators SET state='disabled' WHERE namespace='fixture'")

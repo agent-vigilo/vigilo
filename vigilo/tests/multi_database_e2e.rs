@@ -26,6 +26,8 @@ mod http_example;
 mod image_edit;
 #[path = "multi_database_e2e/media.rs"]
 mod media;
+#[path = "multi_database_e2e/mixed_assets.rs"]
+mod mixed_assets;
 
 #[path = "multi_database_e2e/hosted.rs"]
 mod hosted;
@@ -1594,6 +1596,13 @@ struct MockAgent {
 
 impl MockAgent {
     fn start(native_ca: Option<&Path>) -> anyhow::Result<Self> {
+        Self::with_http_handler(native_ca, handle_agent_request)
+    }
+
+    fn with_http_handler(
+        native_ca: Option<&Path>,
+        http: impl Fn(&mut std::net::TcpStream) -> anyhow::Result<()> + Send + 'static,
+    ) -> anyhow::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
         listener.set_nonblocking(true)?;
@@ -1653,7 +1662,7 @@ impl MockAgent {
                         }
                         Ok(())
                     } else {
-                        handle_agent_request(&mut stream)
+                        http(&mut stream)
                     }
                 })();
                 if let Err(error) = result {

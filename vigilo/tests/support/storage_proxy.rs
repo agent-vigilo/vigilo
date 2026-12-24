@@ -38,6 +38,7 @@ pub struct Traffic {
 }
 
 pub const CORRUPT_SECOND_SEGMENT: u8 = 7;
+pub const CORRUPT_ASSET_PACK: u8 = 8;
 
 pub struct Proxy {
     pub endpoint: String,
@@ -216,7 +217,7 @@ async fn forward(
     }
     // Corrupt the second segment in transit, after the worker has read the
     // first source. Preserve object length, version and stored bytes.
-    if selected == CORRUPT_SECOND_SEGMENT
+    let second_segment = selected == CORRUPT_SECOND_SEGMENT
         && method == "GET"
         && status == 200
         && path.contains("/segments/")
@@ -227,8 +228,14 @@ async fn forward(
             .keys()
             .filter(|key| key.contains("/segments/"))
             .count()
-            == 2
-    {
+            == 2;
+    // A pinned pack may be fetched as a complete object or a verified range.
+    let asset_pack = selected == CORRUPT_ASSET_PACK
+        && method == "GET"
+        && matches!(status, 200 | 206)
+        && path.contains("/assets/")
+        && path.contains("/packs/");
+    if second_segment || asset_pack {
         let mut corrupt = bytes.to_vec();
         anyhow::ensure!(!corrupt.is_empty());
         corrupt[0] ^= 1;
