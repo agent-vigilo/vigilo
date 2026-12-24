@@ -11,6 +11,7 @@ use anyhow::{
     Result,
     ensure,
 };
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -75,6 +76,9 @@ pub(in crate::dataset_ingestion) async fn publish(
     source: &PreparedAssets,
     cancel: &CancellationToken,
 ) -> Result<(Option<ObjectRef>, Option<i64>)> {
+    // Pinning the catalog renews this lease under lock. Charge any pool,
+    // lock and commit delay against the interval before the first transfer.
+    let pin_started = Instant::now();
     let (revision, root) = ledger::asset_head(db, upload, lease).await?;
     let mut writer = Writer {
         db,
@@ -83,7 +87,7 @@ pub(in crate::dataset_ingestion) async fn publish(
         lease,
         source,
         cancel,
-        renewal: ReadLease::new(),
+        renewal: ReadLease::after_renewal(pin_started),
         pending: Vec::new(),
         pins: BTreeMap::new(),
         resident: 0,

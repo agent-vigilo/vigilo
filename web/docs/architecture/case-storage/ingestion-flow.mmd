@@ -22,10 +22,19 @@ flowchart TD
     remaining -->|"Yes"| plan
     remaining -->|"No"| next{"More bounded groups?"}
     next -->|"Yes"| edges
-    next -->|"No"| verify["Re-read and validate every stored file<br/>renew by elapsed time<br/>build bounded indexes and manifest"]
-    verify --> assets["Reopen asset paths and verify reused packs<br/>reserve and verify new packs in batches"]
-    assets --> pages["Batch changed siblings in digest order<br/>pin verified child versions before encoding each parent"]
-    pages --> fence{"Live generation, current catalog and eligible release pins?"}
+    next -->|"No"| verify["Re-read and validate stored segments<br/>renew by elapsed time and build bounded indexes"]
+    verify --> selectedAssets{"Assets selected?"}
+    selectedAssets -->|"No"| manifest["Build the dataset manifest"]
+    selectedAssets -->|"Yes"| pin["Start renewal timer before pinning the catalog<br/>renew under the upload lock"]
+    pin --> assets["Renew before storage access when due<br/>verify reused packs and reserve new packs in batches"]
+    assets --> reservation{"Key or batch position already reserved?"}
+    reservation -->|"Yes"| replay["Read the reservation under the lease<br/>require an exact match and recover acknowledged versions"]
+    replay -->|"Mismatch"| failed["Stop publication"]
+    replay -->|"Match"| packs["Verify pack bytes and versions"]
+    reservation -->|"No"| packs
+    packs --> pages["Batch changed siblings in digest order<br/>pin verified child versions before encoding each parent"]
+    pages --> manifest
+    manifest --> fence{"Live generation, current catalog and eligible release pins?"}
     fence -->|"Yes"| publish["Atomically publish catalog and finalized state"]
     publish --> ready
     fence -->|"No"| stop["Stop publication<br/>retry stale catalog with a new upload ID"]

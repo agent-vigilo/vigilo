@@ -720,17 +720,89 @@ async fn concurrent_generated_ids_converge_before_claim_and_replay(db: PgPool) -
     Ok(())
 }
 
+struct AssetFiles;
+impl ingestion::sources::CaseFiles for AssetFiles {
+    fn open(&self, path: &str) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        Ok(Box::new(std::io::Cursor::new(path.as_bytes().to_vec())))
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn scoped_asset_split_retains_unselected_packs_across_sibling_groups(
+    db: PgPool,
+) -> Result<()> {
+    let caller = crate::db::scope::UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
+    let scoped = access::Access::scoped(&db, caller);
+    let dataset = Uuid::now_v7();
+    let cancel = CancellationToken::new();
+    let limits = FormatLimits::default();
+    let memory = Memory::default();
+    let store = Store::connect(
+        memory.clone(),
+        "cases".into(),
+        limits.clone(),
+        Resources::standard(),
+        Budget::standard(),
+        &cancel,
+        "capability-probes/split".into(),
+    )
+    .await?;
+
+    // Fill a leaf, split it by selecting only one new file, then change
+    // enough leaves to cross the deferred descriptor bound. Reselect all
+    // files to verify every inherited byte range without new reservations.
+    for range in [0..1024, 1024..1025, 1025..2304, 0..2304] {
+        let reuse = range == (0..2304);
+        let cases: Vec<_> = range.map(|i| serde_json::json!({
+            "task_type":"generation", "input":{"prompt":"read"},
+            "assets":{"input":{"data":{"path":format!("file-{i}"),"media_type":"application/octet-stream"}}}
+        })).collect();
+        let source = serde_json::json!({"dataset_id":dataset,"cases":cases}).to_string();
+        let prepared = ingestion::input::prepare_reader(
+            source.as_bytes(),
+            Some(Arc::new(AssetFiles)),
+            InputFormat::Json,
+            limits.clone(),
+            None,
+            &cancel,
+        )
+        .await?;
+        let row = begin(
+            scoped,
+            Uuid::now_v7(),
+            "cases",
+            &"2".repeat(64),
+            &prepared.identity,
+            &limits,
+        )
+        .await?;
+        let lease = claim(scoped, row.id, false).await?;
+        ingestion::ingest(scoped, &store, &row, lease, &prepared, &cancel).await?;
+        let inventory =
+            crate::db::workflows::run_storage::dataset_inventory(&db, &row, &store).await?;
+        let state = memory.0.lock().unwrap();
+        let packs = state.objects.keys().filter(|key| key.contains("/packs/"));
+        assert!(packs.clone().next().is_some());
+        for key in packs {
+            assert!(inventory.contains(key), "lost inherited pack {key}");
+        }
+        if reuse {
+            assert!(
+                inventory
+                    .iter()
+                    .all(|key| !key.contains(&row.id.to_string()))
+            );
+        }
+    }
+    Ok(())
+}
+
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn interrupted_asset_group_recovers_and_reuses_multiple_index_pages(
     db: PgPool,
 ) -> Result<()> {
-    struct Files;
-    impl ingestion::sources::CaseFiles for Files {
-        fn open(&self, path: &str) -> std::io::Result<Box<dyn std::io::Read + Send>> {
-            Ok(Box::new(std::io::Cursor::new(path.as_bytes().to_vec())))
-        }
-    }
     let dataset = Uuid::now_v7();
     let cases:Vec<_>=(0..1025).map(|i|serde_json::json!({"task_type":"generation","input":{"prompt":"read"},"assets":{"input":{"data":{"path":format!("file-{i}"),"media_type":"application/octet-stream"}}}})).collect();
     let source = serde_json::json!({"dataset_id":dataset,"cases":cases}).to_string();
@@ -738,7 +810,7 @@ async fn interrupted_asset_group_recovers_and_reuses_multiple_index_pages(
     let limits = FormatLimits::default();
     let prepared = ingestion::input::prepare_reader(
         source.as_bytes(),
-        Some(Arc::new(Files)),
+        Some(Arc::new(AssetFiles)),
         InputFormat::Json,
         limits.clone(),
         None,
@@ -790,7 +862,20 @@ async fn interrupted_asset_group_recovers_and_reuses_multiple_index_pages(
     assert!(catalog(&db, row.id).await?.is_none());
     release(&db, lease).await?;
     let resumed = claim(&db, row.id, false).await?;
-    ingestion::ingest(&db, &store, &row, resumed, &prepared, &cancel).await?;
+    let (result, statements) =
+        crate::db::workflows::run_shard_summary::test_support::record_queries(ingestion::ingest(
+            &db, &store, &row, resumed, &prepared, &cancel,
+        ))
+        .await;
+    result?;
+    // Segment verification renews independently. The catalog pin already
+    // renews under lock before the first asset transfer.
+    let calls = |sql: &str| statements.iter().filter(|s| *s == sql.trim()).count();
+    assert_eq!(
+        calls(queries::RENEW_LIVE_UPLOAD),
+        calls(queries::LOCK_LIVE_UPLOAD) + 1,
+        "unexpected standalone upload renewal"
+    );
     // This split fits one reservation each for packs, leaves and root.
     let batches: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM dataset_upload_objects WHERE upload_id=$1 AND kind='assets'",
@@ -852,6 +937,77 @@ async fn interrupted_asset_group_recovers_and_reuses_multiple_index_pages(
     Ok(())
 }
 
+fn asset_batch(row: &Upload) -> Result<Object> {
+    let mut batch = ingestion::reference(row, "assets", 0, 0, 1, StorageFormat::AssetPack, b"a")?;
+    batch.object_key = row.asset_key(StorageFormat::AssetPack, &batch.reference.digest);
+    batch.reference.key.clone_from(&batch.object_key);
+    let mut second = batch.reference.0.clone();
+    second.digest = blake3::hash(b"b").to_hex().to_string();
+    second.key = row.asset_key(second.schema, &second.digest);
+    batch.asset_members = Some(Json(vec![second]));
+    Ok(batch)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn fresh_asset_reservation_avoids_slot_read_and_replay_restores_pins(
+    db: PgPool,
+) -> Result<()> {
+    use crate::{
+        contracts::case_storage::{
+            ProtectionMode,
+            StorageVersion,
+        },
+        db::workflows::run_shard_summary::test_support::record_queries,
+    };
+
+    let (row, lease) = fixture(&db).await;
+    let batch = asset_batch(&row)?;
+    let (result, queries) = record_queries(reserve((&db).into(), lease, &batch, false)).await;
+    let mut written = result?;
+    assert_eq!(queries.len(), 3, "lock, renew and register: {queries:?}");
+    assert!(!written.acknowledged);
+    assert_eq!(written.asset_members, batch.asset_members);
+    assert_eq!(written.reference, batch.reference);
+
+    // Reclaim the interrupted reservation before acknowledging either file.
+    release(&db, lease).await?;
+    let next = claim(&db, row.id, false).await?;
+    assert!(reserve((&db).into(), lease, &batch, false).await.is_err());
+    assert!(!plan(&db, next, &batch, false).await?);
+    let pin = |id: &str| {
+        Some(StorageVersion {
+            binding: row.binding_hash.clone(),
+            id: id.into(),
+            mode: ProtectionMode::Governance,
+            retain_until: 4_102_444_800,
+        })
+    };
+    written.reference.revision = pin("primary");
+    written.asset_members.as_mut().unwrap()[0].revision = pin("member");
+    acknowledge(&db, next, &written, false).await?;
+    let mut changed = batch.clone();
+    changed.asset_members = Some(Json(vec![]));
+    assert!(reserve((&db).into(), next, &changed, false).await.is_err());
+    let mut moved = batch.clone();
+    moved.range_start = Some(1);
+    moved.range_end = Some(2);
+    assert!(reserve((&db).into(), next, &moved, false).await.is_err());
+    let mut replaced = batch.clone();
+    std::mem::swap(
+        &mut replaced.reference.0,
+        &mut replaced.asset_members.as_mut().unwrap()[0],
+    );
+    replaced.object_key.clone_from(&replaced.reference.key);
+    assert!(reserve((&db).into(), next, &replaced, false).await.is_err());
+
+    let replay = reserve((&db).into(), next, &batch, false).await?;
+    assert!(replay.acknowledged);
+    assert_eq!(replay.reference, written.reference);
+    assert_eq!(replay.asset_members, written.asset_members);
+    Ok(())
+}
+
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn abandoned_asset_batch_fences_late_writes_and_competing_cleaners(db: PgPool) -> Result<()> {
@@ -868,12 +1024,8 @@ async fn abandoned_asset_batch_fences_late_writes_and_competing_cleaners(db: PgP
         "capability-probes/fixture".into(),
     )
     .await?;
-    let mut batch = ingestion::reference(&row, "assets", 0, 0, 1, StorageFormat::AssetPack, b"a")?;
-    batch.object_key = row.asset_key(StorageFormat::AssetPack, &batch.reference.digest);
-    batch.reference.key.clone_from(&batch.object_key);
-    let mut second = batch.reference.0.clone();
-    second.digest = blake3::hash(b"b").to_hex().to_string();
-    second.key = row.asset_key(second.schema, &second.digest);
+    let mut batch = asset_batch(&row)?;
+    let second = batch.asset_members.as_ref().unwrap()[0].clone();
     let mut foreign = second.clone();
     foreign.key = foreign
         .key

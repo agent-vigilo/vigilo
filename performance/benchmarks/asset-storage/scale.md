@@ -126,14 +126,113 @@ not establish capacity for a million unique payloads or concurrent clients.
 
 ## Creation query budgets
 
-Both [creation profiles](workers.md) passed all 60 samples across 15
-scenarios with unchanged ceilings. At 50,000 cases the counts were 520/600
-for fresh creation, 285/300 for reuse and 283/300 for a finalized reference.
-Four concurrent creators used 1,129/1,200. The closest absolute margin
-was eight statements at 99 and 101 cases (292/300).
+**Grouping the final chunk index with the configuration restores the
+eight-statement margin at 99 and 101 cases.** Each size used 307 statements
+in all four samples on both `bced0a6` and `9dd2ef2`. The regression predates
+asset catalog sibling batching. With the two run-plan files grouped, all
+eight samples used 292 statements. Each run still registered and acknowledged
+five plan objects.
 
-These profiles measure run creation without assets. They do not cover
-the cost of publishing files during `run create`.
+The index and configuration are independent. When both fit, they share one
+reservation and one acknowledgement. Each index level still waits for its
+children. The manifest is encoded separately with the verified storage
+versions. Group limits and SQL ceilings are unchanged.
+
+Both frozen query checks passed. All 60 samples across 15 scenarios matched
+the earlier passing SQL counts. Each row below covers four samples per
+scenario. Identical results share a row.
+
+| Cases and scenario | Before grouping | Grouped | Ceiling |
+|---|---:|---:|---:|
+| 99 and 101 fresh | 307 | 292 | 300 |
+| 3,100 and 3,300 fresh | 310 | 295 | 350 |
+| 6,300 fresh | 313 | 298 | 400 |
+| 6,500 fresh | 333 | 318 | 400 |
+| 25,500 fresh | 384 | 369 | 500 |
+| 25,700 fresh | 459 | 444 | 500 |
+| 50,000 fresh | 535 | 520 | 600 |
+| 50,000 reuse | 300 | 285 | 300 |
+| 50,000 finalized reference | 298 | 283 | 300 |
+| 50,000 with one or eight gates | 565 | 550 | 700 |
+| 50,000 with two placements | 574 | 559 | 750 |
+| 50,000 finalized reference, four creators | 1,189–1,191 | 1,129 | 1,200 |
+
+Compared by scenario, block and position, all 60 pairs had identical
+storage operation and byte counts and equal row changes on `run_plan_objects`.
+Each single creator saved four transaction statements, seven reads and
+four writes.
+
+Wall time was higher in 13 of 15 scenarios. At 50,000 cases the median
+for fresh creation rose from 9.765 to 12.584 seconds, reuse from 3.512
+to 4.643 seconds and finalized references from 2.704 to 3.294 seconds.
+These were separate campaigns with four observations per scenario.
+The interleaved comparison below checks the three 50,000-case scenarios.
+
+These [creation profiles](workers.md) use isolated fixtures without assets.
+The separate diagnostics below include different setup costs and cannot
+determine whether the frozen budgets pass.
+
+### Interleaved creation timing
+
+The same frozen binaries ran on one laptop using `perf compare` with
+`creation-query-v1`. Each scenario ran one ABBA and one BAAB block, with
+A before run-plan grouping and B after. All 24 samples passed validation.
+Storage counters matched within each scenario and B used 15 fewer statements
+on every run. Times are raw medians of four observations per binary.
+
+| 50,000 cases | A wall | B wall | Median change | A CLI CPU | B CLI CPU |
+|---|---:|---:|---:|---:|---:|
+| Fresh | 9.819 s | 9.834 s | +0.15% | 5.405 s | 5.405 s |
+| Reuse | 3.634 s | 3.565 s | −1.90% | 2.317 s | 2.274 s |
+| Finalized reference | 2.818 s | 2.889 s | +2.49% | 1.487 s | 1.522 s |
+
+The laptop stayed on AC power in the performance profile. One-second
+samples of CPU package temperature ranged from 57 to 94 °C. The package
+thermal throttling timer advanced by 1.295 seconds over 492 seconds of
+monitoring, including service activity. Earlier runs lack matching telemetry.
+
+The large slowdown did not recur. The first fresh A run took 13.751 seconds
+and the other three took 9.742–9.841 seconds. This affects the harness's
+paired estimate (−7.70% for fresh creation). With only one pair of opposite
+block orders, the comparison cannot establish a small latency effect.
+
+### Run-plan checkpoint cost
+
+The earlier passing creation run used a local build based on `bda815b` with
+uncommitted changes. A separate diagnostic compared that retained binary
+with the `9dd2ef2` binary on disposable PostgreSQL and Ceph stacks. Each
+stack used its matching matrix fixtures. Each fresh creation was followed
+by immediate reuse of the same dataset. All 12 plans reached ready with
+the expected case count. The table shows one observation per cell.
+
+| Cases | Earlier fresh | Pinned fresh | Earlier reuse | Pinned reuse |
+|---|---:|---:|---:|---:|
+| 99 | 291 | 306 | 196 | 211 |
+| 101 | 282 | 297 | 196 | 211 |
+| 50,000 with one gate | 540 | 555 | 314 | 329 |
+
+For each creation, reset `pg_stat_statements` and count top-level calls
+in the application database. Capture each insert and update group on
+`run_plan_objects` with statement-level transition tables. Compare the
+deltas within this diagnostic because the frozen profiles use different
+setup and isolation.
+
+All six comparisons added 15 statements. The same objects were registered
+and acknowledged. The only grouping change was that configuration and
+manifest moved from one group to two. Since `890f358`, the manifest
+includes the verified storage version of the configuration.
+
+| Additional operations | Reserve | Acknowledge |
+|---|---:|---:|
+| Begin and commit | 2 | 2 |
+| Set scope, lock run and renew lease | 3 | 3 |
+| Read owner and limits, register objects and check replay | 3 | 0 |
+| Lock objects and record verified references | 0 | 2 |
+| **Total statements** | **8** | **7** |
+
+The two transactions bracket storage I/O. Statement counts include
+commands submitted together, so they cannot establish network round trips
+or elapsed time.
 
 ### Creation with shared files
 
@@ -171,9 +270,12 @@ transactions, including evaluator lookup and artifact activation.
 | Reserve a batch, including lock, renewal, insert, slot read and transaction boundaries | 6 | 2 |
 | Acknowledge a batch, including lock, renewal, object read, update and transaction boundaries | 6 | 2 |
 
-For a fresh catalog with no conflicts, the model is six statements plus
+In this trace a fresh catalog with no conflicts used six statements plus
 twelve per new batch, excluding later timed renewals and caller-specific
-scope setup. One pack and one leaf require separate batches. These are
+scope setup. [Returning inserted reservations](#returning-inserted-reservations)
+reduces that to eleven per new batch. [Reusing the catalog renewal](#reusing-the-catalog-renewal)
+reduces the fixed cost to five when the first transfer starts within the
+renewal interval. One pack and one leaf require separate batches. These are
 top-level SQL calls. The counts exclude nested trigger statements and
 do not measure network latency.
 
@@ -190,13 +292,14 @@ sum to the input count. Discard the isolated stack after the comparison.
 
 ### Creation with version pins
 
-**The first catalog split adds 192 statements.** With two distinct 1 KiB
+**Before sibling batching, the first catalog split added 192 statements.**
+[Batching](#bounded-sibling-batching) reduces that increase to 12. With two distinct 1 KiB
 files per case, going from 512 to 513 cases takes the catalog from one
 leaf to 16 leaves and a root. That adds 16 reservation batches and 32
 transactions. The text and shared-file controls have unchanged median counts.
 
 At 10,000 cases, 30,000 distinct files produce 544 packs and 273 pages.
-The writer reserves 274 batches. The observed difference from text is
+The baseline writer reserved 274 batches. The observed difference from text is
 exactly 6 + 12 × 274 = 3,294 statements. The earlier [small-file
 profile](#small-files-and-recovery) used a different fixture, an upload-only
 command and the earlier writer. Its 13 reservations describe that run only.
@@ -241,34 +344,91 @@ to tracked statements. PUT and GET include plan and case objects.
 | 10,000 | shared 1 KiB | reuse | 1.82 | 186 | 24 | 582 | 28.2 | 6 | 113 |
 | 10,000 | distinct 1 KiB | reuse | 2.09 | 175 | 24 | 577 | 38.5 | 6 | 113 |
 
-#### What to optimize
+#### Bounded sibling batching
 
-A leaf needs the verified versions of its packs. Sibling leaves can share
-a reservation for their packs and a second one for the resulting pages.
-Their parent still waits for verified page versions. Keep the existing
-64-object and 16 MiB queued-body bounds and limit pending page metadata
-separately. Preserve deterministic batch membership on resume.
+**At 30,000 distinct files, batching removes 2,880 statements and 480
+transactions per fresh run.** The writer reserves packs across sibling
+leaves, verifies their versions, then reserves the encoded leaves together.
+A parent waits for the verified versions of its children. Each branch
+groups at most 2,048 entries. The queue retains the same 64-object and
+16 MiB body limits.
 
-For the measured 30,000-file distribution each of 16 top-level prefixes
-owns 32–36 packs and 16 leaves. If each prefix fits the memory budget,
-two batches per prefix plus one for the 16 branch pages and one for the
-root would take 34 batches. This projects 414 extra statements and
-480 fewer transactions compared with the measured 274 batches. Object
-counts stay the same. This calculation estimates SQL only. It does not
-establish a latency improvement.
+The optimized CLI at `9dd2ef2` repeated the same three rounds on a fresh
+stack. These are median counts for fresh runs with distinct files.
 
-The shared-file example already uses one pack batch and one root batch.
-Returning a newly inserted reservation directly could remove one slot read
-per batch. Keep the lookup and exact plan checks on conflict. Reusing a
-confirmed renewal timestamp could save the initial standalone renewal
-when sufficient lease time remains. Together these save at most three
-asset-specific statements for this example. Neither change removes the
-need to check authority after waiting for a row lock.
+| Cases | File bytes | Batches before → after | BEGIN before → after | SQL before → after |
+| ---: | ---: | ---: | ---: | ---: |
+| 99, 101 or 512 | 1,024 | 2 → 2 | 41 → 41 | 327 → 327 |
+| 513 | 1,024 | 18 → 3 | 73 → 43 | 519 → 339 |
+| 1,000 | 1,024 | 18 → 3 | 73 → 43 | 519 → 339 |
+| 10,000 | 1,024 | 274 → 34 | 587 → 107 | 3,620 → 740 |
+| 101 | 262,145 | 5 → 5 | 47 → 47 | 363 → 363 |
+
+For the largest fixture each of 16 top-level prefixes owns 32–36 packs
+and 16 leaves. Two batches per prefix, one for the 16 branch pages and
+one for the root account for all 34 reservations. Asset-specific SQL
+fell from 3,294 to 414 statements. All 120 matched samples preserved
+pack digests, pack and page counts, gateway PUT and GET counts and byte
+totals. Text, shared and exact reuse median SQL counts were unchanged.
+
+At 30,000 files median statement WAL fell from 4,611 to 3,372 KiB.
+Median peak RSS rose from 39.8 to 45.7 MiB. The new run took 16.30 s
+compared with 23.01 s in the earlier campaign. The text control also
+fell from 4.39 to 3.12 s, so the separate campaigns cannot isolate how
+much wall time batching saves.
+
+#### Alternating the two binaries
+
+A separate stack ran four blocks with both optimized binaries in each
+block. Run the baseline first in blocks one and four, and the candidate
+first in blocks two and three. Warm up with a baseline text pair at 99
+cases. Within each block compare 513 distinct-file cases, 10,000 shared
+cases and 10,000 distinct-file cases, in that order. Keep case IDs and
+file bytes identical within each pair and assign fresh dataset IDs to
+avoid cross-run reuse. Follow each fresh command with exact reuse.
+
+The times below are medians for each binary. The last column is the median
+of the four within-pair percentage changes, calculated before rounding.
+Negative values mean less time. Each pair passed the same inventory checks
+and matched gateway object counts and bytes.
+
+| Cases | Files | Mode | Baseline s | Batched s | Paired change |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 513 | Distinct | Fresh | 1.742 | 1.429 | −12.7% |
+| 513 | Distinct | Reuse | 0.453 | 0.420 | −0.5% |
+| 10,000 | Shared | Fresh | 5.395 | 5.455 | +4.4% |
+| 10,000 | Shared | Reuse | 1.813 | 1.804 | −1.3% |
+| 10,000 | Distinct | Fresh | 23.345 | 22.342 | −8.3% |
+| 10,000 | Distinct | Reuse | 2.023 | 2.079 | +2.8% |
+
+Both fresh distinct workloads improved in all four pairs. The largest
+case took 2.6–15.0% less time. Median database execution fell from 906
+to 427 ms and peak RSS rose from 40.2 to 45.6 MiB. The shared control
+was slower in three of four fresh pairs, with identical SQL and object
+counts. Reuse results also varied. Four pairs cannot establish a general
+latency guarantee. The ordered sample summary including warmup has BLAKE3
+`10225adb321b52fc17d2bfa4c8c2a4790a7a4d18afd3401cc293cbd37eccc31e`.
+
+#### Recovery at the first split
+
+On disposable PostgreSQL and Ceph, a trigger rejected the first pack
+acknowledgment, then the first leaf acknowledgment on resume. Neither
+attempt exposed a catalog. A second resume under the same upload ID
+completed with 24 packs, 16 leaves and one root in three groups. All
+41 distinct keys had governance version IDs, the pack digests matched
+the generated bytes and the final root matched its reservation. A fresh
+run reused that publication and planned all 513 cases.
+
+The PostgreSQL fixture also covers a caller-scoped split with an existing
+1,024-entry leaf, selection of only one new member, expansion beyond the
+sibling metadata bound and reselection of all 2,304 files.
 
 #### Reproduce the diagnostic
 
 Use the optimized CLI at `bced0a6` (BLAKE3
 `48861c11659d2fe5086ca0fe21d53652f1d9d73202e17f59c30f902f693764de`).
+Repeat with the optimized CLI at `9dd2ef2` (BLAKE3
+`c6160eeaf4733ff54edef75f7806c3e580ffd3931e38cc213810118985db7358`).
 Start an isolated single-database development stack with PostgreSQL 16,
 Ceph and top-level statement and utility tracking. Run setup without
 official installation and publish a locally signed
@@ -304,11 +464,120 @@ with new dataset IDs. Within each round run 10,000 cases first, then
   Discard the stack and its volumes. The diagnostic checks the ledger.
   It does not independently download the object bodies or execute cases.
 
-The ordered sample summary (BLAKE3
+The ordered baseline sample summary (BLAKE3
 `1587270601d3c5b302b945728ce5edb063f96a3f0bc40993ea05a4af9eb7280a`)
-includes the warmup pair. This operator CLI diagnostic runs outside the
+and the sibling batching summary (BLAKE3
+`6285b19bd56ab9985765de1cd93c3e566bffbef6514f79f75213d3ae85e0d252`)
+include the warmup pair. This operator CLI diagnostic runs outside the
 frozen query profiles. It covers single-client creation and exact reuse.
 It does not measure scoped callers, interrupted resume or contention.
+
+### Returning inserted reservations
+
+**Every fresh run saved one SQL statement per new reservation.** The upload
+ledger uses `INSERT ... ON CONFLICT DO NOTHING RETURNING *` for asset batches,
+metadata and probes. Only a conflict requires a separate read by key or
+logical slot. Both paths check the stored plan before committing. Segment
+claims, lease checks after lock acquisition and acknowledgments are unchanged.
+
+The baseline includes sibling batching and [grouped run-plan roots](#creation-query-budgets).
+The candidate adds direct reservation returns. Both binaries used the same
+dependency tree, migrations and evaluator fixture. Repeat the
+[alternating comparison](#alternating-the-two-binaries) with the following
+five fixtures in table order, using 1 KiB files. The laptop stayed on AC
+power in the performance profile. The 324 one-second observations of CPU
+package temperature ranged from 56 to 85 °C.
+
+| Cases and files | Fresh SQL before → after | Asset batches | Fresh median seconds before → after | Median paired change | Reuse SQL both |
+|---|---:|---:|---:|---:|---:|
+| 99 text | 282 → 278 | 0 | 0.570 → 0.593 | +3.2% | 196 |
+| 99 with 2 shared | 312 → 306 | 2 | 0.656 → 0.635 | −2.5% | 196 |
+| 513 with 1,026 distinct | 324 → 317 | 3 | 1.274 → 1.240 | −2.5% | 196 |
+| 10,000 with 3 shared | 341 → 335 | 2 | 4.357 → 4.349 | −1.1% | 209 |
+| 10,000 with 30,000 distinct | 725 → 687 | 34 | 16.810 → 16.810 | +1.5% | 209 |
+
+Four saved reads per fresh run came from ordinary upload reservations.
+The remaining savings were proportional to asset batches. Asset-specific
+overhead for two shared files fell from 30 to 28 statements. At 30,000
+files it fell from 414 to 380. These totals include the initial standalone
+renewal. The 306-statement shared result is a diagnostic outside the
+asset-free 300-statement gate.
+
+All 80 measured commands passed the ledger and inventory checks. Each
+pair matched on transaction count, lease updates, gateway operations and
+bytes. Exact reuse issued no reservations. At 30,000 files the four fresh
+wall-time changes ranged from −4.6% to +6.7%. The median of paired changes
+can differ from the change between medians. Median SQL execution was
+340.3 versus 337.8 ms and peak RSS was 45.5 versus 44.4 MiB. The timing
+samples show no consistent speedup.
+
+The [interrupted publication check](#recovery-at-the-first-split) also
+passed with direct returns. Both injected failures left the catalog empty
+for the upload. Resume recovered all 41 pinned objects under the original
+upload ID, then a run reused the publication and planned all 513 cases.
+
+The same two binaries also passed all 24 samples of `perf compare` with
+`creation-query-v1`, one ABBA and one BAAB block per scenario. Storage
+counters matched within each scenario. These are raw medians from four
+observations per binary on AC power in the performance profile.
+
+| 50,000 cases without assets | SQL before → after | Median seconds before → after |
+|---|---:|---:|
+| Fresh | 520 → 514–516 | 10.256 → 9.572 |
+| Reuse | 285 → 285 | 3.984 → 4.111 |
+| Finalized reference | 283 → 283 | 2.994 → 2.880 |
+
+Three fresh candidate runs used 514 statements. The fourth had two
+additional reads that the retained top queries do not identify. The
+first baseline run took 13.069 seconds. Timing is informative and this
+comparison does not run the separate single-binary query gates.
+
+| Artifact | BLAKE3 |
+|---|---|
+| Baseline executable | `2bbdcc964d53821e819a3978e3860564eadb7eb5a83b04df683f0cfd546d48d6` |
+| Candidate executable | `23cd6f5da423df4b8f3cd4070295bd26437485d99e98fe9b98e27eb6c3b46e21` |
+| Ordered sample summary including warmup | `fc14085125b5e559dc8f0f1fae48e29d52a69bbbd2e4e910a01c2effa18c84fd` |
+| 50,000-case comparison samples | `885608f18ec6ed37c588220936a46dba5487bec4ff23d74b563132fca61f7a63` |
+
+### Reusing the catalog renewal
+
+**All 16 fresh asset publication pairs saved one lease update each.**
+Pinning the catalog revision renews the upload lease under lock. The
+uploader starts the 60-second interval before requesting the pin. Waiting
+for the connection, lock or commit counts toward that interval. A transfer
+due for renewal must still obtain it before accessing storage.
+
+The [direct reservation return](#returning-inserted-reservations) candidate
+served as the baseline. Repeat its five fixtures and four alternating
+blocks with the same inventory checks. The laptop stayed on AC power in
+the performance profile. CPU package temperature ranged from 56 to 87 °C.
+
+| Cases and files | Fresh SQL before → after | Fresh lease updates before → after | Fresh median seconds before → after | Median paired change |
+|---|---:|---:|---:|---:|
+| 99 text | 278 → 278 | 13 → 13 | 0.599 → 0.593 | −2.2% |
+| 99 with 2 shared | 306 → 305 | 19 → 18 | 0.648 → 0.652 | +0.2% |
+| 513 with 1,026 distinct | 317 → 316 | 21 → 20 | 1.291 → 1.260 | −2.1% |
+| 10,000 with 3 shared | 335 → 334 | 21 → 20 | 4.341 → 4.440 | +2.9% |
+| 10,000 with 30,000 distinct | 687 → 686 | 85 → 84 | 17.500 → 17.534 | −0.3% |
+
+All 80 measured commands passed. After normalizing UUIDs, the only SQL
+count change was the single renewal. The four fresh text pairs and all
+20 exact reuse pairs had identical statement counts by query. Transaction
+counts, gateway operations, bytes and pack and page counts matched across
+all pairs. Reuse took 0.4–6.0% longer by median paired change across the
+five fixtures. Four pairs per scenario show no consistent latency benefit
+or reduction in total WAL.
+
+The shared-file diagnostic adds 27 statements over text, including five
+for the catalog pin and eleven per asset batch. Its 305 statements are
+outside the frozen asset-free gate. The [interrupted publication check](#recovery-at-the-first-split)
+again recovered all 41 version-pinned objects after both injected failures
+and reused the catalog for 513 cases.
+
+The candidate executable has BLAKE3
+`7b934c311501fa62f4c53adaa337320d9bb079f33d81a579525db2be526e5171`.
+The ordered sample summary including warmup has BLAKE3
+`b2abb7d19a9178be9f4111e30737346095f43a0140031e1925c530bcad839200`.
 
 ## Method
 
@@ -391,3 +660,21 @@ at most four per role. Raw results stay under `target/perf/runs`.
 | Lookup JSON | `994cb78106726240462aa8b2e35e3ca8234a4181fb8d70e9b27c394898e85f44` |
 | Creation samples | `6ea1a651d54961331618419f065d09125b647fa8fec842418c8c71d877737564` |
 | Creation matrix samples | `c77cceea874e429081291c65f32ea4ece02ee08c5b87726d3d55a39e315e1aea` |
+
+### Frozen query recheck
+
+The pre-batching matrix used a clean rebuild of `bced0a6` with BLAKE3
+`b63c46418fda7ac89b208d7b3616e500b86eeb1f229be2e3eec3bb0cdae4d116`.
+Both asset catalog batching profiles used the same `9dd2ef2` binary as
+the diagnostic. The run-plan grouping profiles used `9dd2ef2` with local
+changes and executable BLAKE3
+`2bbdcc964d53821e819a3978e3860564eadb7eb5a83b04df683f0cfd546d48d6`.
+
+| Sample file | BLAKE3 |
+| --- | --- |
+| Baseline matrix | `7ad083feae55050f8d3c6b3ea4cb517dd085b38b89f1d883980d7754cf792316` |
+| Batched matrix | `1ad7fbd5919969d99dccaa1979dcc5df5abccaf8bb32ff5c514b9c4276486079` |
+| Batched 50,000-case profile | `516d3e5e31becf4aa9a607ff018cd87204db46eec99b0567174af184f01dba8b` |
+| Grouped run-plan matrix | `0eadae475eccb683bc227cc10f6def0f7bb1cc9a91150d91075f247ca9099d9f` |
+| Grouped run-plan 50,000-case profile | `af058761ec333a2a62985e377cbdd909aff7330dac430f406ec7cc1d669017da` |
+| Interleaved 50,000-case comparison | `66d20f7e5b7814b51906d176b1344a53817311ddc41d391aa23e9be4a8cc6c2a` |

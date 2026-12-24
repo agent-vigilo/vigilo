@@ -35,7 +35,8 @@ async fn verification_reads_renew_by_time_and_expired_authority_is_not_resurrect
         first,
         "reads must not renew per file"
     );
-    read.next_renewal = Instant::now();
+    // Simulate spending the entire interval waiting for a successful pin.
+    let mut read = ReadLease::after_renewal(Instant::now() - RENEW_AFTER);
     read.budget(&db, lease).await.unwrap();
     assert!(ledger::load(&db, row.id).await.unwrap().leased_until > first);
     sqlx::query(
@@ -45,6 +46,8 @@ async fn verification_reads_renew_by_time_and_expired_authority_is_not_resurrect
     .execute(&db)
     .await
     .unwrap();
-    read.next_renewal = Instant::now();
+    let mut read = ReadLease::after_renewal(Instant::now() - RENEW_AFTER);
+    assert!(read.budget(&db, lease).await.is_err());
+    // A failed renewal must not authorize the next attempt either.
     assert!(read.budget(&db, lease).await.is_err());
 }

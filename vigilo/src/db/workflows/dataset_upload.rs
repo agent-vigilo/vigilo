@@ -430,7 +430,7 @@ pub(crate) async fn reserve(
         let mut tx = db.begin().await?;
         let upload = guard(&mut tx, lease, cleanup).await?;
         validate_object(&upload, object)?;
-        sqlx::query(queries::REGISTER_OBJECT)
+        let inserted = sqlx::query_as(queries::REGISTER_OBJECT)
             .bind(lease.id)
             .bind(&object.object_key)
             .bind(&object.kind)
@@ -439,16 +439,23 @@ pub(crate) async fn reserve(
             .bind(object.range_end)
             .bind(&object.reference)
             .bind(&object.asset_members)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-        let old: Object = sqlx::query_as(queries::SELECT_OBJECT_SLOT)
-            .bind(lease.id)
-            .bind(&object.object_key)
-            .bind(&object.kind)
-            .bind(object.level)
-            .bind(object.range_start)
-            .fetch_one(&mut *tx)
-            .await?;
+        // A conflict can be on the key or the logical slot. Recover the stored
+        // inventory and any acknowledged versions without rewriting the row.
+        let old: Object = match inserted {
+            Some(row) => row,
+            None => {
+                sqlx::query_as(queries::SELECT_OBJECT_SLOT)
+                    .bind(lease.id)
+                    .bind(&object.object_key)
+                    .bind(&object.kind)
+                    .bind(object.level)
+                    .bind(object.range_start)
+                    .fetch_one(&mut *tx)
+                    .await?
+            }
+        };
         ensure!(
             old.matches_plan(object)
                 && old.kind == object.kind

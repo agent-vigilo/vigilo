@@ -115,6 +115,7 @@ pub(super) const REGISTER_OBJECT: &str = r#"
     $6,
     $7,$8)
     ON CONFLICT DO NOTHING
+    RETURNING *
 "#;
 
 pub(super) const SELECT_OBJECT_SLOT: &str = r#"

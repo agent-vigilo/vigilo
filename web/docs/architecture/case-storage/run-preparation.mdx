@@ -104,10 +104,11 @@ before its authority check.
 
 File ownership is recorded in bounded groups before PUT. A group contains at most
 64 files, 256 KiB of reference metadata, and 8 MiB of encoded payload. A single
-larger document admitted by its storage format is handled alone. Files are created
-and verified in dependency order: index levels flush before their parents are
-built, and gate chains are written from tail to head. The writer retains one
-bounded group plus the document being encoded; it does not collect all plan files.
+larger document admitted by its storage format is handled alone. Each index
+level is verified before its parent is built. The final chunk index and
+configuration share a group when both fit. The creator then writes gate chains
+from tail to head and encodes the manifest with verified storage versions.
+The writer retains one bounded group plus the document being encoded.
 
 Acknowledgement follows successful creation and complete byte verification.
 After 30 seconds in a group, the writer checkpoints only its verified

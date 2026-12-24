@@ -282,10 +282,8 @@ fn fits(
             .is_some_and(|n| n <= checkpoint::MAX_METADATA_BYTES)
 }
 
-/// Read-only verification renews by elapsed time. The 60-second renewal cadence
+/// Storage access renews by elapsed time. The 60-second renewal cadence
 /// plus a 120-second operation deadline stays inside the 300-second lease.
-/// The first operation renews explicitly rather than assuming a previous call's
-/// lease timestamp; a paused task cannot invent fresh authority on resumption.
 pub(super) struct ReadLease {
     next_renewal: Instant,
 }
@@ -295,6 +293,15 @@ impl ReadLease {
             next_renewal: Instant::now(),
         }
     }
+
+    /// Use only after a successful renewal of the same lease. Measure from
+    /// before the database call so a paused task cannot extend its authority.
+    pub(super) fn after_renewal(started: Instant) -> Self {
+        Self {
+            next_renewal: started + RENEW_AFTER,
+        }
+    }
+
     pub(super) async fn budget<'b>(
         &mut self,
         db: impl Into<Access<'b>> + Send,
@@ -305,7 +312,7 @@ impl ReadLease {
         let now = Instant::now();
         if now >= self.next_renewal {
             ledger::renew(db, lease, false).await?;
-            self.next_renewal = now + RENEW_AFTER;
+            *self = Self::after_renewal(now);
         }
         Ok(budget)
     }

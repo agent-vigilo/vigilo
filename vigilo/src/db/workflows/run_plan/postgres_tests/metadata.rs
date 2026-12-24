@@ -1,6 +1,92 @@
 //! PostgreSQL regressions for bounded plan-file publication and recovery authority.
 use super::*;
 
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn index_and_configuration_recover_together_before_manifest_publication(db: PgPool) {
+    let f = Fixture::with_size(&db, 99, 100, 256).await;
+    let run = f.plan.run_id;
+    let first = claim(&db, run).await.unwrap();
+    f.memory.0.lock().unwrap().stop = Some("/index/".into());
+    assert!(f.prepare(&db, first).await.is_err());
+    let pending = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT kind FROM run_plan_objects WHERE run_id=$1 AND NOT acknowledged ORDER BY kind",
+        )
+        .bind(run)
+        .fetch_all(&db)
+        .await
+        .unwrap()
+    };
+    assert_eq!(pending().await, ["configuration", "index"]);
+    release(&db, first, None).await.unwrap();
+    let next = claim(&db, run).await.unwrap();
+    assert!(f.prepare(&db, first).await.is_err());
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_configuration() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'lost configuration acknowledgement'; END $$;
+         CREATE TRIGGER reject_configuration BEFORE UPDATE ON run_plan_objects
+         FOR EACH ROW WHEN (NEW.kind='configuration' AND NEW.acknowledged)
+         EXECUTE FUNCTION reject_configuration();",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let error = f.prepare(&db, next).await.unwrap_err();
+    assert!(format!("{error:#}").contains("lost configuration acknowledgement"));
+    assert_eq!(pending().await, ["configuration", "index"]);
+    assert!(load(&db, run).await.unwrap().unwrap().manifest.is_none());
+    sqlx::query("DROP TRIGGER reject_configuration ON run_plan_objects")
+        .execute(&db)
+        .await
+        .unwrap();
+    let manifest = f.prepare(&db, next).await.unwrap();
+    assert_eq!(
+        load(&db, run).await.unwrap().unwrap().manifest.unwrap().0,
+        manifest
+    );
+    assert!(pending().await.is_empty());
+    assert!(f.memory.0.lock().unwrap().creates.values().all(|n| *n == 1));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn full_group_configuration_recovers_after_separate_index_checkpoint(db: PgPool) {
+    // Measure the encoded fixture so the test does not depend on JSON overhead.
+    let small = Fixture::with_size(&db, 2, 2, 2).await;
+    let lease = claim(&db, small.plan.run_id).await.unwrap();
+    let root = small.prepare(&db, lease).await.unwrap();
+    let bytes = small.memory.0.lock().unwrap().objects[&root.key].clone();
+    let baseline: RunPlanManifest =
+        decode(&root.verify(&bytes, &small.plan.limits).unwrap()).unwrap();
+
+    let mut f = Fixture::with_size(&db, 2, 2, 2).await;
+    let version = &mut f.draft.config_snapshot["profile_version_id"];
+    let padding = batches::GROUP_BYTES - baseline.configuration.byte_count;
+    *version = json!("x".repeat(version.as_str().unwrap().len() + padding as usize));
+    let lease = claim(&db, f.plan.run_id).await.unwrap();
+    f.memory.0.lock().unwrap().stop = Some("/configuration/".into());
+    assert!(f.prepare(&db, lease).await.is_err());
+    let states: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT kind, acknowledged FROM run_plan_objects WHERE run_id=$1
+         AND kind IN ('index', 'configuration') ORDER BY kind",
+    )
+    .bind(f.plan.run_id)
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        states,
+        [("configuration".into(), false), ("index".into(), true)]
+    );
+    let root = f.prepare(&db, lease).await.unwrap();
+    let bytes = f.memory.0.lock().unwrap().objects[&root.key].clone();
+    let manifest: RunPlanManifest = decode(&root.verify(&bytes, &f.plan.limits).unwrap()).unwrap();
+    manifest.validate(&f.plan.limits).unwrap();
+    assert_eq!(manifest.configuration.byte_count, batches::GROUP_BYTES);
+    assert!(f.memory.0.lock().unwrap().creates.values().all(|n| *n == 1));
+}
+
 /// Nine independent gate files must be registered before the first PUT.
 async fn independent_gates(db: &PgPool) -> Fixture {
     Fixture::with_size(db, 900, 100, 256).await

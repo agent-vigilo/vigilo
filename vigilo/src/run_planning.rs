@@ -204,7 +204,7 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
     }
     identity.verify(&manifest, session.limits)?;
     accumulator.validate_complete(manifest.case_count)?;
-    let chunks = build_index(&mut writer).await?;
+    let mut chunks = build_index(&mut writer).await?;
     let mut shards = Vec::new();
     let mut metadata = Vec::new();
     let mut gates = Vec::new();
@@ -239,7 +239,6 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
             case_projection_hash: state.projection.finalize().to_hex().to_string(),
         });
     }
-    write_gates(&mut writer, &mut shards, gates).await?;
     snapshot["profile"] = profile_payload.clone();
     snapshot["agent"] = serde_json::to_value(&profile.agent)?;
     snapshot["execution_plan"] = serde_json::to_value(&plan.execution_plan.0)?;
@@ -267,7 +266,11 @@ pub(crate) async fn prepare(session: &Session<'_>, request: Request<'_>) -> Resu
             },
         )
         .await?;
+    // These independent roots can share a bounded group. Both need verified
+    // versions before the manifest is encoded.
+    writer.resolve(&mut chunks.object).await?;
     writer.resolve(&mut configuration).await?;
+    write_gates(&mut writer, &mut shards, gates).await?;
     let root = RunPlanManifest {
         schema: StorageFormat::RunPlanManifest,
         run_id: plan.run_id,
@@ -386,6 +389,7 @@ async fn write_gates(
     }
     Ok(())
 }
+/// Flush each child level before reading it. The caller resolves the final root.
 async fn build_index(writer: &mut Writer<'_, '_>) -> Result<IndexDescriptor> {
     for level in 0..writer.session.limits.index_height {
         writer.flush().await?;
@@ -434,9 +438,7 @@ async fn build_index(writer: &mut Writer<'_, '_>) -> Result<IndexDescriptor> {
         }
         ensure!(count > 0, "empty run chunk index");
         if count == 1 {
-            let mut root = last.context("missing root")?;
-            writer.resolve(&mut root.object).await?;
-            return Ok(root);
+            return last.context("missing root");
         }
     }
     anyhow::bail!("run plan exceeds admitted index height")

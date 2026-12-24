@@ -86,6 +86,12 @@ index pages. The upload reserves exact private keys before writing. Each
 reservation covers up to 64 objects, with up to 16 MiB of queued in-memory
 bodies. Cleanup excludes inherited keys.
 
+Registration returns the new reservation directly. If the object key or
+batch position is already reserved, the uploader reads the existing record
+under the same lease. A retry must match the original key, position and
+ordered file references. A mismatch stops publication. A matching retry
+recovers any acknowledged storage versions.
+
 Changed sibling pages share reservations in digest order. Each branch
 buffers up to 2,048 entries across sibling pages. The writer verifies
 the children's storage versions before encoding their parent. On resume,
@@ -336,10 +342,13 @@ operation and fenced checkpoint.
 No database transaction spans remote storage work. Database operations have a
 30-second outer budget covering pool and lock waits as well as SQL execution.
 
-Read-only finalization renews authority at the first file and when 60 seconds
-have elapsed, instead of renewing per file. Each read has its own 120-second
-deadline within the five-minute lease. Every file is still verified, and final
-publication checks live authority again.
+Segment verification renews authority on the first read. For assets, the
+transaction that pins the catalog revision renews the lease under lock.
+The 60-second renewal interval starts before that transaction, so time
+waiting for the lock counts. If the interval has elapsed, the uploader
+must renew before the next storage operation, even on the first asset.
+Each operation has a 120-second deadline within the five-minute lease.
+Every file is verified and final publication checks live authority again.
 
 Finalization verifies contiguous ranges, exact case counts, source/membership
 identity, unique case IDs, and bounded index coverage. Catalog insertion and the
