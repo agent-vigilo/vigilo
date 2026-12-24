@@ -297,7 +297,7 @@ pub(crate) struct Command {
     pub outbox_retry_delay_seconds: i32,
 
     #[command(subcommand)]
-    pub command: Option<SubCommand>,
+    pub command: SubCommand,
 }
 
 impl Command {
@@ -335,15 +335,14 @@ impl Executable for Command {
     async fn exec(self, context: Context) -> anyhow::Result<()> {
         let config = self.runtime_config();
         match self.command {
-            Some(SubCommand::Start) => {
+            SubCommand::Start => {
                 info!("starting coordinator process");
                 start::exec(context, config).await
             }
-            Some(SubCommand::Once) => {
+            SubCommand::Once => {
                 info!("running single coordinator cycle");
                 once::exec(context, config).await
             }
-            None => anyhow::bail!("missing coordinator subcommand; use `vigilo coordinator start`"),
         }
     }
 }

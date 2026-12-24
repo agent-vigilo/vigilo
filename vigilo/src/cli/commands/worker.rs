@@ -648,7 +648,7 @@ pub(crate) struct Command {
     pub(crate) agent_tls_ca_file: Option<std::path::PathBuf>,
 
     #[command(subcommand)]
-    pub command: Option<SubCommand>,
+    pub command: SubCommand,
 }
 
 #[async_trait]
@@ -656,17 +656,16 @@ impl Executable for Command {
     /// Executes the selected worker mode.
     async fn exec(self, context: Context) -> anyhow::Result<()> {
         match self.command {
-            Some(SubCommand::Start {
+            SubCommand::Start {
                 max_inflight_chunks,
-            }) => {
+            } => {
                 info!("starting worker process");
                 start::exec(context, WorkerRuntime::new(), max_inflight_chunks).await
             }
-            Some(SubCommand::Once) => {
+            SubCommand::Once => {
                 info!("running single worker cycle");
                 once::exec(context, WorkerRuntime::new()).await
             }
-            None => anyhow::bail!("missing worker subcommand; use `vigilo worker start`"),
         }
     }
 }

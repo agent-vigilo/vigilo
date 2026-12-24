@@ -58,7 +58,7 @@ pub(crate) enum Command {
     Setup(setup::Command),
 
     /// Manage system evaluators
-    Evaluator(evaluators::CanonicalCommand),
+    Evaluator(evaluators::Command),
 
     /// Store and manage immutable datasets
     Dataset(dataset::Command),
@@ -77,17 +77,30 @@ pub(crate) enum Command {
 
     /// Run worker processes
     Worker(worker::Command),
+}
 
-    /// Deprecated plural evaluator hierarchy
-    #[command(hide = true)]
-    Evaluators(evaluators::Command),
-
-    /// Deprecated shard administration hierarchy
-    #[command(hide = true)]
-    Shard(shard::Command),
+/// Parent selectors are optional in clap because collection actions share
+/// the same resource. Enforce the selected action's arity before runtime setup.
+fn selector(present: bool, required: bool, name: &str) -> anyhow::Result<()> {
+    match (present, required) {
+        (true, false) => anyhow::bail!("unexpected {name} for this operation"),
+        (false, true) => anyhow::bail!("missing {name} before the operation"),
+        _ => Ok(()),
+    }
 }
 
 impl Command {
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        match self {
+            Self::Run(cmd) => cmd.validate(),
+            Self::Dataset(cmd) => cmd.validate(),
+            Self::Evaluator(cmd) => cmd.validate(),
+            Self::Database(cmd) => cmd.validate(),
+            Self::Rebalance(cmd) => cmd.validate(),
+            Self::Setup(_) | Self::Coordinator(_) | Self::Worker(_) => Ok(()),
+        }
+    }
+
     /// Local commands do not consume a database connection.
     pub(crate) fn is_local(&self) -> bool {
         if let Self::Dataset(dataset) = self {
@@ -95,14 +108,10 @@ impl Command {
         }
         matches!(
             self,
-            Self::Evaluator(evaluators::CanonicalCommand {
+            Self::Evaluator(evaluators::Command {
                 command: evaluators::SubCommand::Package { .. }
                     | evaluators::SubCommand::Verify { .. },
                 ..
-            }) | Self::Evaluators(evaluators::Command {
-                command: Some(
-                    evaluators::SubCommand::Package { .. } | evaluators::SubCommand::Verify { .. }
-                )
             })
         )
     }
@@ -148,15 +157,6 @@ impl Command {
                     wasm = options;
                 }
             }
-            Self::Evaluators(command) => {
-                if let Some(options) = command
-                    .command
-                    .as_ref()
-                    .and_then(evaluators::SubCommand::wasm_options)
-                {
-                    wasm = options;
-                }
-            }
             Self::Run(command) => {
                 if let Some((
                     placement_options,
@@ -176,7 +176,7 @@ impl Command {
             Self::Database(command) => {
                 database_operation_timeout = Some(command.database_operation_timeout.config()?);
             }
-            Self::Rebalance(_) | Self::Shard(_) => {}
+            Self::Rebalance(_) => {}
         }
 
         system.validate_agent_tls(agent_tls_minimum)?;
@@ -207,10 +207,8 @@ impl Executable for Command {
             Command::Coordinator(cmd) => cmd.exec(context).await,
             Command::Database(cmd) => cmd.exec(context).await,
             Command::Evaluator(cmd) => cmd.exec(context).await,
-            Command::Evaluators(cmd) => cmd.exec(context).await,
             Command::Rebalance(cmd) => cmd.exec(context).await,
             Command::Run(cmd) => cmd.exec(context).await,
-            Command::Shard(cmd) => cmd.exec(context).await,
             Command::Setup(cmd) => cmd.exec(context).await,
             Command::Worker(cmd) => cmd.exec(context).await,
         }
@@ -242,8 +240,8 @@ mod tests {
             &[
                 "vigilo",
                 "evaluator",
-                "test",
                 "vigilo/example:1.0.0",
+                "test",
                 "--input",
                 "{}",
             ],
@@ -256,25 +254,25 @@ mod tests {
                 "--dataset",
                 "{}",
             ],
-            &["vigilo", "run", "shard", "list", RUN_ID],
-            &["vigilo", "run", "shard", "show", RUN_ID, "4"],
+            &["vigilo", "run", RUN_ID, "shard", "list"],
+            &["vigilo", "run", RUN_ID, "shard", "4", "show"],
             &[
                 "vigilo",
                 "run",
-                "shard",
-                "assign",
                 RUN_ID,
+                "shard",
                 "4",
+                "assign",
                 "--to",
                 "shard_001",
             ],
             &[
                 "vigilo",
                 "run",
-                "shard",
-                "move",
                 RUN_ID,
+                "shard",
                 "4",
+                "move",
                 "--to",
                 "shard_001",
                 "--dry-run",
@@ -282,10 +280,10 @@ mod tests {
             &[
                 "vigilo",
                 "run",
-                "shard",
-                "abort-move",
                 RUN_ID,
+                "shard",
                 "4",
+                "abort-move",
                 "--from",
                 "primary",
                 "--to",
@@ -295,14 +293,14 @@ mod tests {
             &[
                 "vigilo",
                 "database",
-                "register",
                 "shard_001",
+                "register",
                 "--database-url-env",
                 "VIGILO_SHARD_001_DATABASE_URL",
             ],
-            &["vigilo", "database", "activate", "shard_001"],
-            &["vigilo", "database", "drain", "shard_001"],
-            &["vigilo", "database", "disable", "shard_001"],
+            &["vigilo", "database", "shard_001", "activate"],
+            &["vigilo", "database", "shard_001", "drain"],
+            &["vigilo", "database", "shard_001", "disable"],
             &[
                 "vigilo",
                 "rebalance",
@@ -312,19 +310,22 @@ mod tests {
                 "--to",
                 "shard_001",
             ],
-            &["vigilo", "rebalance", "apply", OPERATION_ID],
-            &["vigilo", "rebalance", "verify", OPERATION_ID],
-            &["vigilo", "rebalance", "cancel", OPERATION_ID],
+            &["vigilo", "rebalance", OPERATION_ID, "apply"],
+            &["vigilo", "rebalance", OPERATION_ID, "verify"],
+            &["vigilo", "rebalance", OPERATION_ID, "cancel"],
         ];
 
         for command in commands {
             TestCli::try_parse_from(*command)
-                .unwrap_or_else(|error| panic!("failed to parse `{}`: {error}", command.join(" ")));
+                .unwrap_or_else(|error| panic!("failed to parse `{}`: {error}", command.join(" ")))
+                .command
+                .validate()
+                .unwrap();
         }
     }
 
     #[test]
-    fn legacy_command_hierarchy_remains_accepted() {
+    fn retired_command_hierarchies_are_rejected() {
         let commands: &[&[&str]] = &[
             &["vigilo", "evaluators"],
             &[
@@ -382,12 +383,7 @@ mod tests {
         ];
 
         for command in commands {
-            TestCli::try_parse_from(*command).unwrap_or_else(|error| {
-                panic!(
-                    "failed to parse legacy command `{}`: {error}",
-                    command.join(" ")
-                )
-            });
+            assert!(TestCli::try_parse_from(*command).is_err(), "{command:?}");
         }
     }
 
@@ -420,7 +416,7 @@ mod tests {
         let command = TestCli::command();
         let evaluator = command.find_subcommand("evaluator").unwrap();
         let cleanup = evaluator.find_subcommand("cleanup").unwrap();
-        let publisher_keys = evaluator.find_subcommand("publisher-keys").unwrap();
+        let publisher_keys = evaluator.find_subcommand("publisher-key").unwrap();
         let run = command.find_subcommand("run").unwrap();
         let run_shard = run.find_subcommand("shard").unwrap();
         let database = command.find_subcommand("database").unwrap();
@@ -434,7 +430,7 @@ mod tests {
                 "verify",
                 "package",
                 "cleanup",
-                "publisher-keys",
+                "publisher-key",
                 "evict",
                 "show",
                 "collection",
@@ -452,7 +448,7 @@ mod tests {
         );
         assert_eq!(
             visible_subcommands(run_shard),
-            ["list", "show", "assign", "move", "abort-move"]
+            ["list", "show", "assign", "move", "abort-move", "placement"]
         );
         assert_eq!(
             visible_subcommands(database),
@@ -485,8 +481,8 @@ mod tests {
         let remove = [
             "vigilo",
             "evaluator",
-            "set-state",
             id,
+            "set-state",
             "removed",
             "--state-reason",
             "review",
@@ -494,9 +490,9 @@ mod tests {
         assert!(TestCli::try_parse_from(remove).is_ok());
         assert!(TestCli::try_parse_from(remove.into_iter().chain(["--purge"])).is_err());
         assert!(TestCli::try_parse_from(["vigilo", "evaluator", "cleanup", "removed"]).is_err());
-        assert!(TestCli::try_parse_from(["vigilo", "evaluator", "restore", id]).is_err());
+        assert!(TestCli::try_parse_from(["vigilo", "evaluator", id, "restore"]).is_err());
         assert!(
-            TestCli::try_parse_from(["vigilo", "evaluator", "restore", id, "--reason", "verified"])
+            TestCli::try_parse_from(["vigilo", "evaluator", id, "restore", "--reason", "verified"])
                 .is_ok()
         );
         for (limit, valid) in [("0", false), ("1", true), ("100", true), ("101", false)] {
@@ -504,14 +500,45 @@ mod tests {
                 TestCli::try_parse_from([
                     "vigilo",
                     "evaluator",
-                    "visibility-history",
                     id,
+                    "visibility-history",
                     "--limit",
                     limit
                 ])
                 .is_ok(),
                 valid
             );
+        }
+    }
+
+    #[test]
+    fn command_words_remain_values_of_explicit_options() {
+        for args in [
+            "database --alias drain disable",
+            "database --alias=drain disable",
+            "evaluator publisher-key --namespace list list",
+            "evaluator publisher-key --namespace=list list",
+            "evaluator vigilo/test:1.0.0 collection --name list show",
+            "evaluator vigilo/test:1.0.0 collection --name=list show",
+        ] {
+            let cli = TestCli::try_parse_from(
+                ["vigilo"].into_iter().chain(args.split_ascii_whitespace()),
+            )
+            .unwrap();
+            cli.command.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn blank_visibility_reasons_fail_before_dispatch() {
+        for args in ["set-state removed --state-reason", "restore --reason"] {
+            let parsed = TestCli::try_parse_from(
+                ["vigilo", "evaluator", "vigilo/test:1.0.0"]
+                    .into_iter()
+                    .chain(args.split_whitespace())
+                    .chain(["   "]),
+            );
+            assert!(!parsed.is_ok_and(|cli| cli.command.validate().is_ok()));
         }
     }
 
@@ -533,7 +560,7 @@ mod tests {
             .unwrap();
         }
         assert!(TestCli::try_parse_from(["vigilo", "evaluator"]).is_err());
-        assert!(TestCli::try_parse_from(["vigilo", "evaluators"]).is_ok());
+        assert!(TestCli::try_parse_from(["vigilo", "evaluators"]).is_err());
     }
 
     fn visible_subcommands(command: &clap::Command) -> Vec<&str> {

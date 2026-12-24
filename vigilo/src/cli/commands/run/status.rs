@@ -6,8 +6,7 @@
 
 use super::*;
 
-pub(super) async fn exec(context: Context, run_id: String) -> anyhow::Result<()> {
-    let run_id = parse_run_id(&run_id)?;
+pub(super) async fn exec(context: Context, run_id: Uuid) -> anyhow::Result<()> {
     let database_router = context.dbr().await?;
     let out = context.out().await?;
     let status = crate::operations::status::read(database_router, run_id).await?;

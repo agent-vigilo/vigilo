@@ -22,17 +22,21 @@ pub(crate) enum Command {
     /// List public key fingerprints and their status
     List {
         /// Continue after the fingerprint from the previous page
-        #[arg(long)]
+        #[arg(long, value_parser=parse_key)]
         after: Option<String>,
     },
     /// Revoke a registered signing key by fingerprint
-    Revoke { key_id: String },
+    #[command(
+        override_usage = "vigilo evaluator publisher-key <KEY_ID> --namespace <NAMESPACE> revoke [OPTIONS]"
+    )]
+    Revoke,
     /// Revoke a compromised key and disable the affected evaluator versions
+    #[command(
+        override_usage = "vigilo evaluator publisher-key <KEY_ID> --namespace <NAMESPACE> contain-compromise --reason <REASON> (--all-versions | --version <EVALUATOR_ID>...)"
+    )]
     ContainCompromise {
-        /// Registered publisher key fingerprint
-        key_id: String,
         /// Reason recorded with newly contained versions
-        #[arg(long)]
+        #[arg(long,value_parser=required_reason)]
         reason: String,
         /// Contain every evaluator version published with the key
         #[arg(
@@ -42,13 +46,32 @@ pub(crate) enum Command {
         )]
         all_versions: bool,
         /// Contain an affected version by fully qualified ID (repeat for additional versions)
-        #[arg(long = "version", value_name = "EVALUATOR_ID")]
-        versions: Vec<String>,
+        #[arg(long = "version", value_name = "EVALUATOR_ID",value_parser=EvaluatorId::parse)]
+        versions: Vec<EvaluatorId>,
     },
 }
 
+pub(super) fn parse_key(raw: &str) -> Result<String, crate::operations::Error> {
+    crate::operations::evaluators::publisher_trust::validate_id(raw)?;
+    Ok(raw.to_owned())
+}
+
 impl Command {
-    pub(super) async fn exec(self, context: Context, namespace: &str) -> anyhow::Result<()> {
+    pub(super) fn validate(&self, selected: bool) -> anyhow::Result<()> {
+        super::super::selector(
+            selected,
+            matches!(self, Self::Revoke | Self::ContainCompromise { .. }),
+            "publisher key ID",
+        )
+    }
+
+    pub(super) async fn exec(
+        self,
+        context: Context,
+        namespace: &str,
+        key_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let selected = || key_id.context("missing publisher key ID");
         let trust = PublisherTrust::operator(context.clone(), namespace)?;
         let result = match self {
             Self::Register { public_key } => {
@@ -62,23 +85,18 @@ impl Command {
                 json!({"data": trust.register(&pem).await?})
             }
             Self::List { after } => json!({"data": trust.list(after.as_deref()).await?}),
-            Self::Revoke { key_id } => json!({"data": trust.revoke(&key_id).await?}),
+            Self::Revoke => json!({"data": trust.revoke(selected()?).await?}),
             Self::ContainCompromise {
-                key_id,
                 reason,
                 all_versions,
                 versions,
             } => {
-                let versions = versions
-                    .iter()
-                    .map(|id| EvaluatorId::parse(id))
-                    .collect::<Result<Vec<_>, _>>()?;
                 let scope = if all_versions {
                     CompromiseScope::AllVersions
                 } else {
                     CompromiseScope::Versions(&versions)
                 };
-                json!({"data": trust.contain_compromise(&key_id, scope, &reason).await?})
+                json!({"data": trust.contain_compromise(selected()?, scope, &reason).await?})
             }
         };
         context.out().await?.write_value(&result)?;
@@ -102,7 +120,7 @@ mod tests {
     fn containment_requires_a_reason_and_one_explicit_scope() {
         let parse = |args: &[&str]| {
             Args::try_parse_from(
-                ["publisher-keys", "contain-compromise", "key"]
+                ["publisher-key", "contain-compromise"]
                     .into_iter()
                     .chain(args.iter().copied()),
             )

@@ -2,7 +2,7 @@
 //!
 //! The public CLI exposes these resources at their ownership boundaries:
 //! databases are global, run shards belong to runs, and rebalances span runs.
-//! Legacy `vigilo shard ...` paths translate into the same handlers.
+//! Stored control placements and resolved routes are distinct reads.
 
 use async_trait::async_trait;
 use clap::{
@@ -13,10 +13,7 @@ use serde_json::{
     Value,
     json,
 };
-use tracing::{
-    info,
-    warn,
-};
+use tracing::info;
 use uuid::Uuid;
 
 use super::{
@@ -35,93 +32,16 @@ use crate::{
 const REBALANCE_LEASE_SECONDS: i32 = 300;
 
 #[derive(Debug, Subcommand)]
-/// Shard placement administration operations.
-pub(crate) enum SubCommand {
-    /// Manage configured database placements
-    Databases {
-        #[command(subcommand)]
-        command: DatabaseSubCommand,
-    },
-
-    /// Manage run-shard placement rows
-    Placements {
-        #[command(subcommand)]
-        command: PlacementSubCommand,
-    },
-
-    /// Inspect the resolved route for one run shard
-    Route {
-        /// Run UUID
-        run_id: String,
-
-        /// Logical run shard
-        #[arg(value_parser = clap::value_parser!(i16).range(0..=127))]
-        run_shard: i16,
-    },
-
-    /// Move one run shard to another database placement
-    Move {
-        /// Run UUID
-        run_id: String,
-
-        /// Logical run shard
-        #[arg(value_parser = clap::value_parser!(i16).range(0..=127))]
-        run_shard: i16,
-
-        /// Target database placement alias
-        #[arg(long, alias = "to")]
-        alias: String,
-
-        /// Validate and report the move plan without writing data
-        #[arg(long, default_value_t = false, conflicts_with = "verify_only")]
-        dry_run: bool,
-
-        /// Verify source and target shard rows without copying or switching placement
-        #[arg(long, default_value_t = false)]
-        verify_only: bool,
-
-        /// Compatibility flag; active work is always protected by the shard write fence
-        #[arg(long, default_value_t = false)]
-        force: bool,
-    },
-
-    /// Restore an in-progress shard move to its source placement
-    MoveAbort {
-        /// Run UUID
-        run_id: String,
-
-        /// Logical run shard
-        #[arg(value_parser = clap::value_parser!(i16).range(0..=127))]
-        run_shard: i16,
-
-        /// Expected source database placement alias
-        #[arg(long, alias = "from")]
-        source: String,
-
-        /// Expected target database placement alias
-        #[arg(long = "to", alias = "target")]
-        target: String,
-    },
-
-    /// Plan, apply, verify, or cancel bulk shard movement
-    Rebalance {
-        #[command(subcommand)]
-        command: RebalanceSubCommand,
-    },
-}
-
-#[derive(Debug, Subcommand)]
 /// Database placement operations.
 pub(crate) enum DatabaseSubCommand {
     /// List database placements
     List,
 
     /// Register a shard database placement for readiness verification
-    #[command(alias = "add")]
+    #[command(
+        override_usage = "vigilo database <ALIAS> register [OPTIONS] --database-url-env <ENV>"
+    )]
     Register {
-        /// Stable placement alias
-        alias: String,
-
         /// Environment variable containing this placement's database URL
         #[arg(long, value_name = "ENV")]
         database_url_env: String,
@@ -132,58 +52,18 @@ pub(crate) enum DatabaseSubCommand {
     },
 
     /// Verify and activate a registered shard database placement
-    Activate {
-        /// Stable placement alias
-        alias: String,
-    },
+    #[command(override_usage = "vigilo database <ALIAS> activate [OPTIONS]")]
+    Activate,
 
     /// Stop new ownership unless an in-flight move targets this placement
-    Drain {
-        /// Stable placement alias
-        alias: String,
-    },
+    #[command(override_usage = "vigilo database <ALIAS> drain [OPTIONS]")]
+    Drain,
 
     /// Disable a non-control database placement
     ///
     /// The placement must be draining, own no routes, and be no move target.
-    Disable {
-        /// Stable placement alias
-        alias: String,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-/// Run-shard placement operations.
-pub(crate) enum PlacementSubCommand {
-    /// List placements for a run
-    List {
-        /// Run UUID
-        run_id: String,
-    },
-
-    /// Show placement for one run shard
-    Show {
-        /// Run UUID
-        run_id: String,
-
-        /// Logical run shard
-        #[arg(value_parser = clap::value_parser!(i16).range(0..=127))]
-        run_shard: i16,
-    },
-
-    /// Set placement for an empty or new run shard
-    Set {
-        /// Run UUID
-        run_id: String,
-
-        /// Logical run shard
-        #[arg(value_parser = clap::value_parser!(i16).range(0..=127))]
-        run_shard: i16,
-
-        /// Target database placement alias
-        #[arg(long)]
-        alias: String,
-    },
+    #[command(override_usage = "vigilo database <ALIAS> disable [OPTIONS]")]
+    Disable,
 }
 
 #[derive(Debug, Subcommand)]
@@ -209,10 +89,8 @@ pub(crate) enum RebalanceSubCommand {
     },
 
     /// Apply pending items from a persisted rebalance plan
+    #[command(override_usage = "vigilo rebalance <OPERATION_ID> apply [OPTIONS]")]
     Apply {
-        /// Rebalance operation UUID
-        operation_id: String,
-
         /// Maximum pending items to apply in this pass
         #[arg(long, default_value_t = 25)]
         max_items: usize,
@@ -227,28 +105,31 @@ pub(crate) enum RebalanceSubCommand {
     },
 
     /// Verify completed items from a persisted rebalance plan
+    #[command(override_usage = "vigilo rebalance <OPERATION_ID> verify [OPTIONS]")]
     Verify {
-        /// Rebalance operation UUID
-        operation_id: String,
-
         /// Maximum completed items to verify in this pass
         #[arg(long, default_value_t = 25)]
         max_items: usize,
     },
 
     /// Cancel unapplied items in a persisted rebalance plan
-    Cancel {
-        /// Rebalance operation UUID
-        operation_id: String,
-    },
+    #[command(override_usage = "vigilo rebalance <OPERATION_ID> cancel [OPTIONS]")]
+    Cancel,
 }
 
 #[derive(Debug, Args)]
 /// Global database placement administration.
 #[command(
-    after_help = "Tip: draining stops new ownership but does not move existing shards. Use `vigilo rebalance` to evacuate the database before disabling it."
+    after_help = "Use --alias=<ALIAS> for names that match commands or flags. Tip: draining stops new ownership but does not move existing shards. Use `vigilo rebalance` to evacuate the database before disabling it."
 )]
 pub(crate) struct DatabaseCommand {
+    /// Stable placement alias
+    #[arg(value_parser = positional_alias)]
+    alias: Option<String>,
+    /// Select an alias that collides with a command or flag
+    #[arg(long="alias", value_name="ALIAS", conflicts_with="alias",value_parser=nonempty_alias)]
+    explicit_alias: Option<String>,
+
     #[command(flatten)]
     pub(crate) database_operation_timeout: DatabaseOperationTimeoutOptions,
 
@@ -259,45 +140,29 @@ pub(crate) struct DatabaseCommand {
 #[derive(Debug, Subcommand)]
 /// Operations on shards owned by one run.
 pub(crate) enum RunShardSubCommand {
+    #[command(override_usage = "vigilo run <RUN_ID> shard list [OPTIONS]")]
     /// List shard assignments for a run
-    List {
-        /// Run UUID
-        run_id: String,
-    },
+    List,
 
     /// Show the resolved route for one run shard
-    Show {
-        /// Run UUID
-        run_id: String,
-
-        /// Logical run shard
-        #[arg(value_parser = clap::value_parser!(i16).range(0..=127))]
-        run_shard: i16,
-    },
+    #[command(override_usage = "vigilo run <RUN_ID> shard <RUN_SHARD> show [OPTIONS]")]
+    Show,
 
     /// Assign an empty or new run shard to a database
+    #[command(
+        override_usage = "vigilo run <RUN_ID> shard <RUN_SHARD> assign [OPTIONS] --to <TARGET>"
+    )]
     Assign {
-        /// Run UUID
-        run_id: String,
-
-        /// Logical run shard
-        #[arg(value_parser = clap::value_parser!(i16).range(0..=127))]
-        run_shard: i16,
-
         /// Target database placement alias
         #[arg(long = "to")]
         target: String,
     },
 
     /// Move one run shard to another database
+    #[command(
+        override_usage = "vigilo run <RUN_ID> shard <RUN_SHARD> move [OPTIONS] --to <TARGET>"
+    )]
     Move {
-        /// Run UUID
-        run_id: String,
-
-        /// Logical run shard
-        #[arg(value_parser = clap::value_parser!(i16).range(0..=127))]
-        run_shard: i16,
-
         /// Target database placement alias
         #[arg(long = "to", alias = "alias")]
         target: String,
@@ -316,14 +181,10 @@ pub(crate) enum RunShardSubCommand {
     },
 
     /// Restore an in-progress move to its source database
+    #[command(
+        override_usage = "vigilo run <RUN_ID> shard <RUN_SHARD> abort-move [OPTIONS] --from <SOURCE> --to <TARGET>"
+    )]
     AbortMove {
-        /// Run UUID
-        run_id: String,
-
-        /// Logical run shard
-        #[arg(value_parser = clap::value_parser!(i16).range(0..=127))]
-        run_shard: i16,
-
         /// Expected source database placement alias
         #[arg(long = "from", alias = "source")]
         source: String,
@@ -332,6 +193,19 @@ pub(crate) enum RunShardSubCommand {
         #[arg(long = "to", alias = "target")]
         target: String,
     },
+    /// Inspect the stored placement without resolving a route
+    #[command(override_usage = "vigilo run <RUN_ID> shard <RUN_SHARD> placement <COMMAND>")]
+    Placement {
+        #[command(subcommand)]
+        command: PlacementCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PlacementCommand {
+    /// Read the stored control placement
+    #[command(override_usage = "vigilo run <RUN_ID> shard <RUN_SHARD> placement show [OPTIONS]")]
+    Show,
 }
 
 #[derive(Debug, Args)]
@@ -340,6 +214,9 @@ pub(crate) enum RunShardSubCommand {
     after_help = "Tip: use `assign` only for an empty or new shard; use `move` when the shard owns data."
 )]
 pub(crate) struct RunShardCommand {
+    /// Logical run shard (0 through 127)
+    #[arg(value_parser = clap::value_parser!(i16).range(0..=127))]
+    run_shard: Option<i16>,
     #[command(subcommand)]
     pub(crate) command: RunShardSubCommand,
 }
@@ -350,83 +227,71 @@ pub(crate) struct RunShardCommand {
     after_help = "Tip: use plan, apply, and verify to evacuate a draining database before disabling it."
 )]
 pub(crate) struct RebalanceCommand {
+    /// UUID of a persisted rebalance plan
+    operation_id: Option<Uuid>,
     #[command(subcommand)]
     pub(crate) command: RebalanceSubCommand,
 }
 
-#[derive(Debug, Args)]
-/// Deprecated `vigilo shard` compatibility commands.
-pub(crate) struct Command {
-    #[command(subcommand)]
-    pub command: SubCommand,
+fn nonempty_alias(value: &str) -> Result<String, String> {
+    if value.trim().is_empty() {
+        return Err("expected a nonempty database alias".into());
+    }
+    Ok(value.to_owned())
 }
 
-#[async_trait]
-impl Executable for Command {
-    async fn exec(self, context: Context) -> anyhow::Result<()> {
-        warn!(
-            "the `vigilo shard` command group is deprecated; use `vigilo database`, \
-             `vigilo run shard`, or `vigilo rebalance`"
-        );
-        match self.command {
-            SubCommand::Databases { command } => exec_database_command(context, command).await,
-            SubCommand::Move {
-                run_id,
-                run_shard,
-                alias,
-                dry_run,
-                verify_only,
-                force,
-            } => {
-                exec_move_command(
-                    context,
-                    run_id,
-                    run_shard,
-                    alias,
-                    dry_run,
-                    verify_only,
-                    force,
-                )
-                .await
-            }
-            SubCommand::MoveAbort {
-                run_id,
-                run_shard,
-                source,
-                target,
-            } => exec_move_abort_command(context, run_id, run_shard, source, target).await,
-            SubCommand::Placements { command } => exec_placement_command(context, command).await,
-            SubCommand::Rebalance { command } => exec_rebalance_command(context, command).await,
-            SubCommand::Route { run_id, run_shard } => {
-                exec_route_command(context, run_id, run_shard).await
-            }
-        }
+fn positional_alias(value: &str) -> Result<String, String> {
+    if matches!(
+        value,
+        "add" | "register" | "activate" | "disable" | "drain" | "list" | "help"
+    ) || value.starts_with('-')
+    {
+        return Err(format!("use --alias={value} to select this database"));
+    }
+    nonempty_alias(value)
+}
+
+impl DatabaseCommand {
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        super::selector(
+            self.alias.is_some() || self.explicit_alias.is_some(),
+            !matches!(self.command, DatabaseSubCommand::List),
+            "database alias",
+        )
     }
 }
 
 #[async_trait]
 impl Executable for DatabaseCommand {
     async fn exec(self, context: Context) -> anyhow::Result<()> {
-        exec_database_command(context, self.command).await
+        exec_database_command(context, self.alias.or(self.explicit_alias), self.command).await
     }
 }
 
-#[async_trait]
-impl Executable for RunShardCommand {
-    async fn exec(self, context: Context) -> anyhow::Result<()> {
+impl RunShardCommand {
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        super::selector(
+            self.run_shard.is_some(),
+            !matches!(self.command, RunShardSubCommand::List),
+            "shard number",
+        )
+    }
+
+    pub(super) async fn exec(self, context: Context, run_id: Uuid) -> anyhow::Result<()> {
+        let selected = || {
+            self.run_shard
+                .ok_or_else(|| anyhow::anyhow!("missing shard number"))
+        };
         match self.command {
-            RunShardSubCommand::List { run_id } => exec_shard_list_command(context, run_id).await,
-            RunShardSubCommand::Show { run_id, run_shard } => {
-                exec_route_command(context, run_id, run_shard).await
+            RunShardSubCommand::List => exec_shard_list_command(context, run_id).await,
+            RunShardSubCommand::Show => exec_route_command(context, run_id, selected()?).await,
+            RunShardSubCommand::Placement {
+                command: PlacementCommand::Show,
+            } => exec_placement_command(context, run_id, selected()?).await,
+            RunShardSubCommand::Assign { target } => {
+                exec_shard_assign_command(context, run_id, selected()?, target).await
             }
-            RunShardSubCommand::Assign {
-                run_id,
-                run_shard,
-                target,
-            } => exec_shard_assign_command(context, run_id, run_shard, target).await,
             RunShardSubCommand::Move {
-                run_id,
-                run_shard,
                 target,
                 dry_run,
                 verify_only,
@@ -435,7 +300,7 @@ impl Executable for RunShardCommand {
                 exec_move_command(
                     context,
                     run_id,
-                    run_shard,
+                    selected()?,
                     target,
                     dry_run,
                     verify_only,
@@ -443,44 +308,56 @@ impl Executable for RunShardCommand {
                 )
                 .await
             }
-            RunShardSubCommand::AbortMove {
-                run_id,
-                run_shard,
-                source,
-                target,
-            } => exec_move_abort_command(context, run_id, run_shard, source, target).await,
+            RunShardSubCommand::AbortMove { source, target } => {
+                exec_move_abort_command(context, run_id, selected()?, source, target).await
+            }
         }
+    }
+}
+
+impl RebalanceCommand {
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        super::selector(
+            self.operation_id.is_some(),
+            !matches!(self.command, RebalanceSubCommand::Plan { .. }),
+            "rebalance operation UUID",
+        )
     }
 }
 
 #[async_trait]
 impl Executable for RebalanceCommand {
     async fn exec(self, context: Context) -> anyhow::Result<()> {
-        exec_rebalance_command(context, self.command).await
+        exec_rebalance_command(context, self.operation_id, self.command).await
     }
 }
 
 async fn exec_database_command(
     context: Context,
+    alias: Option<String>,
     command: DatabaseSubCommand,
 ) -> anyhow::Result<()> {
     let database_router = context.dbr().await?;
     let control_db = database_router.control().await?;
     let out = context.out().await?;
 
+    let selected = || {
+        alias
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("missing database alias"))
+    };
     match command {
         DatabaseSubCommand::List => {
             let placements = shard_admin::list_database_placements(control_db).await?;
             out.write_value(&database_list_payload(&placements))?;
         }
         DatabaseSubCommand::Register {
-            alias,
             database_url_env,
             defer_env_validation,
         } => {
             let placement = shard_admin::add_shard_database_placement(
                 control_db,
-                &alias,
+                selected()?,
                 &database_url_env,
                 defer_env_validation,
             )
@@ -491,8 +368,9 @@ async fn exec_database_command(
                 !defer_env_validation,
             ))?;
         }
-        DatabaseSubCommand::Activate { alias } => {
-            let outcome = shard_admin::activate_database_placement(database_router, &alias).await?;
+        DatabaseSubCommand::Activate => {
+            let outcome =
+                shard_admin::activate_database_placement(database_router, selected()?).await?;
             info!(
                 database_alias = %outcome.placement.alias,
                 changed = outcome.changed,
@@ -500,14 +378,15 @@ async fn exec_database_command(
             );
             out.write_value(&database_activated_payload(&outcome))?;
         }
-        DatabaseSubCommand::Disable { alias } => {
+        DatabaseSubCommand::Disable => {
             let placement =
-                shard_admin::disable_database_placement(database_router, &alias).await?;
+                shard_admin::disable_database_placement(database_router, selected()?).await?;
             info!(database_alias = %placement.alias, "disabled database placement");
             out.write_value(&database_disabled_payload(&placement))?;
         }
-        DatabaseSubCommand::Drain { alias } => {
-            let placement = shard_admin::drain_database_placement(database_router, &alias).await?;
+        DatabaseSubCommand::Drain => {
+            let placement =
+                shard_admin::drain_database_placement(database_router, selected()?).await?;
             info!(database_alias = %placement.alias, "started draining database placement");
             out.write_value(&database_draining_payload(&placement))?;
         }
@@ -518,14 +397,13 @@ async fn exec_database_command(
 
 async fn exec_move_command(
     context: Context,
-    run_id: String,
+    run_id: Uuid,
     run_shard: i16,
     alias: String,
     dry_run: bool,
     verify_only: bool,
     force: bool,
 ) -> anyhow::Result<()> {
-    let run_id = parse_run_id(&run_id)?;
     let database_router = context.dbr().await?;
     let out = context.out().await?;
     let outcome = shard_admin::move_shard_placement(
@@ -555,12 +433,11 @@ async fn exec_move_command(
 
 async fn exec_move_abort_command(
     context: Context,
-    run_id: String,
+    run_id: Uuid,
     run_shard: i16,
     source: String,
     target: String,
 ) -> anyhow::Result<()> {
-    let run_id = parse_run_id(&run_id)?;
     let database_router = context.dbr().await?;
     let out = context.out().await?;
     let outcome =
@@ -578,12 +455,7 @@ async fn exec_move_abort_command(
     Ok(())
 }
 
-async fn exec_route_command(
-    context: Context,
-    run_id: String,
-    run_shard: i16,
-) -> anyhow::Result<()> {
-    let run_id = parse_run_id(&run_id)?;
+async fn exec_route_command(context: Context, run_id: Uuid, run_shard: i16) -> anyhow::Result<()> {
     let database_router = context.dbr().await?;
     let out = context.out().await?;
     let route = shard_admin::inspect_shard_route(database_router, run_id, run_shard).await?;
@@ -600,8 +472,7 @@ async fn exec_route_command(
     Ok(())
 }
 
-async fn exec_shard_list_command(context: Context, run_id: String) -> anyhow::Result<()> {
-    let run_id = parse_run_id(&run_id)?;
+async fn exec_shard_list_command(context: Context, run_id: Uuid) -> anyhow::Result<()> {
     let database_router = context.dbr().await?;
     let control_db = database_router.control().await?;
     let out = context.out().await?;
@@ -612,11 +483,10 @@ async fn exec_shard_list_command(context: Context, run_id: String) -> anyhow::Re
 
 async fn exec_shard_assign_command(
     context: Context,
-    run_id: String,
+    run_id: Uuid,
     run_shard: i16,
     target: String,
 ) -> anyhow::Result<()> {
-    let run_id = parse_run_id(&run_id)?;
     let database_router = context.dbr().await?;
     let out = context.out().await?;
     let outcome =
@@ -633,37 +503,28 @@ async fn exec_shard_assign_command(
 
 async fn exec_placement_command(
     context: Context,
-    command: PlacementSubCommand,
+    run_id: Uuid,
+    run_shard: i16,
 ) -> anyhow::Result<()> {
-    match command {
-        PlacementSubCommand::List { run_id } => exec_shard_list_command(context, run_id).await,
-        PlacementSubCommand::Set {
-            run_id,
-            run_shard,
-            alias,
-        } => exec_shard_assign_command(context, run_id, run_shard, alias).await,
-        PlacementSubCommand::Show { run_id, run_shard } => {
-            let run_id = parse_run_id(&run_id)?;
-            let database_router = context.dbr().await?;
-            let control_db = database_router.control().await?;
-            let out = context.out().await?;
-            let placement = shard_admin::select_shard_placement(control_db, run_id, run_shard)
-                .await?
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "shard placement for run {} shard {} was not found",
-                        run_id,
-                        run_shard
-                    )
-                })?;
-            out.write_value(&placement_show_payload(&placement))?;
-            Ok(())
-        }
-    }
+    let database_router = context.dbr().await?;
+    let control_db = database_router.control().await?;
+    let out = context.out().await?;
+    let placement = shard_admin::select_shard_placement(control_db, run_id, run_shard)
+        .await?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "shard placement for run {} shard {} was not found",
+                run_id,
+                run_shard
+            )
+        })?;
+    out.write_value(&placement_show_payload(&placement))?;
+    Ok(())
 }
 
 async fn exec_rebalance_command(
     context: Context,
+    operation_id: Option<Uuid>,
     command: RebalanceSubCommand,
 ) -> anyhow::Result<()> {
     let database_router = context.dbr().await?;
@@ -695,12 +556,12 @@ async fn exec_rebalance_command(
             out.write_value(&rebalance_plan_payload(&outcome))?;
         }
         RebalanceSubCommand::Apply {
-            operation_id,
             max_items,
             lease_seconds,
             force,
         } => {
-            let operation_id = parse_operation_id(&operation_id)?;
+            let operation_id =
+                operation_id.ok_or_else(|| anyhow::anyhow!("missing rebalance operation UUID"))?;
             let outcome = shard_admin::apply_shard_rebalance(
                 database_router,
                 operation_id,
@@ -719,11 +580,9 @@ async fn exec_rebalance_command(
             );
             out.write_value(&rebalance_apply_payload(&outcome))?;
         }
-        RebalanceSubCommand::Verify {
-            operation_id,
-            max_items,
-        } => {
-            let operation_id = parse_operation_id(&operation_id)?;
+        RebalanceSubCommand::Verify { max_items } => {
+            let operation_id =
+                operation_id.ok_or_else(|| anyhow::anyhow!("missing rebalance operation UUID"))?;
             let outcome =
                 shard_admin::verify_shard_rebalance(database_router, operation_id, max_items)
                     .await?;
@@ -734,8 +593,9 @@ async fn exec_rebalance_command(
             );
             out.write_value(&rebalance_verify_payload(&outcome))?;
         }
-        RebalanceSubCommand::Cancel { operation_id } => {
-            let operation_id = parse_operation_id(&operation_id)?;
+        RebalanceSubCommand::Cancel => {
+            let operation_id =
+                operation_id.ok_or_else(|| anyhow::anyhow!("missing rebalance operation UUID"))?;
             let operation =
                 shard_admin::cancel_shard_rebalance(database_router, operation_id).await?;
             info!(
@@ -748,14 +608,6 @@ async fn exec_rebalance_command(
     }
 
     Ok(())
-}
-
-fn parse_run_id(raw: &str) -> anyhow::Result<Uuid> {
-    Uuid::parse_str(raw).map_err(|err| anyhow::anyhow!("invalid run_id '{}': {}", raw, err))
-}
-
-fn parse_operation_id(raw: &str) -> anyhow::Result<Uuid> {
-    Uuid::parse_str(raw).map_err(|err| anyhow::anyhow!("invalid operation_id '{}': {}", raw, err))
 }
 
 fn database_list_payload(placements: &[DatabasePlacement]) -> Value {
@@ -983,277 +835,127 @@ mod tests {
     #[derive(Debug, Parser)]
     struct TestCli {
         #[command(subcommand)]
-        command: SubCommand,
-    }
-
-    #[derive(Debug, Parser)]
-    struct RunShardTestCli {
-        #[command(subcommand)]
-        command: RunShardSubCommand,
-    }
-
-    #[derive(Debug, Parser)]
-    struct DatabaseTestCli {
-        #[command(subcommand)]
-        command: DatabaseSubCommand,
-    }
-
-    #[derive(Debug, Parser)]
-    struct RebalanceTestCli {
-        #[command(subcommand)]
-        command: RebalanceSubCommand,
+        command: super::super::Command,
     }
 
     #[test]
-    fn canonical_run_shard_commands_use_directional_flags() {
-        let run_id = Uuid::now_v7().to_string();
-        let move_cli =
-            RunShardTestCli::try_parse_from(["vigilo", "move", &run_id, "4", "--to", "shard_001"])
-                .unwrap();
-        let abort_cli = RunShardTestCli::try_parse_from([
-            "vigilo",
-            "abort-move",
-            &run_id,
-            "4",
-            "--from",
-            "primary",
-            "--to",
-            "shard_001",
-        ])
-        .unwrap();
-
-        assert!(matches!(
-            move_cli.command,
-            RunShardSubCommand::Move { target, .. } if target == "shard_001"
-        ));
-        assert!(matches!(
-            abort_cli.command,
-            RunShardSubCommand::AbortMove {
-                source,
-                target,
-                ..
-            } if source == "primary" && target == "shard_001"
-        ));
+    fn directional_flags_preserve_source_target_and_shard() {
+        let id = Uuid::now_v7().to_string();
+        for flags in [
+            ["--from", "west", "--to", "east"],
+            ["--source", "west", "--target", "east"],
+        ] {
+            let cli = TestCli::try_parse_from(
+                ["vigilo", "run", &id, "shard", "4", "abort-move"]
+                    .into_iter()
+                    .chain(flags),
+            )
+            .unwrap();
+            let super::super::Command::Run(run) = cli.command else {
+                panic!()
+            };
+            let super::super::run::SubCommand::Shard(shard) = run.command else {
+                panic!()
+            };
+            assert_eq!(shard.run_shard, Some(4));
+            assert!(
+                matches!(shard.command, RunShardSubCommand::AbortMove {source,target} if source=="west" && target=="east")
+            );
+        }
     }
 
     #[test]
-    fn canonical_database_and_rebalance_commands_use_resource_terms() {
-        let database_cli = DatabaseTestCli::try_parse_from([
-            "vigilo",
-            "register",
-            "shard_001",
-            "--database-url-env",
-            "VIGILO_SHARD_001_DATABASE_URL",
-        ])
-        .unwrap();
-        let rebalance_cli = RebalanceTestCli::try_parse_from([
-            "vigilo",
-            "plan",
-            "--from",
-            "primary",
-            "--to",
-            "shard_001",
-        ])
-        .unwrap();
-
-        assert!(matches!(
-            database_cli.command,
-            DatabaseSubCommand::Register { alias, .. } if alias == "shard_001"
-        ));
-        assert!(matches!(
-            rebalance_cli.command,
-            RebalanceSubCommand::Plan {
-                from,
-                target,
-                ..
-            } if from.as_deref() == Some("primary") && target == "shard_001"
-        ));
+    fn move_preserves_dry_run_and_direction() {
+        for flag in ["--alias", "--to"] {
+            let cli = TestCli::try_parse_from([
+                "vigilo",
+                "run",
+                &Uuid::now_v7().to_string(),
+                "shard",
+                "127",
+                "move",
+                flag,
+                "east",
+                "--dry-run",
+            ])
+            .unwrap();
+            cli.command.validate().unwrap();
+            let super::super::Command::Run(run) = cli.command else {
+                panic!()
+            };
+            let super::super::run::SubCommand::Shard(shard) = run.command else {
+                panic!()
+            };
+            assert_eq!(shard.run_shard, Some(127));
+            assert!(
+                matches!(shard.command,RunShardSubCommand::Move{target,dry_run:true,verify_only:false,force:false} if target=="east")
+            );
+        }
     }
 
     #[test]
-    fn database_activate_command_matches_lifecycle_shape() {
-        let cli = DatabaseTestCli::try_parse_from(["vigilo", "activate", "shard_001"]).unwrap();
-
-        assert!(matches!(
-            cli.command,
-            DatabaseSubCommand::Activate { alias } if alias == "shard_001"
-        ));
-    }
-
-    #[test]
-    fn move_command_matches_placement_argument_shape() {
-        let run_id = Uuid::now_v7().to_string();
-        let cli = TestCli::try_parse_from([
-            "vigilo",
-            "move",
-            &run_id,
-            "4",
-            "--alias",
-            "shard_001",
-            "--dry-run",
-        ])
-        .unwrap();
-
-        let SubCommand::Move {
-            run_id: parsed_run_id,
-            run_shard,
-            alias,
-            dry_run,
-            ..
-        } = cli.command
-        else {
-            panic!("expected shard move command");
-        };
-
-        assert_eq!(parsed_run_id, run_id);
-        assert_eq!(run_shard, 4);
-        assert_eq!(alias, "shard_001");
-        assert!(dry_run);
-    }
-
-    #[test]
-    fn move_command_accepts_to_as_alias_for_compatibility() {
-        let run_id = Uuid::now_v7().to_string();
-        let cli =
-            TestCli::try_parse_from(["vigilo", "move", &run_id, "4", "--to", "shard_001"]).unwrap();
-
-        let SubCommand::Move { alias, .. } = cli.command else {
-            panic!("expected shard move command");
-        };
-
-        assert_eq!(alias, "shard_001");
-    }
-
-    #[test]
-    fn move_abort_command_requires_expected_source_and_target() {
-        let run_id = Uuid::now_v7().to_string();
-        let cli = TestCli::try_parse_from([
-            "vigilo",
-            "move-abort",
-            &run_id,
-            "4",
-            "--source",
-            "primary",
-            "--target",
-            "shard_001",
-        ])
-        .unwrap();
-
-        let SubCommand::MoveAbort {
-            run_id: parsed_run_id,
-            run_shard,
-            source,
-            target,
-        } = cli.command
-        else {
-            panic!("expected shard move-abort command");
-        };
-
-        assert_eq!(parsed_run_id, run_id);
-        assert_eq!(run_shard, 4);
-        assert_eq!(source, "primary");
-        assert_eq!(target, "shard_001");
-    }
-
-    #[test]
-    fn route_command_matches_argument_shape() {
-        let run_id = Uuid::now_v7().to_string();
-        let cli = TestCli::try_parse_from(["vigilo", "route", &run_id, "4"]).unwrap();
-
-        let SubCommand::Route {
-            run_id: parsed_run_id,
-            run_shard,
-        } = cli.command
-        else {
-            panic!("expected shard route command");
-        };
-
-        assert_eq!(parsed_run_id, run_id);
-        assert_eq!(run_shard, 4);
-    }
-
-    #[test]
-    fn rebalance_plan_command_matches_argument_shape() {
+    fn plan_preserves_dry_run_and_destination() {
         let cli = TestCli::try_parse_from([
             "vigilo",
             "rebalance",
             "plan",
             "--from",
-            "primary",
+            "west",
             "--to",
-            "shard_001",
+            "east",
             "--max-items",
             "12",
             "--dry-run",
         ])
         .unwrap();
-
-        let SubCommand::Rebalance {
-            command:
-                RebalanceSubCommand::Plan {
-                    from,
-                    target,
-                    max_items,
-                    dry_run,
-                },
-        } = cli.command
-        else {
-            panic!("expected shard rebalance plan command");
+        cli.command.validate().unwrap();
+        let super::super::Command::Rebalance(cmd) = cli.command else {
+            panic!()
         };
-
-        assert_eq!(from.as_deref(), Some("primary"));
-        assert_eq!(target, "shard_001");
-        assert_eq!(max_items, 12);
-        assert!(dry_run);
+        assert!(
+            matches!(cmd.command,RebalanceSubCommand::Plan{from:Some(from),target,max_items:12,dry_run:true} if from=="west" && target=="east")
+        );
     }
 
     #[test]
-    fn rebalance_apply_command_matches_argument_shape() {
-        let operation_id = Uuid::now_v7().to_string();
+    fn explicit_database_selector_cannot_reverse_an_operation() {
+        let cli =
+            TestCli::try_parse_from(["vigilo", "database", "--alias=drain", "disable"]).unwrap();
+        let super::super::Command::Database(db) = cli.command else {
+            panic!()
+        };
+        assert!(matches!(db.command, DatabaseSubCommand::Disable));
+        assert_eq!(db.explicit_alias.as_deref(), Some("drain"));
+        assert!(db.alias.is_none());
+    }
+
+    #[test]
+    fn rebalance_apply_keeps_lease_and_batch_settings() {
+        let id = Uuid::now_v7();
         let cli = TestCli::try_parse_from([
             "vigilo",
             "rebalance",
+            &id.to_string(),
             "apply",
-            &operation_id,
             "--max-items",
-            "3",
+            "4",
             "--lease-seconds",
-            "45",
+            "90",
             "--force",
         ])
         .unwrap();
-
-        let SubCommand::Rebalance {
-            command:
-                RebalanceSubCommand::Apply {
-                    operation_id: parsed_operation_id,
-                    max_items,
-                    lease_seconds,
-                    force,
-                },
-        } = cli.command
-        else {
-            panic!("expected shard rebalance apply command");
+        let super::super::Command::Rebalance(cmd) = cli.command else {
+            panic!()
         };
-
-        assert_eq!(parsed_operation_id, operation_id);
-        assert_eq!(max_items, 3);
-        assert_eq!(lease_seconds, 45);
-        assert!(force);
-    }
-
-    #[test]
-    fn database_drain_command_matches_lifecycle_shape() {
-        let cli = TestCli::try_parse_from(["vigilo", "databases", "drain", "shard_001"]).unwrap();
-
-        let SubCommand::Databases {
-            command: DatabaseSubCommand::Drain { alias },
-        } = cli.command
-        else {
-            panic!("expected database drain command");
-        };
-
-        assert_eq!(alias, "shard_001");
+        assert_eq!(cmd.operation_id, Some(id));
+        assert!(matches!(
+            cmd.command,
+            RebalanceSubCommand::Apply {
+                max_items: 4,
+                lease_seconds: 90,
+                force: true
+            }
+        ));
     }
 
     #[test]

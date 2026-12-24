@@ -581,7 +581,7 @@ impl SystemConfig {
         // Local evaluator operations keep their own Wasm settings.
         let evaluator = matches!(
             command.get_name(),
-            "evaluator" | "evaluators" | "test" | "package" | "publish"
+            "evaluator" | "test" | "package" | "publish"
         );
         command
             .mut_args(|arg| {

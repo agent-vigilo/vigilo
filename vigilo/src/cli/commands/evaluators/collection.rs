@@ -27,10 +27,19 @@ pub(crate) struct Command {
 #[derive(Debug, Subcommand)]
 enum Action {
     /// List collections in declaration order
+    #[command(
+        override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> collection list [OPTIONS]"
+    )]
     List(Page),
     /// Inspect a named collection
+    #[command(
+        override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> collection <NAME> show [OPTIONS]"
+    )]
     Show,
     /// Discover case identifiers without reading case bodies
+    #[command(
+        override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> collection <NAME> case <COMMAND>"
+    )]
     Case {
         #[command(subcommand)]
         command: Case,
@@ -38,6 +47,10 @@ enum Action {
 }
 #[derive(Debug, Subcommand)]
 enum Case {
+    /// List case IDs from the selected collection
+    #[command(
+        override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> collection <NAME> case list [OPTIONS]"
+    )]
     List(Page),
 }
 
@@ -54,8 +67,21 @@ impl Page {
     }
 }
 impl Command {
-    pub(super) async fn exec(self, context: Context, id: &str) -> anyhow::Result<()> {
-        let id = EvaluatorId::parse(id)?;
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        let name = self.name.as_ref().or(self.explicit_name.as_ref());
+        super::super::selector(
+            name.is_some(),
+            !matches!(self.action, Action::List(_)),
+            "collection name",
+        )?;
+        anyhow::ensure!(
+            name.is_none_or(|n| !n.trim().is_empty()),
+            "empty collection name"
+        );
+        Ok(())
+    }
+
+    pub(super) async fn exec(self, context: Context, id: EvaluatorId) -> anyhow::Result<()> {
         let client = EvaluatorClient::operator(context.clone(), id.namespace()).await?;
         let data = match (self.name.or(self.explicit_name), self.action) {
             (None, Action::List(p)) => serde_json::to_value(

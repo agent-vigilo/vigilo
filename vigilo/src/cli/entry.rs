@@ -86,12 +86,20 @@ fn read_system_config(args: &[OsString]) -> anyhow::Result<Option<SystemConfig>>
             })
             .mut_subcommands(without_env)
     }
-    let matches = match without_env(App::command()).try_get_matches_from(args) {
-        Ok(matches) => matches,
+    let app = match without_env(App::command())
+        .try_get_matches_from(args)
+        .and_then(|mut matches| App::from_arg_matches_mut(&mut matches))
+    {
+        Ok(app) => app,
         // The final parse owns help, version, and CLI diagnostics.
         Err(_) => return Ok(None),
     };
-    match matches.get_one::<std::path::PathBuf>("system_config") {
+    // Never open a deployment file for an invalid resource path. Let the
+    // final parse report usage errors with the normal logging settings.
+    if app.command.validate().is_err() {
+        return Ok(None);
+    }
+    match app.system_config.as_deref() {
         Some(path) => SystemConfig::load(path).map(Some),
         None => Ok(None),
     }
@@ -117,6 +125,11 @@ pub(super) async fn run() -> ExitCode {
     match app_parse_result {
         Ok(app) => {
             init_logger(app.quiet, app.verbose);
+            if let Err(error) = app.command.validate() {
+                error!("invalid command: {error}");
+                return ExitCode::from(2);
+            }
+
             if app.system_config.is_some() && !loaded_config {
                 error!("could not resolve the selected System.toml");
                 return ExitCode::FAILURE;
@@ -258,15 +271,48 @@ pub(super) async fn run() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
 
+            let mut reported = false;
             for (kind, value) in e.context() {
                 if let Some(kind) = kind.as_str()
                     && !kind.is_empty()
                 {
+                    reported = true;
                     error!("command failed: {}: {}", kind, value);
                 }
             }
 
+            if !reported {
+                error!("invalid command arguments ({})", e.kind());
+            }
             ExitCode::from(e.exit_code() as u8)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_selectors_skip_configuration_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = vec![
+            "vigilo".into(),
+            "--config".into(),
+            dir.path().join("missing.toml").into_os_string(),
+        ];
+        for words in [
+            "run status",
+            "evaluator show",
+            "database --alias=west list",
+            "evaluator vigilo/test:1.0.0 collection case list",
+        ] {
+            args.truncate(3);
+            args.extend(words.split_ascii_whitespace().map(OsString::from));
+            assert!(read_system_config(&args).unwrap().is_none(), "{words}");
+        }
+        args.truncate(3);
+        args.extend(["run", "00000000-0000-4000-8000-000000000001", "status"].map(OsString::from));
+        assert!(read_system_config(&args).is_err());
     }
 }

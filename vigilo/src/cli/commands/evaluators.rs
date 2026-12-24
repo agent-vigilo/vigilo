@@ -33,6 +33,7 @@ use super::{
 use crate::{
     context::Context,
     models::evaluator::EvaluatorState,
+    operations::evaluators::EvaluatorId,
 };
 
 mod cleanup;
@@ -132,7 +133,13 @@ pub(crate) enum SubCommand {
         command: cleanup::Command,
     },
     /// Manage public signing keys for an evaluator namespace
-    PublisherKeys {
+    #[command(
+        override_usage = "vigilo evaluator publisher-key [KEY_ID] --namespace <NAMESPACE> <COMMAND>"
+    )]
+    PublisherKey {
+        /// Lowercase BLAKE3-256 fingerprint of the registered publisher key
+        #[arg(value_parser=publisher_keys::parse_key)]
+        key_id: Option<String>,
         /// Evaluator namespace
         #[arg(long)]
         namespace: String,
@@ -148,12 +155,12 @@ pub(crate) enum SubCommand {
         limit: u16,
     },
     /// Show evaluator details
-    Show {
-        /// Fully qualified evaluator identifier (<namespace>/<name>:<version>)
-        #[arg()]
-        evaluator: Option<String>,
-    },
+    #[command(override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> show [OPTIONS]")]
+    Show,
     /// Discover cases on an exact release. Put the evaluator ID before collection.
+    #[command(
+        override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> collection [NAME] <COMMAND>"
+    )]
     Collection(collection::Command),
     /// Search evaluators
     Search {
@@ -170,13 +177,12 @@ pub(crate) enum SubCommand {
         query: Option<String>,
     },
     /// Execute a single evaluator with canonical test input
+    #[command(
+        override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> test [OPTIONS] (--input <JSON> | --input-file <FILE>)"
+    )]
     Test {
         #[command(flatten)]
         wasm: WasmOptions,
-
-        /// Fully qualified evaluator identifier (<namespace>/<name>:<version>)
-        #[arg()]
-        evaluator: String,
 
         /// Input JSON string
         #[arg(
@@ -200,45 +206,53 @@ pub(crate) enum SubCommand {
         input_file: Option<PathBuf>,
     },
     /// Restore a hidden evaluator version without changing its publication
+    #[command(
+        override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> restore [OPTIONS] --reason <REASON>"
+    )]
     Restore {
-        evaluator: String,
-        #[arg(long)]
+        #[arg(long,value_parser=required_reason)]
         reason: String,
     },
     /// Read a page of removal and restoration events, newest first
+    #[command(
+        override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> visibility-history [OPTIONS]"
+    )]
     VisibilityHistory {
-        evaluator: String,
         #[arg(long,default_value_t=20,value_parser=clap::value_parser!(u16).range(1..=100))]
         limit: u16,
         #[arg(long)]
         cursor: Option<String>,
     },
     /// Set evaluator state
+    #[command(
+        override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> set-state [OPTIONS] <STATE>"
+    )]
     SetState {
-        /// Fully qualified evaluator identifier (<namespace>/<name>:<version>)
-        #[arg()]
-        evaluator: String,
-
         /// Evaluator state
         #[arg(value_name = "STATE", value_enum)]
         state: EvaluatorState,
 
         /// Reason for the change. Required for removed
-        #[arg(long, value_name = "TEXT")]
+        #[arg(long, value_name = "TEXT", required_if_eq("state", "removed"))]
         state_reason: Option<String>,
     },
 }
 
 #[async_trait]
-impl Executable for SubCommand {
-    /// Executes one evaluator operation against runtime + persistence context.
+impl Executable for Command {
     async fn exec(self, context: Context) -> anyhow::Result<()> {
-        match self {
+        let selected = || {
+            self.release
+                .ok_or_else(|| anyhow::anyhow!("missing evaluator ID"))
+        };
+        match self.command {
             SubCommand::List => list(context).await,
             SubCommand::Cleanup { command } => command.exec(context).await,
-            SubCommand::PublisherKeys { namespace, command } => {
-                command.exec(context, &namespace).await
-            }
+            SubCommand::PublisherKey {
+                namespace,
+                key_id,
+                command,
+            } => command.exec(context, &namespace, key_id.as_deref()).await,
             SubCommand::Evict {
                 storage_config,
                 limit,
@@ -345,16 +359,8 @@ impl Executable for SubCommand {
                 info!("created evaluator package: {}", output.display());
                 Ok(())
             }
-            SubCommand::Show { evaluator } => {
-                show::exec(
-                    context,
-                    evaluator.ok_or_else(|| anyhow::anyhow!("missing evaluator ID"))?,
-                )
-                .await
-            }
-            SubCommand::Collection(_) => {
-                anyhow::bail!("expected evaluator <namespace>/<name>:<version> collection ...")
-            }
+            SubCommand::Show => show::exec(context, selected()?).await,
+            SubCommand::Collection(cmd) => cmd.exec(context, selected()?).await,
             SubCommand::Search {
                 namespace,
                 limit,
@@ -362,23 +368,19 @@ impl Executable for SubCommand {
             } => search::exec(context, namespace, limit, query).await,
             SubCommand::Test {
                 wasm: _,
-                evaluator,
                 input,
                 input_file,
-            } => test::exec(context, evaluator, input, input_file).await,
-            SubCommand::Restore { evaluator, reason } => {
-                set_state::restore(context, evaluator, reason).await
+            } => test::exec(context, selected()?, input, input_file).await,
+            SubCommand::Restore { reason } => {
+                set_state::restore(context, selected()?, reason).await
             }
-            SubCommand::VisibilityHistory {
-                evaluator,
-                limit,
-                cursor,
-            } => set_state::history(context, evaluator, limit, cursor).await,
+            SubCommand::VisibilityHistory { limit, cursor } => {
+                set_state::history(context, selected()?, limit, cursor).await
+            }
             SubCommand::SetState {
-                evaluator,
                 state,
                 state_reason,
-            } => set_state::exec(context, evaluator, state, state_reason).await,
+            } => set_state::exec(context, selected()?, state, state_reason).await,
         }
     }
 }
@@ -430,43 +432,58 @@ async fn list(context: Context) -> anyhow::Result<()> {
 
 #[derive(Debug, Args)]
 /// Arguments for `vigilo evaluator`.
-#[command(subcommand_precedence_over_arg = true)]
-pub(crate) struct CanonicalCommand {
-    /// Exact release for show or collection commands
-    #[arg(value_name = "NAMESPACE/NAME:VERSION")]
-    pub release: Option<String>,
+pub(crate) struct Command {
+    /// Exact evaluator release for item operations
+    #[arg(value_name = "NAMESPACE/NAME:VERSION", value_parser=EvaluatorId::parse)]
+    pub release: Option<EvaluatorId>,
     #[command(subcommand)]
     pub command: SubCommand,
 }
 
-#[async_trait]
-impl Executable for CanonicalCommand {
-    async fn exec(self, context: Context) -> anyhow::Result<()> {
-        match (self.release, self.command) {
-            (Some(id), SubCommand::Show { evaluator: None }) => show::exec(context, id).await,
-            (Some(id), SubCommand::Collection(cmd)) => cmd.exec(context, &id).await,
-            (Some(_), _) => anyhow::bail!("unexpected evaluator ID before command"),
-            (None, cmd) => cmd.exec(context).await,
+impl Command {
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        let item = matches!(
+            self.command,
+            SubCommand::Show
+                | SubCommand::Collection(_)
+                | SubCommand::Test { .. }
+                | SubCommand::Restore { .. }
+                | SubCommand::SetState { .. }
+                | SubCommand::VisibilityHistory { .. }
+        );
+        super::selector(
+            self.release.is_some(),
+            item,
+            "evaluator <namespace>/<name>:<version>",
+        )?;
+        match &self.command {
+            SubCommand::SetState {
+                state: EvaluatorState::Removed,
+                state_reason,
+                ..
+            } => {
+                anyhow::ensure!(
+                    state_reason
+                        .as_ref()
+                        .is_some_and(|reason| !reason.trim().is_empty()),
+                    "removal requires a nonblank --state-reason"
+                );
+                Ok(())
+            }
+            SubCommand::Collection(cmd) => cmd.validate(),
+            SubCommand::PublisherKey {
+                command, key_id, ..
+            } => command.validate(key_id.is_some()),
+            _ => Ok(()),
         }
     }
 }
 
-#[derive(Debug, Args)]
-/// Deprecated `vigilo evaluators` compatibility command.
-pub(crate) struct Command {
-    #[command(subcommand)]
-    pub command: Option<SubCommand>,
-}
-
-#[async_trait]
-impl Executable for Command {
-    async fn exec(self, context: Context) -> anyhow::Result<()> {
-        warn!("`vigilo evaluators` is deprecated; use `vigilo evaluator`");
-        match self.command {
-            Some(subcommand) => subcommand.exec(context).await,
-            None => list(context).await,
-        }
+fn required_reason(raw: &str) -> Result<String, String> {
+    if raw.trim().is_empty() {
+        return Err("a nonblank reason is required".into());
     }
+    Ok(raw.to_owned())
 }
 
 /// Accepts only an existing directory or archive file; package validation follows.

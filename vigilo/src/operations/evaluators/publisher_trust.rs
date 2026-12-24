@@ -280,7 +280,7 @@ impl PublisherTrust {
     }
 }
 
-pub(super) fn validate_id(value: &str) -> Result<(), Error> {
+pub(crate) fn validate_id(value: &str) -> Result<(), Error> {
     if value.len() != 64
         || !value
             .bytes()

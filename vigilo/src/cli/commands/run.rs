@@ -332,10 +332,6 @@ impl From<&run_status_workflow::RunStatusProjection> for RunWatchSnapshotKey {
     }
 }
 
-fn parse_run_id(raw: &str) -> anyhow::Result<Uuid> {
-    Uuid::parse_str(raw).map_err(|err| anyhow::anyhow!("invalid run_id '{}': {}", raw, err))
-}
-
 fn is_terminal_run_status(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled")
 }
@@ -458,7 +454,7 @@ pub(crate) enum SubCommand {
             required_unless_present_any = ["dataset", "dataset_upload_id"]
         )]
         dataset_file: Option<PathBuf>,
-        /// Finalized dataset catalog/upload ID; stores a non-dispatchable run plan
+        /// Finalized dataset upload UUID. Use --prepare-only to defer execution
         #[arg(long, conflicts_with_all=["dataset","dataset_file"])]
         dataset_upload_id: Option<Uuid>,
 
@@ -476,7 +472,6 @@ pub(crate) enum SubCommand {
     },
 
     /// Parse and validate run profile and dataset inputs
-    #[command(alias = "test")]
     Validate {
         /// Run profile YAML/JSON inline string
         #[arg(
@@ -518,10 +513,8 @@ pub(crate) enum SubCommand {
     },
 
     /// Watch run progress and stream status updates
+    #[command(override_usage = "vigilo run <RUN_ID> watch [OPTIONS]")]
     Watch {
-        /// Run identifier to watch
-        run_id: String,
-
         /// Polling interval in seconds
         #[arg(long, default_value_t = DEFAULT_WATCH_INTERVAL_SECONDS, value_parser = clap::value_parser!(u64).range(1..=MAX_WATCH_INTERVAL_SECONDS))]
         interval_seconds: u64,
@@ -536,28 +529,20 @@ pub(crate) enum SubCommand {
     },
 
     /// Show run status snapshot
-    Status {
-        /// Run identifier
-        run_id: String,
-    },
+    #[command(override_usage = "vigilo run <RUN_ID> status [OPTIONS]")]
+    Status,
 
     /// Cancel an active run
-    Cancel {
-        /// Run identifier
-        run_id: String,
-    },
+    #[command(override_usage = "vigilo run <RUN_ID> cancel [OPTIONS]")]
+    Cancel,
 
     /// Show run results summary
-    Results {
-        /// Run identifier
-        run_id: String,
-    },
+    #[command(override_usage = "vigilo run <RUN_ID> results [OPTIONS]")]
+    Results,
 
     /// Export run results and artifacts
+    #[command(override_usage = "vigilo run <RUN_ID> export [OPTIONS]")]
     Export {
-        /// Run identifier
-        run_id: String,
-
         /// Export serialization format; use `jsonl` for large runs.
         #[arg(long, value_enum, default_value_t = RunExportFormat::Json)]
         format: RunExportFormat,
@@ -568,23 +553,31 @@ pub(crate) enum SubCommand {
     },
 
     /// Manage shards owned by a run
+    #[command(override_usage = "vigilo run <RUN_ID> shard [RUN_SHARD] <COMMAND>")]
     Shard(shard::RunShardCommand),
 }
 
 #[derive(Debug, Args)]
 /// Arguments for `vigilo run`.
+#[command(
+    after_help = "Use run create or run validate for inputs. Select an existing run with run <RUN_ID> <COMMAND>."
+)]
 pub(crate) struct Command {
+    /// UUID of an existing run
+    run_id: Option<Uuid>,
     #[command(subcommand)]
-    pub command: Option<SubCommand>,
+    pub command: SubCommand,
 }
 
 #[async_trait]
 impl Executable for Command {
-    /// Dispatches run subcommands and reports reserved subcommands that are not
-    /// implemented yet.
     async fn exec(self, context: Context) -> anyhow::Result<()> {
+        let selected = || {
+            self.run_id
+                .ok_or_else(|| anyhow::anyhow!("missing run UUID"))
+        };
         match self.command {
-            Some(SubCommand::Create {
+            SubCommand::Create {
                 placement: _,
                 circuit_breaker: _,
                 database_operation_timeout: _,
@@ -597,7 +590,7 @@ impl Executable for Command {
                 storage_config,
                 run_id,
                 prepare_only,
-            }) => {
+            } => {
                 if let Some(upload_id) = dataset_upload_id {
                     return create_blob::exec(
                         context,
@@ -625,32 +618,32 @@ impl Executable for Command {
                 )
                 .await
             }
-            Some(SubCommand::Status { run_id }) => {
+            SubCommand::Status => {
+                let run_id = selected()?;
                 info!("fetching status for run {}", run_id);
                 status::exec(context, run_id).await
             }
-            Some(SubCommand::Cancel { run_id }) => {
+            SubCommand::Cancel => {
+                let run_id = selected()?;
                 info!("cancelling run {}", run_id);
                 cancel::exec(context, run_id).await
             }
-            Some(SubCommand::Results { run_id }) => {
+            SubCommand::Results => {
+                let run_id = selected()?;
                 info!("fetching results for run {}", run_id);
                 results::exec(context, run_id).await
             }
-            Some(SubCommand::Export {
-                run_id,
-                format,
-                batch_size,
-            }) => {
+            SubCommand::Export { format, batch_size } => {
+                let run_id = selected()?;
                 info!("exporting run {}", run_id);
                 export::exec(context, run_id, format, batch_size).await
             }
-            Some(SubCommand::Watch {
-                run_id,
+            SubCommand::Watch {
                 interval_seconds,
                 timeout_seconds,
                 no_fail_on_gate,
-            }) => {
+            } => {
+                let run_id = selected()?;
                 info!("watching run {}", run_id);
                 watch::exec(
                     context,
@@ -661,24 +654,33 @@ impl Executable for Command {
                 )
                 .await
             }
-            Some(SubCommand::Validate {
+            SubCommand::Validate {
                 profile,
                 profile_file,
                 dataset,
                 dataset_file,
-            }) => {
+            } => {
                 info!("validating run profile and dataset inputs");
                 validate::exec(context, profile, profile_file, dataset, dataset_file).await
             }
-            Some(SubCommand::Shard(command)) => command.exec(context).await,
-            None => anyhow::bail!(
-                "missing run subcommand; use `vigilo run validate --profile-file <file> --dataset-file <file>`"
-            ),
+            SubCommand::Shard(command) => command.exec(context, selected()?).await,
         }
     }
 }
 
 impl Command {
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        let item = !matches!(
+            self.command,
+            SubCommand::Create { .. } | SubCommand::Validate { .. }
+        );
+        super::selector(self.run_id.is_some(), item, "run UUID")?;
+        if let SubCommand::Shard(shard) = &self.command {
+            shard.validate()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn create_options(
         &self,
     ) -> Option<(
@@ -687,12 +689,12 @@ impl Command {
         DatabaseOperationTimeoutOptions,
     )> {
         match &self.command {
-            Some(SubCommand::Create {
+            SubCommand::Create {
                 placement,
                 circuit_breaker,
                 database_operation_timeout,
                 ..
-            }) => Some((placement, *circuit_breaker, *database_operation_timeout)),
+            } => Some((placement, *circuit_breaker, *database_operation_timeout)),
             _ => None,
         }
     }
@@ -707,8 +709,6 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        EXPORT_EXECUTION_BATCH_SIZE,
-        RunExportFormat,
         RunResultsSummary,
         build_case_plans,
         build_chunks,
@@ -717,23 +717,14 @@ mod tests {
         compute_aggregation_policy_hash,
         export,
         is_terminal_run_status,
-        parse_run_id,
         results,
         run_gate_failure_reason,
         run_status_workflow,
         run_terminal_failure_reason,
         run_watch_payload,
         run_watch_payload_from_status,
-        status,
-        watch,
     };
     use crate::{
-        context::{
-            Context,
-            database::PlacementConfig,
-            output::OutputFormat,
-            wasm,
-        },
         contracts::run::{
             DatasetCase,
             RunDataset,
@@ -919,9 +910,22 @@ mod tests {
     }
 
     #[test]
-    fn parse_run_id_rejects_non_uuid_values() {
-        assert!(parse_run_id(&Uuid::now_v7().to_string()).is_ok());
-        assert!(parse_run_id("not-a-run-id").is_err());
+    fn run_selectors_are_typed_before_dispatch() {
+        use clap::Parser;
+        for action in ["status", "watch", "export", "cancel", "results"] {
+            assert!(
+                crate::cli::App::try_parse_from(["vigilo", "run", "not-a-run-id", action]).is_err()
+            );
+            assert!(
+                crate::cli::App::try_parse_from([
+                    "vigilo",
+                    "run",
+                    &Uuid::now_v7().to_string(),
+                    action
+                ])
+                .is_ok()
+            );
+        }
     }
 
     #[test]
@@ -1001,28 +1005,6 @@ mod tests {
         assert_eq!(payload["meta"]["cancelled"], json!(true));
         assert_eq!(payload["meta"]["chunks_cancelled"], json!(3));
         assert_eq!(payload["meta"]["outbox_events_enqueued"], json!(1));
-    }
-
-    #[tokio::test]
-    async fn watch_rejects_malformed_run_id_before_database_initialization() {
-        let context = Context::new(
-            crate::context::database::Config::new(
-                "not-a-postgres-url".to_string(),
-                1,
-                std::time::Duration::from_secs(10),
-                crate::context::database::CircuitBreakerConfig::default(),
-                PlacementConfig::default_single_database(),
-            ),
-            Some(crate::mq::Config::new("not-used".to_string())),
-            wasm::Config::default(),
-            OutputFormat::Json,
-        );
-
-        let err = watch::exec(context, "not-a-run-id".to_string(), 1, Some(1), true)
-            .await
-            .unwrap_err();
-
-        assert!(err.to_string().starts_with("invalid run_id"));
     }
 
     #[test]
@@ -1418,54 +1400,5 @@ mod tests {
             payload["data"]["executions"][0]["aggregate"]["execution_id"],
             json!(execution_id)
         );
-    }
-
-    #[tokio::test]
-    async fn export_rejects_malformed_run_id_before_database_initialization() {
-        let context = Context::new(
-            crate::context::database::Config::new(
-                "not-a-postgres-url".to_string(),
-                1,
-                std::time::Duration::from_secs(10),
-                crate::context::database::CircuitBreakerConfig::default(),
-                PlacementConfig::default_single_database(),
-            ),
-            Some(crate::mq::Config::new("not-used".to_string())),
-            wasm::Config::default(),
-            OutputFormat::Json,
-        );
-
-        let err = export::exec(
-            context,
-            "not-a-run-id".to_string(),
-            RunExportFormat::Json,
-            EXPORT_EXECUTION_BATCH_SIZE,
-        )
-        .await
-        .unwrap_err();
-
-        assert!(err.to_string().starts_with("invalid run_id"));
-    }
-
-    #[tokio::test]
-    async fn status_rejects_malformed_run_id_before_database_initialization() {
-        let context = Context::new(
-            crate::context::database::Config::new(
-                "not-a-postgres-url".to_string(),
-                1,
-                std::time::Duration::from_secs(10),
-                crate::context::database::CircuitBreakerConfig::default(),
-                PlacementConfig::default_single_database(),
-            ),
-            Some(crate::mq::Config::new("not-used".to_string())),
-            wasm::Config::default(),
-            OutputFormat::Json,
-        );
-
-        let err = status::exec(context, "not-a-run-id".to_string())
-            .await
-            .unwrap_err();
-
-        assert!(err.to_string().starts_with("invalid run_id"));
     }
 }

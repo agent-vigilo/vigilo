@@ -1,0 +1,511 @@
+//! Service-free process contract for the public Vigilo command grammar.
+//!
+//! Each child runs in a disposable directory without deployment credentials.
+//! A database-backed command can prove that it passed parsing by reaching the
+//! missing database diagnostic. These checks make no claim about live dispatch.
+
+use std::{
+    fs,
+    process::Output,
+    time::Duration,
+};
+
+use tempfile::TempDir;
+use tokio::{
+    process::Command,
+    time::timeout,
+};
+
+const ID: &str = "00000000-0000-4000-8000-000000000001";
+const EVALUATOR: &str = "vigilo/image-exact:0.1.0";
+const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+struct Fixture(TempDir);
+
+impl Fixture {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        for (name, contents) in [
+            (
+                "System.toml",
+                "[services.storage.runs]\nbinding_file = 'storage.toml'\n",
+            ),
+            (
+                "storage.toml",
+                "adapter='s3'\nalias='fixture-storage'\nbucket='fixture-bucket'\nprefix='runs'\nregion='us-east-1'\n",
+            ),
+            ("input.json", "{}"),
+            ("public.pem", "unread"),
+            ("existing.jsonl", "preserve"),
+        ] {
+            fs::write(root.path().join(name), contents).unwrap();
+        }
+        Self(root)
+    }
+
+    // Each whitespace-delimited token represents one argv entry. Expand only
+    // complete placeholders so command words inside option values stay intact.
+    async fn run(&self, line: &str) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vigilo"));
+        command
+            .current_dir(self.0.path())
+            .env_clear()
+            .env("NO_COLOR", "1")
+            .env("TOKIO_WORKER_THREADS", "1")
+            .kill_on_drop(true)
+            .args(line.split_ascii_whitespace().map(|word| match word {
+                "ID" => ID,
+                "E" => EVALUATOR,
+                "KEY" => KEY,
+                other => other,
+            }));
+        // Preserve instrumentation when this target runs under coverage.
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
+        let output = timeout(Duration::from_secs(15), command.output())
+            .await
+            .unwrap_or_else(|_| panic!("timed out: {line}"))
+            .unwrap();
+        assert_eq!(
+            fs::read(self.0.path().join("existing.jsonl")).unwrap(),
+            b"preserve",
+            "{line}"
+        );
+        assert!(!self.0.path().join("new.jsonl").exists(), "{line}");
+        output
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Expected {
+    Database,
+    UsageError,
+}
+
+// Report every discrepancy in a family so a red run inventories the entire
+// cutover, even when the first path in that family is still unsupported.
+async fn check(expected: Expected, cases: &[&str]) {
+    let fixture = Fixture::new();
+    let mut failures = Vec::new();
+    for line in cases {
+        let output = fixture.run(line).await;
+        let error = String::from_utf8_lossy(&output.stderr);
+        let code = output.status.code();
+        let ok = match expected {
+            Expected::Database => code == Some(1) && error.contains("DATABASE_URL"),
+            Expected::UsageError => {
+                code == Some(2)
+                    && !error.trim().is_empty()
+                    && !error.contains("DATABASE_URL")
+                    && !error.contains("invalid database configuration")
+            }
+        };
+        if !ok || !output.stdout.is_empty() {
+            failures.push(format!(
+                "{line} -> {code:?}, stdout {} bytes, stderr {}",
+                output.stdout.len(),
+                error.trim()
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} mismatches\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+    );
+}
+
+#[tokio::test]
+async fn collection_operations_and_process_modes() {
+    check(
+        Expected::Database,
+        &[
+            "setup --skip-evaluators",
+            "run create --profile {} --dataset-upload-id ID --config System.toml",
+            "evaluator cleanup once --storage-config storage.toml",
+            "evaluator cleanup start --storage-config storage.toml",
+            "evaluator evict --storage-config storage.toml",
+            "run create --profile {} --dataset {} --storage-config storage.toml --run-id ID --prepare-only",
+            "run validate --profile {} --dataset {}",
+            "dataset upload --input-file input.json --input-format json --storage-config storage.toml --upload-id ID",
+            "dataset expire",
+            "database list",
+            "rebalance plan --to drain --dry-run",
+            "rebalance plan --target other",
+            "evaluator list",
+            "evaluator search show",
+            "evaluator E show",
+            "evaluator E collection list",
+            "evaluator E collection demo show",
+            "evaluator E collection demo case list",
+            "evaluator E collection --name=list show",
+            "coordinator --messaging-url amqp://localhost once",
+            "coordinator --messaging-url amqp://localhost start",
+            "worker --messaging-url amqp://localhost once",
+            "worker --messaging-url amqp://localhost start",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn run_and_shard_selectors() {
+    check(
+        Expected::Database,
+        &[
+            "run ID watch",
+            "run ID status -q -f toon",
+            "-q -f toon run ID cancel",
+            "run ID results",
+            "run ID export --format jsonl",
+            "run ID shard list",
+            "run ID shard 0 show",
+            "run ID shard 127 placement show",
+            "run ID shard 1 assign --to move",
+            "run ID shard 1 move --to other --dry-run",
+            "run ID shard 1 move --alias other --verify-only --force",
+            "run ID shard 1 abort-move --from main --to other",
+            "run ID shard 1 abort-move --source main --target other",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn dataset_upload_selectors() {
+    check(
+        Expected::Database,
+        &[
+            "dataset ID status",
+            "dataset ID abort",
+            "dataset ID cleanup --storage-config storage.toml",
+            "dataset ID resume --input-file input.json --input-format json --storage-config storage.toml",
+            "dataset ID source list --storage-config storage.toml --page-size 1 --cursor status",
+            "dataset ID download --storage-config storage.toml --source list --output-file new.jsonl",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn configured_storage_supplies_dataset_defaults() {
+    check(
+        Expected::Database,
+        &[
+            "--config System.toml dataset ID cleanup",
+            "--config System.toml dataset ID source list",
+            "dataset ID download --output-file new.jsonl --config=System.toml",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn evaluator_and_publisher_selectors() {
+    check(
+        Expected::Database,
+        &[
+            "evaluator E test --input {}",
+            "evaluator E test --request {}",
+            "evaluator E test --request-file input.json",
+            "evaluator E test --input-file input.json",
+            "evaluator E set-state removed --state-reason restore",
+            "evaluator E restore --reason show",
+            "evaluator E visibility-history --limit 1",
+            "evaluator publisher-key --namespace vigilo register public.pem",
+            "evaluator publisher-key --namespace vigilo list --after KEY",
+            "evaluator publisher-key KEY --namespace vigilo revoke",
+            "evaluator publisher-key KEY --namespace vigilo contain-compromise --reason issue --all-versions",
+            "evaluator publisher-key KEY --namespace vigilo contain-compromise --reason issue --version E",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn database_and_rebalance_selectors() {
+    check(
+        Expected::Database,
+        &[
+            "database east register --database-url-env TEST_URL --defer-env-validation",
+            "database east activate",
+            "database east drain",
+            "database east disable",
+            "database --alias=drain disable",
+            "database --alias=disable drain",
+            "database --alias=help activate",
+            "database --alias=list activate",
+            "database --alias=add activate",
+            "database --alias=--quiet drain",
+            "rebalance ID apply --lease-seconds 1",
+            "rebalance ID verify",
+            "rebalance ID cancel",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn reject_old_item_orders() {
+    check(
+        Expected::UsageError,
+        &[
+            "run watch ID",
+            "run status ID",
+            "run cancel ID",
+            "run results ID",
+            "run export ID",
+            "run shard list ID",
+            "run shard show ID 0",
+            "run shard assign ID 0 --to east",
+            "run shard move ID 0 --to east",
+            "run shard abort-move ID 0 --from west --to east",
+            "dataset resume ID --input-file input.json --input-format json --storage-config storage.toml",
+            "dataset sources ID --storage-config storage.toml",
+            "--config System.toml dataset sources ID",
+            "dataset download ID --output-file new.jsonl --config=System.toml",
+            "dataset download ID --storage-config storage.toml --output-file existing.jsonl",
+            "dataset status ID",
+            "dataset abort ID",
+            "dataset cleanup ID --storage-config storage.toml",
+            "database register east --database-url-env TEST_URL",
+            "database activate east",
+            "database drain east",
+            "database disable east",
+            "rebalance apply ID",
+            "rebalance verify ID",
+            "rebalance cancel ID",
+            "evaluator show E",
+            "evaluator test E --input {}",
+            "evaluator restore E --reason reason",
+            "evaluator visibility-history E",
+            "evaluator set-state E active",
+            "evaluator publisher-keys --namespace vigilo list",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn reject_retired_commands() {
+    check(
+        Expected::UsageError,
+        &[
+            "evaluators",
+            "evaluators list",
+            "shard databases list",
+            "shard placements list ID",
+            "shard placements show ID 0",
+            "shard placements set ID 0 --alias east",
+            "shard route ID 0",
+            "shard move ID 0 --alias east",
+            "shard move-abort ID 0 --source west --to east",
+            "shard rebalance verify ID",
+            "database add east --database-url-env TEST_URL",
+            "run test --profile {} --dataset {}",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn reject_ambiguous_and_duplicate_selectors() {
+    check(
+        Expected::UsageError,
+        &[
+            "database disable drain",
+            "database drain disable",
+            "database activate list",
+            "database list activate",
+            "database add activate",
+            "database register activate",
+            "database activate drain",
+            "database add activate --database-url-env TEST_URL",
+            "database register activate --database-url-env TEST_URL",
+            "database --alias=east west drain",
+            "database east --alias=east drain",
+            "database --alias=east --alias=west activate",
+            "database --alias=east list",
+            "evaluator E show E",
+            "evaluator E list",
+            "evaluator E search show",
+            "evaluator E collection demo --name=other show",
+            "evaluator E collection list show",
+            "evaluator E collection demo list",
+            "run ID ID cancel",
+            "dataset ID status ID",
+            "rebalance ID ID apply",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn reject_missing_or_malformed_selectors_before_configuration() {
+    check(
+        Expected::UsageError,
+        &[
+            "run",
+            "run ID",
+            "run invalid status",
+            "run status nope",
+            "run ID shard show",
+            "run ID shard -1 show",
+            "run ID shard 128 show",
+            "run ID shard x show",
+            "run ID shard 0 list",
+            "run ID shard 0 placement",
+            "dataset bad status",
+            "dataset ID source",
+            "dataset ID sources",
+            "database east",
+            "rebalance bad apply",
+            "evaluator show",
+            "evaluator collection list",
+            "evaluator E collection show",
+            "evaluator E collection case list",
+            "evaluator bad show",
+            "evaluator vigilo/image-exact show",
+            "evaluator publisher-key invalid --namespace vigilo revoke",
+            "coordinator --messaging-url amqp://localhost",
+            "worker --messaging-url amqp://localhost",
+            "--config System.toml dataset bad download --output-file existing.jsonl",
+            "dataset ID download --output-file new.jsonl --config System.toml extra",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn reject_missing_operands_and_conflicting_modes() {
+    check(
+        Expected::UsageError,
+        &[
+            "dataset ID source list",
+            "dataset ID download --output-file new.jsonl",
+            "run ID shard 1 move --to east --dry-run --verify-only",
+            "run ID shard 1 abort-move --to east",
+            "database east register",
+            "rebalance ID apply --lease-seconds 0",
+            "dataset ID source list --storage-config storage.toml --page-size 101",
+            "evaluator E test",
+            "evaluator E test --input {} --input-file input.json",
+            "evaluator E restore",
+            "evaluator E set-state removed",
+            "evaluator publisher-key KEY --namespace vigilo contain-compromise --reason issue",
+            "evaluator publisher-key KEY --namespace vigilo contain-compromise --reason issue --version E --all-versions",
+            "setup --skip-evaluators --evaluators 2026.01.01.1",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn local_limits_support_default_json_and_quiet_toon() {
+    let fixture = Fixture::new();
+    let json = fixture.run("dataset limits").await;
+    assert!(json.status.success(), "{json:?}");
+    let payload: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let effective = payload["data"]["assets"]["max_case_bytes"]["effective"]
+        .as_u64()
+        .unwrap();
+    for line in ["-q -f toon dataset limits", "dataset limits -q -f toon"] {
+        let output = fixture.run(line).await;
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{line}: {output:?}"
+        );
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.lines().any(|line| line == "data:"));
+        let bytes = text.split_once("max_case_bytes:").unwrap().1;
+        let expected = format!("effective: {effective}");
+        assert!(
+            bytes
+                .lines()
+                .skip(1)
+                .take_while(|line| line.starts_with("      "))
+                .any(|line| line.trim() == expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn evaluator_help_keeps_file_operands() {
+    let fixture = Fixture::new();
+    for (line, operand) in [
+        ("evaluator package --help", "<EVALUATOR_PATH>"),
+        ("evaluator verify -h", "<ARCHIVE>"),
+        ("evaluator publish --help", "<EVALUATOR_PATH>"),
+    ] {
+        let output = fixture.run(line).await;
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success()
+                && text
+                    .lines()
+                    .any(|line| line.starts_with("Usage:") && line.contains(operand)),
+            "{line}: {output:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn help_requires_an_operation_and_keeps_parent_selectors() {
+    let fixture = Fixture::new();
+    let mut failures = Vec::new();
+    // Match required selectors in order without depending on option wrapping
+    // or on a specific spelling for the evaluator and collection metavariables.
+    for (line, pattern) in [
+        ("run -h", "run <COMMAND>"),
+        ("worker --help", "worker <COMMAND>"),
+        ("coordinator -h", "coordinator <COMMAND>"),
+        ("run ID status --help", "run <RUN_ID> status"),
+        ("run ID shard list -h", "run <RUN_ID> shard list"),
+        ("run ID shard 0 show --help", "run <RUN_ID> shard <> show"),
+        (
+            "run ID shard 0 placement show -h",
+            "run <RUN_ID> shard <> placement show",
+        ),
+        (
+            "dataset ID source list --help",
+            "dataset <UPLOAD_ID> source list",
+        ),
+        ("database east activate -h", "database <ALIAS> activate"),
+        (
+            "rebalance ID apply --help",
+            "rebalance <OPERATION_ID> apply",
+        ),
+        ("evaluator E show --help", "evaluator <> show"),
+        (
+            "evaluator E collection demo case list -h",
+            "evaluator <> collection <> case list",
+        ),
+        (
+            "help evaluator collection case list",
+            "evaluator <> collection <> case list",
+        ),
+    ] {
+        let output = fixture.run(line).await;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let usage = stdout
+            .lines()
+            .find(|s| s.starts_with("Usage:"))
+            .unwrap_or_default();
+        let mut words = usage.split_ascii_whitespace();
+        let matched = pattern.split_ascii_whitespace().all(|token| {
+            words.any(|word| {
+                word == token || (token == "<>" && word.starts_with('<') && word.ends_with('>'))
+            })
+        });
+        if !output.status.success() || !matched {
+            failures.push(format!(
+                "{line} -> {:?} {usage}, expected {pattern}",
+                output.status.code()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -23,12 +23,11 @@ async fn select_existing_run_for_watch(
 
 pub(super) async fn exec(
     context: Context,
-    run_id: String,
+    run_id: Uuid,
     interval_seconds: u64,
     timeout_seconds: Option<u64>,
     fail_on_gate: bool,
 ) -> anyhow::Result<()> {
-    let run_id = parse_run_id(&run_id)?;
     let database_router = context.dbr().await?;
     let out = context.out().await?;
     let interval = Duration::from_secs(interval_seconds);

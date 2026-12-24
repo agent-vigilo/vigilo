@@ -3,7 +3,7 @@
 use super::*;
 pub(super) async fn exec(
     context: Context,
-    evaluator: String,
+    id: EvaluatorId,
     input: Option<String>,
     input_file: Option<PathBuf>,
 ) -> anyhow::Result<()> {
@@ -30,11 +30,7 @@ pub(super) async fn exec(
     )
     .await?;
     let result = client
-        .test(
-            &crate::operations::evaluators::EvaluatorId::parse(&evaluator)?,
-            input,
-            &tokio_util::sync::CancellationToken::new(),
-        )
+        .test(&id, input, &tokio_util::sync::CancellationToken::new())
         .await?;
     out.write_value(&json!({"data":result}))?;
     Ok(())

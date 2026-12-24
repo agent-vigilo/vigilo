@@ -170,7 +170,7 @@ pub(super) fn run_export_payload(
 
 pub(super) async fn exec(
     context: Context,
-    run_id: String,
+    run_id: Uuid,
     format: RunExportFormat,
     batch_size: i64,
 ) -> anyhow::Result<()> {
@@ -180,7 +180,6 @@ pub(super) async fn exec(
         anyhow::bail!("export batch_size must be greater than zero");
     }
 
-    let run_id = parse_run_id(&run_id)?;
     let database_router = context.dbr().await?;
     let db = database_router.control().await?;
     let out = context.out().await?;
