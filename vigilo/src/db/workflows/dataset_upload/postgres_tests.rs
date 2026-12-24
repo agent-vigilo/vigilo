@@ -207,6 +207,7 @@ struct State {
     segment_puts: Vec<String>,
     stop_after_segment: bool,
     stop_after_pack: bool,
+    stop_after_asset_page: bool,
     idle_pool: Option<PgPool>,
     stop_after_index: bool,
     fail_delete: bool,
@@ -285,6 +286,9 @@ impl Transport for Memory {
         }
         s.objects.insert(r.key.clone(), bytes);
         *s.creates.entry(r.key.clone()).or_default() += 1;
+        if r.schema == StorageFormat::AssetIndex && std::mem::take(&mut s.stop_after_asset_page) {
+            return Err(error(ErrorKind::Cancelled));
+        }
         if r.schema == StorageFormat::AssetPack && std::mem::take(&mut s.stop_after_pack) {
             return Err(error(ErrorKind::Cancelled));
         }
@@ -773,8 +777,28 @@ async fn interrupted_asset_group_recovers_and_reuses_multiple_index_pages(
     assert!(!memory.0.lock().unwrap().stop_after_pack);
     assert!(catalog(&db, row.id).await?.is_none());
     release(&db, lease).await?;
+    // Lose the first page receipt after pack acknowledgment, then reclaim
+    // the upload again. Neither interruption may expose a partial root.
+    memory.0.lock().unwrap().stop_after_asset_page = true;
+    let lease = claim(&db, row.id, false).await?;
+    assert!(
+        ingestion::ingest(&db, &store, &row, lease, &prepared, &cancel)
+            .await
+            .is_err()
+    );
+    assert!(!memory.0.lock().unwrap().stop_after_asset_page);
+    assert!(catalog(&db, row.id).await?.is_none());
+    release(&db, lease).await?;
     let resumed = claim(&db, row.id, false).await?;
     ingestion::ingest(&db, &store, &row, resumed, &prepared, &cancel).await?;
+    // This split fits one reservation each for packs, leaves and root.
+    let batches: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM dataset_upload_objects WHERE upload_id=$1 AND kind='assets'",
+    )
+    .bind(row.id)
+    .fetch_one(&db)
+    .await?;
+    assert!(batches <= 3, "split catalog used {batches} reservations");
     let next = register(Uuid::now_v7()).await?;
     let lease = claim(&db, next.id, false).await?;
     ingestion::ingest(&db, &store, &next, lease, &prepared, &cancel).await?;

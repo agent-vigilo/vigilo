@@ -12,6 +12,14 @@ measure the cost of verifying retained objects before increasing upload
 concurrency. A change that skips those reads would need another way to
 detect missing or corrupted content.
 
+**Version pinning affects the scale comparison.** The four historical
+upload profiles predate immutable storage version pins introduced in
+`890f358`. The
+[catalog writer](../../../vigilo/src/dataset_ingestion/assets/catalog.rs)
+now flushes pending children before encoding each changed page so its
+references include their storage versions. See [creation with version
+pins](#creation-with-version-pins) for the effect of page count on SQL.
+
 ## Full transfer
 
 One run per scenario with the same 10,000 cases. The original 60,000 MiB
@@ -151,6 +159,24 @@ acknowledgment operations and one catalog revision pin. Sharing the same
 files kept the number of objects fixed. Unique files and larger catalogs
 can add work. Reuse avoided this publication cost.
 
+The saved statement counts match the operator path in the
+[upload ledger](../../../vigilo/src/db/workflows/dataset_upload.rs).
+The 99-case text trace includes nine extra statements across two
+transactions, including evaluator lookup and artifact activation.
+
+| Fresh publication step | Statements | Count in the shared-file trace |
+| --- | ---: | ---: |
+| Lock, renew and pin the catalog base, including BEGIN and COMMIT | 5 | 1 |
+| Renew on first storage access | 1 | 1 |
+| Reserve a batch, including lock, renewal, insert, slot read and transaction boundaries | 6 | 2 |
+| Acknowledge a batch, including lock, renewal, object read, update and transaction boundaries | 6 | 2 |
+
+For a fresh catalog with no conflicts, the model is six statements plus
+twelve per new batch, excluding later timed renewals and caller-specific
+scope setup. One pack and one leaf require separate batches. These are
+top-level SQL calls. The counts exclude nested trigger statements and
+do not measure network latency.
+
 To repeat the comparison on an isolated stack, enable `pg_stat_statements`
 with top-level and utility tracking. Install the signed sentiment evaluator
 and leave the worker and coordinator stopped. Use the HTTP echo profile
@@ -161,6 +187,128 @@ Run `run create --dataset-file` twice for each dataset. Reset the counters
 before each command, sum calls for the target database excluding queries
 that mention `pg_stat_statements`, then verify that the planned shard counts
 sum to the input count. Discard the isolated stack after the comparison.
+
+### Creation with version pins
+
+**The first catalog split adds 192 statements.** With two distinct 1 KiB
+files per case, going from 512 to 513 cases takes the catalog from one
+leaf to 16 leaves and a root. That adds 16 reservation batches and 32
+transactions. The text and shared-file controls have unchanged median counts.
+
+At 10,000 cases, 30,000 distinct files produce 544 packs and 273 pages.
+The writer reserves 274 batches. The observed difference from text is
+exactly 6 + 12 × 274 = 3,294 statements. The earlier [small-file
+profile](#small-files-and-recovery) used a different fixture, an upload-only
+command and the earlier writer. Its 13 reservations describe that run only.
+
+Medians cover three rounds on one local stack, 120 commands after warmup.
+Four commands in round three each issued two extra `set_config` calls.
+These were text reuse at 99, fresh distinct at 101, fresh shared at 1,000
+and larger distinct file reuse at 101. All observations are included.
+Each fresh command uses a new dataset. Each reuse command
+submits the same file again. The last two columns describe the distinct
+fresh variant. The reuse column applies to all variants in the row.
+
+| Cases | File bytes | Fresh text SQL | Fresh shared SQL | Fresh distinct SQL | Reuse SQL | Distinct batches | Distinct packs / pages |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 99 | 1,024 | 297 | 327 | 327 | 211 | 2 | 4 / 1 |
+| 101 | 1,024 | 297 | 327 | 327 | 211 | 2 | 4 / 1 |
+| 512 | 1,024 | 297 | 327 | 327 | 211 | 2 | 16 / 1 |
+| 513 | 1,024 | 297 | 327 | 519 | 211 | 18 | 24 / 17 |
+| 1,000 | 1,024 | 297 | 327 | 519 | 211 | 18 | 38 / 17 |
+| 10,000 | 1,024 | 326 | 356 | 3,620 | 224 | 274 | 544 / 273 |
+| 101 | 262,145 | — | 327 | 363 | 211 | 5 | 202 / 1 |
+
+The 202 larger files each require their own object. Four batches hold the
+objects and one holds the root. The 1,026 small files require fewer objects
+but more batches because they span 16 leaves.
+
+Selected medians for complete run creation follow. Database time sums
+server statement execution and excludes network waits. WAL is attributed
+to tracked statements. PUT and GET include plan and case objects.
+
+| Cases | Files | Mode | Seconds | DB ms | BEGIN | WAL KiB | RSS MiB | PUT | GET |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | distinct 1 KiB | fresh | 1.22 | 78 | 41 | 221 | 30.5 | 34 | 52 |
+| 513 | distinct 1 KiB | fresh | 1.77 | 122 | 73 | 360 | 27.8 | 58 | 76 |
+| 1,000 | distinct 1 KiB | fresh | 2.44 | 127 | 73 | 435 | 28.2 | 76 | 102 |
+| 101 | shared 262,145 B | fresh | 0.90 | 79 | 41 | 135 | 27.2 | 16 | 26 |
+| 101 | distinct 262,145 B | fresh | 4.82 | 106 | 47 | 590 | 29.4 | 216 | 226 |
+| 10,000 | none | fresh | 4.39 | 242 | 38 | 1,500 | 28.4 | 111 | 317 |
+| 10,000 | shared 1 KiB | fresh | 5.37 | 249 | 43 | 1,499 | 29.5 | 113 | 319 |
+| 10,000 | distinct 1 KiB | fresh | 23.01 | 926 | 587 | 4,611 | 39.8 | 928 | 1,134 |
+| 10,000 | none | reuse | 1.26 | 187 | 24 | 580 | 27.8 | 6 | 113 |
+| 10,000 | shared 1 KiB | reuse | 1.82 | 186 | 24 | 582 | 28.2 | 6 | 113 |
+| 10,000 | distinct 1 KiB | reuse | 2.09 | 175 | 24 | 577 | 38.5 | 6 | 113 |
+
+#### What to optimize
+
+A leaf needs the verified versions of its packs. Sibling leaves can share
+a reservation for their packs and a second one for the resulting pages.
+Their parent still waits for verified page versions. Keep the existing
+64-object and 16 MiB queued-body bounds and limit pending page metadata
+separately. Preserve deterministic batch membership on resume.
+
+For the measured 30,000-file distribution each of 16 top-level prefixes
+owns 32–36 packs and 16 leaves. If each prefix fits the memory budget,
+two batches per prefix plus one for the 16 branch pages and one for the
+root would take 34 batches. This projects 414 extra statements and
+480 fewer transactions compared with the measured 274 batches. Object
+counts stay the same. This calculation estimates SQL only. It does not
+establish a latency improvement.
+
+The shared-file example already uses one pack batch and one root batch.
+Returning a newly inserted reservation directly could remove one slot read
+per batch. Keep the lookup and exact plan checks on conflict. Reusing a
+confirmed renewal timestamp could save the initial standalone renewal
+when sufficient lease time remains. Together these save at most three
+asset-specific statements for this example. Neither change removes the
+need to check authority after waiting for a row lock.
+
+#### Reproduce the diagnostic
+
+Use the optimized CLI at `bced0a6` (BLAKE3
+`48861c11659d2fe5086ca0fe21d53652f1d9d73202e17f59c30f902f693764de`).
+Start an isolated single-database development stack with PostgreSQL 16,
+Ceph and top-level statement and utility tracking. Run setup without
+official installation and publish a locally signed
+`vigilo/sentiment-basic-en:0.2.0`. Leave workers and coordinator stopped.
+Run a 99-case text pair first to warm the registry. Use three rounds
+with new dataset IDs. Within each round run 10,000 cases first, then
+99, 101, 512, 513 and 1,000, then the larger files at 101 cases.
+
+- Use versioned JSONL with explicit dataset and case UUIDs. Use the same
+  case IDs across the text, shared and distinct variants in each round.
+  Set dataset version `1.0.0`, task type `classification`, input
+  `{"user_message":"This is good.","padding":"…"}` with 1,024 ASCII
+  `x` characters in the padding and expected label `positive`.
+- Attach context `source` and expected `reference` in that order. Add
+  context `data` last for 10,000 cases. Declare `application/octet-stream`.
+  Name each path `f` followed by the zero-based file number in decimal.
+  Encode that number as eight little-endian bytes and zero-fill the rest.
+  Restart numbering for each shared case or increment across all distinct
+  cases. Text omits assets. The larger files are 262,145 bytes each.
+- Run `vigilo run create --profile-file example/http/profile.yaml --dataset-file /fixtures/dataset.jsonl`
+  twice in the setup container environment. Reset statement statistics
+  before each invocation. Sum calls, WAL bytes and execution time for the
+  database excluding the statistics queries. Count explicit BEGIN calls.
+  Take differences of gateway object counters. Time the CLI inside the
+  container, sampling process high-water RSS about every 10 ms. Short
+  commands include up to a polling interval of extra time.
+- Outside timing, require a ready plan, exact total planned cases and
+  the same publication on reuse. Independently sort file digests, split
+  by hexadecimal prefix above 1,024 entries and compute expected pack
+  digests from the source bytes. Check the exact pack digest multiset,
+  page count, unique page digests, root membership, upload key ownership,
+  contiguous batch ordinals, acknowledgments and governance version IDs.
+  Discard the stack and its volumes. The diagnostic checks the ledger.
+  It does not independently download the object bodies or execute cases.
+
+The ordered sample summary (BLAKE3
+`1587270601d3c5b302b945728ce5edb063f96a3f0bc40993ea05a4af9eb7280a`)
+includes the warmup pair. This operator CLI diagnostic runs outside the
+frozen query profiles. It covers single-client creation and exact reuse.
+It does not measure scoped callers, interrupted resume or contention.
 
 ## Method
 
@@ -226,7 +374,7 @@ done
 
 ## Evidence
 
-All profiles used one optimized Vigilo snapshot at revision
+The four historical upload profiles used one optimized Vigilo snapshot at revision
 `bda815b7c99ad79733258277ed02c90d750bf855` with local benchmark changes.
 The lookup extension added a depth check and lexical name ordering for
 cases with more than ten files per role. The first three profiles used
