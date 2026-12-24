@@ -115,6 +115,9 @@ jobs:
               ['cargo', 'test', '--workspace', '--locked', '--lib', '--bins', '--verbose'],
               env=env,
           ).returncode)
+      - name: Check CLI grammar and rejection before dispatch
+        if: ${{ !matrix.coverage }}
+        run: cargo test -p vigilo --locked --test cli_grammar
       - name: Verify independent library consumer
         if: ${{ !matrix.coverage }}
         run: |
@@ -128,6 +131,9 @@ jobs:
         if: matrix.coverage
         run: >-
           cargo llvm-cov --no-report --workspace --locked --lib --bins
+      - name: Check CLI grammar and rejection before dispatch with coverage
+        if: matrix.coverage
+        run: cargo llvm-cov --no-report -p vigilo --locked --test cli_grammar
       - name: Run performance contract check with coverage
         if: matrix.coverage
         run: cargo llvm-cov run --no-report -p xtask --locked -- perf check

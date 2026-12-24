@@ -34,7 +34,7 @@ In that shell, apply database setup, install the signed evaluators, and test the
 
 ```bash
 cargo run --locked -p vigilo -- setup
-cargo run --locked -p vigilo -- evaluator test 'vigilo/sentiment-basic-en:0.2.0' \
+cargo run --locked -p vigilo -- evaluator 'vigilo/sentiment-basic-en:0.2.0' test \
   --input-file evaluators/sentiment-basic-en/example-input.json
 exit
 ```
@@ -62,8 +62,8 @@ cargo run --locked -p vigilo -- run create --profile-file example/http/profile.y
 Replace `RUN_ID` with the returned `run_id`.
 
 ```bash
-cargo run --locked -p vigilo -- run watch RUN_ID --timeout-seconds 900
-cargo run --locked -p vigilo -- run results RUN_ID
+cargo run --locked -p vigilo -- run RUN_ID watch --timeout-seconds 900
+cargo run --locked -p vigilo -- run RUN_ID results
 exit
 ```
 
@@ -103,16 +103,16 @@ cargo run --locked -p vigilo -- run create --profile-file example/profile.yaml -
 Copy the returned `run_id`. Replace `RUN_ID` below with that value. The first command watches the run until it finishes. The second shows the scorecard, including when the gate fails.
 
 ```bash
-cargo run --locked -p vigilo -- run watch RUN_ID --timeout-seconds 900
-cargo run --locked -p vigilo -- run results RUN_ID
+cargo run --locked -p vigilo -- run RUN_ID watch --timeout-seconds 900
+cargo run --locked -p vigilo -- run RUN_ID results
 ```
 
 ### Use it as a gate
 
-In CI, use the exit status of `run watch`. A failed gate, failed run, or timeout exits with an error. To investigate a result, export the case and evaluator evidence:
+In CI, use the exit status of `run RUN_ID watch`. A failed gate, failed run, or timeout exits with an error. To investigate a result, export the case and evaluator evidence:
 
 ```bash
-cargo run --locked -p vigilo -- run export RUN_ID --format jsonl > results.jsonl
+cargo run --locked -p vigilo -- run RUN_ID export --format jsonl > results.jsonl
 ```
 
 The example's `quality_release` gate requires complete coverage, zero errors or abstentions, and a mean quality score of at least 0.85. See [how scores are calculated](../configuration/run-profile.mdx#result-calculation) to interpret the results.

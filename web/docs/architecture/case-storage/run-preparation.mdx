@@ -17,10 +17,12 @@ plan. It validates every case against the profile, freezes evaluator artifacts
 and initial shard placements, and records exact chunk membership and expected gate
 counts. Case payloads remain in blob storage.
 
+Set `UPLOAD_ID` to the finalized upload UUID and `RUN_ID` to a new run UUID.
+
 ```bash
-vigilo run create --profile-file profile.yaml --dataset-upload-id <upload-id> \
-  --storage-config storage.toml --run-id <uuid> --prepare-only
-vigilo run status <uuid>
+vigilo run create --profile-file profile.yaml --dataset-upload-id "$UPLOAD_ID" \
+  --storage-config storage.toml --run-id "$RUN_ID" --prepare-only
+vigilo run "$RUN_ID" status
 ```
 
 The upload ID identifies a finalized [dataset catalog entry](./ingestion.mdx).
@@ -171,7 +173,7 @@ Run status, publication progress, lease authority, and placement availability
 remain live database checks. The creation response reads final run status,
 error, and placement progress together in one database snapshot.
 
-`run status` and `run watch` expose `creation_progress.plan_status` and
+`run RUN_ID status` and `run RUN_ID watch` expose `creation_progress.plan_status` and
 `creation_progress.plan_chunk_cursor`. The cursor counts contiguous acknowledged
 chunks. It can reach the expected chunk count before indexes, gate files,
 configuration and the manifest finish; `plan_status: ready` indicates complete
@@ -260,7 +262,7 @@ SQL transactions. Exports retain the same execution/result records. Shard
 movement copies the compact references and runtime records; dataset files stay
 at their immutable storage locations.
 
-`run cancel` revokes creation authority and closes admission on partially seeded
+`run RUN_ID cancel` revokes creation authority and closes admission on partially seeded
 placements, including tombstones for shards not yet seeded. A delayed creator
 cannot reopen cancelled work. Cancellation keeps committed results and shared
 immutable dataset objects; it does not fabricate evaluator errors or delete

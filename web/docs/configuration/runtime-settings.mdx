@@ -283,7 +283,7 @@ output settings are root options. Registry and runtime commands require a databa
 URL. [Packaging and verification](../guides/publishing.mdx#verify-a-local-package)
 run locally without a database. Only `coordinator` and `worker` accept `MESSAGING_URL`.
 Wasm limits are accepted only by `worker`, `evaluator package`, `evaluator publish`, and
-`evaluator test`. Command-scoped CLI flags follow their owning command, while
+`evaluator EVALUATOR_ID test`. Command-scoped CLI flags follow their owning command, while
 environment variables supply the same command-specific settings.
 
 ```bash
@@ -468,7 +468,7 @@ table, instance, timeout, and logging limits.
 use. Workers also use a process-wide
 <GlossaryTerm term="evaluator-semaphore">evaluator semaphore</GlossaryTerm> so
 valid evaluators cannot exhaust host resources. These flags are scoped to
-`worker`, `evaluator package`, `evaluator publish`, and `evaluator test`.
+`worker`, `evaluator package`, `evaluator publish`, and `evaluator EVALUATOR_ID test`.
 
 | Flag | Environment | Default | Purpose |
 | --- | --- | ---: | --- |
@@ -609,7 +609,7 @@ are limited to `content-type`, `content-encoding` and `retry-after`, each at mos
 transfer framing but does not decompress content. Evaluators interpret the provider
 payload and can explicitly retry within their remaining allowances.
 
-The local `evaluator test` command has no worker attempt authority and cannot issue
+The local `evaluator EVALUATOR_ID test` command has no worker attempt authority and cannot issue
 HTTP requests. Networking tests use the named evaluator HTTP service test tier.
 
 ## Streamed media

@@ -201,7 +201,7 @@ impl Probe<'_> {
                     &self.cluster.config,
                     PRIMARY_ALIAS,
                     POLICY,
-                    ["run", "cancel", &run.to_string()],
+                    ["run", &run.to_string(), "cancel"],
                 )?;
             }
             Mode::Finish => {

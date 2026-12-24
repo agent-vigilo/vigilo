@@ -5,90 +5,130 @@ description: Canonical Agent Vigilo command hierarchy and routing administration
 keywords:
   - Agent Vigilo CLI
   - Vigilo commands
-  - database drain
-  - run shard move
-  - shard rebalance
+  - database placement
+  - shard routing
+  - rebalancing
 ---
 
 # CLI Reference
 
-The CLI uses singular resource groups. Database commands manage global
-execution placements, shard commands live under their owning run, and
-rebalance commands operate across runs.
+Put each identifier immediately after its resource. For example,
+`vigilo run RUN_ID shard list` lists the shards of one run and
+`vigilo run RUN_ID shard 0 show` resolves the route for shard zero.
+Commands that create or list resources omit the corresponding item ID.
+File paths, search text and state values follow the operation.
 
-Commands default to JSON output. Use
-<GlossaryTerm term="toon-output">TOON output</GlossaryTerm> for compact agent
-inspection, and keep JSON when exact standard parsing is required.
+Commands default to JSON. Use `-q -f toon` for compact
+<GlossaryTerm term="toon-output">TOON output</GlossaryTerm>.
+Root connection options precede the resource. Use `--help` on a command
+to see its flags, required inputs and limits.
+
+## Command tree
+
+Uppercase names stand for values you supply. `EVALUATOR_ID` is an exact
+`namespace/name:version`. Run, upload and rebalance operation IDs are UUIDs.
+Use a shard number from 0 through 127. Each line below starts after `vigilo`.
+The tree shows the command paths and key operands. Some commands require
+additional flags or settings in `System.toml`.
 
 ```text
-vigilo
-|-- setup
-|-- evaluator
-|   |-- list
-|   |-- package <path> --output <archive>
-|   |-- publish <path> --publisher-key <key_id> --signature <file> [--namespace <name>]
-|   |-- publisher-keys --namespace <name> <register|list|revoke|contain-compromise>
-|   |-- cleanup <once|start> [--storage-config <file>]
-|   |-- evict [--storage-config <file>]
-|   |-- show <evaluator>
-|   |-- search [query]
-|   |-- test <evaluator>
-|   |-- set-state <evaluator> <state> [--state-reason <text>]
-|   |-- restore <evaluator> --reason <text>
-|   `-- visibility-history <evaluator> [--limit <n>] [--cursor <value>]
-|-- dataset
-|   |-- upload
-|   |-- resume <upload_id>
-|   |-- status <upload_id>
-|   |-- abort <upload_id>
-|   |-- expire
-|   `-- cleanup <upload_id>
-|-- run
-|   |-- create
-|   |-- validate
-|   |-- watch <run_id>
-|   |-- status <run_id>
-|   |-- cancel <run_id>
-|   |-- results <run_id>
-|   |-- export <run_id>
-|   `-- shard
-|       |-- list <run_id>
-|       |-- show <run_id> <run_shard>
-|       |-- assign <run_id> <run_shard> --to <database>
-|       |-- move <run_id> <run_shard> --to <database>
-|       `-- abort-move <run_id> <run_shard> --from <source> --to <target>
-|-- database
-|   |-- list
-|   |-- register <alias> --database-url-env <ENV>
-|   |-- activate <alias>
-|   |-- drain <alias>
-|   `-- disable <alias>
-|-- rebalance
-|   |-- plan [--from <source>] --to <target>
-|   |-- apply <operation_id>
-|   |-- verify <operation_id>
-|   `-- cancel <operation_id>
-|-- coordinator
-|   |-- start
-|   `-- once
-`-- worker
-    |-- start
-    `-- once
+setup
+
+evaluator list
+evaluator search [QUERY]
+evaluator package DIRECTORY --output ARCHIVE
+evaluator verify ARCHIVE
+evaluator publish PATH --publisher-key KEY_ID --signature FILE
+evaluator EVALUATOR_ID show
+evaluator EVALUATOR_ID test (--input JSON | --input-file FILE)
+evaluator EVALUATOR_ID set-state STATE [--state-reason TEXT]
+evaluator EVALUATOR_ID restore --reason TEXT
+evaluator EVALUATOR_ID visibility-history
+evaluator EVALUATOR_ID collection list
+evaluator EVALUATOR_ID collection NAME show
+evaluator EVALUATOR_ID collection NAME case list
+evaluator publisher-key --namespace NAMESPACE register FILE
+evaluator publisher-key --namespace NAMESPACE list
+evaluator publisher-key KEY_ID --namespace NAMESPACE revoke
+evaluator publisher-key KEY_ID --namespace NAMESPACE contain-compromise --reason TEXT (--all-versions | --version EVALUATOR_ID ...)
+evaluator cleanup once
+evaluator cleanup start
+evaluator evict
+
+dataset limits
+dataset upload
+dataset expire
+dataset UPLOAD_ID resume
+dataset UPLOAD_ID status
+dataset UPLOAD_ID source list
+dataset UPLOAD_ID download
+dataset UPLOAD_ID abort
+dataset UPLOAD_ID cleanup
+
+run create
+run validate
+run RUN_ID watch
+run RUN_ID status
+run RUN_ID cancel
+run RUN_ID results
+run RUN_ID export
+run RUN_ID shard list
+run RUN_ID shard SHARD show
+run RUN_ID shard SHARD placement show
+run RUN_ID shard SHARD assign --to ALIAS
+run RUN_ID shard SHARD move --to ALIAS
+run RUN_ID shard SHARD abort-move --from SOURCE --to TARGET
+
+database list
+database ALIAS register --database-url-env ENV
+database ALIAS activate
+database ALIAS drain
+database ALIAS disable
+
+rebalance plan [--from SOURCE] --to TARGET
+rebalance OPERATION_ID apply
+rebalance OPERATION_ID verify
+rebalance OPERATION_ID cancel
+
+coordinator start
+coordinator once
+worker start
+worker once
 ```
+
+## Selecting resources
+
+Use `vigilo database --alias=drain disable` to disable a database named
+`drain`. Use `vigilo evaluator EVALUATOR_ID collection --name=list show`
+to inspect a collection named `list`. Supply each selector only once.
+Missing, duplicate or ambiguous selections fail with exit code 2.
+
+Use `run RUN_ID status` for a snapshot and `run RUN_ID results` for a
+summary. Use `run RUN_ID export --format jsonl` to stream evidence.
+`run RUN_ID shard SHARD placement show` returns the stored placement.
+`run RUN_ID shard SHARD show` resolves the route and reports whether
+the shard can receive work.
 
 See [Publishing Evaluators](./publishing.mdx#publisher-keys) for signing and key rotation, and the [package registry](../architecture/flows/evaluators/package-registry/index.mdx#cleanup) for registry maintenance.
 
-Registering a database creates a non-routable `provisioning` placement;
-`database activate` verifies readiness before it can receive ownership. Use
-`run shard assign` only for an empty or new shard, and use `run shard move` when
-the shard owns data. Draining a database stops new ownership but does not move
-existing shards; use `rebalance` to evacuate them before disabling it.
+Registration creates a `provisioning` placement. Use `database ALIAS activate`
+to verify readiness. Use `run RUN_ID shard SHARD assign` only for an empty
+or new shard. For a shard that owns data, use `run RUN_ID shard SHARD move`.
+Draining stops new ownership. Use `rebalance` to evacuate a draining database
+before disabling it.
 
 ## Dataset Uploads
 
-`dataset` commands own immutable dataset upload, explicit recovery, progress, and
-exact abandoned-file cleanup. See [Dataset Ingestion](/docs/architecture/case-storage/ingestion)
-for input formats, storage configuration, batching, leases, and scheduler ownership.
+Use the upload UUID from `data.id` for `UPLOAD_ID`. The logical dataset
+and dataset version have separate IDs. Use `dataset UPLOAD_ID source list`
+with `--page-size` and `--cursor` to browse files, then
+`dataset UPLOAD_ID download --source PATH --output-file FILE` to retrieve
+one file. Both commands use the configured `[services.storage.runs]` binding
+unless you specify `--storage-config FILE`. Supply the flag if no binding
+is configured.
+
+See [Dataset Ingestion](/docs/architecture/case-storage/ingestion)
+for input formats, batching, recovery, leases and cleanup.
 
 ## Run Storage
 

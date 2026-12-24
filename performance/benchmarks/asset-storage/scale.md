@@ -698,7 +698,7 @@ audit and cleanup run outside the timer. Files can be in the OS cache.
   identical bytes under different paths and recovery.
 - **Resume** stops the real CLI after an acknowledged asset batch, waits
   for the process to exit and expires only that upload's lease in the
-  disposable database. Timing starts at `dataset resume`. It excludes
+  disposable database. Timing starts at `dataset UPLOAD_ID resume`. It excludes
   earlier work and the lease wait.
 - **Transfer** uses 30,000 distinct 2 MiB files on disk. The first upload,
   exact repeat and 300 changed files share a dataset. Each runs once.

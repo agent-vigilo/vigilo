@@ -12,7 +12,7 @@ sequenceDiagram
     participant ControlDB as Control DB
     participant ExecutionDB as Execution DBs
 
-    User->>Vigilo: vigilo run export
+    User->>Vigilo: vigilo run RUN_ID export
     activate Vigilo
 
     Vigilo->>Vigilo: Validate export request

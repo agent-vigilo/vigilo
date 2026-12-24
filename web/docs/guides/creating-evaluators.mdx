@@ -94,7 +94,7 @@ Implement the current contract at `vigilo/wit/evaluator/v1.0.0/evaluator.wit`.
   required binding make the execution incomplete and withhold authoritative scores.
 - Return the registry namespace, name, and version in `output.evaluator`.
   For the example below, the identity is `acme/my-evaluator:0.1.0`. The worker
-  and `evaluator test` reject an output whose identity differs from the binding.
+  and `evaluator EVALUATOR_ID test` reject an output whose identity differs from the binding.
 - Keep invocation metadata in `output.metadata_json`.
 
 Use ABI `vigilo:evaluator@1.0.0`. When you change a published evaluator, bump
@@ -124,7 +124,7 @@ vigilo evaluator package ./evaluators/my-evaluator --release --output my-evaluat
 Test the published version with its sample input:
 
 ```bash
-vigilo evaluator test 'acme/my-evaluator:0.1.0' --input-file evaluators/my-evaluator/example-input.json
+vigilo evaluator 'acme/my-evaluator:0.1.0' test --input-file evaluators/my-evaluator/example-input.json
 ```
 
 To test a file locally, add an `assets` array at the top level of the input

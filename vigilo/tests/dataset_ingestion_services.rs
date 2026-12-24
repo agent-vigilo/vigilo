@@ -74,14 +74,16 @@ async fn success(args: &[String]) -> Result<Value> {
     Ok(serde_json::from_slice(&out.stdout)?)
 }
 fn args(op: &str, id: Option<Uuid>, source: &Path, owner: &Path) -> Vec<String> {
-    let mut a = vec!["dataset".into(), op.into()];
+    let mut a = vec!["dataset".into()];
     if op == "upload" {
+        a.push(op.into());
         if let Some(id) = id {
             a.extend(["--upload-id".into(), id.to_string()]);
         }
         a.extend(["--segment-cases".into(), "10".into()]);
     } else {
         a.push(id.unwrap().to_string());
+        a.push(op.into());
     }
     a.extend([
         "--input-file".into(),
@@ -191,7 +193,7 @@ async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
         let missing:String=sqlx::query_scalar("SELECT object_key FROM dataset_upload_objects WHERE upload_id=$1 AND kind='segment' ORDER BY range_start DESC LIMIT 1").bind(files[1]).fetch_one(&db).await?;
         client.delete_object().bucket(env("VIGILO_BLOB_TEST_BUCKET")?).key(format!("{prefix}/{missing}")).send().await?;
         let partial=root.path().join("partial.jsonl");
-        let download=output(&["dataset".into(),"download".into(),files[1].to_string(),"--storage-config".into(),config.display().to_string(),"--output-file".into(),partial.display().to_string()]).await?;
+        let download=output(&["dataset".into(),files[1].to_string(),"download".into(),"--storage-config".into(),config.display().to_string(),"--output-file".into(),partial.display().to_string()]).await?;
         ensure!(download.status.success() && partial.exists(),"delete marker masked a published segment");
         check_source_downloads(root.path(), &config, files[1]).await?;
         let mut child=command().args(args("upload",Some(id),&source,&config)).spawn()?;kill_after_progress(&db,id,&mut child).await?;
@@ -209,12 +211,12 @@ async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
         let reuse_elapsed_ms=reused_at.elapsed().as_millis();
         eprintln!("recovery_observation={}",json!({"cases":count,"input_bytes":tokio::fs::metadata(&source).await?.len(),"acknowledged_segments_before_crash":saved,"resume_elapsed_ms":resume_elapsed_ms,"reuse_elapsed_ms":reuse_elapsed_ms,"timing":"local diagnostic; includes process startup and input validation; no pre-change resume baseline"}));
         ensure!(reused["data"]["id"]==id.to_string() && reused["meta"]["reused"]==true,"unchanged dataset was uploaded again");
-        ensure!(!output(&["dataset".into(),"abort".into(),id.to_string()]).await?.status.success(),"published dataset was abortable");
+        ensure!(!output(&["dataset".into(),id.to_string(),"abort".into()]).await?.status.success(),"published dataset was abortable");
         let wrong=root.path().join("wrong.toml");tokio::fs::write(&wrong,tokio::fs::read_to_string(&config).await?.replace(&prefix,"redirected")).await?;
         ensure!(!output(&args("resume",Some(id),&source,&wrong)).await?.status.success(),"changed owner redirected an upload");
         let mut child=command().args(args("upload",Some(abandoned),&source,&config)).spawn()?;kill_after_progress(&db,abandoned,&mut child).await?;
-        success(&["dataset".into(),"abort".into(),abandoned.to_string()]).await?;
-        let cleanup=vec!["dataset".into(),"cleanup".into(),abandoned.to_string(),"--storage-config".into(),config.display().to_string(),"--limit".into(),"7".into()];
+        success(&["dataset".into(),abandoned.to_string(),"abort".into()]).await?;
+        let cleanup=vec!["dataset".into(),abandoned.to_string(),"cleanup".into(),"--storage-config".into(),config.display().to_string(),"--limit".into(),"7".into()];
         ensure!(!output(&cleanup).await?.status.success(),"cleanup skipped the stale-write quarantine");
         sqlx::query("UPDATE dataset_uploads SET cleanup_after=clock_timestamp()-interval '1 second' WHERE id=$1").bind(abandoned).execute(&db).await?;
         let appended=root.path().join("appended.jsonl");
@@ -296,8 +298,9 @@ async fn upload_scenario(db: sqlx::PgPool) -> Result<()> {
 async fn check_source_downloads(root: &Path, config: &Path, id: Uuid) -> Result<()> {
     let page = success(&[
         "dataset".into(),
-        "sources".into(),
         id.to_string(),
+        "source".into(),
+        "list".into(),
         "--storage-config".into(),
         config.display().to_string(),
     ])
@@ -312,8 +315,8 @@ async fn check_source_downloads(root: &Path, config: &Path, id: Uuid) -> Result<
     let download = |name: &str, dest: &Path| {
         [
             "dataset".into(),
-            "download".into(),
             id.to_string(),
+            "download".into(),
             "--storage-config".into(),
             config.display().to_string(),
             "--output-file".into(),
@@ -391,44 +394,47 @@ async fn editable_files(
         !output(&request("resume", first)).await?.status.success(),
         "renamed source accepted"
     );
-    let mut list = vec![
-        "dataset".into(),
-        "sources".into(),
-        first.to_string(),
-        "--storage-config".into(),
-        config.display().to_string(),
-        "--page-size".into(),
-        "1".into(),
-    ];
-    let page = success(&list).await?;
+    let list = |id: Uuid| {
+        vec![
+            "dataset".into(),
+            id.to_string(),
+            "source".into(),
+            "list".into(),
+            "--storage-config".into(),
+            config.display().to_string(),
+            "--page-size".into(),
+            "1".into(),
+        ]
+    };
+    let page = success(&list(first)).await?;
     ensure!(
         page["data"]["items"]
             == json!([{"path":"last","range_start":0,"range_end":1,"case_count":1}]),
         "first source summary changed"
     );
-    list.extend([
-        "--cursor".into(),
-        page["data"]["next"]
-            .as_str()
-            .context("missing continuation")?
-            .into(),
-    ]);
-    let page = success(&list).await?;
+    let cursor = page["data"]["next"]
+        .as_str()
+        .context("missing continuation")?;
+    let next_page = |id| {
+        let mut args = list(id);
+        args.extend(["--cursor".into(), cursor.into()]);
+        args
+    };
+    let page = success(&next_page(first)).await?;
     ensure!(
         page["data"]
             == json!({"items":[{"path":"first","range_start":1,"range_end":2,"case_count":1}],"next":null}),
         "second source summary changed"
     );
-    list[2] = second.to_string();
     ensure!(
-        !output(&list).await?.status.success(),
+        output(&next_page(second)).await?.status.code() == Some(1),
         "cursor crossed publications"
     );
     let dest = root.join("download.jsonl");
     let download = vec![
         "dataset".into(),
-        "download".into(),
         first.to_string(),
+        "download".into(),
         "--storage-config".into(),
         config.display().to_string(),
         "--output-file".into(),
@@ -473,7 +479,7 @@ async fn editable_files(
         "edit lost dataset lineage"
     );
     let mut again = download;
-    again[2] = edit.to_string();
+    again[1] = edit.to_string();
     let edited = root.join("edited.jsonl");
     *again.last_mut().unwrap() = edited.display().to_string();
     success(&again).await?;
@@ -524,8 +530,8 @@ async fn shifted_pages(
     let selected = root.path().join("shifted.jsonl");
     success(&[
         "dataset".into(),
-        "download".into(),
         inserted.to_string(),
+        "download".into(),
         "--storage-config".into(),
         config.display().to_string(),
         "--output-file".into(),
@@ -555,8 +561,8 @@ async fn shifted_pages(
         let dest = root.path().join(format!("{id}.jsonl"));
         success(&[
             "dataset".into(),
-            "download".into(),
             id.to_string(),
+            "download".into(),
             "--storage-config".into(),
             config.display().to_string(),
             "--output-file".into(),
@@ -714,8 +720,8 @@ async fn asset_publications(
     sqlx::query("UPDATE dataset_uploads SET cleanup_after=clock_timestamp()-interval '1 second' WHERE id=$1").bind(stale).execute(db).await?;
     let cleanup = output(&[
         "dataset".into(),
-        "cleanup".into(),
         stale.to_string(),
+        "cleanup".into(),
         "--storage-config".into(),
         config.display().to_string(),
         "--limit".into(),
@@ -752,8 +758,8 @@ async fn asset_publications(
     let dest = root.join("asset-export.jsonl");
     success(&[
         "dataset".into(),
-        "download".into(),
         winner.to_string(),
+        "download".into(),
         "--storage-config".into(),
         config.display().to_string(),
         "--output-file".into(),

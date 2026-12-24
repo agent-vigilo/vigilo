@@ -79,7 +79,7 @@ To publish the archive, set `DATABASE_URL` and sign it for
 ## Test
 
 ```bash
-vigilo evaluator test 'vigilo/sentiment-basic-en:0.2.0' --input-file evaluators/sentiment-basic-en/example-input.json
+vigilo evaluator 'vigilo/sentiment-basic-en:0.2.0' test --input-file evaluators/sentiment-basic-en/example-input.json
 ```
 
 This evaluator has no optional case collections and requests no case assets. The example file includes a `response` fixture with a UTF-8 `body`, optional

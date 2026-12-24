@@ -31,7 +31,7 @@ registry operator registers its public half in the namespace that will own the
 evaluator. Supply one PEM `PUBLIC KEY` block.
 
 ```bash
-vigilo evaluator publisher-keys --namespace acme register publisher-public.pem
+vigilo evaluator publisher-key --namespace acme register publisher-public.pem
 ```
 
 Set `KEY_ID` in your signing shell to the `data.key_id` returned by that
@@ -142,8 +142,8 @@ committing a new version. For a presigned upload, supply the detached signature
 to `finish_upload`. To inspect and exercise the published version, run:
 
 ```bash
-vigilo evaluator show 'acme/my-evaluator:0.1.0'
-vigilo evaluator test 'acme/my-evaluator:0.1.0' --input-file evaluators/my-evaluator/example-input.json
+vigilo evaluator 'acme/my-evaluator:0.1.0' show
+vigilo evaluator 'acme/my-evaluator:0.1.0' test --input-file evaluators/my-evaluator/example-input.json
 ```
 
 For library callers, pass `PreparedPackage::archive_blake3()` and the
@@ -235,9 +235,9 @@ someone reviewing the change can tell why the version disappeared.
 
 ```bash
 id=acme/my-evaluator:0.1.0
-vigilo evaluator set-state "$id" removed --state-reason "Review scoring thresholds"
-vigilo evaluator visibility-history "$id" --limit 10
-vigilo evaluator restore "$id" --reason "Threshold review complete"
+vigilo evaluator "$id" set-state removed --state-reason "Review scoring thresholds"
+vigilo evaluator "$id" visibility-history --limit 10
+vigilo evaluator "$id" restore --reason "Threshold review complete"
 ```
 
 A hidden version disappears from search, direct lookup and package downloads.
@@ -263,8 +263,8 @@ Register the replacement key in the same namespace and switch your publisher
 to its fingerprint. Once the replacement is in use, revoke the old fingerprint.
 
 ```bash
-vigilo evaluator publisher-keys --namespace acme list
-vigilo evaluator publisher-keys --namespace acme revoke "$OLD_KEY_ID"
+vigilo evaluator publisher-key --namespace acme list
+vigilo evaluator publisher-key "$OLD_KEY_ID" --namespace acme revoke
 ```
 
 The list includes revoked keys. Pass its `next` fingerprint to `list --after`
@@ -275,7 +275,7 @@ Use `contain-compromise` for a suspected or confirmed key compromise. It
 revokes the key and disables affected versions for new runs in one transaction.
 
 ```bash
-vigilo evaluator publisher-keys --namespace acme contain-compromise "$KEY_ID" \
+vigilo evaluator publisher-key "$KEY_ID" --namespace acme contain-compromise \
   --all-versions --reason "Publisher key compromise"
 ```
 

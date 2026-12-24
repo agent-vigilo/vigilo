@@ -11,8 +11,8 @@ After installing the signed collection with `vigilo setup`, run these commands
 from the repository root with your registry configured.
 
 ```bash
-vigilo evaluator test 'vigilo/image-exact:0.1.0' --input-file evaluators/image-exact/example-input.json
-vigilo evaluator test 'vigilo/image-exact:0.1.0' --input-file evaluators/image-exact/example-mismatch.json
+vigilo evaluator 'vigilo/image-exact:0.1.0' test --input-file evaluators/image-exact/example-input.json
+vigilo evaluator 'vigilo/image-exact:0.1.0' test --input-file evaluators/image-exact/example-mismatch.json
 ```
 
 The first returns binary `true`. The second turns the image the wrong way

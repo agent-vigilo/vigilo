@@ -342,8 +342,8 @@ var to every Vigilo process, registering it, and then activating it:
 ```bash
 export VIGILO_SHARD_001_DATABASE_URL=postgres://...
 DATABASE_URL="$VIGILO_SHARD_001_DATABASE_URL" vigilo setup --skip-evaluators
-vigilo database register shard_001 --database-url-env VIGILO_SHARD_001_DATABASE_URL
-vigilo database activate shard_001
+vigilo database shard_001 register --database-url-env VIGILO_SHARD_001_DATABASE_URL
+vigilo database shard_001 activate
 ```
 
 Registration creates a non-routable `provisioning` catalog row. Activation is
@@ -407,10 +407,10 @@ stateDiagram-v2
     state "Draining<br/>serves existing ownership only" as draining
     state "Disabled<br/>serves no runtime work" as disabled
 
-    [*] --> provisioning: database register
-    provisioning --> active: database activate<br/>readiness verified
-    active --> draining: database drain
-    draining --> disabled: database disable
+    [*] --> provisioning: database ALIAS register
+    provisioning --> active: database ALIAS activate<br/>readiness verified
+    active --> draining: database ALIAS drain
+    draining --> disabled: database ALIAS disable
 ```
 
 | Database status | New run shard | Assignment or move target | Existing owned shard |
@@ -435,16 +435,16 @@ To evacuate a shard-only placement:
 
 ```text
 # First deploy an active default/target alias to every relevant process.
-vigilo database drain shard_001
+vigilo database shard_001 drain
 vigilo rebalance plan --from shard_001 --to shard_002 --max-items 100
-vigilo rebalance apply <operation_id> --max-items 25
-vigilo rebalance verify <operation_id> --max-items 25
-vigilo database disable shard_001
+vigilo rebalance OPERATION_ID apply --max-items 25
+vigilo rebalance OPERATION_ID verify --max-items 25
+vigilo database shard_001 disable
 ```
 
-`database drain` is idempotent and refuses the control-capable placement.
+`database ALIAS drain` is idempotent and refuses the control-capable placement.
 After it succeeds, existing routes continue normally while rebalance evacuates
-them. `database disable` requires the placement to be draining and have zero
+them. `database ALIAS disable` requires the placement to be draining and have zero
 owned shard routes, zero creating-run references, zero unfinished rebalance
 items, and zero pending outbox deliveries. It is also idempotent. Keep the
 placement database and its URL environment variable available until disable
@@ -454,11 +454,15 @@ Inspect routing metadata:
 
 ```text
 vigilo database list
-vigilo run shard list <run_id>
-vigilo run shard show <run_id> <run_shard>
+vigilo run RUN_ID shard list
+vigilo run RUN_ID shard SHARD placement show
+vigilo run RUN_ID shard SHARD show
 ```
 
-`vigilo run shard show` reports the database alias, placement statuses,
+Use `placement show` to read the control database's stored placement in
+`data.shard_placement`. Use `show` to resolve the execution route.
+
+`vigilo run RUN_ID shard SHARD show` reports the database alias, placement statuses,
 `move_target_database_alias`, `route_version`, `database_url_env`, env-var
 availability, and whether the route is `dispatchable`, `read_only`, or
 `blocked`. An active move also reports its operation ID, phase, completed page
@@ -494,12 +498,12 @@ for publication, resource bounds, and cleanup ownership.
 
 ## Moving A Run Shard
 
-Use shard move for a specific `run_id + run_shard`:
+To move one shard, select its run and shard number.
 
 ```text
-vigilo run shard move <run_id> <run_shard> --to <alias> --dry-run
-vigilo run shard move <run_id> <run_shard> --to <alias>
-vigilo run shard move <run_id> <run_shard> --to <alias> --verify-only
+vigilo run RUN_ID shard SHARD move --to ALIAS --dry-run
+vigilo run RUN_ID shard SHARD move --to ALIAS
+vigilo run RUN_ID shard SHARD move --to ALIAS --verify-only
 ```
 
 Routes are immutable while their run is `creating`; move and direct placement
@@ -652,15 +656,15 @@ Use rebalance operations when adding capacity or draining a placement:
 ```text
 vigilo rebalance plan --to shard_001 --max-items 100
 vigilo rebalance plan --from primary --to shard_001 --max-items 100
-vigilo rebalance apply <operation_id> --max-items 25 --lease-seconds 300
-vigilo rebalance verify <operation_id> --max-items 25
-vigilo rebalance cancel <operation_id>
+vigilo rebalance OPERATION_ID apply --max-items 25 --lease-seconds 300
+vigilo rebalance OPERATION_ID verify --max-items 25
+vigilo rebalance OPERATION_ID cancel
 ```
 
 A rebalance plan records one item per targeted `run_id + run_shard` in the
 control database.
 CLI apply is resumable and caps the number of items per invocation. The
-`rebalance apply` process atomically claims
+`rebalance OPERATION_ID apply` process atomically claims
 one item immediately before processing it, completes that item's single-shard
 move, and then selects another item. Multiple apply processes can work on the
 same plan because their item claims do not overlap. Only pending items or

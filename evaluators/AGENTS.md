@@ -31,7 +31,7 @@ These rules add to the root guidance for crates under `evaluators/`.
 ## Verification
 
 - Build for `wasm32-wasip2` and validate the component with
-  `vigilo evaluator test` using `--input` or `--input-file`.
+  `vigilo evaluator EVALUATOR_ID test` using `--input` or `--input-file`.
 - Bump the evaluator version before publishing a changed contract shape.
 
 ## References

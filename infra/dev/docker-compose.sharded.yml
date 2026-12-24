@@ -80,7 +80,7 @@ services:
     image: rust:latest
     working_dir: /workspace
     command:
-      ["cargo", "run", "-p", "vigilo", "--", "database", "activate", "shard_001"]
+      ["cargo", "run", "-p", "vigilo", "--", "database", "shard_001", "activate"]
     environment:
       DATABASE_URL: ${VIGILO_CONTAINER_DATABASE_URL:-postgresql://postgres:password@postgres:5432/agent_vigilo}
       VIGILO_SHARD_001_DATABASE_URL: ${VIGILO_CONTAINER_SHARD_001_DATABASE_URL:-postgresql://postgres:password@postgres-shard-001:5432/agent_vigilo}

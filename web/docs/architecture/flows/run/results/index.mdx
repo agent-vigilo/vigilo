@@ -4,7 +4,7 @@ sidebar_label: Results
 sidebar_position: 6
 description: Flow diagrams for reading persisted Agent Vigilo run results after evaluator execution.
 keywords:
-  - vigilo run results
+  - vigilo run RUN_ID results
   - evaluation results flow
   - AI evaluation output
   - evaluator result records
@@ -17,7 +17,7 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 # Results
 
-Use `vigilo run results RUN_ID` to see the available aggregate counts and
+Use `vigilo run RUN_ID results` to see the available aggregate counts and
 scores. Read `data.results.scorecard` for per-gate coverage, scores, error
 and abstention rates, and failure reasons. This field is null until a scorecard
 is published and visible. A missing execution has no numeric score.

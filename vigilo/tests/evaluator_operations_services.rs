@@ -475,7 +475,7 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
         .publish(signer.attach(client.prepare_package(package.as_slice(), &cancel).await?)?)
         .await?;
     let id = EvaluatorId::parse("fixture/http-request:0.1.0")?;
-    let show = cli(&pool, &["evaluator", "show", &id.to_string()]).await?;
+    let show = cli(&pool, &["evaluator", &id.to_string(), "show"]).await?;
     ensure!(
         show["data"] == serde_json::to_value(&published.evaluator)?,
         "inspection JSON changed"
@@ -484,7 +484,7 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
     let raw=json!({"run_id":"fixture","execution_id":"fixture","attempt_id":"fixture","case":{"id":"case","task_type":"text","input":{}},"actual":{},"evaluator_config":[]}).to_string();
     let tested = cli(
         &pool,
-        &["evaluator", "test", &id.to_string(), "--input", &raw],
+        &["evaluator", &id.to_string(), "test", "--input", &raw],
     )
     .await?;
     ensure!(
@@ -496,8 +496,8 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
             &pool,
             &[
                 "evaluator",
-                "set-state",
                 &id.to_string(),
+                "set-state",
                 "yanked",
                 "--state-reason",
                 "withdrawn"
@@ -513,7 +513,7 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
     );
     let address = id.to_string();
     assert!(
-        cli(&pool, &["evaluator", "set-state", &address, "removed"])
+        cli(&pool, &["evaluator", &address, "set-state", "removed"])
             .await
             .is_err()
     );
@@ -521,26 +521,26 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
         &pool,
         &[
             "evaluator",
-            "set-state",
             &address,
+            "set-state",
             "removed",
             "--state-reason",
             "withdraw",
         ],
     )
     .await?;
-    assert!(cli(&pool, &["evaluator", "show", &address]).await.is_err());
+    assert!(cli(&pool, &["evaluator", &address, "show"]).await.is_err());
     assert!(client.test(&id, input(json!([])), &cancel).await.is_err());
     let replay = signer.attach(client.prepare_package(package.as_slice(), &cancel).await?)?;
     assert!(client.publish(replay).await.is_err());
     cli(
         &pool,
-        &["evaluator", "restore", &address, "--reason", "approved"],
+        &["evaluator", &address, "restore", "--reason", "approved"],
     )
     .await?;
     let events = cli(
         &pool,
-        &["evaluator", "visibility-history", &address, "--limit", "1"],
+        &["evaluator", &address, "visibility-history", "--limit", "1"],
     )
     .await?;
     assert_eq!(events["data"][0]["reason"], "approved");
@@ -549,8 +549,8 @@ async fn cli_payloads_and_large_search_limits_match_library_metadata(pool: PgPoo
         &pool,
         &[
             "evaluator",
-            "visibility-history",
             &address,
+            "visibility-history",
             "--cursor",
             cursor,
         ],

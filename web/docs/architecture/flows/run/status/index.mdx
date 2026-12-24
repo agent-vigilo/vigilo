@@ -4,7 +4,7 @@ sidebar_label: Status
 sidebar_position: 4
 description: Flow diagrams for reading the current status and gate outcome of an Agent Vigilo evaluation run.
 keywords:
-  - vigilo run status
+  - vigilo run RUN_ID status
   - evaluation run status
   - gate status flow
   - AI evaluation result status
@@ -17,7 +17,7 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 # Status
 
-Use `vigilo run status RUN_ID` for one snapshot. Read `data.status` for the
+Use `vigilo run RUN_ID status` for one snapshot. Read `data.status` for the
 run lifecycle and `data.gate_status` for the policy outcome. A completed run
 can have a failed gate. For CI, [watch the run](../watch/index.mdx) to obtain
 an exit status that reflects the gate.

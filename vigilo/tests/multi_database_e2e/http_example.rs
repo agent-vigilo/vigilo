@@ -77,7 +77,7 @@ server.serve_forever()",
         &fixture.config,
         PRIMARY_ALIAS,
         "single-default",
-        ["run", "results", &run.to_string()],
+        ["run", &run.to_string(), "results"],
     )?;
     assert_eq!(results["data"]["results"]["status_counts"]["passed"], 2);
 

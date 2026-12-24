@@ -18,6 +18,15 @@ Cancellation, terminal reads, exports, shard movement, rebalance, and logical
 placement workloads add routed database clones only when their selected tuple
 requires them. Their setup remains outside the measured process boundary.
 
+Service workloads selected by `run` or `compare` require the
+`cli.resource-first.v1` capability on each
+snapshot. `cargo perf build` probes publisher-key registration, database
+activation, run export, shard movement and rebalance before recording it.
+If either build lacks this capability, the harness stops before provisioning
+services. Build a fresh snapshot in a separate directory. The startup workload
+only requires the root help command. The asset scale matrix takes a binary
+directly and checks `dataset UPLOAD_ID resume` before provisioning services.
+
 ## Module Overview
 
 - `build` snapshots the release executable and workspace-independent setup

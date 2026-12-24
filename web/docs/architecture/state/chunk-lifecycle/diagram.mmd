@@ -20,7 +20,7 @@ flowchart TD
     Completed[Chunk completed]
     ReleaseGuard{Still leased by same worker?}
     Requeued[Chunk pending for retry]
-    Cancel([run cancel])
+    Cancel([run RUN_ID cancel])
     Cancelled[Chunk cancelled]
     Failed[Chunk failed]
     Noop[No transition]

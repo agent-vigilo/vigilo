@@ -212,7 +212,7 @@ under the run creation lease. See
 ## Results summary operations
 
 `operations::Client::run_results(run_id)` and `HostedUser::run_results(run_id)`
-return the same typed `RunResults` projection used by `vigilo run results`.
+return the same typed `RunResults` projection used by `vigilo run RUN_ID results`.
 `UserClient::run_results(context, run_id)` supports explicit caller-bound reads
 with fixed database bindings. These operations return values; interfaces own output
 formatting, HTTP responses and delivery.

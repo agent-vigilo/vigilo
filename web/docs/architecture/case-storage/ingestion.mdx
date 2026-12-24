@@ -24,8 +24,10 @@ bytes, source fields, indexes, and the dataset manifest.
 ```bash
 vigilo dataset upload --input-file dataset.jsonl --input-format jsonl \
   --storage-config storage.toml --segment-cases 100 --segment-bytes 8388608
-vigilo dataset status <upload-id>
-vigilo dataset resume <upload-id> --input-file dataset.jsonl --input-format jsonl \
+
+# Set UPLOAD_ID to the UUID returned by the upload.
+vigilo dataset "$UPLOAD_ID" status
+vigilo dataset "$UPLOAD_ID" resume --input-file dataset.jsonl --input-format jsonl \
   --storage-config storage.toml
 ```
 
@@ -104,7 +106,7 @@ the losing upload is aborted. Start a fresh upload to use the newer catalog.
 ## Download for Editing
 
 ```bash
-vigilo dataset download <upload-id> --storage-config storage.toml --output-file edit.jsonl
+vigilo dataset "$UPLOAD_ID" download --storage-config storage.toml --output-file edit.jsonl
 vigilo dataset upload --input-file edit.jsonl --input-format jsonl --storage-config storage.toml
 ```
 
@@ -120,8 +122,8 @@ For a dataset published with [`cases.files`](../../configuration/dataset-format.
 list the original paths and choose one to edit.
 
 ```bash
-vigilo dataset sources "$UPLOAD_ID" --storage-config storage.toml --page-size 10
-vigilo dataset download "$UPLOAD_ID" --storage-config storage.toml \
+vigilo dataset "$UPLOAD_ID" source list --storage-config storage.toml --page-size 10
+vigilo dataset "$UPLOAD_ID" download --storage-config storage.toml \
   --source cases/refunds.jsonl --output-file refunds-edit.jsonl
 ```
 
@@ -362,9 +364,9 @@ completion.
 ## Expiry and Cleanup
 
 ```bash
-vigilo dataset abort <upload-id>
+vigilo dataset "$UPLOAD_ID" abort
 vigilo dataset expire
-vigilo dataset cleanup <upload-id> --storage-config storage.toml --limit 100
+vigilo dataset "$UPLOAD_ID" cleanup --storage-config storage.toml --limit 100
 ```
 
 A scheduler invokes `expire` and repeats `cleanup` for eligible upload IDs.

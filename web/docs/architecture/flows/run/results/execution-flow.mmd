@@ -13,7 +13,7 @@ sequenceDiagram
     participant ExecutionDB as Execution DBs
 
     alt CLI results
-        User->>Vigilo: vigilo run results
+        User->>Vigilo: vigilo run RUN_ID results
         activate Vigilo
 
         Vigilo->>Vigilo: Validate run id

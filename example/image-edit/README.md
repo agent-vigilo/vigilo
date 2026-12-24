@@ -26,8 +26,8 @@ Use `data.id` from the upload for `UPLOAD_ID`, then `data.run_id` from creation 
 
 ```sh
 cargo run --locked -p vigilo -- run create --profile-file example/image-edit/profile.yaml --dataset-upload-id UPLOAD_ID
-cargo run --locked -p vigilo -- run watch RUN_ID --timeout-seconds 900
-cargo run --locked -p vigilo -- run results RUN_ID
+cargo run --locked -p vigilo -- run RUN_ID watch --timeout-seconds 900
+cargo run --locked -p vigilo -- run RUN_ID results
 ```
 
 Expect one passing execution and a passing gate. To see a failure without

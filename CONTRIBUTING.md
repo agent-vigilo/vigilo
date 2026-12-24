@@ -28,6 +28,7 @@ Run the service-free tier with:
 
 ```bash
 cargo test --workspace --locked --lib --bins
+cargo test -p vigilo --locked --test cli_grammar
 ```
 
 The repository-local performance harness is a separate opt-in workflow. Its
@@ -253,6 +254,7 @@ environment variables required by each tier:
 ```bash
 cargo llvm-cov clean --workspace
 cargo llvm-cov --no-report --workspace --locked --lib --bins
+cargo llvm-cov --no-report -p vigilo --locked --test cli_grammar
 cargo llvm-cov run --no-report -p xtask --locked -- perf check
 cargo llvm-cov --no-report -p xtask --locked --features performance-services --test performance_services -- --nocapture
 cargo llvm-cov --no-report -p vigilo --locked --features blob-storage-services --test blob_storage_services -- --nocapture

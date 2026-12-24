@@ -668,7 +668,7 @@ async fn polling_recovers_lost_receipts_and_settles_without_remote_cancellation(
         &fixture.config,
         SHARD_ALIAS,
         "single-default",
-        ["run", "cancel", &run.to_string()],
+        ["run", &run.to_string(), "cancel"],
     )?;
     assert_eq!(
         run_chunk_status_count(&fixture.shard, run, "cancelled").await?,

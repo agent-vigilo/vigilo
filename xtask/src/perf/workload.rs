@@ -2540,7 +2540,7 @@ fn sign_frozen_evaluator(
             database_url,
             [
                 "evaluator".into(),
-                "publisher-keys".into(),
+                "publisher-key".into(),
                 "--namespace".into(),
                 "vigilo".into(),
                 "register".into(),
@@ -2595,8 +2595,8 @@ fn database_register_args(database_url: &str, alias: &str, env_key: &str) -> Vec
         database_url,
         [
             "database".into(),
-            "register".into(),
             alias.into(),
+            "register".into(),
             "--database-url-env".into(),
             env_key.into(),
         ],
@@ -2606,7 +2606,7 @@ fn database_register_args(database_url: &str, alias: &str, env_key: &str) -> Vec
 fn database_activate_args(database_url: &str, alias: &str) -> Vec<String> {
     base_args(
         database_url,
-        ["database".into(), "activate".into(), alias.into()],
+        ["database".into(), alias.into(), "activate".into()],
     )
 }
 
@@ -2620,10 +2620,10 @@ fn shard_assign_args(
         database_url,
         [
             "run".into(),
-            "shard".into(),
-            "assign".into(),
             run_id.into(),
+            "shard".into(),
             run_shard.to_string(),
+            "assign".into(),
             "--to".into(),
             target.into(),
         ],
@@ -2633,7 +2633,7 @@ fn shard_assign_args(
 fn run_admin_args(database_url: &str, operation: &str, run_id: &str) -> Vec<String> {
     base_args(
         database_url,
-        ["run".into(), operation.into(), run_id.into()],
+        ["run".into(), run_id.into(), operation.into()],
     )
 }
 
@@ -2645,8 +2645,8 @@ fn read_args(database_url: &str, run_id: &str, shape: ReadShape) -> Vec<String> 
             database_url,
             [
                 "run".into(),
-                "export".into(),
                 run_id.into(),
+                "export".into(),
                 "--format".into(),
                 match format {
                     ExportFormat::Json => "json".into(),
@@ -2664,11 +2664,12 @@ fn shard_move_args(database_url: &str, run_id: &str, target: &str) -> Vec<String
     base_args(
         database_url,
         [
-            "shard".into(),
-            "move".into(),
+            "run".into(),
             run_id.into(),
+            "shard".into(),
             "0".into(),
-            "--alias".into(),
+            "move".into(),
+            "--to".into(),
             target.into(),
         ],
     )
@@ -2695,8 +2696,8 @@ fn rebalance_apply_args(database_url: &str, operation_id: &str, shards: usize) -
         database_url,
         [
             "rebalance".into(),
-            "apply".into(),
             operation_id.into(),
+            "apply".into(),
             "--max-items".into(),
             shards.to_string(),
         ],
@@ -2708,8 +2709,8 @@ fn rebalance_verify_args(database_url: &str, operation_id: &str, shards: usize) 
         database_url,
         [
             "rebalance".into(),
-            "verify".into(),
             operation_id.into(),
+            "verify".into(),
             "--max-items".into(),
             shards.to_string(),
         ],
@@ -4767,6 +4768,63 @@ mod tests {
         assert!(parse_move_tuple("rows-999-payload-1024").is_err());
         assert!(parse_move_tuple("rows-4-payload-4194304").is_err());
         assert!(parse_rebalance_tuple("shards-9").is_err());
+    }
+
+    #[test]
+    fn administration_selects_resources_before_actions() {
+        let check = |args: Vec<String>, path: &[&str]| {
+            let expected: Vec<_> = ["--database-url", "db", "-q", "-f", "json"]
+                .into_iter()
+                .chain(path.iter().copied())
+                .collect();
+            assert_eq!(args, expected);
+        };
+        check(
+            database_register_args("db", "east", "DB_EAST"),
+            &[
+                "database",
+                "east",
+                "register",
+                "--database-url-env",
+                "DB_EAST",
+            ],
+        );
+        check(
+            database_activate_args("db", "east"),
+            &["database", "east", "activate"],
+        );
+        check(
+            shard_assign_args("db", "id", 1, "east"),
+            &["run", "id", "shard", "1", "assign", "--to", "east"],
+        );
+        check(
+            shard_move_args("db", "id", "east"),
+            &["run", "id", "shard", "0", "move", "--to", "east"],
+        );
+        for action in ["status", "results", "cancel"] {
+            check(run_admin_args("db", action, "id"), &["run", "id", action]);
+        }
+        let shape = parse_read_tuple("jsonl-executions-251-routes-2").unwrap();
+        check(
+            read_args("db", "id", shape),
+            &[
+                "run",
+                "id",
+                "export",
+                "--format",
+                "jsonl",
+                "--batch-size",
+                "250",
+            ],
+        );
+        check(
+            rebalance_apply_args("db", "id", 2),
+            &["rebalance", "id", "apply", "--max-items", "2"],
+        );
+        check(
+            rebalance_verify_args("db", "id", 2),
+            &["rebalance", "id", "verify", "--max-items", "2"],
+        );
     }
 
     #[test]

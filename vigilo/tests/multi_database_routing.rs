@@ -68,10 +68,26 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
         shard_placement_alias(&primary, default_run_id, 0).await?,
         PRIMARY_ALIAS
     );
+    let stored = run_vigilo(
+        &config,
+        PRIMARY_ALIAS,
+        [
+            "run",
+            &default_run_id.to_string(),
+            "shard",
+            "0",
+            "placement",
+            "show",
+        ],
+    )?;
+    let placement = &stored["data"]["shard_placement"];
+    assert_eq!(placement["database_alias"], PRIMARY_ALIAS);
+    assert_eq!(placement["run_id"], default_run_id.to_string());
+    assert_eq!(placement["run_shard"], 0);
     let default_route = run_vigilo(
         &config,
         PRIMARY_ALIAS,
-        ["shard", "route", &default_run_id.to_string(), "0"],
+        ["run", &default_run_id.to_string(), "shard", "0", "show"],
     )?;
     assert_eq!(
         default_route["data"]["database_alias"].as_str(),
@@ -96,11 +112,12 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
         &config,
         PRIMARY_ALIAS,
         [
-            "shard",
-            "move",
+            "run",
             &default_run_id.to_string(),
+            "shard",
             "0",
-            "--alias",
+            "move",
+            "--to",
             SHARD_ALIAS,
         ],
     )?;
@@ -122,7 +139,7 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
     let moved_default_route = run_vigilo(
         &config,
         PRIMARY_ALIAS,
-        ["shard", "route", &default_run_id.to_string(), "0"],
+        ["run", &default_run_id.to_string(), "shard", "0", "show"],
     )?;
     assert_eq!(
         moved_default_route["data"]["database_alias"].as_str(),
@@ -138,11 +155,12 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
         &config,
         PRIMARY_ALIAS,
         [
-            "shard",
-            "move",
+            "run",
             &default_run_id.to_string(),
+            "shard",
             "0",
-            "--alias",
+            "move",
+            "--to",
             PRIMARY_ALIAS,
         ],
     )?;
@@ -171,7 +189,7 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
     let routed_route = run_vigilo(
         &config,
         SHARD_ALIAS,
-        ["shard", "route", &routed_run_id.to_string(), "1"],
+        ["run", &routed_run_id.to_string(), "shard", "1", "show"],
     )?;
     assert_eq!(
         routed_route["data"]["database_alias"].as_str(),
@@ -193,7 +211,7 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
     let cancel_payload = run_vigilo(
         &config,
         SHARD_ALIAS,
-        ["run", "cancel", &cancelled_run_id.to_string()],
+        ["run", &cancelled_run_id.to_string(), "cancel"],
     )?;
     assert_eq!(cancel_payload["data"]["status"].as_str(), Some("cancelled"));
     assert_eq!(cancel_payload["meta"]["cancelled"], true);
@@ -241,7 +259,6 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
         &config,
         PRIMARY_ALIAS,
         [
-            "shard",
             "rebalance",
             "plan",
             "--from",
@@ -262,10 +279,9 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
         &config,
         PRIMARY_ALIAS,
         [
-            "shard",
             "rebalance",
-            "apply",
             rebalance_operation_id,
+            "apply",
             "--max-items",
             "1",
         ],
@@ -280,10 +296,9 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
         &config,
         PRIMARY_ALIAS,
         [
-            "shard",
             "rebalance",
-            "apply",
             rebalance_operation_id,
+            "apply",
             "--max-items",
             "5",
         ],
@@ -301,10 +316,9 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
         &config,
         PRIMARY_ALIAS,
         [
-            "shard",
             "rebalance",
-            "verify",
             rebalance_operation_id,
+            "verify",
             "--max-items",
             "2",
         ],
@@ -316,11 +330,12 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
         &config,
         PRIMARY_ALIAS,
         [
-            "shard",
-            "move",
+            "run",
             &routed_run_id.to_string(),
+            "shard",
             "0",
-            "--alias",
+            "move",
+            "--to",
             PRIMARY_ALIAS,
         ],
     )?;
@@ -336,7 +351,7 @@ async fn multi_database_routing_flow() -> anyhow::Result<()> {
     let moved_route = run_vigilo(
         &config,
         PRIMARY_ALIAS,
-        ["shard", "route", &routed_run_id.to_string(), "0"],
+        ["run", &routed_run_id.to_string(), "shard", "0", "show"],
     )?;
     assert_eq!(
         moved_route["data"]["database_alias"].as_str(),
@@ -369,11 +384,12 @@ async fn shard_move_replays_cross_database_updates_and_deletes() -> anyhow::Resu
         &config,
         PRIMARY_ALIAS,
         [
-            "shard",
-            "move",
+            "run",
             &run_id.to_string(),
+            "shard",
             "0",
-            "--alias",
+            "move",
+            "--to",
             SHARD_ALIAS,
         ],
     )?;
@@ -412,11 +428,12 @@ async fn shard_move_replays_cross_database_updates_and_deletes() -> anyhow::Resu
             &config,
             PRIMARY_ALIAS,
             [
-                "shard",
-                "move",
+                "run",
                 &run_id.to_string(),
+                "shard",
                 "0",
-                "--alias",
+                "move",
+                "--to",
                 SHARD_ALIAS,
             ],
         )?;
@@ -441,11 +458,12 @@ async fn shard_move_replays_cross_database_updates_and_deletes() -> anyhow::Resu
         &config,
         PRIMARY_ALIAS,
         [
-            "shard",
-            "move",
+            "run",
             &run_id.to_string(),
+            "shard",
             "0",
-            "--alias",
+            "move",
+            "--to",
             SHARD_ALIAS,
         ],
     )?;
@@ -490,11 +508,12 @@ async fn shard_move_replays_cross_database_updates_and_deletes() -> anyhow::Resu
         &config,
         PRIMARY_ALIAS,
         [
-            "shard",
-            "move",
+            "run",
             &run_id.to_string(),
+            "shard",
             "0",
-            "--alias",
+            "move",
+            "--to",
             SHARD_ALIAS,
         ],
     )?;
@@ -755,7 +774,7 @@ async fn library_rebalance_shares_budget_and_resumes_exclusive_claims() -> anyho
     let cli_resume = run_vigilo(
         &config,
         PRIMARY_ALIAS,
-        ["rebalance", "apply", &operation, "--max-items", "1"],
+        ["rebalance", &operation, "apply", "--max-items", "1"],
     )?;
     assert_eq!(
         cli_resume["data"]["items"][0]["run_id"],

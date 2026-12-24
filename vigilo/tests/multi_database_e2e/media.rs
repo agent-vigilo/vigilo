@@ -106,8 +106,8 @@ async fn raw_media_scores_and_retains_verified_objects() -> anyhow::Result<()> {
         "single-default",
         [
             "evaluator",
-            "test",
             "fixture/case-asset:0.1.0",
+            "test",
             "--input",
             &input,
         ],
@@ -423,7 +423,7 @@ async fn verify_hidden_release_recovery(
             &cluster.config,
             PRIMARY_ALIAS,
             "single-default",
-            ["run", "results", &run.to_string()],
+            ["run", &run.to_string(), "results"],
         )
     };
     let results = read()?;
@@ -576,11 +576,12 @@ async fn verify_storage_transfer(
         PRIMARY_ALIAS,
         "single-default",
         [
-            "shard",
-            "move",
+            "run",
             &run.to_string(),
+            "shard",
             &shard.to_string(),
-            "--alias",
+            "move",
+            "--to",
             SHARD_ALIAS,
         ],
     )?;

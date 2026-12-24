@@ -288,7 +288,7 @@ def rehearse(root, config, backing):
     signed = json.loads(received)["evaluators"]
     require(signed == [entry] and release.blake3_digest(archive) == entry["archive_blake3"],
             "wrong signed evaluator")
-    key = json.loads(cli("evaluator", "publisher-keys", "--namespace", "vigilo",
+    key = json.loads(cli("evaluator", "publisher-key", "--namespace", "vigilo",
                          "register", root / "public.pem"))["data"]["key_id"]
     args = ("evaluator", "publish", archive, "--namespace", "vigilo", "--publisher-key", key,
             "--signature", root / "publication.sig")
@@ -297,8 +297,8 @@ def rehearse(root, config, backing):
     (root / "publication.sig").write_bytes(detached)
     cli(*args)
     cli(*args)
-    cli("evaluator", "show", identity)
-    result = cli("evaluator", "test", identity, "--input-file", source / "example-input.json")
+    cli("evaluator", identity, "show")
+    result = cli("evaluator", identity, "test", "--input-file", source / "example-input.json")
     tested = json.loads(result)["data"]
     require((tested["namespace"], tested["name"], tested["version"]) == ("vigilo", name, version),
             "wrong evaluator identity")

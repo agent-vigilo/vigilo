@@ -4,7 +4,7 @@ sidebar_label: Show
 sidebar_position: 2
 description: Flow diagrams for loading and displaying one evaluator registry record in Agent Vigilo.
 keywords:
-  - vigilo evaluator show
+  - vigilo evaluator EVALUATOR_ID show
   - evaluator detail flow
   - evaluator registry lookup
   - evaluator metadata view
@@ -17,7 +17,7 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 # Show
 
-How `vigilo evaluator show` resolves a fully qualified evaluator identifier and returns evaluator details.
+How `vigilo evaluator EVALUATOR_ID show` resolves a fully qualified evaluator identifier and returns evaluator details.
 
 Inspection uses one bounded metadata query and returns no Wasm bytes. Missing
 and inaccessible versions return no descriptor. Metadata over 8 MiB is rejected

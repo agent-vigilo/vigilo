@@ -49,6 +49,9 @@ use super::{
     },
 };
 
+/// Service fixtures register publisher keys and use resource-first operations.
+pub(super) const RESOURCE_CLI: &str = "cli.resource-first.v1";
+
 const EVALUATOR_METADATA_CACHE: &str = "target/.rustc_info.json";
 
 /// CLI arguments for creating a release build snapshot.
@@ -281,6 +284,7 @@ fn materialize_standalone_metadata(crate_root: &Path) -> Result<()> {
 
 /// Probes supported CLI boundaries and returns the capabilities recorded in the snapshot.
 fn verify_capabilities(executable: &Path) -> Result<Vec<String>> {
+    const ID: &str = "00000000-0000-4000-8000-000000000001";
     verify_help(executable, &["--help"], &["Usage:", "Commands:"])?;
     verify_help(
         executable,
@@ -297,13 +301,35 @@ fn verify_capabilities(executable: &Path) -> Result<Vec<String>> {
     )?;
     verify_help(
         executable,
-        &["run", "export", "--help"],
-        &["batch-size", "format"],
+        &[
+            "evaluator",
+            "publisher-key",
+            "--namespace",
+            "vigilo",
+            "register",
+            "--help",
+        ],
+        &["publisher-key", "register", "PUBLIC_KEY"],
     )?;
     verify_help(
         executable,
-        &["shard", "move", "--help"],
-        &["--alias", "RUN_SHARD"],
+        &["database", "perf_01", "activate", "--help"],
+        &["database <ALIAS> activate"],
+    )?;
+    verify_help(
+        executable,
+        &["rebalance", ID, "apply", "--help"],
+        &["rebalance <OPERATION_ID> apply", "--max-items"],
+    )?;
+    verify_help(
+        executable,
+        &["run", ID, "export", "--help"],
+        &["run <RUN_ID> export", "batch-size", "format"],
+    )?;
+    verify_help(
+        executable,
+        &["run", ID, "shard", "0", "move", "--help"],
+        &["run <RUN_ID> shard <RUN_SHARD> move", "--to"],
     )?;
     verify_help(
         executable,
@@ -311,6 +337,7 @@ fn verify_capabilities(executable: &Path) -> Result<Vec<String>> {
         &["--max-items", "--to"],
     )?;
     Ok(vec![
+        RESOURCE_CLI.into(),
         "startup.cli-help.v1".into(),
         "run.create.v1".into(),
         "coordinator.dispatch.v1".into(),
@@ -323,7 +350,11 @@ fn verify_capabilities(executable: &Path) -> Result<Vec<String>> {
 }
 
 /// Requires a help command to exit successfully and contain every frozen signature.
-fn verify_help(executable: &Path, arguments: &[&str], signatures: &[&str]) -> Result<()> {
+pub(super) fn verify_help(
+    executable: &Path,
+    arguments: &[&str],
+    signatures: &[&str],
+) -> Result<()> {
     let args = arguments
         .iter()
         .map(|value| (*value).to_owned())

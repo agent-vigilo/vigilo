@@ -63,7 +63,24 @@ pub(super) fn execute(args: Args) -> Result<u8> {
     let name = match args.profile {
         Profile::Selection => return distribution::selection::execute(binary, digest),
         Profile::Distribution => return distribution::execute(binary, digest),
-        Profile::Matrix => "asset-scale-matrix",
+        Profile::Matrix => {
+            // This profile accepts a bare binary and reaches resume only after several large uploads.
+            super::build::verify_help(
+                &binary,
+                &[
+                    "dataset",
+                    "00000000-0000-4000-8000-000000000001",
+                    "resume",
+                    "--help",
+                ],
+                &[
+                    "dataset <UPLOAD_ID> resume",
+                    "--input-file",
+                    "--input-format",
+                ],
+            )?;
+            "asset-scale-matrix"
+        }
         Profile::Transfer => "asset-scale-transfer",
         Profile::Paths => "asset-scale-paths",
         Profile::Lookup => "asset-scale-lookup",

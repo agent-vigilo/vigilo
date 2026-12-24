@@ -4,7 +4,7 @@ sidebar_label: Export
 sidebar_position: 7
 description: Flow diagrams for exporting Agent Vigilo run evidence and results into external artifact formats.
 keywords:
-  - vigilo run export
+  - vigilo run RUN_ID export
   - export evaluation results
   - AI evaluation evidence
   - deployment gate evidence
@@ -19,7 +19,7 @@ import pageDecision from './page-decision.mmd';
 
 # Export
 
-Use `vigilo run export RUN_ID --format jsonl` to stream per-case evidence for
+Use `vigilo run RUN_ID export --format jsonl` to stream per-case evidence for
 analysis. It includes executions, attempts, aggregates, evaluator results,
 and diagnostics. Choose `--format json` for one in-memory document. Treat
 output from a failed export as incomplete, even when the file contains records.

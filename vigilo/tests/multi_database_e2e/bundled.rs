@@ -189,8 +189,8 @@ async fn mixed_sources_route_retry_and_replay() -> anyhow::Result<()> {
             POLICY,
             [
                 "dataset",
-                "download",
                 &upload_id,
+                "download",
                 "--storage-config",
                 &std::env::var("VIGILO_STORAGE_CONFIG")?,
                 "--output-file",

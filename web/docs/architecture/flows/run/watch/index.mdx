@@ -4,7 +4,7 @@ sidebar_label: Watch
 sidebar_position: 3
 description: Flow diagrams for watching an Agent Vigilo run until status changes, completion, cancellation, or failure.
 keywords:
-  - vigilo run watch
+  - vigilo run RUN_ID watch
   - watch evaluation run
   - run progress streaming
   - AI evaluation status
@@ -17,9 +17,9 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 # Watch
 
-Use `vigilo run watch RUN_ID` to wait for an existing run. It emits an initial
+Use `vigilo run RUN_ID watch` to wait for an existing run. It emits an initial
 snapshot, changes to observed progress, and the terminal snapshot. Each uses the
-same fields as [run status](../status/index.mdx).
+same fields as [run RUN_ID status](../status/index.mdx).
 
 By default the command succeeds when the run completes with a passing gate.
 Use `--no-fail-on-gate` to observe a completed run even if its gate fails.

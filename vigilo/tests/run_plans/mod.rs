@@ -177,11 +177,11 @@ async fn plan_scenario(db: sqlx::PgPool) -> Result<()> {
         let wrong_read=command().args(plan_args(run)).env("VIGILO_PLAN_READ_ENDPOINT","http://127.0.0.1:1").output().await?;
         ensure!(!wrong_read.status.success(),"an unavailable read route was accepted");
         let same=success(&plan_args(run)).await?;ensure!(same["data"]["run_plan"]==ready["data"]["run_plan"],"replay replaced immutable plan");
-        let status=success(&["run".into(),"status".into(),run.to_string()]).await?;ensure!(status["data"]["creation_progress"]["plan_status"]=="ready"&&status["data"]["creation_progress"]["plan_chunk_cursor"]==12,"status lost planning progress");
+        let status=success(&["run".into(),run.to_string(),"status".into()]).await?;ensure!(status["data"]["creation_progress"]["plan_status"]=="ready"&&status["data"]["creation_progress"]["plan_chunk_cursor"]==12,"status lost planning progress");
         let no_work:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM run_shard_dispatch_cursors WHERE run_id=$1) AND NOT EXISTS(SELECT 1 FROM shard_placements WHERE run_id=$1)").bind(run).fetch_one(&db).await?;ensure!(no_work,"preparation copied case rows or enabled dispatch");
         let original_profile=profile.clone();
         profile["description"]=json!("changed");tokio::fs::write(&profile_file,serde_json::to_vec(&profile)?).await?;ensure!(!output(&plan_args(run)).await?.status.success(),"changed profile resumed");
-        let cancelled=success(&["run".into(),"cancel".into(),run.to_string()]).await?;ensure!(cancelled["data"]["status"]=="cancelled","prepared run cancellation failed");
+        let cancelled=success(&["run".into(),run.to_string(),"cancel".into()]).await?;ensure!(cancelled["data"]["status"]=="cancelled","prepared run cancellation failed");
         tokio::fs::write(&profile_file,serde_json::to_vec(&original_profile)?).await?;
         ensure!(!output(&source_args).await?.status.success(),"source handoff revived cancelled run");
         let (old, binding, tenant, digest): (Uuid, String, Uuid, String) = sqlx::query_as(

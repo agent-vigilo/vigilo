@@ -47,7 +47,10 @@ use super::{
         run_id,
         workspace_root,
     },
-    build::setup_asset_digest,
+    build::{
+        RESOURCE_CLI,
+        setup_asset_digest,
+    },
     config::{
         SelectedWorkload,
         estimated_compare_millis,
@@ -881,6 +884,14 @@ fn require_capabilities(
 ) -> Result<()> {
     for selected in selected {
         for manifest in manifests {
+            if selected.workload.id != "startup.cli-help.v1"
+                && !has_capability(&manifest.capabilities, RESOURCE_CLI)
+            {
+                bail!(
+                    "build {} lacks {RESOURCE_CLI}, rebuild the snapshot with cargo perf build",
+                    manifest.executable_digest
+                );
+            }
             if !has_capability(&manifest.capabilities, &selected.workload.capability) {
                 bail!(
                     "build {} lacks capability {}",
@@ -1948,6 +1959,21 @@ mod tests {
         let mut missing = manifest.clone();
         missing.capabilities.clear();
         assert!(require_capabilities(&selected, &[&missing]).is_err());
+
+        let services = load_profile(&root, "pr-v1").unwrap();
+        let runs = select_workloads(&services, &registry, &["run.create.v1".into()]).unwrap();
+        let mut current = manifest.clone();
+        current
+            .capabilities
+            .extend(["run.create.v1".into(), RESOURCE_CLI.into()]);
+        assert!(require_capabilities(&runs, &[&current]).is_ok());
+        missing.capabilities.push("run.create.v1".into());
+        assert!(
+            require_capabilities(&runs, &[&current, &missing])
+                .unwrap_err()
+                .to_string()
+                .contains(RESOURCE_CLI)
+        );
 
         profile.campaign_cap_secs = 0;
         let selected = select_workloads(&profile, &registry, &requested).unwrap();

@@ -57,8 +57,8 @@ pub(super) async fn install(f: &E2eFixture, root: &Path, dir: &Path) -> anyhow::
             POLICY,
             [
                 "evaluator",
-                "test",
                 ID,
+                "test",
                 "--input-file",
                 path_arg(&src.join(name))?,
             ],

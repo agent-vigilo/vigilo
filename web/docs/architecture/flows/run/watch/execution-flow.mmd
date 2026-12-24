@@ -12,7 +12,7 @@ sequenceDiagram
     participant ControlDB as Control DB
     participant ExecDB as Execution DBs
 
-    User->>Vigilo: vigilo run watch
+    User->>Vigilo: vigilo run RUN_ID watch
     activate Vigilo
     Vigilo->>Vigilo: Parse run id and prepare watch loop
     Vigilo->>ControlDB: Load run status projection

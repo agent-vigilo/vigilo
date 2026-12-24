@@ -254,7 +254,7 @@ async fn run_creation_recovers_after_submitter_dies_before_admission_checkpoint(
         &fixture.config,
         SHARD_ALIAS,
         "single-default",
-        ["run", "status", &run.to_string()],
+        ["run", &run.to_string(), "status"],
     )?;
     assert_eq!(creating_status["data"]["status"], "creating");
     assert_eq!(
@@ -389,7 +389,7 @@ async fn cross_shard_run_completes_and_exports_results() -> anyhow::Result<()> {
         &fixture.config,
         PRIMARY_ALIAS,
         "spread-active",
-        ["run", "results", &completed_run_id.to_string()],
+        ["run", &completed_run_id.to_string(), "results"],
     )?;
     assert_eq!(results["data"]["results"]["execution_count"], 101);
     assert_eq!(
@@ -403,8 +403,8 @@ async fn cross_shard_run_completes_and_exports_results() -> anyhow::Result<()> {
         "spread-active",
         [
             "run",
-            "export",
             &completed_run_id.to_string(),
+            "export",
             "--format",
             "jsonl",
             "--batch-size",
@@ -630,7 +630,7 @@ async fn older_nonterminal_run_does_not_block_newer_terminal_run() -> anyhow::Re
         &fixture.config,
         PRIMARY_ALIAS,
         "single-default",
-        ["run", "status", &blocked_run_id.to_string()],
+        ["run", &blocked_run_id.to_string(), "status"],
     )?;
     assert_eq!(blocked_status["data"]["status"], "running");
 
@@ -903,7 +903,7 @@ async fn cancellation_delivery_failure_remains_pending_and_coordinator_retries()
         &fixture.config,
         SHARD_ALIAS,
         "single-default",
-        ["run", "cancel", &run.to_string()],
+        ["run", &run.to_string(), "cancel"],
     )?;
     assert_eq!(result["meta"]["terminal"], false);
     assert_eq!(
@@ -962,7 +962,7 @@ async fn run_cancellation_updates_routed_storage() -> anyhow::Result<()> {
         &fixture.config,
         SHARD_ALIAS,
         "single-default",
-        ["run", "cancel", &cancel_run_id.to_string()],
+        ["run", &cancel_run_id.to_string(), "cancel"],
     )?;
     assert_eq!(cancel_payload["meta"]["cancelled"], true);
     assert_eq!(
@@ -994,7 +994,7 @@ async fn run_cancellation_updates_routed_storage() -> anyhow::Result<()> {
         &fixture.config,
         SHARD_ALIAS,
         "single-default",
-        ["run", "cancel", &cancel_run_id.to_string()],
+        ["run", &cancel_run_id.to_string(), "cancel"],
     )?;
     assert_eq!(state().await?, committed);
     assert_eq!(
@@ -1058,7 +1058,7 @@ async fn exhausted_shard_preserves_healthy_results_and_finalizes_partial_report(
         &fixture.config,
         PRIMARY_ALIAS,
         "spread-active",
-        ["run", "results", &run.to_string()],
+        ["run", &run.to_string(), "results"],
     )?;
     assert_eq!(results["data"]["results"]["aggregate_count"], 100);
     assert_eq!(results["data"]["results"]["missing_execution_count"], 1);
@@ -1076,8 +1076,8 @@ async fn exhausted_shard_preserves_healthy_results_and_finalizes_partial_report(
         "spread-active",
         [
             "run",
-            "export",
             &run.to_string(),
+            "export",
             "--format",
             "jsonl",
             "--batch-size",
@@ -1112,11 +1112,12 @@ async fn exhausted_shard_preserves_healthy_results_and_finalizes_partial_report(
         PRIMARY_ALIAS,
         "spread-active",
         [
-            "shard",
-            "move",
+            "run",
             &run.to_string(),
+            "shard",
             "1",
-            "--alias",
+            "move",
+            "--to",
             PRIMARY_ALIAS,
         ],
     )?;
@@ -1167,8 +1168,8 @@ fn check_example_mappings(config: &IntegrationConfig) -> anyhow::Result<()> {
         "single-default",
         [
             "evaluator",
-            "test",
             SENTIMENT_EVALUATOR_REF,
+            "test",
             "--input-file",
             path_arg(&root.join("evaluators/sentiment-basic-en/example-input.json"))?,
         ],
@@ -2131,7 +2132,7 @@ async fn drive_run_to_status(
             &fixture.config,
             default_execution_alias,
             shard_assignment_policy,
-            ["run", "status", run_id_arg.as_str()],
+            ["run", run_id_arg.as_str(), "status"],
         )?;
         if status["data"]["status"].as_str() == Some(expected_status) {
             return Ok(status);
@@ -2159,7 +2160,7 @@ async fn drive_run_to_status(
             &fixture.config,
             default_execution_alias,
             shard_assignment_policy,
-            ["run", "status", run_id_arg.as_str()],
+            ["run", run_id_arg.as_str(), "status"],
         )?;
         if status["data"]["status"].as_str() == Some(expected_status) {
             return Ok(status);

@@ -11,7 +11,7 @@ sequenceDiagram
     participant Vigilo
     participant DB as Evaluators DB
 
-    User->>Vigilo: vigilo evaluator show
+    User->>Vigilo: vigilo evaluator EVALUATOR_ID show
     activate Vigilo
 
     Vigilo->>Vigilo: Parse evaluator identifier

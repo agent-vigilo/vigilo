@@ -131,32 +131,38 @@ impl<'a> Lab<'a> {
         })
     }
 
-    fn args(&self, op: &str) -> Result<Vec<String>> {
+    fn args(&self, resume: Option<String>) -> Result<Vec<String>> {
         let binding = &self
             .env
             .iter()
             .find(|(k, _)| k == "VIGILO_STORAGE_CONFIG")
             .context("missing storage configuration")?
             .1;
-        Ok(vec![
+        let mut args = vec![
             "-q".into(),
             "-f".into(),
             "json".into(),
             "--config".into(),
             "System.toml".into(),
             "dataset".into(),
-            op.into(),
+        ];
+        match resume {
+            Some(id) => args.extend([id, "resume".into()]),
+            None => args.push("upload".into()),
+        }
+        args.extend([
             "--input-file".into(),
             "cases.jsonl".into(),
             "--input-format".into(),
             "jsonl".into(),
             "--storage-config".into(),
             binding.clone(),
-        ])
+        ]);
+        Ok(args)
     }
 
     pub fn reject(&mut self, root: &Path, reason: &str) -> Result<()> {
-        let mut args = self.args("upload")?;
+        let mut args = self.args(None)?;
         let id = Uuid::now_v7().to_string();
         args.extend(["--upload-id".into(), id.clone()]);
         let before = self.services.storage_counters()?;
@@ -198,7 +204,7 @@ impl<'a> Lab<'a> {
     }
 
     fn interrupt(&mut self, root: &Path) -> Result<(String, i64)> {
-        let mut args = self.args("upload")?;
+        let mut args = self.args(None)?;
         let id = Uuid::now_v7().to_string();
         args.extend(["--upload-id".into(), id.clone()]);
         let mut child = start(&spec(&self.binary, &self.env, &args, root))?;
@@ -237,11 +243,9 @@ impl<'a> Lab<'a> {
     ) -> Result<Value> {
         let (args, saved) = if label == "resume" {
             let (id, saved) = self.interrupt(root)?;
-            let mut args = self.args("resume")?;
-            args.insert(7, id);
-            (args, saved)
+            (self.args(Some(id))?, saved)
         } else {
-            let mut args = self.args("upload")?;
+            let mut args = self.args(None)?;
             if label == "restore" {
                 args.extend(["--upload-id".into(), Uuid::now_v7().to_string()]);
             }

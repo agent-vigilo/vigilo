@@ -4,7 +4,7 @@ sidebar_label: Test
 sidebar_position: 4
 description: Bounded local execution of published evaluators with explicit host-owned HTTP authority.
 keywords:
-  - vigilo evaluator test
+  - vigilo evaluator EVALUATOR_ID test
   - evaluator test flow
   - local evaluator validation
   - Wasm evaluator test
@@ -17,7 +17,7 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 # Test
 
-How `vigilo evaluator test` loads a published evaluator, runs it against canonical input, and returns evaluation results.
+How `vigilo evaluator EVALUATOR_ID test` loads a published evaluator, runs it against canonical input, and returns evaluation results.
 
 `EvaluatorClient::test` receives an `EvaluatorId`, sealed `TestInput` and a
 cancellation token. `TestInput::from_json` uses the canonical evaluator fixture

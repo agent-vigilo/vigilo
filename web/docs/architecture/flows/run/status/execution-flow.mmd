@@ -12,7 +12,7 @@ sequenceDiagram
     participant ControlDB as Control DB
     participant ExecDB as Execution DBs
 
-    User->>Vigilo: vigilo run status
+    User->>Vigilo: vigilo run RUN_ID status
     activate Vigilo
     Vigilo->>Vigilo: Parse run id
     Vigilo->>ControlDB: Load authoritative run row

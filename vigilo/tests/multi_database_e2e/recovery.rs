@@ -319,7 +319,7 @@ async fn aggregation_recovers_from_interrupted_page_and_committed_seal() -> anyh
         &fixture.config,
         SHARD_ALIAS,
         "single-default",
-        ["run", "status", &run.to_string()],
+        ["run", &run.to_string(), "status"],
     )?;
     assert_eq!(status["data"]["status"], "completed");
     assert_eq!(status["data"]["gate_status"], "pass");
@@ -475,7 +475,7 @@ async fn shard_move_replays_committed_target_page_and_fences_old_route() -> anyh
         let source = copied_rows(&fixture.primary).await?;
         assert_eq!(source.len(), 1);
         let run_arg = run.to_string();
-        let move_args = ["shard", "move", &run_arg, "0", "--alias", SHARD_ALIAS];
+        let move_args = ["run", &run_arg, "shard", "0", "move", "--to", SHARD_ALIAS];
         interrupt_cli_commit(
             &fixture,
             &fixture.primary,
@@ -765,7 +765,7 @@ async fn routed_cancellation_drains_cursor_after_dispatch_releases_claim() -> an
     ));
     cancel
         .kill_on_drop(true)
-        .args(["run", "cancel", &run.to_string()]);
+        .args(["run", &run.to_string(), "cancel"]);
 
     let output = tokio::time::timeout(Duration::from_secs(30), async {
         let release = async {
@@ -869,7 +869,7 @@ async fn draining_shard_recovers_expired_lease_and_resumes_on_target() -> anyhow
         ["worker", "once"],
     )?;
     let run_id = run.to_string();
-    let move_args = ["shard", "move", &run_id, "0", "--alias", SHARD_ALIAS];
+    let move_args = ["run", &run_id, "shard", "0", "move", "--to", SHARD_ALIAS];
     let pending = run_vigilo_output(&fixture.config, PRIMARY_ALIAS, "single-default", move_args)?;
     assert!(!pending.status.success());
     let output = format!(
