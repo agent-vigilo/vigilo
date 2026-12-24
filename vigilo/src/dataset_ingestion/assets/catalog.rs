@@ -2,6 +2,8 @@
 //! Only touched prefixes are fetched. Small new members share bounded packs.
 //! The upload ledger reserves private keys in groups before PUT. Reused keys
 //! belong to finalized publications and never enter this upload's cleanup set.
+//! Siblings share reservations, but each parent is encoded only after its
+//! children's verified storage versions are available.
 use std::collections::BTreeMap;
 
 use anyhow::{
@@ -41,6 +43,9 @@ use crate::contracts::case_storage::{
 
 const MEMBERS: usize = 64;
 const PACK: usize = 1 << 20;
+// Bound deferred metadata separately from queued bodies. Each of at most
+// eight branch levels can retain two leaves' worth of sibling descriptors.
+const SIBLING_ENTRIES: usize = 2 * LEAF;
 enum Body<'a> {
     Bytes(Vec<u8>),
     File(&'a str, &'a Fingerprint),
@@ -90,14 +95,22 @@ pub(in crate::dataset_ingestion) async fn publish(
         .map(|(path, (_, fp))| (path.as_str(), fp))
         .collect();
     selected.sort_unstable_by_key(|(path, fp)| (&fp.blake3, *path));
-    let root = writer
-        .update(String::new(), root, &selected, Entries::new())
-        .await?;
-    writer.flush().await?;
-    Ok((
-        Some(writer.pins.remove(&root.key).unwrap_or(root)),
-        Some(revision),
-    ))
+    let root = match writer
+        .update(String::new(), root.as_ref(), &selected, Entries::new())
+        .await?
+    {
+        None => root.context("missing unchanged asset root")?,
+        Some(page) => {
+            writer.flush().await?;
+            let reference = writer.queue_page(page).await?;
+            writer.flush().await?;
+            writer
+                .pins
+                .remove(&reference.key)
+                .context("missing asset root pin")?
+        }
+    };
+    Ok((Some(root), Some(revision)))
 }
 
 impl<'a> Writer<'a> {
@@ -150,21 +163,23 @@ impl<'a> Writer<'a> {
 
     /// Route sorted selections down a bounded path. Reuse unchanged subtrees
     /// including historical members that have disappeared from the new cases.
+    /// Return a changed page for the parent to batch, or None for an intact subtree.
     async fn update(
         &mut self,
         prefix: String,
-        old: Option<ObjectRef>,
+        old: Option<&ObjectRef>,
         selected: &[(&'a str, &'a Fingerprint)],
         seed: Entries,
-    ) -> Result<ObjectRef> {
+    ) -> Result<Option<Page>> {
         ensure!(prefix.len() <= 8, "asset index depth exceeded");
-        let page = match &old {
+        let page = match old {
             Some(root) => self.load(&prefix, root).await?,
             None => Page::Leaf(seed),
         };
         // Partition large new selections before creating locations. At most
         // one existing leaf needs redistribution on a split.
-        let page = match page {
+        let mut groups = BTreeMap::<String, Entries>::new();
+        let mut children = match page {
             Page::Leaf(entries)
                 if selected
                     .chunk_by(|a, b| a.1.blake3 == b.1.blake3)
@@ -175,32 +190,15 @@ impl<'a> Writer<'a> {
                     > LEAF =>
             {
                 ensure!(prefix.len() < 8, "asset index depth exceeded");
-                let mut groups = BTreeMap::<String, Entries>::new();
                 for (key, value) in entries {
                     groups
                         .entry(key[prefix.len()..prefix.len() + 1].into())
                         .or_default()
                         .insert(key, value);
                 }
-                let mut children = BTreeMap::new();
-                for group in selected.chunk_by(|a, b| {
-                    a.1.blake3.as_bytes()[prefix.len()] == b.1.blake3.as_bytes()[prefix.len()]
-                }) {
-                    let digit = &group[0].1.blake3[prefix.len()..prefix.len() + 1];
-                    let seed = groups.remove(digit).unwrap_or_default();
-                    let child =
-                        Box::pin(self.update(format!("{prefix}{digit}"), None, group, seed))
-                            .await?;
-                    children.insert(digit.to_owned(), child);
-                }
-                for (digit, group) in groups {
-                    children.insert(digit, self.page(Page::Leaf(group)).await?);
-                }
-                return self.page(Page::Branch(children)).await;
+                BTreeMap::new()
             }
-            p => p,
-        };
-        let page = match page {
+            Page::Branch(children) => children,
             Page::Leaf(mut entries) => {
                 self.verify_reuse(&entries, selected).await?;
                 let before = entries.len();
@@ -237,34 +235,69 @@ impl<'a> Writer<'a> {
                 }
                 self.pack(&mut entries, &mut pack, &mut members).await?;
                 if entries.len() == before && old.is_some() {
-                    return old.context("empty asset page");
+                    return Ok(None);
                 }
-                return self.page(Page::Leaf(entries)).await;
-            }
-            Page::Branch(mut children) => {
-                let mut changed = false;
-                for group in selected.chunk_by(|a, b| {
-                    a.1.blake3.as_bytes()[prefix.len()] == b.1.blake3.as_bytes()[prefix.len()]
-                }) {
-                    let key = &group[0].1.blake3[prefix.len()..prefix.len() + 1];
-                    let previous = children.get(key).cloned();
-                    let child = Box::pin(self.update(
-                        format!("{prefix}{key}"),
-                        previous.clone(),
-                        group,
-                        Entries::new(),
-                    ))
-                    .await?;
-                    changed |= previous.as_ref() != Some(&child);
-                    children.insert(key.into(), child);
-                }
-                if !changed {
-                    return old.context("missing asset branch");
-                }
-                Page::Branch(children)
+                return Ok(Some(Page::Leaf(entries)));
             }
         };
-        self.page(page).await
+
+        // Include untouched entries redistributed by a split. Both sources
+        // use the same digit order, independent of which paths were supplied.
+        let mut selections = BTreeMap::new();
+        for group in selected.chunk_by(|a, b| {
+            a.1.blake3.as_bytes()[prefix.len()] == b.1.blake3.as_bytes()[prefix.len()]
+        }) {
+            let digit = &group[0].1.blake3[prefix.len()..prefix.len() + 1];
+            selections.insert(digit.to_owned(), group);
+        }
+        for digit in groups.keys() {
+            selections.entry(digit.clone()).or_insert(&[]);
+        }
+
+        let mut siblings = Vec::new();
+        let mut descriptors = 0;
+        for (digit, group) in selections {
+            let seed = groups.remove(&digit).unwrap_or_default();
+            let Some(child) = Box::pin(self.update(
+                format!("{prefix}{digit}"),
+                children.get(&digit),
+                group,
+                seed,
+            ))
+            .await?
+            else {
+                continue;
+            };
+            let count = match &child {
+                Page::Leaf(entries) => entries.len(),
+                Page::Branch(children) => children.len(),
+            };
+            if descriptors + count > SIBLING_ENTRIES {
+                self.write_siblings(&mut siblings, &mut children).await?;
+                descriptors = 0;
+            }
+            descriptors += count;
+            siblings.push((digit, child));
+        }
+        if siblings.is_empty() {
+            return Ok(None);
+        }
+        self.write_siblings(&mut siblings, &mut children).await?;
+        Ok(Some(Page::Branch(children)))
+    }
+
+    /// Finish the children first, then let the normal object and byte limits
+    /// partition the encoded siblings. Digest order keeps replay slots stable.
+    async fn write_siblings(
+        &mut self,
+        siblings: &mut Vec<(String, Page)>,
+        children: &mut BTreeMap<String, ObjectRef>,
+    ) -> Result<()> {
+        self.flush().await?;
+        for (digit, page) in siblings.drain(..) {
+            children.insert(digit, self.queue_page(page).await?);
+        }
+        self.flush().await
     }
 
     async fn pack(
@@ -292,8 +325,7 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    async fn page(&mut self, mut page: Page) -> Result<ObjectRef> {
-        self.flush().await?;
+    async fn queue_page(&mut self, mut page: Page) -> Result<ObjectRef> {
         match &mut page {
             Page::Leaf(entries) => {
                 for loc in entries.values_mut() {

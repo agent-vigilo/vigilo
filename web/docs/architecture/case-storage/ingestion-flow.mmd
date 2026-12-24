@@ -23,8 +23,9 @@ flowchart TD
     remaining -->|"No"| next{"More bounded groups?"}
     next -->|"Yes"| edges
     next -->|"No"| verify["Re-read and validate every stored file<br/>renew by elapsed time<br/>build bounded indexes and manifest"]
-    verify --> assets["Reopen asset paths and verify reused packs<br/>reserve and verify new objects and index pages"]
-    assets --> fence{"Live generation, current catalog and eligible release pins?"}
+    verify --> assets["Reopen asset paths and verify reused packs<br/>reserve and verify new packs in batches"]
+    assets --> pages["Batch changed siblings in digest order<br/>pin verified child versions before encoding each parent"]
+    pages --> fence{"Live generation, current catalog and eligible release pins?"}
     fence -->|"Yes"| publish["Atomically publish catalog and finalized state"]
     publish --> ready
     fence -->|"No"| stop["Stop publication<br/>retry stale catalog with a new upload ID"]

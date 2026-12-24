@@ -82,8 +82,16 @@ Files over 256 KiB occupy individual objects.
 
 Reuse requires the same tenant, dataset UUID and storage binding. A new
 publication verifies matching packs and writes only new content and changed
-index pages. The upload reserves exact private keys in bounded groups before
-writing. Cleanup excludes inherited keys. A single transaction publishes
+index pages. The upload reserves exact private keys before writing. Each
+reservation covers up to 64 objects, with up to 16 MiB of queued in-memory
+bodies. Cleanup excludes inherited keys.
+
+Changed sibling pages share reservations in digest order. Each branch
+buffers up to 2,048 entries across sibling pages. The writer verifies
+the children's storage versions before encoding their parent. On resume,
+it rebuilds the same groups and verifies acknowledged objects before reuse.
+
+A single transaction publishes
 the manifest and the catalog revision. If another upload wins that revision,
 the losing upload is aborted. Start a fresh upload to use the newer catalog.
 
