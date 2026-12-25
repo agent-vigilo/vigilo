@@ -624,3 +624,57 @@ fn selection_reads_only_requested_json_and_shared_media() -> Result<()> {
     assert_eq!(bytes, [0, 1, 255, 10]);
     Ok(())
 }
+
+#[test]
+fn unreferenced_dev_fixtures_leave_archive_and_companion_bytes_unchanged() -> Result<()> {
+    let d = fixture()?;
+    let root = d.path();
+    let before = make(root, "before.tar.gz", Default::default())?;
+    fs::create_dir(root.join("dev"))?;
+    fs::write(root.join("dev/left.jsonl"), b"private draft")?;
+    let after = make(root, "after.tar.gz", Default::default())?;
+    assert_eq!(fs::read(&before)?, fs::read(&after)?);
+    assert_eq!(fs::read(sidecar(&after)?.join("inventory.jsonl"))?, INDEX);
+    assert_eq!(verify(&before)?, verify(&after)?);
+    Ok(())
+}
+
+#[test]
+fn source_rejects_dev_collection_files() -> Result<()> {
+    let d = fixture()?;
+    let root = d.path();
+    fs::create_dir(root.join("dev"))?;
+    fs::write(root.join("dev/left.jsonl"), LEFT)?;
+    let mut decl = declarations();
+    decl.collections[0].files[0] = "dev/left.jsonl".into();
+    let output = root.join("private.tar.gz");
+    let result = stage(
+        root,
+        &output,
+        decl,
+        &Files::new(),
+        Default::default(),
+        Default::default(),
+    );
+    assert!(result.is_err(), "staged a private development case file");
+    assert!(!sidecar(&output)?.exists());
+    Ok(())
+}
+
+#[test]
+fn source_rejects_dev_assets_even_in_publishable_case_files() -> Result<()> {
+    let d = fixture()?;
+    let root = d.path();
+    fs::create_dir(root.join("dev"))?;
+    fs::write(root.join("dev/shared.bin"), b"private response")?;
+    let mut case = strict_json(LEFT)?;
+    case["assets"]["input"]["source"]["path"] = json!("dev/shared.bin");
+    fs::write(root.join("cases/left.jsonl"), format!("{case}\n"))?;
+    assert!(
+        make(root, "private.tar.gz", Default::default()).is_err(),
+        "published a private response in a companion"
+    );
+    assert!(!root.join("private.tar.gz").exists());
+    assert!(!sidecar(&root.join("private.tar.gz"))?.exists());
+    Ok(())
+}

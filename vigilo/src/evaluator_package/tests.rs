@@ -521,3 +521,21 @@ fn host_reader_uses_the_same_exact_archive_and_integrity_contract_as_files() {
         "reader parsing creates no files"
     );
 }
+
+#[test]
+fn source_rejects_readme_dependencies_in_dev() -> anyhow::Result<()> {
+    let source = tempfile::tempdir()?;
+    let root = source.path();
+    fs::create_dir(root.join("dev"))?;
+    fs::write(root.join("dev/sample.json"), b"{}")?;
+    fs::write(root.join("README.md"), "No dependencies")?;
+    assert_eq!(read_source(root, LIMITS)?.len(), 1);
+    for link in ["dev/sample.json", "./%64ev/sample.json#result"] {
+        fs::write(root.join("README.md"), format!("[sample]({link})"))?;
+        assert!(
+            read_source(root, LIMITS).is_err(),
+            "packaged private README dependency {link}"
+        );
+    }
+    Ok(())
+}

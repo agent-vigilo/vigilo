@@ -663,35 +663,54 @@ impl EvaluatorClient {
             let _permit = permit;
             anyhow::ensure!(!token.is_cancelled(), "evaluator test cancelled");
             let output = wasm.test_evaluator_component(&component, input)?;
-            anyhow::ensure!(
-                output.evaluator.namespace == e.namespace
-                    && output.evaluator.name == e.name
-                    && output.evaluator.version == e.version,
-                "evaluator returned identity does not match registry"
-            );
-            anyhow::ensure!(
-                output
-                    .evaluator
-                    .content_hash
-                    .as_ref()
-                    .is_none_or(|h| h == &e.content_hash)
-                    && output
-                        .evaluator
-                        .interface_version
-                        .as_ref()
-                        .is_none_or(|v| v == &e.interface_version),
-                "evaluator returned artifact or ABI identity mismatch"
-            );
-            Ok::<_, anyhow::Error>(TestResult {
+            let expected = EvaluatorId {
                 namespace: e.namespace,
                 name: e.name,
                 version: e.version,
+            };
+            validate_output_identity(
+                &output.evaluator,
+                &expected,
+                &e.content_hash,
+                &e.interface_version,
+            )?;
+            Ok::<_, anyhow::Error>(TestResult {
+                namespace: expected.namespace,
+                name: expected.name,
+                version: expected.version,
                 state: e.state,
                 output,
             })
         });
         tokio::select! {biased;_=cancel.cancelled()=>Err(Error::Cancelled),r=work=>r.map_err(|e|Error::Dependency(e.into()))?.map_err(Error::Dependency)}
     }
+}
+
+/// Check the bound evaluator and any optional artifact or ABI claims made by the guest.
+fn validate_output_identity(
+    actual: &EvaluatorIdentity,
+    expected: &EvaluatorId,
+    content_hash: &str,
+    interface_version: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        actual.namespace == expected.namespace
+            && actual.name == expected.name
+            && actual.version == expected.version,
+        "evaluator returned identity does not match registry"
+    );
+    anyhow::ensure!(
+        actual
+            .content_hash
+            .as_deref()
+            .is_none_or(|h| h == content_hash)
+            && actual
+                .interface_version
+                .as_deref()
+                .is_none_or(|v| v == interface_version),
+        "evaluator returned artifact or ABI identity mismatch"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

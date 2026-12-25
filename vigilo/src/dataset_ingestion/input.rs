@@ -813,6 +813,17 @@ pub(crate) struct SuiteValidation {
     pub count: i32,
     files: Vec<SourceFile>,
 }
+/// Canonical UUID and task type pair, including the JSONL record delimiter.
+fn discovery_row(case: &DatasetCase) -> Result<Vec<u8>> {
+    ensure!(
+        case.task_type.len() <= 256,
+        "task type longer than 256 bytes"
+    );
+    let mut row = serde_json::to_vec(&(case.id, &case.task_type))?;
+    row.push(b'\n');
+    Ok(row)
+}
+
 impl SuiteValidation {
     pub fn new() -> Result<Self> {
         let scratch = tempfile::tempdir()?;
@@ -824,11 +835,13 @@ impl SuiteValidation {
             files: Vec::new(),
         })
     }
+    /// Resolve and account for one case. Return its typed value alongside the
+    /// exact discovery row charged to the quota, even when no index is written.
     pub fn push(
         &mut self,
         source: Value,
         bindings: Vec<assets::Binding>,
-    ) -> Result<(String, Vec<u8>)> {
+    ) -> Result<(DatasetCase, Vec<u8>)> {
         ensure!(
             source.get("schema").and_then(Value::as_str) != Some("vigilo/dataset-upload/v1"),
             "unexpected upload header"
@@ -844,18 +857,12 @@ impl SuiteValidation {
         let bytes = serde_json::to_vec(&record)?.len();
         // All UUIDs have the same encoded width. Only measure the header here.
         CaseSegmentBuilder::check_single(case.id, self.count, bytes, &FormatLimits::default())?;
-        // Charge the discovery index at authoring and registry admission alike.
-        ensure!(
-            case.task_type.len() <= 256,
-            "task type longer than 256 bytes"
-        );
-        let mut row = serde_json::to_vec(&(case.id, &case.task_type))?;
-        row.push(b'\n');
+        let row = discovery_row(&case)?;
         self.quota.add(bytes + 21 + row.len())?;
         self.ids.write_all(case.id.as_bytes())?;
         self.ids.write_all(&self.count.to_be_bytes())?;
         self.count = self.count.checked_add(1).context("case count overflow")?;
-        Ok((case.task_type, row))
+        Ok((case, row))
     }
     pub fn end_file(&mut self, path: &str) {
         self.files.push(SourceFile {
@@ -890,6 +897,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    #[test]
+    fn resolved_suite_case_matches_the_exact_discovery_row() -> Result<()> {
+        let mut suite = SuiteValidation::new()?;
+        let (case, row) = suite.push(
+            json!({
+                "task_type": "classification",
+                "input": {"message":"Hello"},
+                "expected": "private"
+            }),
+            vec![],
+        )?;
+        assert_eq!(case.id.to_string(), "970d6049-6d22-8926-88d1-22a3385f0ba0");
+        assert_eq!(case.expected, Some(json!("private")));
+        assert_eq!(
+            row,
+            format!("[\"{}\",\"classification\"]\n", case.id).as_bytes()
+        );
+        suite.end_file("sample.jsonl");
+        suite.finish()
+    }
+
     pub(super) fn prepare_text(bytes: &[u8], format: InputFormat) -> Result<Material> {
         let mut f = tempfile::NamedTempFile::new()?;
         f.write_all(bytes)?;

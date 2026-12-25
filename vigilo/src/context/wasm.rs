@@ -433,6 +433,34 @@ fn resolve_wit_metadata(
     })
 }
 
+/// Source evaluators must select a supported ABI before component compilation.
+pub(crate) fn source_abi(
+    package_path: &Path,
+    wit: Option<&Wit>,
+) -> anyhow::Result<EvaluatorAbiIdentity> {
+    resolve_wit_metadata(package_path, wit)?
+        .abi
+        .context("Vigilo.toml must declare a supported [wit] evaluator contract")
+}
+
+/// Bound both the input and the component after embedding identity. The digest
+/// covers the exact bytes passed to the compiler, including that identity.
+pub(crate) fn read_source_wasm(
+    reader: impl std::io::Read,
+    name: &str,
+    version: &str,
+    limit: u64,
+) -> anyhow::Result<(Vec<u8>, String)> {
+    let bytes = crate::evaluator_package::read_bounded(reader, limit)?;
+    let bytes = ensure_embedded_package_metadata(bytes, name, version)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= limit,
+        "evaluator artifact exceeds the byte limit after embedding identity"
+    );
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    Ok((bytes, digest))
+}
+
 /// Convert toml value to serde value.
 fn value_from_toml(value: &toml::Value) -> anyhow::Result<Value> {
     serde_json::to_value(value)
@@ -776,10 +804,7 @@ impl Wasm {
         let files = crate::evaluator_package::read_source(&package_path, limits)?;
         let manifest = read_manifest(&package_path)?;
         let manifest_profile = manifest.get_profile(&profile)?;
-        let wit_metadata = resolve_wit_metadata(&package_path, manifest.wit.as_ref())?;
-        let abi = wit_metadata.abi.clone().ok_or_else(|| {
-            anyhow::anyhow!("Vigilo.toml must declare a supported [wit] evaluator contract")
-        })?;
+        let abi = source_abi(&package_path, manifest.wit.as_ref())?;
 
         let package_metadata = get_package_metadata(&package_path, &manifest.package.manifest)?;
         let evaluator_metadata = resolve_evaluator_metadata(&manifest.package, &package_metadata)?;
@@ -828,17 +853,12 @@ impl Wasm {
                 err
             )
         })?;
-        let wasm_bytes = crate::evaluator_package::read_bounded(wasm_bytes, limits.wasm_bytes)?;
-        let wasm_bytes = ensure_embedded_package_metadata(
+        let (wasm_bytes, wasm_hash) = read_source_wasm(
             wasm_bytes,
             &package_metadata.name,
             &package_metadata.version,
+            limits.wasm_bytes,
         )?;
-        anyhow::ensure!(
-            wasm_bytes.len() as u64 <= limits.wasm_bytes,
-            "evaluator artifact exceeds the byte limit after embedding identity"
-        );
-        let wasm_hash = blake3::hash(&wasm_bytes).to_hex().to_string();
 
         let prepared = self.compile_evaluator(&wasm_bytes, &abi)?;
         let serialized = prepared.serialize()?;
@@ -1090,6 +1110,28 @@ mod tests {
 
         let mut disabled = test_host(10, 0);
         assert_eq!(disabled.capped_log_message("ignored".to_string()), None);
+    }
+
+    #[test]
+    fn source_component_bounds_cover_embedded_identity_and_exact_digest() {
+        let original = minimal_wasm_module();
+        let read = |bytes: &[u8], limit| read_source_wasm(bytes, "example", "1.0.0", limit);
+        let (component, hash) = read(&original, 1024).unwrap();
+        let limit = component.len() as u64;
+        assert_eq!(hash, blake3::hash(&component).to_hex().as_str());
+        assert_eq!(read(&original, limit).unwrap().0, component);
+        assert!(
+            read(&original, limit - 1)
+                .unwrap_err()
+                .to_string()
+                .contains("after embedding identity")
+        );
+        assert!(
+            read(&component, limit - 1)
+                .unwrap_err()
+                .to_string()
+                .contains("package member exceeds")
+        );
     }
 
     #[test]

@@ -1,0 +1,331 @@
+//! Process contracts for local source evaluators. Discovery deliberately has no
+//! toolchain, deployment or fixtures. The opt-in Wasm tests use trusted source
+//! copies and an offline Cargo cache in a disposable workspace.
+
+use std::{
+    fs,
+    path::Path,
+    process::Output,
+    time::Duration,
+};
+
+use serde_json::Value;
+use tokio::{
+    process::Command,
+    time::timeout,
+};
+
+const GENERATED: &str = "970d6049-6d22-8926-88d1-22a3385f0ba0";
+const SUPPLIED: &str = "00000000-0000-4000-8000-000000000001";
+const RELEASE: &str = "vigilo/image-exact:0.1.0";
+
+fn sources() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    for (name, body) in [
+        (
+            "Vigilo.toml",
+            r#"[package]
+manifest = "Cargo.toml"
+[profile.dev]
+wasm = "wasm32-wasip2/debug/example.wasm"
+[[cases.collections]]
+name = "zeta"
+files = ["first.jsonl"]
+[[cases.collections]]
+name = "alpha"
+files = ["second.jsonl"]
+"#,
+        ),
+        (
+            "first.jsonl",
+            r#"{"task_type":"classification","input":{"message":"Hello"},"expected":"private-answer"}"#,
+        ),
+        (
+            "second.jsonl",
+            r#"{"id":"00000000-0000-4000-8000-000000000001","task_type":"edit","input":{}}"#,
+        ),
+    ] {
+        fs::write(root.path().join(name), format!("{body}\n")).unwrap();
+    }
+    root
+}
+
+fn command(root: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_vigilo"));
+    cmd.current_dir(root)
+        .env_clear()
+        .kill_on_drop(true)
+        .env("NO_COLOR", "1")
+        .env("TOKIO_WORKER_THREADS", "1");
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        cmd.env("LLVM_PROFILE_FILE", profile);
+    }
+    cmd
+}
+
+fn deployment(cmd: &mut Command) {
+    cmd.env("VIGILO_SYSTEM_CONFIG", "deployment-sentinel.toml")
+        .env("VIGILO_EVALUATOR_HTTP_CONFIG", "unavailable-policy.json")
+        .env(
+            "DATABASE_URL",
+            "postgres://private-canary@127.0.0.1:1/unavailable",
+        )
+        .env("DATABASE_MAX_CONNECTIONS", "invalid-deployment-value")
+        .env("VIGILO_EVALUATOR_HTTP_POLICY_MAX_AGE_SECONDS", "0");
+}
+
+async fn run(cmd: &mut Command, args: &[&str], seconds: u64) -> Output {
+    timeout(Duration::from_secs(seconds), cmd.args(args).output())
+        .await
+        .unwrap_or_else(|_| panic!("timed out running {args:?}"))
+        .unwrap()
+}
+
+async fn probe(root: &Path, args: &[&str], code: i32) -> Output {
+    let mut cmd = command(root);
+    deployment(&mut cmd);
+    let out = run(&mut cmd, args, 15).await;
+    assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+    for bytes in [&out.stderr, &out.stdout] {
+        let text = String::from_utf8_lossy(bytes);
+        for forbidden in [
+            "private-canary",
+            "invalid-deployment-value",
+            "deployment-sentinel.toml",
+            "private-answer",
+        ] {
+            assert!(!text.contains(forbidden), "{args:?}: {text}");
+        }
+    }
+    out
+}
+
+fn data(output: &Output) -> Value {
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(value["data"].is_object(), "{value}");
+    value["data"].clone()
+}
+
+#[tokio::test]
+async fn published_test_still_requires_a_release_and_uses_deployment_configuration() {
+    let root = sources();
+    let mut cmd = command(root.path());
+    cmd.env("VIGILO_SYSTEM_CONFIG", "deployment-sentinel.toml");
+    let out = run(
+        &mut cmd,
+        &["evaluator", RELEASE, "test", "--input", "{}"],
+        15,
+    )
+    .await;
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("deployment-sentinel.toml"));
+    for args in [
+        &["evaluator", "test", "--input", "{}"][..],
+        &["evaluator", ".", "test", "--input", "{}"],
+    ] {
+        let out = run(&mut command(root.path()), args, 15).await;
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+    }
+}
+
+#[tokio::test]
+async fn dev_help_is_local_and_describes_the_source_contract() {
+    let root = sources();
+    let out = probe(root.path(), &["evaluator", "dev", "--help"], 0).await;
+    let text = String::from_utf8(out.stdout).unwrap();
+    for word in [
+        "vigilo evaluator dev",
+        "<SOURCE>",
+        "--input",
+        "--input-file",
+        "--collection",
+        "--all-collections",
+        "--list-cases",
+        "--release",
+        "--profile",
+        "--namespace",
+        "--wasm-timeout-ms",
+    ] {
+        assert!(text.contains(word), "missing {word} in {text}");
+    }
+    assert!(!text.contains("--config"));
+}
+
+#[tokio::test]
+async fn valid_build_options_reach_local_source_validation_before_cargo() {
+    let missing = tempfile::tempdir().unwrap();
+    for args in [
+        &["--release", "--namespace", "example"][..],
+        &["--profile", "custom"],
+        &["--input", "{}"],
+    ] {
+        let mut words = vec!["evaluator", "dev", "."];
+        words.extend_from_slice(args);
+        let out = probe(missing.path(), &words, 1).await;
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Vigilo.toml"),
+            "{out:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn dev_rejects_deployment_flags_and_conflicting_selectors() {
+    let root = sources();
+    // A rejected unknown command must never count as a passing validation test.
+    probe(root.path(), &["evaluator", "dev", "--help"], 0).await;
+    for line in [
+        "evaluator dev",
+        "evaluator vigilo/image-exact:0.1.0 dev .",
+        "evaluator dev . --release --profile dev",
+        "evaluator dev . --input {} --input-file first.jsonl",
+        "evaluator dev . --input {} --collection zeta",
+        "evaluator dev . --input-file first.jsonl --all-collections",
+        "evaluator dev . --collection zeta --all-collections",
+        "evaluator dev . --list-cases",
+        "evaluator dev . --collection zeta --cursor x",
+        "evaluator dev . --all-collections --list-cases --limit 0",
+        "evaluator dev . --wasm-timeout-ms 0",
+        "--config missing.toml evaluator dev .",
+        "evaluator dev . --config missing.toml",
+        "--database-url dev evaluator dev .",
+        "--evaluator-http-config missing.json evaluator dev .",
+    ] {
+        let args: Vec<_> = line.split_ascii_whitespace().collect();
+        let out = probe(root.path(), &args, 2).await;
+        assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn discovery_needs_no_build_and_preserves_order_identity_and_selection() {
+    let root = sources();
+    let all = [
+        "evaluator",
+        "dev",
+        ".",
+        "--all-collections",
+        "--list-cases",
+        "--limit",
+        "1",
+    ];
+    let first = data(&probe(root.path(), &all, 0).await);
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["id"], GENERATED);
+    let cursor = first["next"].as_str().unwrap();
+    assert!(!cursor.is_empty());
+    let mut next = all.to_vec();
+    next.extend(["--cursor", cursor]);
+    let last = data(&probe(root.path(), &next, 0).await);
+    assert_eq!(last["items"].as_array().unwrap().len(), 1);
+    assert_eq!(last["items"][0]["id"], SUPPLIED);
+    assert!(last["next"].is_null());
+    let one = [
+        "evaluator",
+        "dev",
+        ".",
+        "--collection",
+        "alpha",
+        "--list-cases",
+    ];
+    let selected = data(&probe(root.path(), &one, 0).await);
+    assert_eq!(selected["items"].as_array().unwrap().len(), 1);
+    assert_eq!(selected["items"][0]["id"], SUPPLIED);
+    let mut wrong = one.to_vec();
+    wrong.extend(["--cursor", cursor]);
+    probe(root.path(), &wrong, 1).await;
+    fs::write(
+        root.path().join("first.jsonl"),
+        "{\"task_type\":\"changed\",\"input\":{}}\n",
+    )
+    .unwrap();
+    probe(root.path(), &next, 1).await;
+    assert!(!root.path().join("target").exists());
+}
+
+#[tokio::test]
+async fn discovery_supports_quiet_toon_in_each_global_flag_position() {
+    let root = sources();
+    for line in [
+        "-q -f toon evaluator dev . --all-collections --list-cases",
+        "evaluator -q -f toon dev . --all-collections --list-cases",
+        "evaluator dev . --all-collections --list-cases -q -f toon",
+    ] {
+        let args: Vec<_> = line.split_ascii_whitespace().collect();
+        let out = probe(root.path(), &args, 0).await;
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.stderr.is_empty()
+                && text.starts_with("data:")
+                && text.contains(GENERATED)
+                && text.contains(SUPPLIED),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn discovery_rejects_duplicate_cases_and_unknown_collections() {
+    let root = sources();
+    let all = ["evaluator", "dev", ".", "--all-collections", "--list-cases"];
+    probe(root.path(), &all, 0).await;
+    probe(
+        root.path(),
+        &[
+            "evaluator",
+            "dev",
+            ".",
+            "--collection",
+            "missing",
+            "--list-cases",
+        ],
+        1,
+    )
+    .await;
+    fs::copy(
+        root.path().join("first.jsonl"),
+        root.path().join("second.jsonl"),
+    )
+    .unwrap();
+    let out = probe(root.path(), &all, 1).await;
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("first.jsonl") && err.contains("second.jsonl"),
+        "{err}"
+    );
+}
+
+#[cfg(feature = "evaluator-abi-fixtures")]
+#[path = "evaluator_dev/offline.rs"]
+mod offline;
+
+/// An accepted connection stays queued even after the child exits. Inspect the
+/// queue directly so a slow test host cannot turn a short sleep into a pass.
+#[cfg(feature = "evaluator-http-services")]
+#[tokio::test]
+async fn discovery_does_not_connect_to_a_configured_database() {
+    use std::net::{
+        TcpListener,
+        TcpStream,
+    };
+    let root = sources();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let control = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap().1, control.local_addr().unwrap());
+    let mut cmd = command(root.path());
+    cmd.env("DATABASE_URL", format!("postgres://operator@{addr}/vigilo"));
+    let out = run(
+        &mut cmd,
+        &["evaluator", "dev", ".", "--all-collections", "--list-cases"],
+        15,
+    )
+    .await;
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(data(&out)["items"].as_array().unwrap().len(), 2);
+}

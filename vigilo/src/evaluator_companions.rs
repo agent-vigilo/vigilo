@@ -111,6 +111,35 @@ impl<R: Read> Read for DigestReader<R> {
 fn hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
+/// Check the complete collection layout before opening sources. Reserve each
+/// case file path so that a later asset cannot overlap it.
+pub(crate) fn validate_declarations<'a>(
+    decl: &'a Declarations,
+    docs: &evaluator_package::Files,
+) -> Result<BTreeSet<&'a str>> {
+    ensure!(
+        (1..=64).contains(&decl.collections.len()),
+        "expected 1..=64 collections"
+    );
+    let mut names = BTreeSet::new();
+    let mut reserved = BTreeSet::new();
+    for c in &decl.collections {
+        collection(&c.name, c.description.as_deref())?;
+        ensure!(
+            names.insert(&c.name) && !c.files.is_empty(),
+            "duplicate or empty collection"
+        );
+        for path in &c.files {
+            validate_path(path, docs)?;
+            ensure!(
+                reserved.insert(path.as_str()) && reserved.len() <= 4096,
+                "duplicate or excessive case files"
+            );
+        }
+    }
+    Ok(reserved)
+}
+
 fn validate_path(path: &str, docs: &evaluator_package::Files) -> Result<()> {
     validate_source_path(path)?;
     ensure!(

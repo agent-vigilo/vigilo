@@ -204,3 +204,46 @@ async fn cursor_validation_precedes_database_work_and_never_grants_authority() {
         Err(Error::InvalidInput(_))
     ));
 }
+
+#[test]
+fn output_identity_requires_the_release_and_checks_each_optional_claim() {
+    let expected = EvaluatorId::parse("vigilo/sample:1.0.0").unwrap();
+    let check =
+        |actual: &EvaluatorIdentity| validate_output_identity(actual, &expected, "digest", "1.0.0");
+    let mut actual = EvaluatorIdentity {
+        namespace: "vigilo".into(),
+        name: "sample".into(),
+        version: "1.0.0".into(),
+        content_hash: None,
+        interface_version: None,
+    };
+    check(&actual).unwrap();
+    actual.content_hash = Some("digest".into());
+    check(&actual).unwrap();
+    actual.interface_version = Some("1.0.0".into());
+    check(&actual).unwrap();
+    for other in [
+        EvaluatorIdentity {
+            namespace: "other".into(),
+            ..actual.clone()
+        },
+        EvaluatorIdentity {
+            name: "other".into(),
+            ..actual.clone()
+        },
+        EvaluatorIdentity {
+            version: "2.0.0".into(),
+            ..actual.clone()
+        },
+        EvaluatorIdentity {
+            content_hash: Some("other".into()),
+            ..actual.clone()
+        },
+        EvaluatorIdentity {
+            interface_version: Some("2.0.0".into()),
+            ..actual
+        },
+    ] {
+        assert!(check(&other).is_err());
+    }
+}

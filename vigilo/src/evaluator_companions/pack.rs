@@ -135,11 +135,11 @@ impl Suite<'_> {
     fn row(&mut self, raw: &[u8], owner: usize) -> Result<String> {
         let source = strict_json(raw)?;
         let bindings = assets::resolve(&source, self.asset_limits, |p, t| self.asset(p, t, owner))?;
-        let (task, row) = self.validation.push(source, bindings)?;
+        let (case, row) = self.validation.push(source, bindings)?;
         if let Some(index) = &mut self.index {
             index.write_all(&row)?;
         }
-        Ok(task)
+        Ok(case.task_type)
     }
 
     fn file(&mut self, path: &str, owner: usize, tasks: &mut BTreeSet<String>) -> Result<()> {
@@ -257,26 +257,7 @@ pub(super) fn build(
     asset_limits: AssetLimits,
     output: Output,
 ) -> Result<Summary> {
-    ensure!(
-        (1..=64).contains(&decl.collections.len()),
-        "expected 1..=64 collections"
-    );
-    let mut names = BTreeSet::new();
-    let mut reserved = BTreeSet::new();
-    for c in &decl.collections {
-        collection(&c.name, c.description.as_deref())?;
-        ensure!(
-            names.insert(&c.name) && !c.files.is_empty(),
-            "duplicate or empty collection"
-        );
-        for path in &c.files {
-            validate_path(path, docs)?;
-            ensure!(
-                reserved.insert(path.as_str()) && reserved.len() <= 4096,
-                "duplicate or excessive case files"
-            );
-        }
-    }
+    let reserved = validate_declarations(decl, docs)?;
     let (out, index) = match output {
         Output::Directory(p) => (Some(p), None),
         Output::Verify(i) => (None, i),
