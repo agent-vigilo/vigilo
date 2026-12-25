@@ -273,8 +273,12 @@ Common profiles:
 | Profile | Publish selection |
 |---------|-------------------|
 | `dev` | default when no profile flag is provided |
-| `release` | selected by `vigilo evaluator publish <path> --release` |
-| custom | selected by `vigilo evaluator publish <path> --profile <name>` |
+| `release` | `--release` |
+| custom | `--profile <name>` |
+
+Publishing requires both `--publisher-key` and `--signature`. See
+[Sign and Publish an Archive](../guides/publishing.mdx#sign-and-publish-an-archive)
+for a complete example.
 
 ---
 

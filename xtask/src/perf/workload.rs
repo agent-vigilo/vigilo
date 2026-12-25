@@ -317,40 +317,26 @@ impl WorkloadRunner {
             .runtime_env();
         setup_database(binary, &database_url, &migrations, limits)?;
         let scratch = tempfile::tempdir()?;
-        let mut publish = base_args(
+        let (archive, key, signature) = sign_frozen_evaluator(
+            binary,
+            &database_url,
+            &evaluator,
+            scratch.path(),
+            &route_env,
+            limits,
+        )?;
+        let publish = base_args(
             &database_url,
             [
                 "evaluator".into(),
                 "publish".into(),
-                path_arg(&evaluator)?,
-                "--release".into(),
+                path_arg(&archive)?,
+                "--publisher-key".into(),
+                key,
+                "--signature".into(),
+                path_arg(&signature)?,
             ],
         );
-        if migrations
-            .join("0047_record_evaluator_publication_signatures.sql")
-            .is_file()
-        {
-            let (archive, key, signature) = sign_frozen_evaluator(
-                binary,
-                &database_url,
-                &evaluator,
-                scratch.path(),
-                &route_env,
-                limits,
-            )?;
-            publish = base_args(
-                &database_url,
-                [
-                    "evaluator".into(),
-                    "publish".into(),
-                    path_arg(&archive)?,
-                    "--publisher-key".into(),
-                    key,
-                    "--signature".into(),
-                    path_arg(&signature)?,
-                ],
-            );
-        }
         require_success(
             invoke(
                 binary,

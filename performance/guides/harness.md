@@ -22,8 +22,11 @@ Service workloads selected by `run` or `compare` require the
 `cli.resource-first.v1` capability on each
 snapshot. `cargo perf build` probes publisher-key registration, database
 activation, run export, shard movement and rebalance before recording it.
-If either build lacks this capability, the harness stops before provisioning
-services. Build a fresh snapshot in a separate directory. The startup workload
+Each snapshot must also include migration
+`0047_record_evaluator_publication_signatures.sql` in its frozen migrations
+for signed evaluator publication. If either requirement is missing, the
+harness stops before provisioning services. Build a fresh snapshot in a separate
+directory. The startup workload
 only requires the root help command. The asset scale matrix takes a binary
 directly and checks `dataset UPLOAD_ID resume` before provisioning services.
 

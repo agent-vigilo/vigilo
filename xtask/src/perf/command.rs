@@ -212,7 +212,7 @@ fn run_single_at(root: &Path, args: RunArgs) -> Result<u8> {
     }
     let binary = executable_path(&args.binary)?;
     let manifest = load_and_verify_manifest(&args.build_manifest, &binary)?;
-    require_capabilities(&selected, &[&manifest])?;
+    require_capabilities(&selected, &[(&manifest, &args.build_manifest)])?;
     let planned_millis = estimated_single_millis(&selected)?;
     validate_campaign_budget(&profile, &selected, planned_millis, false)?;
     let environment = environment_manifest();
@@ -453,7 +453,13 @@ fn compare_at(root: &Path, args: CompareArgs) -> Result<u8> {
             candidate_manifest.target
         );
     }
-    require_capabilities(&selected, &[&baseline_manifest, &candidate_manifest])?;
+    require_capabilities(
+        &selected,
+        &[
+            (&baseline_manifest, &args.baseline_manifest),
+            (&candidate_manifest, &args.candidate_manifest),
+        ],
+    )?;
     let planned_millis = estimated_compare_millis(&selected)?;
     validate_campaign_budget(&profile, &selected, planned_millis, true)?;
     let environment = environment_manifest();
@@ -877,21 +883,42 @@ fn require_implemented(selected: &[SelectedWorkload<'_>]) -> Result<()> {
     Ok(())
 }
 
-/// Requires every measured build to advertise every selected workload capability.
+/// Check service setup prerequisites and workload capabilities before provisioning.
 fn require_capabilities(
     selected: &[SelectedWorkload<'_>],
-    manifests: &[&BuildManifest],
+    manifests: &[(&BuildManifest, &Path)],
 ) -> Result<()> {
-    for selected in selected {
-        for manifest in manifests {
-            if selected.workload.id != "startup.cli-help.v1"
-                && !has_capability(&manifest.capabilities, RESOURCE_CLI)
-            {
+    let services = selected
+        .iter()
+        .any(|s| s.workload.id != "startup.cli-help.v1");
+    for &(manifest, path) in manifests {
+        if services {
+            if !has_capability(&manifest.capabilities, RESOURCE_CLI) {
                 bail!(
                     "build {} lacks {RESOURCE_CLI}, rebuild the snapshot with cargo perf build",
                     manifest.executable_digest
                 );
             }
+            let migrations = "setup-assets/migrations";
+            let signing = "0047_record_evaluator_publication_signatures.sql";
+            if !manifest
+                .setup_assets
+                .iter()
+                .any(|asset| asset.relative_path == migrations)
+                || !path
+                    .parent()
+                    .context("build manifest has no parent")?
+                    .join(migrations)
+                    .join(signing)
+                    .is_file()
+            {
+                bail!(
+                    "build {} lacks {signing} in its frozen migrations, rebuild the snapshot with cargo perf build",
+                    manifest.executable_digest
+                );
+            }
+        }
+        for selected in selected {
             if !has_capability(&manifest.capabilities, &selected.workload.capability) {
                 bail!(
                     "build {} lacks capability {}",
@@ -1955,10 +1982,11 @@ mod tests {
         fs::write(&binary, "binary").unwrap();
         fs::create_dir(&asset).unwrap();
         let manifest = manifest(&binary, &asset);
-        assert!(require_capabilities(&selected, &[&manifest]).is_ok());
+        let path = directory.path().join("build-manifest.json");
+        assert!(require_capabilities(&selected, &[(&manifest, &path)]).is_ok());
         let mut missing = manifest.clone();
         missing.capabilities.clear();
-        assert!(require_capabilities(&selected, &[&missing]).is_err());
+        assert!(require_capabilities(&selected, &[(&missing, &path)]).is_err());
 
         let services = load_profile(&root, "pr-v1").unwrap();
         let runs = select_workloads(&services, &registry, &["run.create.v1".into()]).unwrap();
@@ -1966,10 +1994,47 @@ mod tests {
         current
             .capabilities
             .extend(["run.create.v1".into(), RESOURCE_CLI.into()]);
-        assert!(require_capabilities(&runs, &[&current]).is_ok());
+        let migrations = directory.path().join("setup-assets/migrations");
+        fs::create_dir_all(&migrations).unwrap();
+        let signing = migrations.join("0047_record_evaluator_publication_signatures.sql");
+        current.setup_assets.push(SetupAsset {
+            name: "migrations".into(),
+            relative_path: "setup-assets/migrations".into(),
+            digest: digest_tree(&migrations).unwrap(),
+        });
+        let snapshot = (&current, path.as_path());
+        assert!(
+            require_capabilities(&runs, &[snapshot])
+                .unwrap_err()
+                .to_string()
+                .contains("0047")
+        );
+        assert!(require_capabilities(&selected, &[snapshot]).is_ok());
+        fs::write(signing, "SELECT 1;").unwrap();
+        let mut undeclared = current.clone();
+        undeclared.setup_assets.clear();
+        assert!(
+            require_capabilities(&runs, &[(&undeclared, &path)])
+                .unwrap_err()
+                .to_string()
+                .contains("0047")
+        );
+        current.setup_assets.last_mut().unwrap().digest = digest_tree(&migrations).unwrap();
+        let snapshot = (&current, path.as_path());
+        assert!(require_capabilities(&runs, &[snapshot]).is_ok());
+        let other = directory.path().join("other/build-manifest.json");
+        let unsupported = (&current, other.as_path());
+        for pair in [[snapshot, unsupported], [unsupported, snapshot]] {
+            assert!(
+                require_capabilities(&runs, &pair)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("0047")
+            );
+        }
         missing.capabilities.push("run.create.v1".into());
         assert!(
-            require_capabilities(&runs, &[&current, &missing])
+            require_capabilities(&runs, &[snapshot, (&missing, &path)])
                 .unwrap_err()
                 .to_string()
                 .contains(RESOURCE_CLI)
