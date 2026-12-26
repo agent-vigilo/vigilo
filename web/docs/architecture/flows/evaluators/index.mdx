@@ -11,6 +11,10 @@ keywords:
   - Wasm evaluator workflow
 ---
 
+import Mermaid from '@theme/Mermaid';
+import localDiscovery from './local-discovery.mmd';
+import localDecisions from './local-decisions.mmd';
+
 # Evaluators
 
 The diagrams follow each command from the CLI to the services it calls and show how it handles failures.
@@ -24,6 +28,18 @@ The diagrams follow each command from the CLI to the services it calls and show 
 - [Set state](./set-state/) updates an evaluator version state used by run selection.
 - [Package registry](./package-registry/) publishes object-backed releases from embedding hosts and reclaims abandoned uploads.
 
+
+## Local case discovery
+
+The CLI selects `evaluator dev` before loading deployment settings.
+[Local case discovery](../../../guides/creating-evaluators.mdx#inspect-local-evaluator-cases)
+uses only the source directory, bounded validation scratch space and the
+output writer. Each request scans the selected files in declaration order.
+The CLI holds the requested page until duplicate and cursor checks finish.
+
+<Mermaid value={localDiscovery} />
+
+<Mermaid value={localDecisions} />
 
 ## Library Operations
 

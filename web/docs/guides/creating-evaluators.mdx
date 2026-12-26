@@ -107,6 +107,27 @@ copyable evaluator returns and the matching profile policy for every type.
 
 Declare the [case assets](./evaluator-compatibility.mdx#case-assets) and response evidence your evaluator reads in `requirements`. The host checks availability before calling `evaluate`. See the [response evidence contract](./evaluator-compatibility.mdx#response-evidence-contract).
 
+## Inspect local evaluator cases
+
+List a declared collection directly from its source directory. For example,
+from the repository root run
+
+```bash
+vigilo evaluator dev evaluators/image-exact --collection rotation --list-cases
+vigilo evaluator dev evaluators/image-exact --all-collections --list-cases --limit 5
+```
+
+This reads `Vigilo.toml`, selected case files and referenced local assets. It
+requires no compiler, credentials, registry, database or running cluster.
+Deployment flags such as `--config` are rejected. The command ignores ambient
+deployment configuration. It does not execute the evaluator or publish data.
+
+Each entry gives the collection, source file, line, case UUID and task type.
+Use `--limit` from 1 to 20 (default 10) and pass the returned `data.next` as
+`--cursor` with the same selection. A null cursor means the list is complete.
+Each page validates the complete selection, including duplicate IDs. If source
+rows or asset contents change, restart the listing without the cursor.
+
 ## Build and Test Loop
 
 Build your evaluator for WASI 0.2 (Preview 2):

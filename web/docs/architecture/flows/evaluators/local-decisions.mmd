@@ -1,0 +1,7 @@
+flowchart TD
+    A{Valid local options?} -->|No| B[Reject arguments before configuration]
+    A -->|Yes| C{Selection and local sources valid?}
+    C -->|No| D[Return error without a page]
+    C -->|Yes| E{Unique IDs and matching cursor if supplied?}
+    E -->|No| D
+    E -->|Yes| F[Return page]

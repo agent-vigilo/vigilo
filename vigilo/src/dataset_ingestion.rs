@@ -40,6 +40,7 @@ use crate::{
 };
 
 mod assets;
+pub(crate) use assets::PreparedAssets;
 mod checkpoints;
 pub(crate) mod input;
 mod pages;

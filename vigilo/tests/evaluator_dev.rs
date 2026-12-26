@@ -314,18 +314,98 @@ async fn discovery_does_not_connect_to_a_configured_database() {
     let control = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
     listener.set_nonblocking(true).unwrap();
     assert_eq!(listener.accept().unwrap().1, control.local_addr().unwrap());
+    fs::write(
+        root.path().join("System.toml"),
+        r#"[services.database]
+url_env = "DATABASE_URL"
+[services.messaging]
+url_env = "MESSAGING_URL"
+[services.storage.runs]
+binding_file = "storage.toml"
+[services.storage.registry]
+binding_file = "storage.toml"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("storage.toml"),
+        format!(
+            r#"adapter = "s3"
+alias = "fixture-storage"
+bucket = "fixture-bucket"
+prefix = "runs"
+region = "us-east-1"
+endpoint = "http://{addr}"
+allow_http = true
+path_style = true
+"#
+        ),
+    )
+    .unwrap();
+    for (line, code) in [
+        ("evaluator dev . --all-collections --list-cases", 0),
+        ("evaluator dev . --collection missing --list-cases", 1),
+        ("--config System.toml evaluator dev .", 2),
+    ] {
+        let mut cmd = command(root.path());
+        cmd.env("DATABASE_URL", format!("postgres://operator@{addr}/vigilo"))
+            .env("MESSAGING_URL", format!("amqp://operator@{addr}"))
+            .env("VIGILO_SYSTEM_CONFIG", "System.toml");
+        let args: Vec<_> = line.split_ascii_whitespace().collect();
+        let out = run(&mut cmd, &args, 15).await;
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{line}"
+        );
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        if code == 0 {
+            assert_eq!(data(&out)["items"].as_array().unwrap().len(), 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn dev_help_and_deployment_rejections_ignore_poisoned_environment() {
+    let root = sources();
+    for args in [
+        ["help", "evaluator", "dev"],
+        ["evaluator", "help", "dev"],
+        ["evaluator", "dev", "-h"],
+    ] {
+        let out = probe(root.path(), &args, 0).await;
+        let help = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            help.contains("vigilo evaluator dev") && !help.contains("--config"),
+            "{help}"
+        );
+    }
+    for line in [
+        "--config missing.toml evaluator dev .",
+        "--database-url dev evaluator dev .",
+        "evaluator --config missing.toml dev .",
+    ] {
+        let words: Vec<_> = line.split_ascii_whitespace().collect();
+        let out = probe(root.path(), &words, 2).await;
+        let diagnostic = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !diagnostic.contains("--evaluator-http-policy-max-age-seconds"),
+            "{line}: {diagnostic}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn dev_as_an_option_value_does_not_select_local_execution() {
+    let root = sources();
     let mut cmd = command(root.path());
-    cmd.env("DATABASE_URL", format!("postgres://operator@{addr}/vigilo"));
+    cmd.env("VIGILO_SYSTEM_CONFIG", "deployment-sentinel.toml");
     let out = run(
         &mut cmd,
-        &["evaluator", "dev", ".", "--all-collections", "--list-cases"],
+        &["--control-database-alias", "dev", "evaluator", "list"],
         15,
     )
     .await;
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(data(&out)["items"].as_array().unwrap().len(), 2);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("deployment-sentinel.toml"));
 }

@@ -71,6 +71,16 @@ pub(crate) struct App {
     #[arg(long, env = "VIGILO_CONTROL_DATABASE_ALIAS", default_value = "primary")]
     pub control_database_alias: String,
 
+    #[command(flatten)]
+    presentation: Presentation,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Process logging and output flags shared by deployed and standalone commands.
+#[derive(Debug, clap::Args)]
+struct Presentation {
     /// Suppress all diagnostic output and progress messages
     #[arg(global = true, short, long, default_value_t = false)]
     pub quiet: bool,
@@ -90,9 +100,6 @@ pub(crate) struct App {
         value_enum
     )]
     pub output_format: OutputFormat,
-
-    #[command(subcommand)]
-    pub command: Command,
 }
 
 impl App {

@@ -35,6 +35,7 @@ additional flags or settings in `System.toml`.
 setup
 
 evaluator list
+evaluator dev DIRECTORY (--collection NAME | --all-collections) --list-cases
 evaluator search [QUERY]
 evaluator package DIRECTORY --output ARCHIVE
 evaluator verify ARCHIVE
@@ -111,6 +112,8 @@ summary. Use `run RUN_ID export --format jsonl` to stream evidence.
 `run RUN_ID shard SHARD placement show` returns the stored placement.
 `run RUN_ID shard SHARD show` resolves the route and reports whether
 the shard can receive work.
+
+See [Inspect local evaluator cases](./creating-evaluators.mdx#inspect-local-evaluator-cases) for offline discovery and cursor handling.
 
 See [Publishing Evaluators](./publishing.mdx#publisher-keys) for signing and key rotation, and the [package registry](../architecture/flows/evaluators/package-registry/index.mdx#cleanup) for registry maintenance.
 

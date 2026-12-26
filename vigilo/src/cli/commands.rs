@@ -436,6 +436,7 @@ mod tests {
                 "collection",
                 "search",
                 "test",
+                "dev",
                 "restore",
                 "visibility-history",
                 "set-state"

@@ -30,7 +30,7 @@ use crate::contracts::case_storage::assets::{
 };
 
 #[derive(Default)]
-pub(super) struct PreparedAssets {
+pub(crate) struct PreparedAssets {
     openers: BTreeMap<String, Arc<Mutex<Opener>>>,
     files: BTreeMap<String, (String, Fingerprint)>,
     bytes: u64,
@@ -74,7 +74,7 @@ impl PreparedAssets {
         self.files.is_empty()
     }
 
-    pub(super) fn resolve(
+    pub(crate) fn resolve(
         &mut self,
         source: &serde_json::Value,
         root: &Root,

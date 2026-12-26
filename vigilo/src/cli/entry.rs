@@ -13,6 +13,7 @@ use std::{
 };
 
 use clap::{
+    Args,
     CommandFactory,
     FromArgMatches,
 };
@@ -30,7 +31,11 @@ use tracing_subscriber::{
 use super::{
     App,
     Executable,
-    commands::Command,
+    Presentation,
+    commands::{
+        Command,
+        evaluators::dev,
+    },
     system_config::SystemConfig,
 };
 use crate::{
@@ -105,8 +110,68 @@ fn read_system_config(args: &[OsString]) -> anyhow::Result<Option<SystemConfig>>
     }
 }
 
+/// Let clap consume global option values before identifying the operation.
+/// A word like "dev" in an option value or resource operand never selects a route.
+fn parse_local(args: &[OsString]) -> Option<clap::error::Result<(Presentation, dev::Command)>> {
+    // This fast negative check never selects a command. Only clap can decide
+    // whether a token names an operation or is an option value.
+    if !args.iter().skip(2).any(|word| word == "dev") {
+        return None;
+    }
+    let root = || Presentation::augment_args(clap::Command::new("vigilo"));
+    let generated_help =
+        args[1..] == ["help", "evaluator", "dev"] || args[1..] == ["evaluator", "help", "dev"];
+    if !generated_help {
+        let prefix = |command: clap::Command| {
+            command
+                .subcommand(clap::Command::new("evaluator").allow_external_subcommands(true))
+                .try_get_matches_from(args)
+        };
+        let parsed = prefix(root())
+            .or_else(|_| {
+                // Recognize a forbidden deployment prefix so the local parser below
+                // reports the offending flag before any deployment defaults apply.
+                // Never construct this fallback for a valid standalone invocation.
+                let app = App::command();
+                prefix(
+                    clap::Command::new("vigilo")
+                        .args(app.get_arguments().cloned().map(|a| a.env(None::<&str>))),
+                )
+            })
+            .ok()?;
+        if parsed.subcommand_matches("evaluator")?.subcommand_name()? != "dev" {
+            return None;
+        }
+    }
+
+    let leaf = dev::Command::augment_args(
+        clap::Command::new("dev")
+            .about("Inspect and test an evaluator from local source without a deployment"),
+    )
+    .mut_args(|arg| arg.env(None::<&str>));
+    let parser = root().subcommand(clap::Command::new("evaluator").subcommand(leaf));
+    Some(parser.try_get_matches_from(args).and_then(|parsed| {
+        let local = parsed
+            .subcommand_matches("evaluator")
+            .and_then(|group| group.subcommand_matches("dev"))
+            .ok_or_else(|| clap::Error::new(clap::error::ErrorKind::MissingSubcommand))?;
+        Ok((
+            Presentation::from_arg_matches(&parsed)?,
+            dev::Command::from_arg_matches(local)?,
+        ))
+    }))
+}
+
 pub(super) async fn run() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
+    if let Some(local) = parse_local(&args) {
+        let (presentation, command) = match local {
+            Ok(parsed) => parsed,
+            Err(e) => return report_parse_error(e),
+        };
+        init_logger(presentation.quiet, presentation.verbose);
+        return report_execution(command.run(presentation.output_format));
+    }
     let config = match read_system_config(&args) {
         Ok(config) => config,
         Err(error) => {
@@ -124,7 +189,7 @@ pub(super) async fn run() -> ExitCode {
 
     match app_parse_result {
         Ok(app) => {
-            init_logger(app.quiet, app.verbose);
+            init_logger(app.presentation.quiet, app.presentation.verbose);
             if let Err(error) = app.command.validate() {
                 error!("invalid command: {error}");
                 return ExitCode::from(2);
@@ -180,7 +245,7 @@ pub(super) async fn run() -> ExitCode {
                 database,
                 command_context.messaging,
                 command_context.wasm,
-                app.output_format,
+                app.presentation.output_format,
             )
             .with_storage_bindings(
                 config
@@ -255,38 +320,44 @@ pub(super) async fn run() -> ExitCode {
                 }
             };
 
-            match app.exec(context).await {
-                Err(e) => {
-                    error!(error = %format!("{e:#}"), "command execution failed");
-                    ExitCode::FAILURE
-                }
-                Ok(()) => ExitCode::SUCCESS,
-            }
+            report_execution(app.exec(context).await)
         }
+        Err(e) => report_parse_error(e),
+    }
+}
+
+fn report_execution(result: anyhow::Result<()>) -> ExitCode {
+    match result {
         Err(e) => {
-            init_logger(false, 0);
+            error!(error = %format!("{e:#}"), "command execution failed");
+            ExitCode::FAILURE
+        }
+        Ok(()) => ExitCode::SUCCESS,
+    }
+}
 
-            if !e.use_stderr() {
-                _ = e.print();
-                return ExitCode::SUCCESS;
-            }
+fn report_parse_error(e: clap::Error) -> ExitCode {
+    init_logger(false, 0);
 
-            let mut reported = false;
-            for (kind, value) in e.context() {
-                if let Some(kind) = kind.as_str()
-                    && !kind.is_empty()
-                {
-                    reported = true;
-                    error!("command failed: {}: {}", kind, value);
-                }
-            }
+    if !e.use_stderr() {
+        _ = e.print();
+        return ExitCode::SUCCESS;
+    }
 
-            if !reported {
-                error!("invalid command arguments ({})", e.kind());
-            }
-            ExitCode::from(e.exit_code() as u8)
+    let mut reported = false;
+    for (kind, value) in e.context() {
+        if let Some(kind) = kind.as_str()
+            && !kind.is_empty()
+        {
+            reported = true;
+            error!("command failed: {}: {}", kind, value);
         }
     }
+
+    if !reported {
+        error!("invalid command arguments ({})", e.kind());
+    }
+    ExitCode::from(e.exit_code() as u8)
 }
 
 #[cfg(test)]

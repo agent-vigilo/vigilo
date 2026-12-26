@@ -1,0 +1,6 @@
+flowchart TD
+    A[Local case listing] --> B[Read manifest and check declarations]
+    B --> C[Read selected JSONL rows and fingerprint referenced assets]
+    C --> D[Resolve case IDs and retain requested page]
+    D --> E[Finish duplicate checks and validate cursor]
+    E --> F[Write metadata and next cursor as JSON or TOON]
