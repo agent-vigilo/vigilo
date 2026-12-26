@@ -170,7 +170,7 @@ pub(super) async fn run() -> ExitCode {
             Err(e) => return report_parse_error(e),
         };
         init_logger(presentation.quiet, presentation.verbose);
-        return report_execution(command.run(presentation.output_format));
+        return report_execution(command.run(presentation.output_format).await);
     }
     let config = match read_system_config(&args) {
         Ok(config) => config,

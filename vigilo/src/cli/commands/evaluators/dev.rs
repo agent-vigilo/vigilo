@@ -2,6 +2,7 @@
 //! the deployment parser, loading System.toml or creating a runtime context.
 //! Only process presentation options are shared with the deployment entry point.
 
+mod build;
 mod discovery;
 
 use std::path::PathBuf;
@@ -75,7 +76,7 @@ fn collection_name(value: &str) -> Result<String, String> {
 }
 
 impl Command {
-    pub(in crate::cli) fn run(self, format: OutputFormat) -> Result<()> {
+    pub(in crate::cli) async fn run(self, format: OutputFormat) -> Result<()> {
         let manifest = read_manifest(&self.source).context("read local Vigilo.toml")?;
         if self.list_cases {
             let declarations = manifest
@@ -93,8 +94,16 @@ impl Command {
             return out.flush();
         }
         let profile = get_manifest_profile(self.release, self.profile);
-        manifest.get_profile(&profile)?;
         self.wasm.config().validate()?;
+        let component = build::compile(&self.source, &manifest, &profile, &self.namespace).await?;
+        tracing::debug!(
+            evaluator = %component.id,
+            fresh = component.fresh,
+            bytes = component.bytes.len(),
+            digest = %component.digest,
+            abi = %component.abi.version,
+            "local evaluator component ready"
+        );
         anyhow::bail!("local evaluator execution is unavailable")
     }
 }

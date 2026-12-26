@@ -29,13 +29,20 @@ The diagrams follow each command from the CLI to the services it calls and show 
 - [Package registry](./package-registry/) publishes object-backed releases from embedding hosts and reclaims abandoned uploads.
 
 
-## Local case discovery
+## Local case discovery and compilation
 
 The CLI selects `evaluator dev` before loading deployment settings.
 [Local case discovery](../../../guides/creating-evaluators.mdx#inspect-local-evaluator-cases)
 uses only the source directory, bounded validation scratch space and the
 output writer. Each request scans the selected files in declaration order.
 The CLI holds the requested page until duplicate and cursor checks finish.
+
+[Local compilation](../../../guides/creating-evaluators.mdx#local-cargo-compilation)
+uses frozen Cargo metadata and a library build with an allowlisted environment.
+The CLI supervises Cargo and its children. It checks the reported artifact
+against the selected package, library target and profile before reading the
+component and binding its identity. Neither path creates a deployment context
+or writes registry records.
 
 <Mermaid value={localDiscovery} />
 

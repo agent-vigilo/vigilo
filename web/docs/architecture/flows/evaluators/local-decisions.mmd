@@ -1,7 +1,15 @@
 flowchart TD
     A{Valid local options?} -->|No| B[Reject arguments before configuration]
-    A -->|Yes| C{Selection and local sources valid?}
+    A -->|Yes| L{List cases?}
+    L -->|Yes| C{Selection and local sources valid?}
     C -->|No| D[Return error without a page]
     C -->|Yes| E{Unique IDs and matching cursor if supplied?}
     E -->|No| D
     E -->|Yes| F[Return page]
+    L -->|No| G{Valid profile, WIT and local library?}
+    G -->|No| H[Reject without a component]
+    G -->|Yes| I{Cargo completed successfully within deadline?}
+    I -->|No| H
+    I -->|Yes| J{Unique matching artifact and valid bounded identity?}
+    J -->|No| H
+    J -->|Yes| K[Local component ready]

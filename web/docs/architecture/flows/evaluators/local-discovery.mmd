@@ -1,6 +1,10 @@
 flowchart TD
-    A[Local case listing] --> B[Read manifest and check declarations]
+    A[Local evaluator command] -->|List cases| B[Read manifest and check declarations]
     B --> C[Read selected JSONL rows and fingerprint referenced assets]
     C --> D[Resolve case IDs and retain requested page]
     D --> E[Finish duplicate checks and validate cursor]
     E --> F[Write metadata and next cursor as JSON or TOON]
+    A -->|Compile| G[Resolve source profile and WIT contract]
+    G --> H[Read frozen metadata and identify the library]
+    H --> I[Run frozen Cargo build and drain diagnostics]
+    I --> J[Match reported artifact and bind component identity]

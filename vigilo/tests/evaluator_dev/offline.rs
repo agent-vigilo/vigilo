@@ -73,7 +73,7 @@ async fn image_source() -> (tempfile::TempDir, std::path::PathBuf) {
     fs::write(
         source.join("build.rs"),
         r#"fn main() {
-        for name in ["DATABASE_URL", "VIGILO_SYSTEM_CONFIG", "VIGILO_EVALUATOR_HTTP_CONFIG"] {
+        for name in ["DATABASE_URL", "VIGILO_SYSTEM_CONFIG", "VIGILO_EVALUATOR_HTTP_CONFIG", "CARGO_REGISTRIES_PRIVATE_TOKEN", "MESSAGING_URL", "AWS_SECRET_ACCESS_KEY"] {
             assert!(std::env::var_os(name).is_none(), "inherited {name}");
         }
     }"#,
@@ -166,4 +166,145 @@ async fn collection_asserts_a_negative_measurement_and_rejects_bad_fixtures() {
         fs::write(&fixture, invalid).unwrap();
         dev(&source, &flags, 1).await;
     }
+}
+
+#[tokio::test]
+async fn frozen_build_selects_only_the_current_artifact() {
+    let (_checkout, source) = image_source().await;
+    let lock = fs::read(source.join("Cargo.lock")).unwrap();
+    let manifest = fs::read_to_string(source.join("Vigilo.toml")).unwrap();
+    let artifact = source.join("target/wasm32-wasip2/debug/image_exact.wasm");
+    #[cfg(feature = "evaluator-http-services")]
+    let listener = {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let control = std::net::TcpStream::connect(socket.local_addr().unwrap()).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        assert_eq!(socket.accept().unwrap().1, control.local_addr().unwrap());
+        socket
+    };
+    let invoke = || async {
+        let mut cmd = command(&source);
+        toolchain(&mut cmd);
+        deployment(&mut cmd);
+        #[cfg(feature = "evaluator-http-services")]
+        {
+            let addr = listener.local_addr().unwrap();
+            cmd.env("DATABASE_URL", format!("postgres://operator@{addr}/vigilo"))
+                .env("MESSAGING_URL", format!("amqp://operator@{addr}"))
+                .env("AWS_ENDPOINT_URL", format!("http://{addr}"));
+        }
+        cmd.env("AWS_SECRET_ACCESS_KEY", "private-canary")
+            .env("RUSTC_WRAPPER", "missing-wrapper")
+            .env("CARGO_TARGET_DIR", "wrong-target")
+            .env("CARGO_REGISTRIES_PRIVATE_TOKEN", "private-canary");
+        let output = run(&mut cmd, &["-vv", "evaluator", "dev", "."], 660).await;
+        #[cfg(feature = "evaluator-http-services")]
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        output
+    };
+    for fresh in [false, true] {
+        let out = invoke().await;
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(artifact.is_file(), "{log}");
+        assert!(
+            log.contains("local evaluator component ready") && log.contains(RELEASE),
+            "{log}"
+        );
+        assert!(log.contains(&format!("fresh={fresh}")), "{log}");
+        assert!(!log.contains("private-canary"));
+    }
+    fs::write(
+        source.join("Vigilo.toml"),
+        manifest.replace("image_exact.wasm", "other.wasm"),
+    )
+    .unwrap();
+    fs::copy(&artifact, artifact.with_file_name("other.wasm")).unwrap();
+    let rejected = invoke().await;
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("artifact path"));
+    fs::write(source.join("Vigilo.toml"), manifest).unwrap();
+    fs::write(
+        source.join("src/lib.rs"),
+        r#"compile_error!("intentional-draft-error");"#,
+    )
+    .unwrap();
+    let failed = invoke().await;
+    let log = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(
+        log.contains("intentional-draft-error") && !log.contains("component ready"),
+        "{log}"
+    );
+    assert_eq!(fs::read(source.join("Cargo.lock")).unwrap(), lock);
+    fs::remove_file(source.join("Cargo.lock")).unwrap();
+    let unlocked = invoke().await;
+    assert_eq!(unlocked.status.code(), Some(1));
+    assert!(!source.join("Cargo.lock").exists());
+    assert!(String::from_utf8_lossy(&unlocked.stderr).contains("frozen"));
+}
+
+#[tokio::test]
+async fn workspace_root_build_skips_unrelated_default_members() {
+    let (_checkout, source) = image_source().await;
+    let neighbor = source.join("neighbor");
+    fs::create_dir_all(neighbor.join("src")).unwrap();
+    fs::write(
+        neighbor.join("src/lib.rs"),
+        r#"compile_error!("unexpected sibling");"#,
+    )
+    .unwrap();
+    fs::write(
+        neighbor.join("Cargo.toml"),
+        r#"[package]
+name = "neighbor"
+version = "0.1.0"
+edition = "2024"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("Cargo.toml"),
+        r#"[package]
+name = "demo"
+version = "0.1.0"
+edition = "2024"
+[workspace]
+members = ["neighbor"]
+default-members = [".", "neighbor"]
+[lib]
+crate-type = ["cdylib"]
+[profile.fast]
+inherits = "dev"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("src/lib.rs"),
+        r#"#[unsafe(no_mangle)] pub extern "C" fn demo() {}"#,
+    )
+    .unwrap();
+    let mut manifest = fs::read_to_string(source.join("Vigilo.toml")).unwrap();
+    manifest.push_str("\n[profile.fast]\nwasm = \"wasm32-wasip2/fast/demo.wasm\"\n");
+    fs::write(source.join("Vigilo.toml"), manifest).unwrap();
+    let mut cargo = Command::new(env!("CARGO"));
+    cargo.current_dir(&source).env_clear().kill_on_drop(true);
+    toolchain(&mut cargo);
+    let setup = run(&mut cargo, &["generate-lockfile", "--offline"], 60).await;
+    assert!(setup.status.success(), "{setup:?}");
+    let mut cmd = command(&source);
+    toolchain(&mut cmd);
+    let out = run(
+        &mut cmd,
+        &["-v", "evaluator", "dev", ".", "--profile", "fast"],
+        660,
+    )
+    .await;
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        log.contains("local evaluator component ready") && log.contains("vigilo/demo:0.1.0"),
+        "{log}"
+    );
 }

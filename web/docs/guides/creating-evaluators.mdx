@@ -128,6 +128,41 @@ Use `--limit` from 1 to 20 (default 10) and pass the returned `data.next` as
 Each page validates the complete selection, including duplicate IDs. If source
 rows or asset contents change, restart the listing without the cursor.
 
+## Local Cargo compilation
+
+Without `--list-cases`, `vigilo evaluator dev DIRECTORY` compiles the local
+library. The command returns an execution error after compilation. To inspect
+the selected component and Cargo cache status, use `-v`. Use the published
+evaluator test command for a scored result.
+
+Only use trusted source directories. Cargo configuration, native build scripts
+and procedural macros run with your host permissions. Frozen Cargo prevents
+dependency downloads and lockfile updates. It cannot restrict network or file
+access by native code.
+
+Install the target and prepare the local dependency cache explicitly. For
+example, from a checkout with a lockfile, run
+
+```bash
+rustup target add wasm32-wasip2
+cargo fetch --locked --manifest-path evaluators/image-exact/Cargo.toml --target wasm32-wasip2
+```
+
+A standalone crate needs its own lockfile. Run `cargo generate-lockfile` in
+that crate once if it has none. The build uses the `dev` profile by default.
+Select `--release` or `--profile NAME` to use a different profile declared
+in both Cargo and `Vigilo.toml`. The configured Wasm path must match the
+artifact Cargo reports for the selected library. A failed build never falls
+back to an existing file.
+
+The CLI passes toolchain, home, system root and temporary directory settings
+to Cargo. It clears deployment variables, registry tokens, compiler overrides
+and target directory overrides from the inherited environment. Cargo still
+reads its local configuration. Metadata and compilation share a ten-minute
+deadline. Metadata is limited to 16 MiB, each build message to 1 MiB and
+retained diagnostics to 1 MiB per command. The component must fit within
+64 MiB including embedded identity. Cargo keeps its normal build outputs.
+
 ## Build and Test Loop
 
 Build your evaluator for WASI 0.2 (Preview 2):
