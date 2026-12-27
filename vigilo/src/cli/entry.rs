@@ -45,8 +45,8 @@ use crate::{
     evaluator_requests,
 };
 
-fn init_logger(quiet: bool, verbose: u8) {
-    let level = if quiet {
+fn log_level(quiet: bool, verbose: u8) -> Level {
+    if quiet {
         Level::ERROR
     } else {
         match verbose {
@@ -54,12 +54,19 @@ fn init_logger(quiet: bool, verbose: u8) {
             1 => Level::DEBUG,
             _ => Level::TRACE,
         }
-    };
+    }
+}
 
+fn init_logger(quiet: bool, verbose: u8) {
+    let level = log_level(quiet, verbose);
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(""))
         .add_directive(level.into());
 
+    install_logger(filter);
+}
+
+fn install_logger(filter: EnvFilter) {
     let subscriber = Registry::default()
         .with(fmt::layer().with_writer(stderr).with_target(false))
         .with(filter);
@@ -169,7 +176,10 @@ pub(super) async fn run() -> ExitCode {
             Ok(parsed) => parsed,
             Err(e) => return report_parse_error(e),
         };
-        init_logger(presentation.quiet, presentation.verbose);
+        // Compiler trace output can dwarf the entire evaluator by orders of
+        // magnitude. Local verbosity applies only to Vigilo diagnostics.
+        let level = log_level(presentation.quiet, presentation.verbose);
+        install_logger(EnvFilter::new(format!("error,vigilo={level}")));
         return report_execution(command.run(presentation.output_format).await);
     }
     let config = match read_system_config(&args) {

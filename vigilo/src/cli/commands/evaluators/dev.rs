@@ -94,7 +94,12 @@ impl Command {
             return out.flush();
         }
         let profile = get_manifest_profile(self.release, self.profile);
-        self.wasm.config().validate()?;
+        let config = self.wasm.config();
+        config.validate()?;
+        anyhow::ensure!(
+            !self.all_collections && self.collection.is_none(),
+            "local collection execution is unavailable"
+        );
         let component = build::compile(&self.source, &manifest, &profile, &self.namespace).await?;
         tracing::debug!(
             evaluator = %component.id,
@@ -104,6 +109,33 @@ impl Command {
             abi = %component.abi.version,
             "local evaluator component ready"
         );
-        anyhow::bail!("local evaluator execution is unavailable")
+        let file = match (&self.input, self.input_file) {
+            (None, None) => Some(self.source.join("example-input.json")),
+            (_, file) => file,
+        };
+        let input = super::test::read_input(self.input, file)
+            .context("read local evaluator input (--input, --input-file or example-input.json)")?;
+        let id = component.id.to_string();
+        let invoke = async {
+            let evaluator = crate::operations::evaluators::local::LocalEvaluator::prepare(
+                config,
+                component.id,
+                component.abi,
+                component.bytes,
+                component.digest,
+            )
+            .await?;
+            evaluator.evaluate(input).await
+        };
+        let output = tokio::select! {
+            biased;
+            _ = crate::runtime::shutdown_signal() => anyhow::bail!("local evaluation cancelled"),
+            result = invoke => result.context("run local evaluator")?,
+        };
+        let out = Buffer::new(format);
+        out.write_value(&serde_json::json!({"data":{
+            "local":true,"evaluator":id,"profile":profile,"output":output
+        }}))?;
+        out.flush()
     }
 }

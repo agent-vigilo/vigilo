@@ -10,6 +10,7 @@ mod collections;
 pub use collections::*;
 mod db;
 mod http;
+pub(crate) mod local;
 mod publication_signatures;
 pub(crate) mod publisher_trust;
 mod registry;

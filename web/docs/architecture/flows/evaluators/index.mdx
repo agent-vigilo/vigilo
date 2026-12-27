@@ -29,7 +29,7 @@ The diagrams follow each command from the CLI to the services it calls and show 
 - [Package registry](./package-registry/) publishes object-backed releases from embedding hosts and reclaims abandoned uploads.
 
 
-## Local case discovery and compilation
+## Local case discovery and sample evaluation
 
 The CLI selects `evaluator dev` before loading deployment settings.
 [Local case discovery](../../../guides/creating-evaluators.mdx#inspect-local-evaluator-cases)
@@ -41,8 +41,12 @@ The CLI holds the requested page until duplicate and cursor checks finish.
 uses frozen Cargo metadata and a library build with an allowlisted environment.
 The CLI supervises Cargo and its children. It checks the reported artifact
 against the selected package, library target and profile before reading the
-component and binding its identity. Neither path creates a deployment context
-or writes registry records.
+component and binding its identity. The CLI decodes a canonical sample using
+the published test input contract. A standalone operation prepares the component
+and executes it in a fresh Wasm store with bounded resources and no outbound
+HTTP authority. It validates the guest identity and optional digest and ABI
+claims before returning the raw output. Neither path creates a deployment
+context or writes registry records.
 
 <Mermaid value={localDiscovery} />
 

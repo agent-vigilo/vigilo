@@ -130,10 +130,29 @@ rows or asset contents change, restart the listing without the cursor.
 
 ## Local Cargo compilation
 
-Without `--list-cases`, `vigilo evaluator dev DIRECTORY` compiles the local
-library. The command returns an execution error after compilation. To inspect
-the selected component and Cargo cache status, use `-v`. Use the published
-evaluator test command for a scored result.
+Run a single sample against local source without publishing a package or
+connecting to a deployment. From the repository root, try
+
+```bash
+vigilo evaluator dev evaluators/image-exact
+vigilo evaluator dev evaluators/sentiment-basic-en --input-file evaluators/sentiment-basic-en/example-input.json
+```
+
+The default input is exactly `DIRECTORY/example-input.json`. Override it
+with `--input JSON` or `--input-file FILE`. Explicit file paths are relative
+to the working directory. Use the same canonical test input as for a published
+evaluator, including inline case assets and response evidence. Input is limited
+to 32 MiB and the decoded response to 4 MiB. The guest receives no live HTTP
+authority. The command creates no registry entries, runs or stored results.
+
+The JSON response includes `data.local`, `data.evaluator`, `data.profile` and
+the raw evaluator output in `data.output`. Use `-f toon` for TOON or `-v` for
+build details on stderr. A completed measurement, including `false`, or an
+abstention returns exit code 0. The CLI applies no scoring threshold.
+Invalid arguments return 2. Build failures, invalid input, guest errors,
+traps, identity mismatches and non-finite measurements return 1.
+The namespace defaults to `vigilo`. Use `--namespace NAME` for a guest
+that reports another namespace.
 
 Only use trusted source directories. Cargo configuration, native build scripts
 and procedural macros run with your host permissions. Frozen Cargo prevents

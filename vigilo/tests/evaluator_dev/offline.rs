@@ -100,6 +100,48 @@ async fn sample_builds_offline_and_a_failed_edit_cannot_run_stale_wasm() {
         let result = data(&dev(&source, flags, 0).await);
         assert_eq!(result["local"], true);
         assert_eq!(result["evaluator"], RELEASE);
+        assert_eq!(result["profile"], "dev");
+        assert_eq!(result["output"]["outcome"]["kind"], "completed");
+    }
+    let mut sample: Value =
+        serde_json::from_slice(&fs::read(source.join("example-input.json")).unwrap()).unwrap();
+    use base64::{
+        Engine,
+        engine::general_purpose::STANDARD,
+    };
+    let different = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../evaluators/image-exact/cases/images/source.png"),
+    )
+    .unwrap();
+    sample["response"]["base64"] = json!(STANDARD.encode(different));
+    let inline = sample.to_string();
+    let result = data(
+        &dev(
+            &source,
+            &["--input", &inline, "--wasm-max-concurrent-evaluations", "1"],
+            0,
+        )
+        .await,
+    );
+    assert_eq!(
+        result["output"]["outcome"]["value"],
+        json!({"kind":"binary","value":false})
+    );
+    let toon = dev(&source, &["-q", "-f", "toon"], 0).await;
+    assert!(toon.stderr.is_empty());
+    let text = String::from_utf8(toon.stdout).unwrap();
+    assert!(
+        text.starts_with("data:") && text.contains(RELEASE) && text.contains("completed"),
+        "{text}"
+    );
+    for flags in [
+        &["--namespace", "other"][..],
+        &["--wasm-fuel-per-evaluation", "1"],
+        &["--input", "{}"],
+    ] {
+        let rejected = dev(&source, flags, 1).await;
+        assert!(rejected.stdout.is_empty());
     }
     fs::write(
         source.join("src/lib.rs"),
@@ -207,8 +249,17 @@ async fn frozen_build_selects_only_the_current_artifact() {
     };
     for fresh in [false, true] {
         let out = invoke().await;
+        assert!(
+            out.stderr.len() < 1024 * 1024,
+            "unexpected compiler trace output"
+        );
         let log = String::from_utf8_lossy(&out.stderr);
         assert!(artifact.is_file(), "{log}");
+        assert!(out.status.success(), "{log}");
+        assert_eq!(
+            data(&out)["output"]["outcome"]["value"],
+            json!({"kind":"binary","value":true})
+        );
         assert!(
             log.contains("local evaluator component ready") && log.contains(RELEASE),
             "{log}"
@@ -307,4 +358,20 @@ inherits = "dev"
         log.contains("local evaluator component ready") && log.contains("vigilo/demo:0.1.0"),
         "{log}"
     );
+}
+
+#[tokio::test]
+async fn local_output_preserves_abstention_and_rejects_nonfinite_measurements() {
+    let (_checkout, source) = image_source().await;
+    let path = source.join("src/lib.rs");
+    let code = fs::read_to_string(&path).unwrap();
+    let outcome = "EvaluatorOutcome::Completed(Measurement::Binary(expected == observed))";
+    fs::write(&path,code.replace(outcome,r#"EvaluatorOutcome::Abstained(Abstention {category:"unsupported".into(),reason:None})"#)).unwrap();
+    let out = data(&dev(&source, &[], 0).await);
+    assert_eq!(out["output"]["outcome"]["kind"], "abstained");
+    assert_eq!(out["output"]["outcome"]["value"]["category"], "unsupported");
+    fs::write(&path,code.replace(outcome,"EvaluatorOutcome::Completed(Measurement::Numeric(NumericMeasurement {value:f64::NAN,unit:None}))")).unwrap();
+    let invalid = dev(&source, &[], 1).await;
+    assert!(invalid.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("finite"));
 }

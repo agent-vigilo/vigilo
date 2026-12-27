@@ -7,6 +7,24 @@ pub(super) async fn exec(
     input: Option<String>,
     input_file: Option<PathBuf>,
 ) -> anyhow::Result<()> {
+    let input = read_input(input, input_file)?;
+    let out = context.out().await?;
+    let client = crate::operations::evaluators::EvaluatorClient::operator(
+        context.clone(),
+        DEFAULT_NAMESPACE,
+    )
+    .await?;
+    let result = client
+        .test(&id, input, &tokio_util::sync::CancellationToken::new())
+        .await?;
+    out.write_value(&json!({"data":result}))?;
+    Ok(())
+}
+
+pub(super) fn read_input(
+    input: Option<String>,
+    input_file: Option<PathBuf>,
+) -> anyhow::Result<crate::operations::evaluators::TestInput> {
     use std::io::Read;
     let raw = match (input, input_file) {
         (Some(raw), None) => raw,
@@ -22,16 +40,5 @@ pub(super) async fn exec(
         }
         _ => anyhow::bail!("exactly one of --input or --input-file must be provided"),
     };
-    let input = crate::operations::evaluators::TestInput::from_json(&raw)?;
-    let out = context.out().await?;
-    let client = crate::operations::evaluators::EvaluatorClient::operator(
-        context.clone(),
-        DEFAULT_NAMESPACE,
-    )
-    .await?;
-    let result = client
-        .test(&id, input, &tokio_util::sync::CancellationToken::new())
-        .await?;
-    out.write_value(&json!({"data":result}))?;
-    Ok(())
+    Ok(crate::operations::evaluators::TestInput::from_json(&raw)?)
 }
