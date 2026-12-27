@@ -30,8 +30,15 @@ These rules add to the root guidance for crates under `evaluators/`.
 
 ## Verification
 
-- Build for `wasm32-wasip2` and validate the component with
-  `vigilo evaluator EVALUATOR_ID test` using `--input` or `--input-file`.
+- Run `vigilo evaluator dev DIRECTORY` on trusted source with a lockfile,
+  cached dependencies and the `wasm32-wasip2` target. Check the raw outcome.
+  Use `--input` or `--input-file` to override `example-input.json`.
+- For bundled cases, use `--collection NAME --list-cases` to obtain resolved
+  IDs. Keep local fixture rows and observed responses under `DIRECTORY/dev/`.
+  Run `--collection NAME` to check assertions. Never reference local fixtures
+  from README links, collection sources or published assets.
+- Verify the published artifact separately with
+  `vigilo evaluator EVALUATOR_ID test --input-file DIRECTORY/example-input.json`.
 - Bump the evaluator version before publishing a changed contract shape.
 
 ## References
