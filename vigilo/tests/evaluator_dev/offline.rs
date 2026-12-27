@@ -192,13 +192,26 @@ async fn collection_asserts_a_negative_measurement_and_rejects_bad_fixtures() {
         String::from_utf8_lossy(&out.stdout).contains(SUPPLIED)
             || String::from_utf8_lossy(&out.stderr).contains(SUPPLIED)
     );
+    let summary = data(&out);
+    assert_eq!(summary["passed"], 0);
+    assert_eq!(summary["failed"], 1);
+    assert_eq!(summary["complete"], false);
+    assert_eq!(summary["failure"]["category"], "mismatch");
+    assert_eq!(summary["failure"]["observed"]["value"]["value"], false);
+    assert_eq!(summary["failure"]["expected"]["value"]["value"], true);
+    assert!(!summary.to_string().contains("observed.png"));
     let mut escape = row.clone();
     escape["response"]["path"] = json!("../cases/source.png");
     let mut wrong = row.clone();
     wrong["case_id"] = json!(GENERATED);
     let mut extra = row.clone();
     extra["unexpected"] = json!(1);
+    let mut ambiguous = row.clone();
+    ambiguous["response"]["body"] = json!("do not disclose");
     for invalid in [
+        ambiguous.to_string(),
+        row.to_string()
+            .replace("\"actual\":{}", "\"actual\":{},\"actual\":{}"),
         String::new(),
         format!("{row}\n{row}\n"),
         escape.to_string(),
@@ -206,6 +219,37 @@ async fn collection_asserts_a_negative_measurement_and_rejects_bad_fixtures() {
         extra.to_string(),
     ] {
         fs::write(&fixture, invalid).unwrap();
+        let out = dev(&source, &flags, 1).await;
+        assert_eq!(data(&out)["complete"], false);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("do not disclose"));
+    }
+    // A second case file and collection share the images but have distinct IDs.
+    let manifest = source.join("Vigilo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let (prefix, _) = text.split_once("[[cases.collections]]").unwrap();
+    fs::write(&manifest,format!("{prefix}[[cases.collections]]\nname='rotation'\nfiles=['cases/rotation.jsonl']\n[[cases.collections]]\nname='second'\nfiles=['cases/second.jsonl']\n")).unwrap();
+    fs::write(
+        source.join("cases/second.jsonl"),
+        format!("{case}\n").replace(SUPPLIED, GENERATED),
+    )
+    .unwrap();
+    fs::write(
+        source.join("dev/second.jsonl"),
+        format!("{row}\n").replace(SUPPLIED, GENERATED),
+    )
+    .unwrap();
+    fs::write(&fixture, format!("{row}\n")).unwrap();
+    let all = data(&dev(&source, &["--all-collections"], 0).await);
+    assert_eq!(all["passed"], 2);
+    assert_eq!(all["complete"], true);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../cases/source.png", source.join("dev/link.png")).unwrap();
+        fs::write(
+            &fixture,
+            row.to_string().replace("observed.png", "link.png"),
+        )
+        .unwrap();
         dev(&source, &flags, 1).await;
     }
 }

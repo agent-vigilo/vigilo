@@ -60,6 +60,22 @@ impl LocalEvaluator {
         .await?
     }
 
+    /// Discover required grants before acquiring an invocation permit.
+    pub(crate) async fn requirements(&self) -> Result<&[crate::response::AssetRequirement]> {
+        self.component.asset_requirements(&self.runtime).await
+    }
+
+    pub(crate) async fn evaluate_case(
+        &self,
+        input: crate::contracts::evaluator::EvaluatorInput,
+    ) -> Result<EvaluatorOutput> {
+        anyhow::ensure!(
+            input.http_policy.is_none() && input.http_invocation.is_none(),
+            "local cases cannot grant HTTP authority"
+        );
+        self.evaluate(TestInput { inner: input }).await
+    }
+
     pub(crate) async fn evaluate(&self, input: TestInput) -> Result<EvaluatorOutput> {
         let permit = self.runtime.acquire_evaluation_permit().await?;
         let evaluator = self.clone();

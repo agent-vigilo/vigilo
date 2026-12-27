@@ -632,7 +632,17 @@ fn unreferenced_dev_fixtures_leave_archive_and_companion_bytes_unchanged() -> Re
     let before = make(root, "before.tar.gz", Default::default())?;
     fs::create_dir(root.join("dev"))?;
     fs::write(root.join("dev/left.jsonl"), b"private draft")?;
+    fs::write(root.join("dev/shared.bin"), b"private response")?;
     let after = make(root, "after.tar.gz", Default::default())?;
+    let before_volumes = sidecar(&before)?.join("volumes");
+    let after_volumes = sidecar(&after)?.join("volumes");
+    for entry in fs::read_dir(before_volumes)? {
+        let entry = entry?;
+        assert_eq!(
+            fs::read(entry.path())?,
+            fs::read(after_volumes.join(entry.file_name()))?
+        );
+    }
     assert_eq!(fs::read(&before)?, fs::read(&after)?);
     assert_eq!(fs::read(sidecar(&after)?.join("inventory.jsonl"))?, INDEX);
     assert_eq!(verify(&before)?, verify(&after)?);

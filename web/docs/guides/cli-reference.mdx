@@ -36,7 +36,7 @@ setup
 
 evaluator list
 evaluator dev DIRECTORY [--input JSON | --input-file FILE] [--release | --profile NAME] [--namespace NAME]
-evaluator dev DIRECTORY (--collection NAME | --all-collections) --list-cases
+evaluator dev DIRECTORY (--collection NAME | --all-collections) [--list-cases]
 evaluator search [QUERY]
 evaluator package DIRECTORY --output ARCHIVE
 evaluator verify ARCHIVE
@@ -114,7 +114,7 @@ summary. Use `run RUN_ID export --format jsonl` to stream evidence.
 `run RUN_ID shard SHARD show` resolves the route and reports whether
 the shard can receive work.
 
-See [Inspect local evaluator cases](./creating-evaluators.mdx#inspect-local-evaluator-cases) for offline discovery and cursor handling. See [Local Cargo compilation](./creating-evaluators.mdx#local-cargo-compilation) for build prerequisites, limits and execution behavior.
+See [Inspect local evaluator cases](./creating-evaluators.mdx#inspect-local-evaluator-cases) for offline discovery and cursor handling. [Test local collections](./creating-evaluators.mdx#test-local-collections) describes fixture ordering and assertions. See [Local Cargo compilation](./creating-evaluators.mdx#local-cargo-compilation) for build prerequisites, limits and execution behavior.
 
 See [Publishing Evaluators](./publishing.mdx#publisher-keys) for signing and key rotation, and the [package registry](../architecture/flows/evaluators/package-registry/index.mdx#cleanup) for registry maintenance.
 

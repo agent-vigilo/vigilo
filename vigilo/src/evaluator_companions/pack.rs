@@ -78,6 +78,7 @@ struct Suite<'a> {
     reserved: BTreeSet<&'a str>,
     docs: &'a evaluator_package::Files,
     source_bytes: u64,
+    from_source: bool,
 }
 impl Suite<'_> {
     fn asset(&mut self, path: &str, media_type: &str, owner: usize) -> Result<Fingerprint> {
@@ -87,6 +88,9 @@ impl Suite<'_> {
             *i
         } else {
             validate_path(path, self.docs)?;
+            if self.from_source {
+                evaluator_package::assets::check_source_path(path)?;
+            }
             ensure!(!self.reserved.contains(path), "asset overlaps case file");
             ensure!(
                 media.paths.len() < self.asset_limits.max_paths,
@@ -258,6 +262,12 @@ pub(super) fn build(
     output: Output,
 ) -> Result<Summary> {
     let reserved = validate_declarations(decl, docs)?;
+    let from_source = matches!(output, Output::Directory(_));
+    if from_source {
+        for path in &reserved {
+            evaluator_package::assets::check_source_path(path)?;
+        }
+    }
     let (out, index) = match output {
         Output::Directory(p) => (Some(p), None),
         Output::Verify(i) => (None, i),
@@ -278,6 +288,7 @@ pub(super) fn build(
         reserved,
         docs,
         source_bytes: 0,
+        from_source,
     };
     let mut all = BTreeSet::new();
     let mut per = vec![];

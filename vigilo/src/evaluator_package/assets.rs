@@ -198,6 +198,18 @@ fn read_member(root: &Path, name: &str, bytes: u64) -> anyhow::Result<Vec<u8>> {
     read_file(&path, bytes)
 }
 
+/// Reserve the local fixture tree during source packaging only. Check the
+/// first decoded segment even on case-insensitive filesystems.
+pub(crate) fn check_source_path(path: &str) -> anyhow::Result<()> {
+    ensure!(
+        !path
+            .split_once('/')
+            .is_some_and(|(part, _)| part.eq_ignore_ascii_case("dev")),
+        "dev/ is reserved for local evaluator fixtures"
+    );
+    Ok(())
+}
+
 /// Collect the root README and just the local files referenced by its links.
 pub(crate) fn read_source(root: &Path, limits: PackageLimits) -> anyhow::Result<Files> {
     limits.validate()?;
@@ -213,6 +225,9 @@ pub(crate) fn read_source(root: &Path, limits: PackageLimits) -> anyhow::Result<
         limits.readme_bytes.min(limits.documentation_bytes),
     )?;
     let paths = dependencies(&readme, limits)?;
+    for path in &paths {
+        check_source_path(path)?;
+    }
     let mut files = Files::from([(README.into(), readme)]);
     let used = files[README].len() as u64;
     read_paths(

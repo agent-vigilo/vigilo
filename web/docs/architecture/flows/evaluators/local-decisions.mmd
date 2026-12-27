@@ -13,8 +13,17 @@ flowchart TD
     I -->|Yes| J{Unique matching artifact and valid bounded identity?}
     J -->|No| H
     J -->|Yes| K[Local component ready]
-    K --> P{Valid sample and required evidence?}
+    K -->|Sample| P{Valid sample and required evidence?}
     P -->|No| M[Fail without a result]
     P -->|Yes| N{Guest completed with valid identity and outcome?}
     N -->|No| M
     N -->|Yes| O[Report raw measurement or abstention]
+    K -->|Collection| Q{Matching fixture and verified grants?}
+    Q -->|No| R[Report incomplete check]
+    Q -->|Yes| S{Valid output matching assertion?}
+    S -->|No| R
+    S -->|Yes| T{More cases?}
+    T -->|Yes| Q
+    T -->|No| U{No extra rows or duplicate cases?}
+    U -->|No| R
+    U -->|Yes| V[Report complete check]

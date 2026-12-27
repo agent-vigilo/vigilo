@@ -29,7 +29,7 @@ The diagrams follow each command from the CLI to the services it calls and show 
 - [Package registry](./package-registry/) publishes object-backed releases from embedding hosts and reclaims abandoned uploads.
 
 
-## Local case discovery and sample evaluation
+## Local case discovery and evaluation
 
 The CLI selects `evaluator dev` before loading deployment settings.
 [Local case discovery](../../../guides/creating-evaluators.mdx#inspect-local-evaluator-cases)
@@ -47,6 +47,13 @@ and executes it in a fresh Wasm store with bounded resources and no outbound
 HTTP authority. It validates the guest identity and optional digest and ABI
 claims before returning the raw output. Neither path creates a deployment
 context or writes registry records.
+
+[Collection checks](../../../guides/creating-evaluators.mdx#test-local-collections)
+pair resolved cases with local fixture rows in order. Requirements discovery
+finishes before acquiring an execution permit. The CLI verifies selected asset
+bytes against their case fingerprints, provides only matching grants and compares
+each raw outcome with its fixture assertion. Source packaging rejects references
+into the local fixture directory before publishing documentation or case artifacts.
 
 <Mermaid value={localDiscovery} />
 

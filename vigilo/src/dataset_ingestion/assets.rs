@@ -120,6 +120,23 @@ impl PreparedAssets {
         })
     }
 
+    /// Reopen a manifest-relative asset through the original directory capability.
+    /// The retained bytes must match the fingerprint used to resolve the case.
+    pub(crate) async fn read_verified(
+        &self,
+        path: &str,
+        expected: &Fingerprint,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>> {
+        self.reopen(
+            &format!("{}\0{path}", Root::Manifest.origin()),
+            expected,
+            true,
+            cancel,
+        )
+        .await
+    }
+
     async fn reopen(
         &self,
         path: &str,

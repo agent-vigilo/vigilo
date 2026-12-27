@@ -4,6 +4,7 @@
 
 mod build;
 mod discovery;
+mod fixtures;
 
 use std::path::PathBuf;
 
@@ -82,13 +83,16 @@ impl Command {
             let declarations = manifest
                 .cases
                 .context("Vigilo.toml declares no case collections")?;
-            let page = discovery::list(
+            let page = discovery::scan(
                 &self.source,
                 &declarations,
                 self.collection.as_deref(),
-                self.limit,
-                self.cursor.as_deref(),
-            )?;
+                discovery::Mode::List {
+                    limit: self.limit,
+                    cursor: self.cursor.as_deref(),
+                },
+            )
+            .await?;
             let out = Buffer::new(format);
             out.write_value(&serde_json::json!({"data":page}))?;
             return out.flush();
@@ -96,10 +100,6 @@ impl Command {
         let profile = get_manifest_profile(self.release, self.profile);
         let config = self.wasm.config();
         config.validate()?;
-        anyhow::ensure!(
-            !self.all_collections && self.collection.is_none(),
-            "local collection execution is unavailable"
-        );
         let component = build::compile(&self.source, &manifest, &profile, &self.namespace).await?;
         tracing::debug!(
             evaluator = %component.id,
@@ -109,12 +109,6 @@ impl Command {
             abi = %component.abi.version,
             "local evaluator component ready"
         );
-        let file = match (&self.input, self.input_file) {
-            (None, None) => Some(self.source.join("example-input.json")),
-            (_, file) => file,
-        };
-        let input = super::test::read_input(self.input, file)
-            .context("read local evaluator input (--input, --input-file or example-input.json)")?;
         let id = component.id.to_string();
         let invoke = async {
             let evaluator = crate::operations::evaluators::local::LocalEvaluator::prepare(
@@ -125,17 +119,44 @@ impl Command {
                 component.digest,
             )
             .await?;
-            evaluator.evaluate(input).await
+            if self.all_collections || self.collection.is_some() {
+                let declarations = manifest
+                    .cases
+                    .context("Vigilo.toml declares no case collections")?;
+                let mut runner = fixtures::Runner::new(&self.source, &evaluator)?;
+                let result = discovery::scan(
+                    &self.source,
+                    &declarations,
+                    self.collection.as_deref(),
+                    discovery::Mode::Run(&mut runner),
+                )
+                .await;
+                // Never echo fixture contents, guest errors or raw evidence on failure.
+                let complete = result.is_ok();
+                return Ok::<_, anyhow::Error>((runner.summary(complete), complete));
+            }
+            let file = match (&self.input, self.input_file) {
+                (None, None) => Some(self.source.join("example-input.json")),
+                (_, file) => file,
+            };
+            let input = super::test::read_input(self.input, file).context(
+                "read local evaluator input (--input, --input-file or example-input.json)",
+            )?;
+            let output = evaluator.evaluate(input).await?;
+            Ok((serde_json::json!({"output":output}), true))
         };
-        let output = tokio::select! {
+        let (mut data, complete) = tokio::select! {
             biased;
             _ = crate::runtime::shutdown_signal() => anyhow::bail!("local evaluation cancelled"),
             result = invoke => result.context("run local evaluator")?,
         };
+        data["local"] = true.into();
+        data["evaluator"] = id.into();
+        data["profile"] = profile.into();
         let out = Buffer::new(format);
-        out.write_value(&serde_json::json!({"data":{
-            "local":true,"evaluator":id,"profile":profile,"output":output
-        }}))?;
-        out.flush()
+        out.write_value(&serde_json::json!({"data":data}))?;
+        out.flush()?;
+        anyhow::ensure!(complete, "local collection failed");
+        Ok(())
     }
 }

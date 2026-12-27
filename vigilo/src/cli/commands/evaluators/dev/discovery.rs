@@ -1,4 +1,4 @@
-//! Local collection discovery. Read selected sources in declaration order,
+//! Shared collection traversal for listing and local execution. Read selected sources in declaration order,
 //! validate duplicates across the complete selection and retain only one page.
 //! A cursor binds the selection, file contents and resolved asset fingerprints.
 
@@ -41,14 +41,22 @@ use crate::{
     },
 };
 
-pub(super) fn list(
+pub(super) enum Mode<'a, 'b> {
+    List { limit: u32, cursor: Option<&'a str> },
+    Run(&'a mut super::fixtures::Runner<'b>),
+}
+
+pub(super) async fn scan(
     root: &Path,
     decl: &Declarations,
     selection: Option<&str>,
-    limit: u32,
-    cursor: Option<&str>,
+    mut mode: Mode<'_, '_>,
 ) -> Result<Value> {
     evaluator_companions::validate_declarations(decl, &Default::default())?;
+    let (limit, cursor) = match &mode {
+        Mode::List { limit, cursor } => (*limit, *cursor),
+        Mode::Run(_) => (0, None),
+    };
     let start = match cursor {
         None => 0,
         Some(value) => value
@@ -70,12 +78,25 @@ pub(super) fn list(
         if selection.is_some_and(|name| name != collection.name) {
             continue;
         }
+        if let Mode::Run(runner) = &mut mode {
+            runner.begin(&collection.name)?;
+        }
         for file in &collection.files {
-            scope.update(&serde_json::to_vec(&(&collection.name, file))?);
+            match &mut mode {
+                Mode::Run(runner) => runner.source(file, 1),
+                Mode::List { .. } => {
+                    scope.update(&serde_json::to_vec(&(&collection.name, file))?);
+                }
+            }
             let mut reader =
                 BufReader::new(opener.open(file).with_context(|| format!("open {file}"))?);
             let mut line = 0;
             loop {
+                if line > 0
+                    && let Mode::Run(runner) = &mut mode
+                {
+                    runner.source(file, line + 1);
+                }
                 let raw = input::line(&mut reader, input::DOCUMENT_CAP as usize)
                     .with_context(|| format!("{file}:{}", line + 1))?;
                 if raw.is_empty() {
@@ -95,22 +116,39 @@ pub(super) fn list(
                         &cancel,
                     )
                     .with_context(location)?;
-                scope.update(&raw);
-                for binding in &bindings {
-                    scope.update(binding.file.blake3.as_bytes());
-                }
-                let (case, _) = suite.push(source, bindings).with_context(location)?;
-                if suite.count > start && items.len() < limit as usize {
-                    items.push(json!({"collection":collection.name,"file":file,"line":line,"id":case.id,"task_type":case.task_type}));
+                match &mut mode {
+                    Mode::List { .. } => {
+                        scope.update(&raw);
+                        for binding in &bindings {
+                            scope.update(binding.file.blake3.as_bytes());
+                        }
+                        let (case, _) = suite.push(source, bindings).with_context(location)?;
+                        if suite.count > start && items.len() < limit as usize {
+                            items.push(json!({"collection":collection.name,"file":file,"line":line,"id":case.id,"task_type":case.task_type}));
+                        }
+                    }
+                    Mode::Run(runner) => {
+                        let paths = source["assets"].clone();
+                        let (case, _) = suite
+                            .push(source, bindings.clone())
+                            .with_context(location)?;
+                        runner.run(case, paths, bindings, &assets).await?;
+                    }
                 }
             }
             ensure!(line > 0, "empty case file {file}");
             suite.end_file(file);
         }
+        if let Mode::Run(runner) = &mut mode {
+            runner.end()?;
+        }
     }
     let count = suite.count;
     ensure!(count > 0, "unknown or empty collection");
     suite.finish()?;
+    if matches!(mode, Mode::Run(_)) {
+        return Ok(Value::Null);
+    }
     let encode = |position: i32| {
         format!(
             "{position:08x}{}",

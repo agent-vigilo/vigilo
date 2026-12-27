@@ -182,6 +182,56 @@ deadline. Metadata is limited to 16 MiB, each build message to 1 MiB and
 retained diagnostics to 1 MiB per command. The component must fit within
 64 MiB including embedded identity. Cargo keeps its normal build outputs.
 
+## Test local collections
+
+Use `--list-cases` to obtain the resolved case IDs. Create one
+`dev/<collection>.jsonl` file in the evaluator directory for each selected
+collection. Supply one fixture per case in declaration, file and row order.
+Each `case_id` must match the corresponding resolved UUID. Missing, extra,
+repeated or reordered rows fail the check.
+
+For example, the image evaluator's `identity` collection has one case.
+Save an observed response as `evaluators/image-exact/dev/observed.png`.
+For a passing local smoke test, copy `cases/images/source.png` from the
+evaluator directory to that location. Put this row in
+`evaluators/image-exact/dev/identity.jsonl` as a single line.
+
+```json
+{"case_id":"13b2d77a-48f6-81f2-b8d7-0d87ef61e0e7","actual":{},"response":{"path":"observed.png","content_type":"image/png"},"expect":{"kind":"completed","value":{"kind":"binary","value":true}}}
+```
+
+```bash
+vigilo evaluator dev evaluators/image-exact --collection identity
+```
+
+Use `--all-collections` when every collection has fixtures. The local build
+and Wasm limits also apply to collections. The CLI prepares one component and
+runs cases sequentially in fresh stores. Case data comes from the selected
+source files. Only assets requested by the evaluator with matching role,
+name and media type are available to the guest.
+
+- Supply `actual` and `expect` on every row. Optional `evaluator_config`
+  defaults to an empty object. Each JSONL row is limited to 32 MiB.
+- An optional `response` accepts exactly one of `body`, `base64` or `path`,
+  plus optional `content_type` and mapping `configuration`. The decoded
+  body limit is 4 MiB. Paths must identify regular files under `dev/`.
+  Absolute paths, traversal and symbolic links are rejected.
+- Match binary and ordinal values exactly. Numeric values must be finite
+  and match both value and unit exactly. For an abstention use
+  `{"kind":"abstained","value":{"category":"unsupported"}}`. Only the
+  category is compared. A matching false measurement passes.
+
+The summary includes `passed`, `failed` and `complete`. The command stops
+at the first failure and exits with code 1. Inspect `failure` for the
+category and available location. For a mismatch it includes the expected
+and observed assertions. Assertions larger than 4 KiB are marked omitted.
+A complete match exits with code 0.
+
+The source packager reserves the root `dev/` directory for local files.
+README dependencies, collection files and case assets referencing it are
+rejected. Unreferenced fixtures are excluded from publication. Keep private
+fixtures out of version control separately.
+
 ## Build and Test Loop
 
 Build your evaluator for WASI 0.2 (Preview 2):
