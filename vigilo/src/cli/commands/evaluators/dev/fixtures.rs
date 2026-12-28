@@ -135,6 +135,40 @@ impl From<EvaluatorOutcome> for Assertion {
 
 type Rows = BufReader<Box<dyn Read + Send>>;
 
+/// Collection records require named fields even where the shared sample decoder
+/// accepts extensions or positional sequences. Leave user JSON values opaque.
+fn validate_actual(value: &Value) -> Result<()> {
+    let actual = value.as_object().context("expected actual object")?;
+    ensure!(
+        actual.keys().all(|k| matches!(
+            k.as_str(),
+            "text" | "structured" | "tool_calls" | "trace" | "raw" | "metadata"
+        )),
+        "unknown actual field"
+    );
+    for (field, allowed) in [
+        ("tool_calls", ["name", "arguments", "result"]),
+        ("trace", ["kind", "name", "payload"]),
+    ] {
+        let Some(entries) = actual.get(field) else {
+            continue;
+        };
+        let entries = entries
+            .as_array()
+            .with_context(|| format!("expected actual.{field} array"))?;
+        for entry in entries {
+            let record = entry
+                .as_object()
+                .with_context(|| format!("expected actual.{field} object"))?;
+            ensure!(
+                record.keys().all(|key| allowed.contains(&key.as_str())),
+                "unknown actual.{field} field"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn row(reader: &mut Rows) -> Result<Fixture> {
     let mut bytes = Vec::new();
     reader.take(ROW_LIMIT + 1).read_until(b'\n', &mut bytes)?;
@@ -143,16 +177,7 @@ fn row(reader: &mut Rows) -> Result<Fixture> {
         "missing or oversized fixture"
     );
     let value = strict_json(&bytes)?;
-    let actual = value["actual"]
-        .as_object()
-        .context("expected actual object")?;
-    ensure!(
-        actual.keys().all(|k| matches!(
-            k.as_str(),
-            "text" | "structured" | "tool_calls" | "trace" | "raw" | "metadata"
-        )),
-        "unknown actual field"
-    );
+    validate_actual(&value["actual"])?;
     let expected = &value["expect"]["value"];
     if value["expect"]["kind"] == "completed" {
         let fields = expected.as_object().context("expected a measurement")?;
@@ -315,6 +340,58 @@ mod tests {
         let input = json!({"case_id":Uuid::nil(),"actual":{},"expect":expect});
         let reader = std::io::Cursor::new(serde_json::to_vec(&input)?);
         Ok(row(&mut Rows::new(Box::new(reader)))?.expect)
+    }
+
+    fn fixture(actual: Value) -> Result<Fixture> {
+        let input = json!({"case_id":Uuid::nil(),"actual":actual,
+            "expect":{"kind":"completed","value":{"kind":"binary","value":true}}});
+        let reader = std::io::Cursor::new(serde_json::to_vec(&input)?);
+        row(&mut Rows::new(Box::new(reader)))
+    }
+
+    #[test]
+    fn nested_fixture_rejects_unknown_tool_call_fields() {
+        let actual = json!({"tool_calls":[{"name":"first","arguments":{}},
+            {"name":"second","arguments":{},"reslut":"ignored"}]});
+        assert!(fixture(actual).is_err(), "accepted misspelled tool result");
+    }
+
+    #[test]
+    fn nested_fixture_rejects_unknown_trace_fields() {
+        let actual = json!({"trace":[{"kind":"state"},{"kind":"message","paylod":"ignored"}]});
+        assert!(
+            fixture(actual).is_err(),
+            "accepted misspelled trace payload"
+        );
+    }
+
+    #[test]
+    fn nested_fixture_requires_named_record_fields() {
+        for actual in [
+            json!({"tool_calls":[["tool",{},null]]}),
+            json!({"trace":[["message",null,{}]]}),
+            json!({"tool_calls":[{"name":"missing arguments"}]}),
+            json!({"trace":[{"payload":{}}]}),
+            json!({"trace":null}),
+            json!({"tool_calls":{}}),
+        ] {
+            assert!(fixture(actual.clone()).is_err(), "accepted {actual}");
+        }
+    }
+
+    #[test]
+    fn nested_fixture_preserves_opaque_json_and_optional_defaults() -> Result<()> {
+        let opaque = json!({"reslut":[{"paylod":true}],"trace":[null],"tool_calls":"free text"});
+        let actual = json!({"text":"hello","structured":opaque,"metadata":opaque,"raw":opaque,
+            "tool_calls":[{"name":"one","arguments":opaque,"result":opaque},{"name":"two","arguments":[1,null]}],
+            "trace":[{"kind":"message","name":"note","payload":opaque},{"kind":"state"}]});
+        let parsed = fixture(actual.clone())?.actual;
+        let mut expected = actual;
+        expected["tool_calls"][1]["result"] = Value::Null;
+        expected["trace"][1]["name"] = Value::Null;
+        expected["trace"][1]["payload"] = json!({});
+        assert_eq!(serde_json::to_value(parsed)?, expected);
+        Ok(())
     }
 
     #[test]

@@ -212,6 +212,11 @@ name and media type are available to the guest.
 
 - Supply `actual` and `expect` on every row. Optional `evaluator_config`
   defaults to an empty object. Each JSONL row is limited to 32 MiB.
+- Each entry in `actual.tool_calls` requires `name` and `arguments` and may
+  include `result`. Each entry in `actual.trace` requires `kind` and may
+  include `name` and `payload`. Use JSON objects with these field names.
+  Unknown fields fail the fixture check. The contents of `arguments`,
+  `result` and `payload` can be arbitrary JSON.
 - An optional `response` accepts exactly one of `body`, `base64` or `path`,
   plus optional `content_type` and mapping `configuration`. The decoded
   body limit is 4 MiB. Paths must identify regular files under `dev/`.

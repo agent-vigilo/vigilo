@@ -184,6 +184,19 @@ pub(crate) fn decode_input(raw: &str) -> anyhow::Result<EvaluatorInput> {
 mod tests {
     use super::*;
     #[test]
+    fn sample_decoding_accepts_nested_extensions_and_preserves_payloads() {
+        let payload = json!({"custom":[true,null,42]});
+        let sample = json!({"run_id":"r","execution_id":"e","attempt_id":"a",
+            "case":{"id":"c","task_type":"text","input":{}},
+            "actual":{"tool_calls":[{"name":"tool","arguments":payload,"result":payload,"extension":1}],
+                      "trace":[{"kind":"state","payload":payload,"extension":2}]}});
+        let actual = decode_input(&sample.to_string()).unwrap().actual;
+        assert_eq!(actual.tool_calls[0].arguments, payload);
+        assert_eq!(actual.tool_calls[0].result.as_ref(), Some(&payload));
+        assert_eq!(actual.trace[0].payload, payload);
+    }
+
+    #[test]
     fn binary_fixtures_accept_only_explicit_inline_bytes() {
         let file =
             json!({"role":"expected","name":"answer","media_type":"image/png","base64":"AP8="});
