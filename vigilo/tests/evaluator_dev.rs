@@ -264,6 +264,113 @@ async fn discovery_supports_quiet_toon_in_each_global_flag_position() {
     }
 }
 
+async fn rejected_source(root: &Path, message: &str) {
+    let out = probe(
+        root,
+        &["evaluator", "dev", ".", "--all-collections", "--list-cases"],
+        1,
+    )
+    .await;
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(message),
+        "{out:?}"
+    );
+}
+
+#[tokio::test]
+async fn source_rules_reject_private_case_files() {
+    let root = sources();
+    let dir = root.path();
+    fs::create_dir(dir.join("Dev")).unwrap();
+    fs::rename(dir.join("first.jsonl"), dir.join("Dev/first.jsonl")).unwrap();
+    let manifest = dir.join("Vigilo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(manifest, text.replace("first.jsonl", "Dev/first.jsonl")).unwrap();
+    rejected_source(dir, "dev/ is reserved").await;
+}
+
+async fn rejected_asset(path: &str, reason: &str) {
+    let root = sources();
+    let dir = root.path();
+    fs::create_dir(dir.join("dev")).unwrap();
+    fs::write(dir.join("dev/observed.png"), b"private").unwrap();
+    let case = serde_json::json!({"task_type":"edit","input":{},"assets":{"expected":{"reference":{"path":path,"media_type":"image/png"}}}});
+    fs::write(dir.join("first.jsonl"), format!("{case}\n")).unwrap();
+    rejected_source(dir, reason).await;
+    // A selected asset cannot alias a case file in an unselected collection.
+    probe(
+        dir,
+        &[
+            "evaluator",
+            "dev",
+            ".",
+            "--collection",
+            "zeta",
+            "--list-cases",
+        ],
+        1,
+    )
+    .await;
+    probe(
+        dir,
+        &[
+            "evaluator",
+            "dev",
+            ".",
+            "--collection",
+            "alpha",
+            "--list-cases",
+        ],
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn source_rules_reject_private_assets() {
+    rejected_asset("dev/observed.png", "dev/ is reserved").await;
+}
+
+#[tokio::test]
+async fn source_rules_reserve_all_case_files_and_package_members() {
+    rejected_asset("second.jsonl", "asset overlaps case file").await;
+    rejected_asset("Vigilo.toml", "reserved or conflicting case path").await;
+}
+
+#[tokio::test]
+async fn source_rules_bound_distinct_tasks_across_selected_collections() {
+    let root = sources();
+    let dir = root.path();
+    let rows = |n| {
+        (0..n)
+            .map(|i| {
+                format!(
+                    "{}\n",
+                    serde_json::json!({"task_type":format!("task_{i}"),"input":{}})
+                )
+            })
+            .collect::<String>()
+    };
+    let all = ["evaluator", "dev", ".", "--all-collections", "--list-cases"];
+    let one = [
+        "evaluator",
+        "dev",
+        ".",
+        "--collection",
+        "zeta",
+        "--list-cases",
+    ];
+    let first = dir.join("first.jsonl");
+    fs::write(&first, rows(63)).unwrap();
+    probe(dir, &all, 0).await;
+    fs::write(&first, rows(64)).unwrap();
+    probe(dir, &one, 0).await;
+    rejected_source(dir, "64 task types").await;
+    fs::write(&first, rows(65)).unwrap();
+    probe(dir, &one, 1).await;
+}
+
 #[tokio::test]
 async fn discovery_rejects_duplicate_cases_and_unknown_collections() {
     let root = sources();

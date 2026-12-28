@@ -3,6 +3,7 @@
 //! A cursor binds the selection, file contents and resolved asset fingerprints.
 
 use std::{
+    collections::BTreeSet,
     io::BufReader,
     path::Path,
 };
@@ -52,7 +53,9 @@ pub(super) async fn scan(
     selection: Option<&str>,
     mut mode: Mode<'_, '_>,
 ) -> Result<Value> {
-    evaluator_companions::validate_declarations(decl, &Default::default())?;
+    let docs = evaluator_package::Files::new();
+    let layout = evaluator_companions::CollectionPaths::source(decl, &docs)?;
+    let mut tasks = BTreeSet::new();
     let (limit, cursor) = match &mode {
         Mode::List { limit, cursor } => (*limit, *cursor),
         Mode::Run(_) => (0, None),
@@ -108,30 +111,34 @@ pub(super) async fn scan(
                 let location = || format!("{file}:{line}");
                 let source = strict_json(&raw).with_context(location)?;
                 let bindings = assets
-                    .resolve(
+                    .resolve_checked(
                         &source,
                         &Root::Manifest,
                         &path,
                         AssetLimits::default(),
                         &cancel,
+                        |path| layout.asset(path),
                     )
                     .with_context(location)?;
+                let mut resolve_case = |source, bindings| -> Result<_> {
+                    let (case, _) = suite.push(source, bindings)?;
+                    evaluator_companions::record_task(&mut tasks, &case.task_type)?;
+                    Ok(case)
+                };
                 match &mut mode {
                     Mode::List { .. } => {
                         scope.update(&raw);
                         for binding in &bindings {
                             scope.update(binding.file.blake3.as_bytes());
                         }
-                        let (case, _) = suite.push(source, bindings).with_context(location)?;
+                        let case = resolve_case(source, bindings).with_context(location)?;
                         if suite.count > start && items.len() < limit as usize {
                             items.push(json!({"collection":collection.name,"file":file,"line":line,"id":case.id,"task_type":case.task_type}));
                         }
                     }
                     Mode::Run(runner) => {
                         let paths = source["assets"].clone();
-                        let (case, _) = suite
-                            .push(source, bindings.clone())
-                            .with_context(location)?;
+                        let case = resolve_case(source, bindings.clone()).with_context(location)?;
                         runner.run(case, paths, bindings, &assets).await?;
                     }
                 }

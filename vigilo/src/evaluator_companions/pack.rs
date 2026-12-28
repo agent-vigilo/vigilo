@@ -75,10 +75,8 @@ struct Suite<'a> {
     media: Media,
     validation: SuiteValidation,
     asset_limits: AssetLimits,
-    reserved: BTreeSet<&'a str>,
-    docs: &'a evaluator_package::Files,
+    paths: CollectionPaths<'a>,
     source_bytes: u64,
-    from_source: bool,
 }
 impl Suite<'_> {
     fn asset(&mut self, path: &str, media_type: &str, owner: usize) -> Result<Fingerprint> {
@@ -87,11 +85,7 @@ impl Suite<'_> {
             ensure!(ty == media_type, "conflicting media types for asset path");
             *i
         } else {
-            validate_path(path, self.docs)?;
-            if self.from_source {
-                evaluator_package::assets::check_source_path(path)?;
-            }
-            ensure!(!self.reserved.contains(path), "asset overlaps case file");
+            self.paths.asset(path)?;
             ensure!(
                 media.paths.len() < self.asset_limits.max_paths,
                 "too many companion assets"
@@ -165,8 +159,7 @@ impl Suite<'_> {
                 "case source exceeds 8 GiB"
             );
             let task = self.row(&raw, owner).with_context(location)?;
-            tasks.insert(task);
-            ensure!(tasks.len() <= 64, "too many task types");
+            record_task(tasks, &task).with_context(location)?;
             let len = raw.len() as u64;
             if text_bound(self.vols.expanded() + framed(part.bytes + len))
                 > self.vols.limits.volume_bytes
@@ -261,16 +254,9 @@ pub(super) fn build(
     asset_limits: AssetLimits,
     output: Output,
 ) -> Result<Summary> {
-    let reserved = validate_declarations(decl, docs)?;
-    let from_source = matches!(output, Output::Directory(_));
-    if from_source {
-        for path in &reserved {
-            evaluator_package::assets::check_source_path(path)?;
-        }
-    }
-    let (out, index) = match output {
-        Output::Directory(p) => (Some(p), None),
-        Output::Verify(i) => (None, i),
+    let (paths, out, index) = match output {
+        Output::Directory(p) => (CollectionPaths::source(decl, docs)?, Some(p), None),
+        Output::Verify(i) => (CollectionPaths::new(decl, docs, false)?, None, i),
     };
     let mut suite = Suite {
         index,
@@ -285,10 +271,8 @@ pub(super) fn build(
         media: Media::default(),
         validation: SuiteValidation::new()?,
         asset_limits,
-        reserved,
-        docs,
+        paths,
         source_bytes: 0,
-        from_source,
     };
     let mut all = BTreeSet::new();
     let mut per = vec![];
@@ -301,8 +285,9 @@ pub(super) fn build(
                 .with_context(|| format!("collection {} file {}", c.name, path))?;
         }
         suite.vols.close()?;
-        all.extend(tasks.iter().cloned());
-        ensure!(all.len() <= 64, "more than 64 task types");
+        for task in &tasks {
+            record_task(&mut all, task)?;
+        }
         per.push((suite.validation.count - first, tasks));
     }
     suite.validation.finish()?;

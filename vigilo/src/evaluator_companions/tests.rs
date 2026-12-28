@@ -688,3 +688,26 @@ fn source_rejects_dev_assets_even_in_publishable_case_files() -> Result<()> {
     assert!(!sidecar(&root.join("private.tar.gz"))?.exists());
     Ok(())
 }
+
+#[test]
+fn task_limit_counts_distinct_types_across_the_whole_package() -> Result<()> {
+    let dir = fixture()?;
+    let root = dir.path();
+    let left = root.join("cases/left.jsonl");
+    let rows = |n| {
+        (0..n)
+            .map(|i| format!("{}\n", json!({"task_type":format!("task_{i}"),"input":{}})))
+            .collect::<String>()
+    };
+    // The second collection contributes one additional task type.
+    fs::write(&left, rows(63))?;
+    verify(&make(root, "full.tar.gz", Default::default())?)?;
+    for count in [64, 65] {
+        fs::write(&left, rows(count))?;
+        let error = make(root, "over.tar.gz", Default::default()).unwrap_err();
+        assert!(format!("{error:#}").contains("64 task types"));
+        let archive = root.join("over.tar.gz");
+        assert!(!archive.exists() && !sidecar(&archive)?.exists());
+    }
+    Ok(())
+}

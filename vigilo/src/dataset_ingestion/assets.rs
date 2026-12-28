@@ -82,6 +82,20 @@ impl PreparedAssets {
         limits: AssetLimits,
         cancel: &CancellationToken,
     ) -> Result<Vec<Binding>> {
+        self.resolve_checked(source, root, manifest, limits, cancel, |_| Ok(()))
+    }
+
+    /// Apply caller-specific path restrictions before opening a new asset.
+    /// The caller must use the same policy for the lifetime of this cache.
+    pub(crate) fn resolve_checked(
+        &mut self,
+        source: &serde_json::Value,
+        root: &Root,
+        manifest: &Path,
+        limits: AssetLimits,
+        cancel: &CancellationToken,
+        check_path: impl Fn(&str) -> Result<()>,
+    ) -> Result<Vec<Binding>> {
         assets::resolve(source, limits, |path, media| {
             let origin = root.origin();
             let key = format!("{origin}\0{path}");
@@ -89,6 +103,7 @@ impl PreparedAssets {
                 ensure!(original == media, "conflicting media types for asset path");
                 return Ok(fp.clone());
             }
+            check_path(path)?;
             ensure!(
                 self.files.len() < limits.max_paths,
                 "assets exceed max_paths"

@@ -200,6 +200,16 @@ async fn collection_asserts_a_negative_measurement_and_rejects_bad_fixtures() {
     assert_eq!(summary["failure"]["observed"]["value"]["value"], false);
     assert_eq!(summary["failure"]["expected"]["value"]["value"], true);
     assert!(!summary.to_string().contains("observed.png"));
+    // An observed response cannot double as a published expected asset.
+    let mut private = case.clone();
+    private["assets"]["expected"]["reference"]["path"] = json!("dev/observed.png");
+    let file = source.join("cases/rotation.jsonl");
+    fs::write(&file, format!("{private}\n")).unwrap();
+    let summary = data(&dev(&source, &flags, 1).await);
+    assert_eq!(summary["passed"], 0);
+    assert_eq!(summary["failure"]["category"], "source");
+    assert!(!summary.to_string().contains("observed.png"));
+    fs::write(file, format!("{case}\n")).unwrap();
     let mut escape = row.clone();
     escape["response"]["path"] = json!("../cases/source.png");
     let mut wrong = row.clone();

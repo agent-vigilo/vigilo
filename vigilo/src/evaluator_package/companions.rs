@@ -13,6 +13,9 @@ use serde::{
 };
 
 use crate::contracts::case_storage::validate_digest;
+
+pub(crate) const MAX_TASK_TYPES: usize = 64;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Declarations {
@@ -74,7 +77,7 @@ impl Summary {
         );
         ensure!(
             (1..=64).contains(&self.collections.len())
-                && (1..=64).contains(&self.task_types.len())
+                && (1..=MAX_TASK_TYPES).contains(&self.task_types.len())
                 && self.task_types.windows(2).all(|p| p[0] < p[1])
                 && self
                     .task_types

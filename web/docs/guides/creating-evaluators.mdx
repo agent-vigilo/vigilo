@@ -227,10 +227,13 @@ category and available location. For a mismatch it includes the expected
 and observed assertions. Assertions larger than 4 KiB are marked omitted.
 A complete match exits with code 0.
 
-The source packager reserves the root `dev/` directory for local files.
-README dependencies, collection files and case assets referencing it are
-rejected. Unreferenced fixtures are excluded from publication. Keep private
-fixtures out of version control separately.
+Local listing, local execution and packaging reserve the root `dev/`
+directory for fixtures. Case files and case assets cannot reference that
+directory. Assets cannot use any declared case file as their source.
+The selected collections can contain up to 64 distinct task types in total.
+Packaging applies this limit across all collections and also rejects README
+dependencies under `dev/`. Unreferenced fixtures are excluded from
+publication. Keep private fixtures out of version control separately.
 
 ## Build and Test Loop
 

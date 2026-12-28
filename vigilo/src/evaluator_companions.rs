@@ -111,33 +111,78 @@ impl<R: Read> Read for DigestReader<R> {
 fn hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
-/// Check the complete collection layout before opening sources. Reserve each
-/// case file path so that a later asset cannot overlap it.
-pub(crate) fn validate_declarations<'a>(
-    decl: &'a Declarations,
-    docs: &evaluator_package::Files,
-) -> Result<BTreeSet<&'a str>> {
-    ensure!(
-        (1..=64).contains(&decl.collections.len()),
-        "expected 1..=64 collections"
-    );
-    let mut names = BTreeSet::new();
-    let mut reserved = BTreeSet::new();
-    for c in &decl.collections {
-        collection(&c.name, c.description.as_deref())?;
-        ensure!(
-            names.insert(&c.name) && !c.files.is_empty(),
-            "duplicate or empty collection"
-        );
-        for path in &c.files {
-            validate_path(path, docs)?;
-            ensure!(
-                reserved.insert(path.as_str()) && reserved.len() <= 4096,
-                "duplicate or excessive case files"
-            );
-        }
+
+/// Reserve every declared case file before reading assets, including files in
+/// unselected collections. Only authored sources reserve the local fixture tree.
+pub(crate) struct CollectionPaths<'a> {
+    reserved: BTreeSet<&'a str>,
+    docs: &'a evaluator_package::Files,
+    from_source: bool,
+}
+
+impl<'a> CollectionPaths<'a> {
+    pub(crate) fn source(
+        decl: &'a Declarations,
+        docs: &'a evaluator_package::Files,
+    ) -> Result<Self> {
+        Self::new(decl, docs, true)
     }
-    Ok(reserved)
+
+    fn new(
+        decl: &'a Declarations,
+        docs: &'a evaluator_package::Files,
+        from_source: bool,
+    ) -> Result<Self> {
+        ensure!(
+            (1..=64).contains(&decl.collections.len()),
+            "expected 1..=64 collections"
+        );
+        let mut names = BTreeSet::new();
+        let mut reserved = BTreeSet::new();
+        for c in &decl.collections {
+            collection(&c.name, c.description.as_deref())?;
+            ensure!(
+                names.insert(&c.name) && !c.files.is_empty(),
+                "duplicate or empty collection"
+            );
+            for path in &c.files {
+                validate_path(path, docs)?;
+                if from_source {
+                    evaluator_package::assets::check_source_path(path)?;
+                }
+                ensure!(
+                    reserved.insert(path.as_str()) && reserved.len() <= 4096,
+                    "duplicate or excessive case files"
+                );
+            }
+        }
+        Ok(Self {
+            reserved,
+            docs,
+            from_source,
+        })
+    }
+
+    pub(crate) fn asset(&self, path: &str) -> Result<()> {
+        validate_path(path, self.docs)?;
+        if self.from_source {
+            evaluator_package::assets::check_source_path(path)?;
+        }
+        ensure!(!self.reserved.contains(path), "asset overlaps case file");
+        Ok(())
+    }
+}
+
+/// Bound the distinct task vocabulary across the entire selected suite.
+pub(crate) fn record_task(tasks: &mut BTreeSet<String>, task: &str) -> Result<()> {
+    if !tasks.contains(task) {
+        ensure!(
+            tasks.len() < MAX_TASK_TYPES,
+            "more than {MAX_TASK_TYPES} task types"
+        );
+        tasks.insert(task.to_owned());
+    }
+    Ok(())
 }
 
 fn validate_path(path: &str, docs: &evaluator_package::Files) -> Result<()> {
