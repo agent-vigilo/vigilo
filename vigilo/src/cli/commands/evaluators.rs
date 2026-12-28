@@ -206,8 +206,8 @@ pub(crate) enum SubCommand {
         )]
         input_file: Option<PathBuf>,
     },
-    /// Inspect and test an evaluator from local source without a deployment
-    Dev(dev::Command),
+    #[command(flatten)]
+    Local(dev::Local),
     /// Restore a hidden evaluator version without changing its publication
     #[command(
         override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> restore [OPTIONS] --reason <REASON>"
@@ -249,7 +249,9 @@ impl Executable for Command {
                 .ok_or_else(|| anyhow::anyhow!("missing evaluator ID"))
         };
         match self.command {
-            SubCommand::Dev(_) => anyhow::bail!("local evaluator cannot use a deployment context"),
+            SubCommand::Local(_) => {
+                anyhow::bail!("local evaluator cannot use a deployment context")
+            }
             SubCommand::List => list(context).await,
             SubCommand::Cleanup { command } => command.exec(context).await,
             SubCommand::PublisherKey {
@@ -475,7 +477,9 @@ impl Command {
                 Ok(())
             }
             // The standalone route has already handled every legal dev invocation.
-            SubCommand::Dev(_) => anyhow::bail!("deployment options are invalid for evaluator dev"),
+            SubCommand::Local(_) => {
+                anyhow::bail!("deployment options are invalid for evaluator dev")
+            }
             SubCommand::Collection(cmd) => cmd.validate(),
             SubCommand::PublisherKey {
                 command,

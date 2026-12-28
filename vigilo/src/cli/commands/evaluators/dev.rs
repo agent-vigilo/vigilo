@@ -31,6 +31,14 @@ use crate::{
     manifest::read_manifest,
 };
 
+// Shared by the evaluator menu and the isolated parser. The variant owns the
+// description so flattened Wasm options cannot replace it.
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum Local {
+    /// Inspect and test an evaluator from local source without a deployment
+    Dev(Command),
+}
+
 #[derive(Debug, Args)]
 #[command(group(clap::ArgGroup::new("selection").args(["input","input_file","collection","all_collections"])))]
 pub(crate) struct Command {

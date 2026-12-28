@@ -109,6 +109,15 @@ fn data(output: &Output) -> Value {
 #[tokio::test]
 async fn published_test_still_requires_a_release_and_uses_deployment_configuration() {
     let root = sources();
+    for line in [
+        "--config dev help evaluator",
+        "--database-url dev evaluator help",
+    ] {
+        let args: Vec<_> = line.split_ascii_whitespace().collect();
+        let out = run(&mut command(root.path()), &args, 15).await;
+        assert!(out.status.success(), "{line}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("Manage system evaluators"));
+    }
     let mut cmd = command(root.path());
     cmd.env("VIGILO_SYSTEM_CONFIG", "deployment-sentinel.toml");
     let out = run(
@@ -125,6 +134,100 @@ async fn published_test_still_requires_a_release_and_uses_deployment_configurati
     ] {
         let out = run(&mut command(root.path()), args, 15).await;
         assert_eq!(out.status.code(), Some(2), "{out:?}");
+    }
+}
+
+async fn local_help(root: &Path, line: &str) -> String {
+    let mut cmd = command(root);
+    deployment(&mut cmd);
+    cmd.env("VIGILO_WASM_FUEL_PER_EVALUATION", "invalid-fuel-sentinel");
+    let args: Vec<_> = line.split_ascii_whitespace().collect();
+    let out = run(&mut cmd, &args, 15).await;
+    assert_eq!(out.status.code(), Some(0), "{line}: {out:?}");
+    assert!(out.stderr.is_empty(), "{line}: {out:?}");
+    let help = String::from_utf8(out.stdout).unwrap();
+    for forbidden in [
+        "--config",
+        "VIGILO_SYSTEM_CONFIG",
+        "VIGILO_WASM_",
+        "sentinel",
+        "private-canary",
+    ] {
+        assert!(!help.contains(forbidden), "{line} exposed {forbidden}");
+    }
+    help
+}
+
+#[tokio::test]
+async fn dev_help_matches_the_canonical_evaluator_description() {
+    let root = sources();
+    let parent = run(&mut command(root.path()), &["evaluator", "--help"], 15).await;
+    let parent = String::from_utf8(parent.stdout).unwrap();
+    let description = "Inspect and test an evaluator from local source without a deployment";
+    assert!(
+        parent
+            .lines()
+            .any(|line| line.trim_start().starts_with("dev ") && line.contains(description))
+    );
+    for line in [
+        "evaluator dev -h",
+        "evaluator dev --help",
+        "help evaluator dev",
+        "evaluator help dev",
+    ] {
+        let help = local_help(root.path(), line).await;
+        assert_eq!(help.lines().next(), Some(description), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn dev_help_is_isolated_with_presentation_options() {
+    let root = sources();
+    let dir = root.path();
+    let short = local_help(dir, "evaluator dev -h").await;
+    let long = local_help(dir, "evaluator dev --help").await;
+    assert_ne!(short, long);
+    for flags in [
+        "-q",
+        "-vv",
+        "-f json",
+        "--output-format=toon",
+        "--quiet --verbose",
+        "-q -f toon",
+    ] {
+        for line in [
+            format!("{flags} help evaluator dev"),
+            format!("{flags} evaluator help dev"),
+            format!("evaluator {flags} help dev"),
+        ] {
+            assert_eq!(local_help(dir, &line).await, long, "{line}");
+        }
+        for prefix in [
+            format!("{flags} evaluator dev"),
+            format!("evaluator {flags} dev"),
+            format!("evaluator dev {flags}"),
+        ] {
+            for (flag, expected) in [("-h", &short), ("--help", &long)] {
+                let line = format!("{prefix} {flag}");
+                assert_eq!(&local_help(dir, &line).await, expected, "{line}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn dev_help_does_not_replace_ancestor_help() {
+    let root = sources();
+    for prefix in [vec!["--help"], vec!["evaluator", "-h"]] {
+        let parent = run(&mut command(root.path()), &prefix, 15).await;
+        let mut args = prefix;
+        if args.len() == 1 {
+            args.push("evaluator");
+        }
+        args.push("dev");
+        let out = run(&mut command(root.path()), &args, 15).await;
+        assert!(out.status.success());
+        assert_eq!(out.stdout, parent.stdout);
     }
 }
 
@@ -491,6 +594,9 @@ async fn dev_help_and_deployment_rejections_ignore_poisoned_environment() {
         "--config missing.toml evaluator dev .",
         "--database-url dev evaluator dev .",
         "evaluator --config missing.toml dev .",
+        "--config missing.toml help evaluator dev",
+        "evaluator --config missing.toml help dev",
+        "--database-url dev help evaluator dev",
     ] {
         let words: Vec<_> = line.split_ascii_whitespace().collect();
         let out = probe(root.path(), &words, 2).await;
@@ -505,6 +611,15 @@ async fn dev_help_and_deployment_rejections_ignore_poisoned_environment() {
 #[tokio::test]
 async fn dev_as_an_option_value_does_not_select_local_execution() {
     let root = sources();
+    for line in [
+        "--config dev help evaluator",
+        "--database-url dev evaluator help",
+    ] {
+        let args: Vec<_> = line.split_ascii_whitespace().collect();
+        let out = run(&mut command(root.path()), &args, 15).await;
+        assert!(out.status.success(), "{line}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("Manage system evaluators"));
+    }
     let mut cmd = command(root.path());
     cmd.env("VIGILO_SYSTEM_CONFIG", "deployment-sentinel.toml");
     let out = run(

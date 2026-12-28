@@ -16,6 +16,8 @@ use clap::{
     Args,
     CommandFactory,
     FromArgMatches,
+    Subcommand,
+    error::ErrorKind,
 };
 use tracing::{
     Level,
@@ -120,52 +122,54 @@ fn read_system_config(args: &[OsString]) -> anyhow::Result<Option<SystemConfig>>
 /// Let clap consume global option values before identifying the operation.
 /// A word like "dev" in an option value or resource operand never selects a route.
 fn parse_local(args: &[OsString]) -> Option<clap::error::Result<(Presentation, dev::Command)>> {
-    // This fast negative check never selects a command. Only clap can decide
-    // whether a token names an operation or is an option value.
-    if !args.iter().skip(2).any(|word| word == "dev") {
+    let is_local = |word: &OsString| word.to_str().is_some_and(dev::Local::has_subcommand);
+    if !args.iter().skip(2).any(is_local) {
         return None;
     }
+
     let root = || Presentation::augment_args(clap::Command::new("vigilo"));
-    let generated_help =
-        args[1..] == ["help", "evaluator", "dev"] || args[1..] == ["evaluator", "help", "dev"];
-    if !generated_help {
-        let prefix = |command: clap::Command| {
-            command
-                .subcommand(clap::Command::new("evaluator").allow_external_subcommands(true))
-                .try_get_matches_from(args)
-        };
-        let parsed = prefix(root())
-            .or_else(|_| {
-                // Recognize a forbidden deployment prefix so the local parser below
-                // reports the offending flag before any deployment defaults apply.
-                // Never construct this fallback for a valid standalone invocation.
-                let app = App::command();
-                prefix(
-                    clap::Command::new("vigilo")
-                        .args(app.get_arguments().cloned().map(|a| a.env(None::<&str>))),
-                )
-            })
-            .ok()?;
-        if parsed.subcommand_matches("evaluator")?.subcommand_name()? != "dev" {
+    let evaluator = || {
+        dev::Local::augment_subcommands(clap::Command::new("evaluator"))
+            .mut_subcommands(|cmd| cmd.mut_args(|arg| arg.env(None::<&str>)))
+    };
+    let selects_local = |command: clap::Command| {
+        // Stop at the operation so invalid leaf arguments still get local diagnostics.
+        let prefix = command
+            .clone()
+            .subcommand(clap::Command::new("evaluator").allow_external_subcommands(true))
+            .try_get_matches_from(args);
+        if let Ok(parsed) = prefix
+            && parsed
+                .subcommand_matches("evaluator")
+                .and_then(clap::ArgMatches::subcommand_name)
+                .is_some_and(dev::Local::has_subcommand)
+        {
+            return true;
+        }
+        // Let Clap resolve generated help ending at a local operation. Disable
+        // help flags only on this probe so ancestor flags stay with the full CLI.
+        args.last().is_some_and(is_local)
+            && matches!(
+                command.disable_help_flag(true).subcommand(evaluator()).try_get_matches_from(args),
+                Err(e) if e.kind() == ErrorKind::DisplayHelp
+            )
+    };
+    if !selects_local(root()) {
+        // Recognize forbidden deployment prefixes only to reject them locally.
+        let app = App::command();
+        let globals = app.get_arguments().cloned().map(|a| a.env(None::<&str>));
+        if !selects_local(clap::Command::new("vigilo").args(globals)) {
             return None;
         }
     }
 
-    let leaf = dev::Command::augment_args(
-        clap::Command::new("dev")
-            .about("Inspect and test an evaluator from local source without a deployment"),
-    )
-    .mut_args(|arg| arg.env(None::<&str>));
-    let parser = root().subcommand(clap::Command::new("evaluator").subcommand(leaf));
+    let parser = root().subcommand(evaluator());
     Some(parser.try_get_matches_from(args).and_then(|parsed| {
-        let local = parsed
+        let group = parsed
             .subcommand_matches("evaluator")
-            .and_then(|group| group.subcommand_matches("dev"))
-            .ok_or_else(|| clap::Error::new(clap::error::ErrorKind::MissingSubcommand))?;
-        Ok((
-            Presentation::from_arg_matches(&parsed)?,
-            dev::Command::from_arg_matches(local)?,
-        ))
+            .ok_or_else(|| clap::Error::new(ErrorKind::MissingSubcommand))?;
+        let dev::Local::Dev(command) = dev::Local::from_arg_matches(group)?;
+        Ok((Presentation::from_arg_matches(&parsed)?, command))
     }))
 }
 

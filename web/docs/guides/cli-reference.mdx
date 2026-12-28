@@ -20,8 +20,13 @@ File paths, search text and state values follow the operation.
 
 Commands default to JSON. Use `-q -f toon` for compact
 <GlossaryTerm term="toon-output">TOON output</GlossaryTerm>.
-Root connection options precede the resource. Use `--help` on a command
-to see its flags, required inputs and limits.
+Root connection options precede the resource.
+
+Use `-h` for a summary or `--help` for full command help. For example,
+`vigilo evaluator dev --help`, `vigilo help evaluator dev` and
+`vigilo evaluator help dev` show the same local options without loading
+deployment settings. Place presentation flags before the `help` subcommand,
+as in `vigilo -q help evaluator dev`.
 
 ## Command tree
 
