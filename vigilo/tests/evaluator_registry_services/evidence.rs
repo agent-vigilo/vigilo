@@ -1,0 +1,331 @@
+//! Exercise origin matching at the real publication and upload boundaries.
+//! Each test owns a fresh database and a bounded, independently swept S3 prefix.
+
+use vigilo::operations::evaluators::{
+    EvaluatorClient,
+    PublicationEvidence,
+    PublisherSignature,
+    PublisherTrust,
+    RegistryBinding,
+};
+
+use super::{
+    publisher_fixture::Signer,
+    *,
+};
+
+fn publisher(pool: &PgPool, storage: &Storage) -> Result<EvaluatorClient> {
+    let url = pool.connect_options().to_url_lossy().to_string();
+    Ok(Client::new(Config::new(url))?
+        .with_evaluator_registry(RegistryBinding::new(&storage.toml)?)
+        .evaluators("vigilo", Options::default())?)
+}
+
+fn package() -> Result<(EvaluatorId, Vec<u8>)> {
+    Ok((
+        EvaluatorId::parse("vigilo/verified-origin:0.1.0")?,
+        evaluator_package::fixture("verified-origin", "response_resource_fixture.wasm")?,
+    ))
+}
+
+/// Only gzip MTIME changes. The manifest, component and archive length stay identical.
+fn reframed(archive: &[u8]) -> Vec<u8> {
+    let mut bytes = archive.to_vec();
+    bytes[4] ^= 1;
+    bytes
+}
+
+// Release the prepared package's permit before either host starts admission.
+async fn upload_request(
+    client: &EvaluatorClient,
+    id: &EvaluatorId,
+    bytes: &[u8],
+    cancel: &CancellationToken,
+) -> Result<PackageUploadRequest> {
+    let prepared = client.prepare_package(bytes, cancel).await?;
+    Ok(PackageUploadRequest {
+        evaluator: id.clone(),
+        fingerprint: prepared.package_fingerprint().into(),
+        archive_bytes: bytes.len() as u64,
+    })
+}
+
+async fn retained(pool: &PgPool) -> Result<(Uuid, String, String)> {
+    let rows = sqlx::query_as::<_, (Uuid, String, String)>(
+        "SELECT attempt_id,publisher_key_id,descriptor#>>'{archive,blake3}'
+         FROM evaluator_package_releases LIMIT 2",
+    )
+    .fetch_all(pool)
+    .await?;
+    ensure!(rows.len() == 1, "expected one immutable release");
+    Ok(rows.into_iter().next().unwrap())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn direct_reuse_requires_verified_origin(pool: PgPool) -> Result<()> {
+    with_storage(&pool, direct).await
+}
+
+async fn direct(pool: &PgPool, storage: &Storage) -> Result<()> {
+    let client = publisher(pool, storage)?;
+    let (id, bytes) = package()?;
+    let altered = reframed(&bytes);
+    let signer = Signer::register(pool, "vigilo").await?;
+    let other = Signer::register(pool, "vigilo").await?;
+    let cancel = CancellationToken::new();
+    let prepare = async |data: &[u8], signature: PublisherSignature| {
+        client
+            .prepare_package(data, &cancel)
+            .await
+            .map(|p| p.with_signature(signature))
+    };
+    let invalid = signer.sign(&id, b"another archive")?;
+    assert!(matches!(
+        client
+            .publish(prepare(&bytes, invalid.clone()).await?)
+            .await,
+        Err(Error::InvalidInput(
+            "evaluator publisher signature verification failed"
+        ))
+    ));
+    let signature = signer.sign(&id, &bytes)?;
+    let first = prepare(&bytes, signature.clone()).await?;
+    let fingerprint = first.package_fingerprint().to_owned();
+    let original = client.publish(first).await?;
+    assert!(!original.reused);
+    let evidence = serde_json::to_value(
+        client
+            .publication_evidence(&id)
+            .await?
+            .context("missing proof")?,
+    )?;
+    let retry = client
+        .publish(prepare(&bytes, signer.sign(&id, &bytes)?).await?)
+        .await?;
+    assert!(retry.reused);
+    assert_eq!(retry.evaluator.id, original.evaluator.id);
+    let mut accepted = Vec::new();
+    for (label, data, proof) in [
+        ("wrong signature", &bytes, invalid),
+        (
+            "changed framing with stale signature",
+            &altered,
+            signature.clone(),
+        ),
+        (
+            "changed framing with valid signature",
+            &altered,
+            signer.sign(&id, &altered)?,
+        ),
+        (
+            "different registered signer",
+            &bytes,
+            other.sign(&id, &bytes)?,
+        ),
+    ] {
+        let prepared = prepare(data, proof).await?;
+        assert_eq!(prepared.package_fingerprint(), fingerprint);
+        match client.publish(prepared).await {
+            Err(Error::InvalidInput(_) | Error::Conflict(_)) => (),
+            Err(e) => return Err(e.into()),
+            Ok(_) => accepted.push(label),
+        }
+    }
+    PublisherTrust::new(pool.clone(), "vigilo")?
+        .revoke(signer.key_id())
+        .await?;
+    let next = evaluator_package::fixture("another-origin", "response_resource_fixture.wasm")?;
+    let unpublished = client.prepare_package(next.as_slice(), &cancel).await?;
+    assert!(matches!(
+        client.publish(signer.attach(unpublished)?).await,
+        Err(Error::Conflict(_))
+    ));
+    let replay = client.publish(prepare(&bytes, signature).await?).await?;
+    assert!(replay.reused);
+    assert_eq!(replay.evaluator.id, original.evaluator.id);
+    assert_eq!(
+        serde_json::to_value(client.publication_evidence(&id).await?)?,
+        evidence
+    );
+    assert_eq!(
+        retained(pool).await?,
+        (
+            original.evaluator.id,
+            signer.key_id().into(),
+            blake3::hash(&bytes).to_string()
+        )
+    );
+    ensure!(
+        accepted.is_empty(),
+        "unverified publication retries succeeded: {accepted:?}"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn upload_recovery_checks_proof_after_marker_loss_or_expiry(pool: PgPool) -> Result<()> {
+    with_storage(&pool, recovery).await
+}
+
+async fn recovery(pool: &PgPool, storage: &Storage) -> Result<()> {
+    let client = publisher(pool, storage)?;
+    let registry = client
+        .package_registry(&storage.toml, upload_policy()?)
+        .await?;
+    let (id, bytes) = package()?;
+    let signer = Signer::register(pool, "vigilo").await?;
+    let other = Signer::register(pool, "vigilo").await?;
+    let cancel = CancellationToken::new();
+    let request = upload_request(&client, &id, &bytes, &cancel).await?;
+    let first = upload(registry.begin_upload(&request).await?);
+    let expired = upload(registry.begin_upload(&request).await?);
+    let proof = signer.sign(&id, &bytes)?;
+    assert_eq!(
+        send(&storage.upload_client(true)?, &first, bytes.clone()).await?,
+        200
+    );
+    let winner = registry
+        .finish_upload(&request, first.attempt, &proof, &cancel)
+        .await?;
+    let keys = storage.keys().await?;
+    let marker = |a| format!("/pending/{a}");
+    assert!(!keys.iter().any(|k| k.ends_with(&marker(first.attempt))));
+    let key = keys
+        .iter()
+        .find(|k| k.ends_with(&marker(expired.attempt)))
+        .context("missing pending upload")?;
+    let mut data: serde_json::Value = serde_json::from_slice(&storage.read(key).await?)?;
+    data["publish_before"] = (chrono::Utc::now().timestamp() - 1).into();
+    storage.put(key, serde_json::to_vec(&data)?).await?;
+    let mut accepted = Vec::new();
+    match registry.begin_upload(&request).await {
+        Ok(PackagePreflight::Published(_)) => {
+            accepted.push("unsigned terminal preflight".to_string())
+        }
+        Ok(PackagePreflight::Upload(_)) | Err(Error::InvalidInput(_) | Error::Conflict(_)) => (),
+        Err(e) => return Err(e.into()),
+    }
+    for (path, attempt) in [("missing", first.attempt), ("expired", expired.attempt)] {
+        let retry = registry
+            .finish_upload(&request, attempt, &proof, &cancel)
+            .await?;
+        assert_eq!(retry.evaluator.id, winner.evaluator.id);
+        for (label, signature) in [
+            ("wrong signature", signer.sign(&id, b"other")?),
+            ("different archive", signer.sign(&id, &reframed(&bytes))?),
+            ("different key", other.sign(&id, &bytes)?),
+        ] {
+            match registry
+                .finish_upload(&request, attempt, &signature, &cancel)
+                .await
+            {
+                Err(Error::Conflict(_) | Error::InvalidInput(_)) => (),
+                Err(e) => return Err(e.into()),
+                Ok(_) => accepted.push(format!("{path} marker, {label}")),
+            }
+        }
+    }
+    assert_eq!(
+        retained(pool).await?,
+        (
+            winner.evaluator.id,
+            signer.key_id().into(),
+            winner.archive.blake3
+        )
+    );
+    ensure!(
+        accepted.is_empty(),
+        "unverified upload success: {accepted:?}"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn conflicting_uploads_cannot_both_claim_success(pool: PgPool) -> Result<()> {
+    with_storage(&pool, race).await
+}
+
+async fn race(pool: &PgPool, storage: &Storage) -> Result<()> {
+    let client = publisher(pool, storage)?;
+    let registry = client
+        .package_registry(&storage.toml, upload_policy()?)
+        .await?;
+    let (id, bytes) = package()?;
+    let altered = reframed(&bytes);
+    let signer = Signer::register(pool, "vigilo").await?;
+    let cancel = CancellationToken::new();
+    let request = upload_request(&client, &id, &bytes, &cancel).await?;
+    let a = upload(registry.begin_upload(&request).await?);
+    let peer = publisher(pool, storage)?
+        .package_registry(&storage.toml, upload_policy()?)
+        .await?;
+    let b = upload(peer.begin_upload(&request).await?);
+    let http = storage.upload_client(true)?;
+    assert_eq!(send(&http, &a, bytes.clone()).await?, 200);
+    assert_eq!(send(&http, &b, altered.clone()).await?, 200);
+    let first = signer.sign(&id, &bytes)?;
+    let second = signer.sign(&id, &altered)?;
+
+    // Allow reads, then release both contenders only after observing both blocked writes.
+    let mut gate = pool.begin().await?;
+    sqlx::query("LOCK TABLE evaluator_package_releases IN SHARE MODE")
+        .execute(&mut *gate)
+        .await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await?;
+    let both_waiting = async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(pid)
+            .fetch_one(pool)
+            .await?;
+            if waiting == 2 {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let open = async {
+        tokio::time::timeout(Duration::from_secs(10), both_waiting)
+            .await
+            .context("both writers must reach the publication barrier")??;
+        gate.rollback().await?;
+        anyhow::Ok(())
+    };
+    let (left, right, observed) = tokio::join!(
+        registry.finish_upload(&request, a.attempt, &first, &cancel),
+        peer.finish_upload(&request, b.attempt, &second, &cancel),
+        open
+    );
+    observed?;
+    let (winner, key, digest) = retained(pool).await?;
+    assert_eq!(key, signer.key_id());
+    assert!(matches!(
+        client.publication_evidence(&id).await?,
+        Some(PublicationEvidence::Publisher { key_id, .. }) if key_id == key
+    ));
+    let (data, outcome, loser) = if blake3::hash(&bytes).to_string() == digest {
+        (bytes, left, right)
+    } else {
+        assert_eq!(blake3::hash(&altered).to_string(), digest);
+        (altered, right, left)
+    };
+    let release = outcome?;
+    assert_eq!(release.evaluator.id, winner);
+    assert_eq!(release.archive.blake3, digest);
+    assert_eq!(
+        storage
+            .read(&format!("{}/{}", storage.prefix, release.archive.key))
+            .await?,
+        data
+    );
+    ensure!(
+        matches!(loser, Err(Error::Conflict(_))),
+        "losing archive must conflict, got {:?}",
+        loser.map(|r| r.evaluator.id)
+    );
+    Ok(())
+}

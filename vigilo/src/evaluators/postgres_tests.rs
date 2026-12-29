@@ -255,6 +255,28 @@ async fn companion_publication_is_atomic_resumable_and_indexed(pool: PgPool) -> 
     assert_eq!(published.evaluator.id, attempt);
     assert_eq!(published.evaluator.case_count, 261);
     assert!(publish().await?.reused);
+
+    // Both keys are active. A valid signature alone cannot claim an existing suite.
+    let original = serde_json::to_value(client.publication_evidence(&id).await?.unwrap())?;
+    let replacement = publisher_fixture::Signer::register(&pool, "vigilo").await?;
+    let submit = async |key: &publisher_fixture::Signer| {
+        let prepared = client
+            .prepare_local_package(&path, &Default::default())
+            .await?;
+        client.publish(key.attach(prepared).unwrap()).await
+    };
+    let same = submit(&signer).await?;
+    assert!(same.reused);
+    assert_eq!(same.evaluator.id, attempt);
+    let different_key = submit(&replacement).await;
+    let mut changed = std::fs::read(&path)?;
+    changed[4] ^= 1; // gzip MTIME, preserving every suite commitment
+    std::fs::write(&path, changed)?;
+    let different_bytes = submit(&signer).await;
+    assert_eq!(
+        serde_json::to_value(client.publication_evidence(&id).await?)?,
+        original
+    );
     let pins: i64 = sqlx::query_scalar("SELECT count(*) FROM storage_retention WHERE source='release' AND owner_id=$1 AND object_key LIKE '%/cases/%'")
         .bind(attempt)
         .fetch_one(&pool)
@@ -391,5 +413,13 @@ async fn companion_publication_is_atomic_resumable_and_indexed(pool: PgPool) -> 
         }
     }
     context.dbr().await?.control().await?.close().await;
+    use crate::operations::Error;
+    anyhow::ensure!(
+        matches!(different_key, Err(Error::Conflict(_)))
+            && matches!(different_bytes, Err(Error::Conflict(_))),
+        "suite mismatches must conflict, replacement signer {:?}, re-signed framing {:?}",
+        different_key.map(|p| p.reused),
+        different_bytes.map(|p| p.reused)
+    );
     Ok(())
 }

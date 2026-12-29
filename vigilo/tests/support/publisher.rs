@@ -22,12 +22,13 @@ use vigilo::operations::evaluators::{
 
 pub struct Signer {
     key: PqdsaKeyPair,
+    pem: String,
     id: String,
     namespace: String,
 }
 
 impl Signer {
-    pub async fn register(pool: &sqlx::PgPool, namespace: &str) -> Result<Self> {
+    pub fn generate(namespace: &str) -> Result<Self> {
         let key = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING)
             .map_err(|_| anyhow::anyhow!("fixture key generation failed"))?;
         let der = key
@@ -38,13 +39,28 @@ impl Signer {
             "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
             STANDARD.encode(der.as_ref())
         );
-        let authority = PublisherTrust::new(pool.clone(), namespace)?;
-        let registered = authority.register(pem.as_bytes()).await?;
+        let id = blake3::hash(der.as_ref()).to_string();
         Ok(Self {
             key,
-            id: registered.key_id,
+            pem,
+            id,
             namespace: namespace.into(),
         })
+    }
+
+    pub async fn register(pool: &sqlx::PgPool, namespace: &str) -> Result<Self> {
+        let signer = Self::generate(namespace)?;
+        let authority = PublisherTrust::new(pool.clone(), namespace)?;
+        let registered = authority.register(signer.public_pem()).await?;
+        anyhow::ensure!(
+            registered.key_id == signer.id,
+            "wrong registered fingerprint"
+        );
+        Ok(signer)
+    }
+
+    pub fn public_pem(&self) -> &[u8] {
+        self.pem.as_bytes()
     }
 
     pub fn key_id(&self) -> &str {

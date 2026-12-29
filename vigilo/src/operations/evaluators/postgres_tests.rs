@@ -764,3 +764,71 @@ async fn visibility_preserves_identity_state_and_order_under_concurrent_requests
         assert!(sqlx::query(statement).execute(&pool).await.is_err());
     }
 }
+
+/// A second namespace needs explicit common-owner authorization even when
+/// the operator can administer both namespaces and possesses the same PEM.
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn exclusive_publisher_keys_cannot_be_reassigned(pool: PgPool) -> anyhow::Result<()> {
+    let alpha = PublisherTrust::new(pool.clone(), "alpha")?;
+    let beta = PublisherTrust::new(pool.clone(), "beta")?;
+    let mut accepted = vec![];
+    for (index, phase) in [(1, "active"), (2, "retired"), (3, "compromised")] {
+        let signer = publisher_fixture::Signer::register(&pool, "alpha").await?;
+        let id = signed_release(
+            &pool,
+            "alpha",
+            &format!("1.0.{index}"),
+            signer.key_id(),
+            index,
+        )
+        .await;
+        let client = operator(&pool, "alpha");
+        let original = serde_json::to_value(client.publication_evidence(&id).await?.unwrap())?;
+        if phase == "retired" {
+            alpha.revoke(signer.key_id()).await?;
+        } else if phase == "compromised" {
+            alpha
+                .contain_compromise(signer.key_id(), CompromiseScope::AllVersions, "fixture")
+                .await?;
+        }
+        match beta.register(signer.public_pem()).await {
+            Ok(_) => accepted.push(phase),
+            Err(Error::Conflict(_)) => (),
+            Err(e) => return Err(e.into()),
+        }
+        assert_eq!(
+            serde_json::to_value(client.publication_evidence(&id).await?)?,
+            original
+        );
+    }
+    anyhow::ensure!(
+        accepted.is_empty(),
+        "implicit cross-namespace key grants succeeded: {accepted:?}"
+    );
+    assert!(beta.list(None).await?.keys.is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn publisher_ownership_has_one_first_claim(pool: PgPool) -> anyhow::Result<()> {
+    let alpha = PublisherTrust::new(pool.clone(), "alpha")?;
+    let beta = PublisherTrust::new(pool.clone(), "beta")?;
+    let key = publisher_fixture::Signer::generate("alpha")?;
+    let start = tokio::sync::Barrier::new(2);
+    let register = async |authority: &PublisherTrust| {
+        start.wait().await;
+        authority.register(key.public_pem()).await
+    };
+    let (a, b) = tokio::join!(register(&alpha), register(&beta));
+    let (owner, other, grant) = match (a, b) {
+        (Ok(grant), Err(Error::Conflict(_))) => (&alpha, &beta, grant),
+        (Err(Error::Conflict(_)), Ok(grant)) => (&beta, &alpha, grant),
+        (Ok(_), Ok(_)) => anyhow::bail!("two namespaces claimed one exclusive key"),
+        (a, b) => anyhow::bail!("unexpected registration outcomes {a:?} {b:?}"),
+    };
+    assert_eq!(owner.register(key.public_pem()).await?, grant);
+    assert!(other.list(None).await?.keys.is_empty());
+    Ok(())
+}

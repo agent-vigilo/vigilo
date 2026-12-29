@@ -4,6 +4,8 @@
 mod assets;
 #[path = "support/evaluator_package.rs"]
 mod evaluator_package;
+#[path = "evaluator_registry_services/evidence.rs"]
+mod evidence;
 
 #[path = "support/publisher.rs"]
 mod publisher_fixture;
@@ -251,13 +253,24 @@ async fn send(http: &reqwest::Client, ticket: &PackageUpload, bytes: Vec<u8>) ->
 
 #[sqlx::test(migrations = "./migrations")]
 async fn registry_publication_and_cleanup(pool: PgPool) -> Result<()> {
+    with_storage(&pool, exercise).await
+}
+
+async fn with_storage(
+    pool: &PgPool,
+    run: impl AsyncFn(&PgPool, &Storage) -> Result<()>,
+) -> Result<()> {
     let storage = Storage::open()?;
-    let result = std::panic::AssertUnwindSafe(Box::pin(exercise(&pool, &storage)))
+    let result = std::panic::AssertUnwindSafe(Box::pin(run(pool, &storage)))
         .catch_unwind()
         .await;
-    let cleaned = storage.clear().await;
+    storage.clear().await?;
+    ensure!(
+        storage.keys().await?.is_empty(),
+        "registry fixture leaked objects"
+    );
     match result {
-        Ok(result) => result.and(cleaned),
+        Ok(result) => result,
         Err(panic) => std::panic::resume_unwind(panic),
     }
 }

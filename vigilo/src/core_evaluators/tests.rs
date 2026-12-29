@@ -531,6 +531,23 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
             .await
             .unwrap();
     assert_eq!(states, ["disabled", "active", "active"]);
+
+    // The same bytes and namespace cannot turn official proof into publisher proof.
+    let ordinary = crate::publisher_fixture::Signer::register(&pool, "vigilo")
+        .await
+        .unwrap();
+    let package = publisher
+        .prepare_package(newer_archive.as_slice(), &cancel)
+        .await
+        .unwrap();
+    let replay = publisher.publish(ordinary.attach(package).unwrap()).await;
+    let retained = publisher
+        .official_publication_manifest(&newer_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.manifest, evidence.manifest);
+    assert_eq!(retained.signature, evidence.signature);
     context
         .dbr()
         .await
@@ -540,6 +557,11 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .unwrap()
         .close()
         .await;
+    assert!(
+        matches!(replay, Err(crate::operations::Error::Conflict(_))),
+        "ordinary signer claimed an official release: {:?}",
+        replay.map(|p| p.reused)
+    );
 }
 
 #[cfg(feature = "evaluator-abi-fixtures")]

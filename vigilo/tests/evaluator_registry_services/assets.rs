@@ -117,6 +117,17 @@ async fn exercise_assets(
         ));
     }
     let private = EvaluatorId::parse("private/documented-fixture:0.1.0")?;
+    assert!(
+        service
+            .user(anonymous)
+            .publication_evidence(&private)
+            .await?
+            .is_none()
+    );
+    assert!(matches!(
+        service.user(owner).publication_evidence(&private).await?,
+        Some(PublicationEvidence::Publisher { key_id, .. }) if key_id == private_signer.key_id()
+    ));
     let file = "docs/input sample.txt";
     for (id, expected) in [(&v1, b"one"), (&v2, b"two")] {
         let readme = assets.url(id, Some("README.md"), true)?;
