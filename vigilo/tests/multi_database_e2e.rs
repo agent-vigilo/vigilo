@@ -38,6 +38,9 @@ mod recovery;
 #[path = "multi_database_e2e/response_queries.rs"]
 mod response_queries;
 
+#[path = "multi_database_e2e/selectors.rs"]
+mod selectors;
+
 #[path = "multi_database_e2e/worker_storage.rs"]
 mod worker_storage;
 

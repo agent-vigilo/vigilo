@@ -728,3 +728,29 @@ async fn setup_help_separates_database_bootstrap_from_official_installation() {
         assert!(!help.contains(flag), "setup still advertises {flag}");
     }
 }
+
+#[tokio::test]
+async fn selector_cli_accepts_exact_pins_on_evaluator_operations() {
+    let selector = format!("{EVALUATOR}@v1:{KEY}");
+    check(Expected::Database,&[
+        &format!("evaluator {selector} show"),
+        &format!("evaluator {selector} collection list"),
+        &format!("evaluator {selector} test --input {{}}"),
+        &format!("evaluator {selector} visibility-history"),
+        &format!("evaluator {selector} set-state disabled --state-reason incident"),
+        &format!("evaluator publisher-key KEY --namespace vigilo contain-compromise --reason issue --version {selector}"),
+    ]).await;
+}
+
+#[tokio::test]
+async fn selector_cli_rejects_invalid_pins_before_configuration() {
+    check(Expected::UsageError,&[
+        &format!("evaluator {EVALUATOR}@ show"),
+        &format!("evaluator {EVALUATOR}@v1:bad collection list"),
+        &format!("evaluator {EVALUATOR}@v2:{KEY} show"),
+        &format!("evaluator {EVALUATOR}@v1:{} show",KEY.to_uppercase()),
+        &format!("evaluator {EVALUATOR}@v1:{KEY}@v1:{KEY} test --input {{}}"),
+        &format!("evaluator {EVALUATOR}@{KEY} set-state disabled --state-reason incident"),
+        &format!("evaluator publisher-key KEY --namespace vigilo contain-compromise --reason issue --version {EVALUATOR}@v1:bad"),
+    ]).await;
+}

@@ -224,3 +224,32 @@ fn proof_is_bound_to_exact_statement_even_when_aliases_share_a_pin() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn selector_suffix_is_never_a_signed_reference() -> Result<()> {
+    let vectors: Value = serde_json::from_str(VECTORS)?;
+    let row = &vectors["valid"][0];
+    let bare = row["signed_reference"].as_str().unwrap();
+    let selector = format!("{bare}@{}", derive(row)?);
+    assert!(
+        PublicationId::derive(
+            &selector,
+            row["original_key_id"].as_str().unwrap(),
+            row["archive_blake3"].as_str().unwrap()
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn selector_suffix_is_never_a_bare_evaluator_id() -> Result<()> {
+    let bare = "vigilo/image-exact:0.1.0";
+    let selector = format!("{bare}@v1:{}", "ab".repeat(32));
+    assert_eq!(EvaluatorId::parse(bare)?.to_string(), bare);
+    assert!(
+        EvaluatorId::parse(&selector).is_err(),
+        "selector leaked into bare identity"
+    );
+    Ok(())
+}

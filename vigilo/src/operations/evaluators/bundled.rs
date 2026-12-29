@@ -329,6 +329,22 @@ impl EvaluatorClient {
     }
 }
 #[test]
+fn selector_bundled_sources_distinguish_pins_and_reject_duplicate_collections() {
+    use serde_json::json;
+    let bare = "vigilo/a:1.0.0";
+    let a = format!("{bare}@v1:{}", "ab".repeat(32));
+    let b = format!("{bare}@v1:{}", "cd".repeat(32));
+    let pair = |other: &str| json!([{"evaluator":a,"collections":["one"]},{"evaluator":other,"collections":["one"]}]);
+    assert!(requests(pair(&a)).is_err());
+    assert!(requests(json!([{"evaluator":bare,"publication_id":null}])).is_err());
+    assert!(requests(json!([{"evaluator":format!("{bare}@v1:bad")}])).is_err());
+    assert!(
+        requests(pair(&b)).is_ok(),
+        "different pinned publications share a bare reference"
+    );
+}
+
+#[test]
 fn invalid_selections_fail_before_resolution() {
     use serde_json::json;
     let id = "vigilo/a:1.0.0";

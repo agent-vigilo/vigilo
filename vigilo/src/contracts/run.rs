@@ -409,6 +409,110 @@ pub(crate) struct DatasetCase {
 mod tests {
     use super::*;
 
+    fn selector_profile(selector: &str) -> Value {
+        let mut profile: Value = serde_yaml::from_str(PROFILE_FIXTURE).unwrap();
+        let binding = &mut profile["case_groups"][0]["evaluators"][0];
+        binding["ref"] = selector.into();
+        binding["config"] =
+            serde_json::json!({"ref":"opaque", "publication_id":null, "unknown":[1,2]});
+        profile
+    }
+
+    #[test]
+    fn selector_authoring_round_trips_exact_text_and_free_form_config() {
+        let pin = format!("v1:{}", "ab".repeat(32));
+        let reference = "Acme-1/team_score:1.2.3-rc.1+build.5";
+        for selector in [
+            reference.to_string(),
+            format!("{reference}@{pin}"),
+            format!("a/{}:1.0.0@{pin}", "x".repeat(4088)),
+        ] {
+            let input = selector_profile(&selector);
+            let profile: RunProfile = serde_json::from_value(input.clone()).unwrap();
+            let output = serde_json::to_value(profile).unwrap();
+            let binding = &output["case_groups"][0]["evaluators"][0];
+            assert_eq!(binding["ref"], selector);
+            assert_eq!(
+                binding["config"],
+                input["case_groups"][0]["evaluators"][0]["config"]
+            );
+            assert!(binding.get("publication_id").is_none());
+        }
+    }
+
+    #[test]
+    fn selector_rejects_noncanonical_references_and_pins_during_profile_decoding() {
+        let hash = "ab".repeat(32);
+        let bare = "acme/judge:1.2.3";
+        let pin = format!("v1:{hash}");
+        let mut invalid = vec![
+            format!(" {bare}"),
+            format!("{bare} "),
+            format!("{bare} @{pin}"),
+            format!("a/{}:1.0.0@{pin}", "x".repeat(4089)),
+            format!("{}/judge:1.2.3", "x".repeat(129)),
+            format!("acme/judge@{pin}"),
+            format!("acme/a/b:1.0.0@{pin}"),
+            format!("acme/judge:latest@{pin}"),
+        ];
+        for suffix in [
+            "",
+            "v1:",
+            &hash,
+            &format!("v2:{hash}"),
+            &format!("V1:{hash}"),
+            &pin.to_uppercase(),
+            &pin[..66],
+            &format!("{pin}0"),
+            &format!("v1:{}z", &hash[..63]),
+            &format!("{pin}@{pin}"),
+            &format!(" {pin}"),
+            &format!("{pin} "),
+        ] {
+            invalid.push(format!("{bare}@{suffix}"));
+        }
+        let accepted: Vec<_> = invalid
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                serde_json::from_value::<RunProfile>(selector_profile(s))
+                    .is_ok()
+                    .then_some(i)
+            })
+            .collect();
+        assert!(
+            accepted.is_empty(),
+            "accepted {} of {} invalid selectors at indices {accepted:?}",
+            accepted.len(),
+            invalid.len()
+        );
+    }
+
+    #[test]
+    fn selector_never_accepts_a_second_pin_field_or_silent_binding_typos() {
+        let pin = format!("v1:{}", "ab".repeat(32));
+        let bare = "acme/judge:1.2.3";
+        let mut accepted = vec![];
+        for selector in [bare.to_string(), format!("{bare}@{pin}")] {
+            for (field, value) in [
+                ("publication_id", Value::Null),
+                ("publication_id", Value::String(pin.clone())),
+                (
+                    "publication_id",
+                    Value::String(format!("v1:{}", "cd".repeat(32))),
+                ),
+                ("publcation_id", Value::String(pin.clone())),
+            ] {
+                let mut profile = selector_profile(&selector);
+                profile["case_groups"][0]["evaluators"][0][field] = value;
+                if serde_json::from_value::<RunProfile>(profile).is_ok() {
+                    accepted.push(field);
+                }
+            }
+        }
+        assert!(accepted.is_empty(), "ignored binding fields: {accepted:?}");
+    }
+
     #[test]
     fn parse_profile_draft_yaml() {
         let raw = r#"
