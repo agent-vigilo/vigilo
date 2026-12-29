@@ -370,24 +370,29 @@ collection pinned when resuming a specific installation.
 Publishing the versioned Vigilo GitHub release starts the crate release
 workflow. It reuses CI for the exact tagged commit or runs **Build** if needed.
 Once verification succeeds, the workflow calls **Release Core Evaluators** to
-test and build the evaluator packages and compare them with the latest
-published collection. A collection release lists
-added, updated, and removed evaluator versions in its release notes.
-The workflow reuses an unchanged collection when it has `BLAKE3SUMS` and its
-manifest signature verifies against a public key bundled with the new CLI.
-After the old signer leaves the bundled trust list, the workflow publishes a
-new collection signed by a currently trusted key and keeps the unchanged
-evaluator versions. Changed package bytes or metadata require an evaluator
-version bump, including changes caused by the compiler or dependencies. Core
-releases use stable semantic versions and reject version decreases.
+test and build the evaluator packages. The publisher authenticates every
+published, non-prerelease evaluator catalog in collection order. Missing
+history, an invalid signature or a catalog that disagrees with its release
+tag stops publication. Keep the verification keys for historical catalogs
+in the bundled trust list when rotating the signing key.
+
+The release notes describe changes since the latest collection. An unchanged,
+complete collection with `BLAKE3SUMS` can be reused. Each evaluator keeps its
+last published version even when absent from a later collection. Reintroducing
+it at that version requires identical bytes and metadata. Changes to the
+archive, companion pins or metadata require a higher stable semantic version,
+including changes caused by the compiler or dependencies.
 
 Put the official signer public PEM in
 `vigilo/trust/vigilo-evaluators-signer.pem`. Configure the private signing key
 as the `VIGILO_CORE_EVALUATOR_SIGNING_KEY` secret in the
 `core-evaluator-release` GitHub Actions environment. The release workflow
 keeps the signing key in a separate job from the build. The signing job
-rechecks prepared archives, inventory membership and companion digests. It verifies the signature against the bundled
-public keys before creating a draft.
+reads the package name and version from the archived manifest, hashes the
+embedded Wasm component and checks the WIT identity against the release
+checkout. It compares the results with the prepared catalog, rechecks archive
+and companion digests and verifies inventory membership. It verifies the new
+signature against the bundled public keys before creating a draft.
 
 Assets are uploaded to a draft release before publication. Upload failure leaves
 a draft for inspection; setup ignores it. Published tags and assets are immutable.

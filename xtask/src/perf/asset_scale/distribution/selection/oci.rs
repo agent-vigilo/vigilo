@@ -3,6 +3,7 @@
 //! fixtures. Only its changed layers and a new directory need publication.
 //! No production signing keys, hosted services, registry login or CLI install.
 mod client;
+mod layouts;
 mod registry;
 
 use std::{
@@ -531,7 +532,7 @@ fn campaign(port: Option<u16>, root: &Path) -> Result<Value> {
     )
 }
 
-pub(in crate::perf) fn execute(tar_volumes: bool) -> Result<u8> {
+pub(in crate::perf) fn execute(tar_volumes: bool, layouts: bool) -> Result<u8> {
     ensure!(
         cfg!(target_os = "linux") && !cfg!(debug_assertions),
         "use an optimized Linux harness"
@@ -540,13 +541,19 @@ pub(in crate::perf) fn execute(tar_volumes: bool) -> Result<u8> {
     let _lease = CampaignLease::acquire(&root)?;
     let output = artifact::create_run_dir(&root, None, "evaluator-oci")?;
     let scratch = tempfile::tempdir_in(&output)?;
-    let result = if tar_volumes {
+    let result = if layouts {
+        registry::run(|port| layouts::campaign(port, scratch.path()))
+    } else if tar_volumes {
         campaign(None, scratch.path())
     } else {
         registry::run(|port| campaign(Some(port), scratch.path()))
     };
     scratch.close()?;
-    let report = output.join("evaluator-oci.json");
+    let report = output.join(if layouts {
+        "evaluator-layouts.json"
+    } else {
+        "evaluator-oci.json"
+    });
     artifact::atomic_json(&report, &result?)?;
     println!(
         "{} {}",

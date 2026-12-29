@@ -660,3 +660,62 @@ async fn dataset_upload_ids_are_nonnil_before_configuration() {
         ],
     ).await;
 }
+
+#[tokio::test]
+async fn official_selection_paging_and_offline_arguments() {
+    // Unknown commands also exit 2. Require real command help before any
+    // rejection can count as evidence for selector or source validation.
+    let fixture = Fixture::new();
+    for (path, flags) in [
+        ("list", &["--limit", "--cursor"][..]),
+        ("search", &["--limit", "--cursor"]),
+        ("version list", &["--name", "--limit", "--cursor"]),
+        ("E show", &[]),
+        ("E install", &["--dry-run"]),
+        ("install", &["--latest-compatible", "--all", "--dry-run"]),
+    ] {
+        let line = format!("evaluator official {path} --help");
+        let output = fixture.run(&line).await;
+        assert!(
+            output.status.success(),
+            "{line}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            help.contains("vigilo evaluator official "),
+            "{line}: {help}"
+        );
+        for flag in flags.iter().chain(&["--snapshot", "--from-dir"]) {
+            assert!(help.contains(flag), "{line} missing {flag}");
+        }
+    }
+    check(
+        Expected::UsageError,
+        &[
+            "evaluator official install",
+            "evaluator official install --all --latest-compatible image-exact",
+            "evaluator official install --latest-compatible E",
+            "evaluator official E install --all",
+            "evaluator official E install --latest-compatible image-exact",
+            "evaluator official vigilo/image-exact:latest install",
+            "evaluator official list --limit 0",
+            "evaluator official search image --limit 201",
+            "evaluator official version list",
+            "evaluator official list --from-dir .",
+            "evaluator official install --all --dry-run --from-dir .",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn setup_help_separates_database_bootstrap_from_official_installation() {
+    let output = Fixture::new().run("setup --help").await;
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("--migrations-dir"));
+    for flag in ["--skip-evaluators", "--evaluators"] {
+        assert!(!help.contains(flag), "setup still advertises {flag}");
+    }
+}

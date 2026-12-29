@@ -1,0 +1,139 @@
+# Signed evaluator publication and execution
+
+[Asset storage benchmarks](README.md)
+
+## Workload
+
+Four Linux CLI processes start together. A repeated wave uses version 0.2.0
+four times. A distinct wave uses versions 0.2.0 through 0.2.3 of the same
+sentiment evaluator. Each archive contains real Wasm. The four archives span
+66,564–66,568 bytes. All use one disposable ML-DSA-87 signing key. The target
+is a second PostgreSQL registry on the same local Ceph gateway.
+
+- Publish races four clients in a fresh namespace. Retry submits identical
+  signed packages after success. Import uses the same publication command and
+  signed files in the second registry, followed by an exact retry there.
+  Cold means a new registry reference. Storage and OS caches can be warm.
+  This measures the available transfer path. It excludes offline import,
+  hosted discovery, transport of the archive to the client and key registration.
+- Plan creates four runs with unique IDs against a reused eight-case dataset.
+  Each profile binds four evaluators, using the original executable namespace.
+  Plan retry repeats each request with the same ID and inputs. The first
+  staging of each Wasm digest happens in preflight.
+- Execute runs four one-shot workers after coordinator dispatch. Each wave
+  requires 32 local HTTP responses and 128 successful Wasm results. Worker
+  startup, loading, scoring and persistence are included. Dispatch and run
+  finalization are outside the timer.
+
+Before sampling, both shapes must pass and a mismatched signature must fail.
+The harness verifies stored signatures with OpenSSL, signed references,
+archive and Wasm hashes, logical fingerprints, stable release IDs on replay
+and independent UUIDs across registries. It derives [publication IDs](../../../vigilo/fixtures/examples/evaluator-publication-id/README.md)
+outside the timer. The measured binary resolves references. Each ready plan
+must match its registry IDs and hashes before and after replay. Each completed
+execution must have exactly one positive, passing result with score 1 for
+every expected binding, evaluator ID, version and reference. The same checks
+apply to every measured wave. Any measured failure invalidates the campaign.
+
+## Reproduction
+
+Use Linux with local Docker Compose, cached E2E images, the development
+Ceph image, PostgreSQL client tools, Python with pidfd support, OpenSSL with
+ML-DSA-87, b3sum and a cached Rust toolchain with wasm32-wasip2. From the root
+run the following once to freeze the inputs. Retain the printed directory.
+The temporary private key is deleted on exit.
+
+```bash
+cargo build --offline --locked --release -p vigilo --bin vigilo
+bash scripts/testing/evaluator-identity-fixture.sh target/release/vigilo
+```
+
+Reuse that exact directory for both builds. Set FIXTURE to its path and
+VIGILO_TEST_CEPH_IMAGE to the cached local image ID. Set RUN and MEMORY_RUN to the two directories
+printed by the runner, in order. The report requires successful teardown of the unique
+Compose project, including its containers, volumes and networks.
+
+```bash
+VIGILO_TEST_CEPH_IMAGE="$VIGILO_TEST_CEPH_IMAGE" \
+  bash scripts/testing/evaluator-identity.sh target/release/vigilo "$FIXTURE" 25
+VIGILO_TEST_CEPH_IMAGE="$VIGILO_TEST_CEPH_IMAGE" \
+  bash scripts/testing/evaluator-identity.sh target/release/vigilo "$FIXTURE" 4 memory
+python3 scripts/testing/evaluator_identity_report.py "$RUN"
+python3 scripts/testing/evaluator_identity_report.py "$MEMORY_RUN"
+```
+
+Retain inputs.json, images, cases.json, both profiles, samples.jsonl and
+cleanup.ok under target/perf/runs. Compare the fixture manifest and service
+image IDs before comparing builds. Loopback ports and local UUIDs vary.
+
+## Local baseline
+
+Linux on an Intel Core i9-11900H with 62.5 GiB RAM. Release binary built
+offline at `6d7013f`. Two Tokio worker threads per process. Cached PostgreSQL,
+RabbitMQ and Ceph images, with a loopback forwarding server for object counts.
+All 25 measured pairs passed. Order alternated after one excluded pair.
+Each row represents 100 CLI invocations. Throughput divides invocations by
+the sum of four-client wave durations. Latency includes process startup and
+uses nearest ranks. With 100 observations p99 is the second slowest invocation.
+These timings describe one laptop.
+
+SQL counts are pg_stat_statements calls per wave excluding instrumentation.
+Object requests and combined request and response body bytes are per wave,
+excluding agent traffic and headers. Counts include conditional requests.
+Variable counts show the mean and range. Peak RSS is the largest single CLI
+process in a separate four-pair run with the same fixtures and services.
+Linux wait4 inherited a 72,740 KiB high-water mark from the timing runner
+reading the binary. Those readings were discarded. The memory run hashes
+the binary in a subprocess and forks each CLI from a small single-threaded
+interpreter. It requires more than 12 MiB of peak RSS and excludes all
+timings from that pass.
+
+| Operation | Versions | CLI/s | p50 ms | p95 ms | p99 ms | MiB | SQL | Requests | Bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| publish | repeated | 12.05 | 311.33 | 387.86 | 485.17 | 57.32 | 33 | 42 | 1885295 |
+| publish | distinct | 11.98 | 323.23 | 381.05 | 384.45 | 56.1 | 36 | 48 | 1889786 |
+| retry | repeated | 25.98 | 140.88 | 169.61 | 235.4 | 53.71 | 8 | 0 | 0 |
+| retry | distinct | 25.79 | 143.24 | 180.8 | 186.59 | 53.98 | 8 | 0 | 0 |
+| import | repeated | 11.87 | 323.44 | 377.61 | 408.49 | 56.39 | 33 | 42 | 1885295 |
+| import | distinct | 11.89 | 327.98 | 362.88 | 415.87 | 56.83 | 36 | 48 | 1889786 |
+| warm | repeated | 25.5 | 143.38 | 180.12 | 202.8 | 53.28 | 8 | 0 | 0 |
+| warm | distinct | 26.05 | 142.86 | 164.38 | 194.27 | 54.79 | 8 | 0 | 0 |
+| plan | repeated | 7.03 | 549.2 | 628.8 | 635.25 | 24.97 | 784 | 88 | 156620 |
+| plan | distinct | 7.0 | 559.43 | 613.38 | 635.47 | 25.37 | 784 | 88 | 197804 |
+| plan-retry | repeated | 73.34 | 48.44 | 80.24 | 87.75 | 23.46 | 68 | 12 | 33376 |
+| plan-retry | distinct | 79.82 | 48.18 | 55.63 | 64.5 | 23.68 | 68 | 12 | 47104 |
+| execute | repeated | 2.35 | 1584.12 | 2056.98 | 2533.71 | 61.95 | 392.36 (392–397) | 40 | 744560 |
+| execute | distinct | 2.01 | 1905.49 | 2269.6 | 2463.06 | 79.82 | 392.4 (392–395) | 52 | 2728588 |
+
+### Interpretation
+
+- Fresh concurrent publication used 20 PUTs in both shapes. Four submissions
+  of the same release converged to one identity but still transferred nearly
+  as many bytes as four distinct releases. All successful publication and
+  import retries used eight SQL calls and zero object requests per wave.
+- Plan SQL and request counts stayed flat. Workers made 36 versus 48 GETs
+  plus four PUTs. The extra 12 reads are consistent with three more artifacts
+  per worker. No worker SQL matched the release or publisher key filters.
+  The benchmark does not count cryptographic operations or vary case count.
+- Execution throughput was about 14% lower with distinct versions. Those
+  versions also have distinct Wasm bytes. This comparison cannot isolate the
+  cost of an identity lookup. Preserve these two workloads separately.
+
+### Cold staging finding
+
+In preflight, concurrent first-time plans sharing a digest returned
+`staged evaluator ownership changed` in both shapes. Replaying the identical
+run IDs and inputs recovered ready plans and all expected results. This also
+occurred in pilot runs. Only preflight permits one such replay. Treat cold
+concurrent staging as a separate unresolved failure. The timings above cover
+already staged artifacts.
+
+### BLAKE3-256 records
+
+| Input or output | Digest |
+| --- | --- |
+| Release executable | `90abc83f8ee341124d1770912d1f3102959071a8bf1817906686301ae00e43ea` |
+| Frozen BLAKE3SUMS | `aa3ef7355368b2460a44a96dff9006d8398d83f2adaf097a97f64b7d87e78d1c` |
+| Service image list | `715df9c1d324bb686c2b168612a38c682f74f2a04dda0063b3709f95bce8f5a8` |
+| Timing samples | `4682d49da259378bc1fef2f065d733334dde1bddbc2adc9bf84c87c5f9a5c725` |
+| Memory samples | `fe7c08dbd0ee774d426b01e7ab91dc50283a8d0ae7bb7cc61ecff07bb0439897` |

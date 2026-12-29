@@ -104,6 +104,9 @@ enum PerfCommand {
         /// Compare 8, 64 and 256 MiB plain tar targets with separate gzip JSONL.
         #[arg(long)]
         tar_volumes: bool,
+        /// Compare signed directory, history and volume descriptor layouts.
+        #[arg(long, conflicts_with = "tar_volumes")]
+        layouts: bool,
     },
     /// Race asset publishers and verify recovery and exact staging cleanup.
     AssetContention,
@@ -180,7 +183,10 @@ pub fn run(args: PerfArgs) -> Result<u8> {
         PerfCommand::AssetWorkers => asset_catalog::publication::workers::execute(),
         PerfCommand::AssetWorkerTrial(args) => asset_catalog::publication::workers::trial(args),
         PerfCommand::AssetContention => asset_catalog::publication::contention::execute(),
-        PerfCommand::EvaluatorOci { tar_volumes } => asset_scale::evaluator_oci(tar_volumes),
+        PerfCommand::EvaluatorOci {
+            tar_volumes,
+            layouts,
+        } => asset_scale::evaluator_oci(tar_volumes, layouts),
         PerfCommand::AssetScale(args) => asset_scale::execute(args),
         PerfCommand::AssetPublication => asset_catalog::publication::execute(),
         PerfCommand::AssetRetention => storage::retention::execute(),

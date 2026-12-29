@@ -6,11 +6,15 @@ from unittest.mock import patch
 from core_evaluators import collection_key, compare, release_notes
 
 
-def evaluator_archive(path, manifest):
+def evaluator_archive(path, manifest, wasm=None):
     with tarfile.open(path, "w:gz", format=tarfile.USTAR_FORMAT) as archive:
         info = tarfile.TarInfo("Vigilo.toml")
         info.size = len(manifest)
         archive.addfile(info, io.BytesIO(manifest))
+        if wasm is not None:
+            info = tarfile.TarInfo("evaluator.wasm")
+            info.size = len(wasm)
+            archive.addfile(info, io.BytesIO(wasm))
 
 
 class ReleasePolicyTests(unittest.TestCase):
@@ -40,12 +44,16 @@ class ReleasePolicyTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory:
             path = Path(directory) / "fixture.tar.gz"
-            evaluator_archive(path, b'[cases]\ninventory_bytes=1\n')
+            manifest = ('format="vigilo/evaluator-package/v2"\n[package]\nname="fixture"\nversion="1.0.0"\n'
+                        '[artifact]\npath="evaluator.wasm"\nblake3="' + 'c' * 64 + '"\n[wit]\n')
+            evaluator_archive(path, manifest.encode() + b'[cases]\ninventory_bytes=1\n', b"component")
+            with patch("core_evaluators.blake3_digest", return_value="c" * 64):
+                _, cases = archive_summary(path, {})
             with self.assertRaisesRegex(ValueError, "metadata disagree"):
-                admit_cases(path.parent, path.parent, {}, archive_summary(path))
+                admit_cases(path.parent, path.parent, {}, cases)
             evaluator_archive(path, b" " * (1024 * 1024 + 1))
-            with self.assertRaisesRegex(ValueError, "bounded evaluator manifest"):
-                archive_summary(path)
+            with self.assertRaisesRegex(ValueError, "bounded regular member"):
+                archive_summary(path, {})
 
     def test_case_assets_are_rehashed_and_bound_to_exact_inventory_order(self):
         import json
@@ -198,14 +206,16 @@ class ReleasePolicyTests(unittest.TestCase):
         from core_evaluators import FORMAT, REPO, SIGNATURE, SIGNATURE_TYPE, SIGNED_CATALOG, main, write_catalog
 
         entry = dict(name="sentiment", version="1.0.0", asset="sentiment-1.0.0.tar.gz",
-                     archive_blake3="a" * 64)
+                     archive_blake3="a" * 64, artifact_blake3="b" * 64, size_bytes=16, wit={})
         collection = "2026.10.28.1"
         release = dict(tag_name=f"evaluators/{collection}", draft=False, prerelease=False,
-                       assets=[{"name": name} for name in (SIGNED_CATALOG, SIGNATURE, BLAKE3SUMS)])
+                       assets=[{"name": entry["asset"], "size": entry["size_bytes"]},
+                               {"name": SIGNED_CATALOG}, {"name": SIGNATURE}, {"name": BLAKE3SUMS}])
         old_key = b"-----BEGIN PUBLIC KEY-----\nb2xk\n-----END PUBLIC KEY-----\n"
         new_key = b"-----BEGIN PUBLIC KEY-----\nbmV3\n-----END PUBLIC KEY-----\n"
         signed_body = (json.dumps(dict(format=FORMAT, collection=collection, source_commit="a" * 40,
                                       evaluators=[entry]), indent=2) + "\n").encode()
+        release["assets"][1]["size"] = len(signed_body)
         raw_signature = b"s" * 4627
 
         def b64(value):
@@ -277,6 +287,23 @@ class ReleasePolicyTests(unittest.TestCase):
                 sign.assert_not_called()
 
                 signer.write_bytes(new_key)
+                with self.assertRaisesRegex(ValueError, "signature"):
+                    publish("untrusted")
+                sign.assert_not_called()
+
+                signer.write_bytes(new_key + old_key)
+                self.assertEqual(publish("overlap"), collection)
+                valid_jws = jws
+                jws = jws.replace('"signature":', '"signature": "", "signature":')
+                signature_asset["size"] = len(jws)
+                with self.assertRaisesRegex(ValueError, "signature"):
+                    publish("malformed-signature")
+                sign.assert_not_called()
+
+                # Only a verified baseline can justify a repair release.
+                jws = valid_jws
+                signature_asset["size"] = len(jws)
+                release["assets"].pop()
                 signed_collection = publish("signed")
                 self.assertNotEqual(signed_collection, collection)
                 sign.assert_called_once()
@@ -292,18 +319,6 @@ class ReleasePolicyTests(unittest.TestCase):
                                     str(root / "signed" / BLAKE3SUMS), "--repo", REPO)
                 git.assert_called_with("gh", "release", "edit", f"evaluators/{signed_collection}",
                                        "--repo", REPO, "--draft=false", "--latest=false")
-
-                signer.write_bytes(new_key + old_key)
-                self.assertEqual(publish("overlap"), collection)
-                sign.assert_called_once()
-
-                jws = jws.replace('"signature":', '"signature": "", "signature":')
-                self.assertNotEqual(publish("malformed-signature"), collection)
-                self.assertEqual(sign.call_count, 2)
-
-                release["assets"].pop()
-                self.assertNotEqual(publish("missing-checksum"), collection)
-                self.assertEqual(sign.call_count, 3)
 
 
 class ArchiveCatalogTests(unittest.TestCase):
@@ -374,18 +389,25 @@ class ArchiveCatalogTests(unittest.TestCase):
             for path in (prepared, output, rejected):
                 path.mkdir()
             archive = prepared / "fixture-1.0.0.tar.gz"
-            evaluator_archive(archive, b'[package]\nname="fixture"\n')
+            manifest = ('format="vigilo/evaluator-package/v2"\n[package]\nname="fixture"\nversion="1.0.0"\n'
+                        '[artifact]\npath="evaluator.wasm"\nblake3="' + 'c' * 64 + '"\n[wit]\n')
+            evaluator_archive(archive, manifest.encode(), b"component")
             original = archive.read_bytes()
 
             def digest(path):
+                if path.read_bytes() == b"component":
+                    return "c" * 64
                 return ("a" if path.read_bytes() == original else "b") * 64
 
-            package = dict(name="fixture", version="1.0.0", artifact_blake3="wasm", wit={})
-            with patch("core_evaluators.blake3_digest", side_effect=digest):
+            package = dict(name="fixture", version="1.0.0", artifact_blake3="c" * 64, wit={})
+            with patch("core_evaluators.blake3_digest", side_effect=digest), patch(
+                "core_evaluators.trusted_wit", return_value={}
+            ):
                 entry = describe(archive, package)
                 write_catalog(prepared, PREPARED_CATALOG, "1970.01.01.1", [entry])
                 self.assertEqual(copy_prepared(prepared, output), [entry])
-                archive.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                # Change only gzip mtime so the contents and CRC remain valid.
+                archive.write_bytes(original[:4] + bytes([original[4] ^ 1]) + original[5:])
                 with self.assertRaisesRegex(ValueError, "changed before signing"):
                     copy_prepared(prepared, rejected)
 

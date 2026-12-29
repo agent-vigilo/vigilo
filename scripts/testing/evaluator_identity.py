@@ -1,0 +1,372 @@
+"""Linux CLI benchmark for signed evaluator attribution on disposable local services.
+
+Run through evaluator-identity.sh. Each block uses four concurrent processes.
+Counters are scoped to one wave. Proof verification, SQL oracles and queue
+preparation happen outside it. No changes to product or registry state are
+needed to synthesize a portable identity from the original evidence.
+"""
+import base64
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import signal
+import select
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+
+BINARY, OUT, SOURCE, TARGET, CEPH, BROKER, FIXTURE, ROUNDS, MODE = sys.argv[1:]
+# Fork from a small single-threaded interpreter in the separate memory pass.
+# Linux vfork can otherwise attribute the HTTP runner's peak RSS to the CLI.
+MEMORY_PROBE = """
+import os, sys
+pid = os.fork()
+if not pid:
+    os.execv(sys.argv[1], sys.argv[1:])
+_, status, usage = os.wait4(pid, 0)
+print("rss_kib", usage.ru_maxrss, flush=True)
+sys.exit(os.waitstatus_to_exitcode(status))
+"""
+OUT, FIXTURE = Path(OUT), Path(FIXTURE).resolve()
+ROUNDS = int(ROUNDS)
+HOST = '127.0.0.1'
+VERSION = '0.2.'
+NAME = 'sentiment-basic-en'
+CLIENTS = 4
+CASES = 8
+OBJECTS = Counter()
+LOCK = threading.Lock()
+AGENT_CALLS = 0
+ENV = {**os.environ, 'AWS_EC2_METADATA_DISABLED': 'true',
+       'MESSAGING_URL': f'amqp://guest:guest@{HOST}:{int(BROKER)}/%2f'}
+
+
+def require(ok, detail):
+    if not ok:
+        raise RuntimeError(detail)
+
+
+def command(*args, data=None, cwd=None):
+    return subprocess.run(args, input=data, stdout=subprocess.PIPE, check=True,
+                          cwd = cwd, timeout=90).stdout
+
+
+def digest(data, *options):
+    return command('b3sum', '--no-names', *options, data=data).decode().strip()
+
+
+class Handler(BaseHTTPRequestHandler):
+    """The only HTTP destinations are a deterministic agent and the test RGW."""
+    protocol_version = 'HTTP/1.1'
+    disable_nagle_algorithm = True
+
+    def log_message(self, *args):
+        pass
+
+    def dispatch(self):
+        global AGENT_CALLS
+        n = int(self.headers.get('Content-Length', 0))
+        require(0 <= n <= 8 << 20 and not self.headers.get('Transfer-Encoding'), 'unexpected framing')
+        body = self.rfile.read(n)
+        if self.path == '/invoke':
+            require(self.command == 'POST', 'agent method')
+            with LOCK:
+                AGENT_CALLS += 1
+            payload = b'{"text":"good excellent helpful"}'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        upstream = http.client.HTTPConnection(HOST, int(CEPH), timeout=30)
+        try:
+            upstream.request(self.command, self.path, body, dict(self.headers))
+            response = upstream.getresponse()
+            data = response.read((8 << 20) + 1)
+            require(len(data) <= 8 << 20, 'unexpected object size')
+            with LOCK:
+                OBJECTS[self.command] += 1
+                OBJECTS['sent'] += len(body)
+                OBJECTS['received'] += len(data)
+                OBJECTS[str(response.status)] += 1
+            self.send_response_only(response.status)
+            for key, value in response.getheaders():
+                if key.lower() not in ('connection', 'transfer-encoding', 'content-length'):
+                    self.send_header(key, value)
+            length = response.getheader('Content-Length', '0') if self.command == 'HEAD' else str(len(data))
+            self.send_header('Content-Length', length)
+            self.end_headers()
+            self.wfile.write(data)
+        finally:
+            upstream.close()
+
+    do_HEAD = do_GET = do_PUT = do_DELETE = do_POST = dispatch
+
+
+def database(port):
+    return (f'postgresql://postgres:password@{HOST}:{int(port)}/agent_vigilo'
+            '?options=-c%20vigilo.tenant_id%3D00000000-0000-0000-0000-000000000000')
+
+
+def sql(port, query):
+    return command('psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', database(port), '-c', query).decode().strip()
+
+
+def invoke(port, args, barrier=None, reject=False):
+    env = dict(ENV, DATABASE_URL=database(port))
+    with tempfile.TemporaryFile() as log:
+        if barrier:
+            barrier.wait(30)
+        start = time.monotonic_ns()
+        probe = MODE == 'memory' and barrier is not None
+        prefix = [sys.executable, '-S', '-c', MEMORY_PROBE] if probe else []
+        with subprocess.Popen([*prefix, BINARY, '-q', *args], env=env, stdout=log,
+                              stderr=log, start_new_session=probe) as child:
+            try:
+                fd = os.pidfd_open(child.pid)
+                try:
+                    require(select.select([fd], [], [], 120)[0], 'CLI timeout')
+                finally:
+                    os.close(fd)
+                _, status, usage = os.wait4(child.pid, 0)
+                child.returncode = os.waitstatus_to_exitcode(status)
+            except BaseException:
+                if probe:
+                    os.killpg(child.pid, signal.SIGKILL)
+                else:
+                    child.kill()
+                raise
+        end = time.monotonic_ns()
+        log.seek(0)
+        output = log.read(65536).decode(errors='replace')
+        require(child.returncode == int(reject), (args[:3], child.returncode, output[-1800:]))
+        peak = None
+        if probe:
+            value = output.splitlines()[-1].split()
+            require(len(value) == 2 and value[0] == 'rss_kib', 'missing RSS')
+            peak = int(value[1])
+            require(peak > 12 * 1024, 'inconclusive RSS')
+        return dict(start=start, end=end, rss_kib=peak)
+
+
+def wave(port, phase, operations):
+    sql(port, 'SELECT pg_stat_statements_reset()')
+    with LOCK:
+        OBJECTS.clear()
+    barrier = threading.Barrier(CLIENTS)
+    require(len(operations) == CLIENTS, 'concurrency mismatch')
+    with ThreadPoolExecutor(CLIENTS) as pool:
+        jobs = list(pool.map(lambda args: invoke(port, args, barrier), operations))
+    with LOCK:
+        counts = dict(OBJECTS)
+    require(all(int(k) < 300 or k in ('404', '412') for k in counts if k.isdigit()), counts)
+    if phase in ('publish', 'import'):
+        require(counts.get('PUT', 0) > 0, counts)
+    totals = sql(port, """SELECT json_build_object('calls',sum(calls),'rows',sum(rows),
+        'registry',coalesce(sum(calls) FILTER (WHERE query ~* 'evaluator_package_releases|evaluator_publisher_keys|vigilo_lock_evaluator_publisher_key'),0),
+        'evicted',(SELECT dealloc FROM pg_stat_statements_info))
+        FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+        AND query NOT LIKE '%pg_stat_statements%'""")
+    counters = json.loads(totals)
+    require(counters['calls'] > 0 and counters['evicted'] == 0, counters)
+    return dict(phase=phase, wall_ns=max(j['end'] for j in jobs) - min(j['start'] for j in jobs),
+                latency_ns=[j['end'] - j['start'] for j in jobs], rss_kib=[j['rss_kib'] for j in jobs],
+                sql=counters, objects=counts)
+
+
+def ref(ns, i):
+    return f'{ns}/{NAME}:{VERSION}{i}'
+
+
+def publication_id(key, i, archive):
+    fields = (NAME.encode(), f'{VERSION}{i}'.encode())
+    encoded = b'\x01' + bytes.fromhex(key) + b''.join(len(f).to_bytes(2, 'big') + f for f in fields)
+    return 'v1:' + digest(encoded + bytes.fromhex(archive), '--derive-key', 'vigilo evaluator publication id')
+
+
+def verify_release(port, ns, indices, fixtures, key):
+    rows = sql(port, f"""SELECT json_build_object('id',e.id,'version',e.version,'wasm',e.content_hash,
+        'archive',r.descriptor#>>'{{archive,blake3}}','proof',r.descriptor->'publication_evidence',
+        'fingerprint',r.fingerprint,'key',r.publisher_key_id)
+        FROM evaluators e JOIN evaluator_package_releases r ON r.attempt_id=e.id
+        WHERE e.namespace='{ns}' AND e.name='{NAME}' ORDER BY e.version""")
+    records = [json.loads(line) for line in rows.splitlines()]
+    require(len(records) == len(set(indices)), 'wrong release count')
+    for i, record in zip(sorted(set(indices)), records, strict=True):
+        info = fixtures[i]
+        proof = record['proof']
+        require(record['version'] == VERSION + str(i) and record['wasm'] == info['artifact_blake3']
+                and record['archive'] == info['archive'] and record['fingerprint'] == info['fingerprint']
+                and record['key'] == proof['key_id'] == key and proof['kind'] == 'publisher', 'release mismatch')
+        payload = f"vigilo/evaluator-publication/v2\n{ref(ns, i)}\n{info['archive']}\n".encode()
+        require(base64.b64decode(proof['payload'], validate=True) == payload, 'signed reference mismatch')
+        signature = FIXTURE / f'{ns}-{i}.sig'
+        require(base64.b64decode(proof['signature'], validate=True) == signature.read_bytes(), 'signature mismatch')
+        with tempfile.NamedTemporaryFile() as msg:
+            msg.write(payload)
+            msg.flush()
+            command('openssl', 'pkeyutl', '-verify', '-rawin', '-pubin', '-inkey', FIXTURE / 'public.pem',
+                    '-sigfile', signature, '-in', msg.name)
+        require(publication_id(key, i, record['archive']) == info['pin'], 'wrong portable pin')
+    return {r['version']: r['id'] for r in records}
+
+
+def register(port, ns):
+    invoke(port, ['evaluator', 'publisher-key', '--namespace', ns, 'register', FIXTURE / 'public.pem'])
+
+
+def publish(ns, i):
+    return ['evaluator', 'publish', FIXTURE / f'{i}.tar.gz', '--namespace', ns,
+            '--publisher-key', KEY, '--signature', FIXTURE / f'{ns}-{i}.sig']
+
+
+def publication(ns, indices):
+    for port in [SOURCE, TARGET]:
+        register(port, ns)
+    args = [publish(ns, i) for i in indices]
+    fresh = wave(SOURCE, 'publish', args)
+    ids = verify_release(SOURCE, ns, indices, FIXTURES, KEY)
+    retry = wave(SOURCE, 'retry', args)
+    require(ids == verify_release(SOURCE, ns, indices, FIXTURES, KEY), 'replay changed IDs')
+    imported = wave(TARGET, 'import', args)
+    other = verify_release(TARGET, ns, indices, FIXTURES, KEY)
+    require(set(ids.values()).isdisjoint(other.values()), 'expected independent registry IDs')
+    warm = wave(TARGET, 'warm', args)
+    require(other == verify_release(TARGET, ns, indices, FIXTURES, KEY), 'import replay changed IDs')
+    return [fresh, retry, imported, warm], ids
+
+
+def profile(indices, url):
+    evaluators = [dict(id=f'sentiment-{k:02}', ref=ref('vigilo', i), required=True, dimension='quality',
+                      normalization=dict(method='ordinal', values=dict(positive=1.0, neutral=0.5, negative=0.0)),
+                      weight=1.0, pass_threshold=0.5, blocking=True) for k, i in enumerate(indices)]
+    return dict(profile_id=f'identity-{len(set(indices))}', profile_version='1.0.0',
+                description='Deterministic performance fixture.',
+                defaults=dict(max_attempts=1, request_timeout_secs=30, fail_on_any_blocking_failure=True,
+                              min_execution_score=0.5),
+                agent=dict(provider='vigilo-performance', name='deterministic-agent', version='1.0.0'),
+                harness=dict(kind='direct_probe', completion=dict(kind='inline'), response=dict(source='text'),
+                             http=dict(url=url + '/invoke')),
+                persistence=dict(mode='full', persist_raw_outputs='all', persist_evaluator_evidence=True),
+                case_groups=[dict(id='sentiment', description='Sentiment', applies_to=dict(task_type='classification'),
+                                  evaluators=evaluators, aggregation=dict(dimensions=dict(
+                                      quality=dict(method='min_score', blocking=True, weight=1.0))))])
+
+
+def stable(text):
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, 'vigilo.identity.fixture/' + text))
+
+
+def runtime(block, shape, indices, url, ids):
+    path = OUT / f'{shape}.json'
+    path.write_text(json.dumps(profile(indices, url)))
+    runs = [stable(f'{block}/{shape}/{j}') for j in range(CLIENTS)]
+    selected = ','.join(f"'{run}'" for run in runs)
+    create = [['run', 'create', '--profile-file', path, '--dataset-file', OUT / 'cases.json', '--run-id', run] for run in runs]
+    try:
+        plans = wave(SOURCE, 'plan', create)
+    except RuntimeError as error:
+        if block or 'staged evaluator ownership changed' not in str(error):
+            raise
+        print('Cold staging conflict in preflight, replaying identical run IDs', error)
+        plans = wave(SOURCE, 'plan', create)
+    def verify_plans():
+        rows = sql(SOURCE, f"""SELECT execution_plan->'evaluators' FROM run_plans
+                     WHERE status='ready' AND run_id IN ({selected})""").splitlines()
+        require(len(rows) == CLIENTS, 'missing run plan')
+        expected = sorted((ref('vigilo', i), ids[VERSION + str(i)], FIXTURES[i]['artifact_blake3']) for i in set(indices))
+        for row in rows:
+            actual = sorted((e['evaluator_ref'], e['evaluator_id'], e['content_hash']) for e in json.loads(row))
+            require(actual == expected, ('wrong attribution', actual))
+    verify_plans()
+    replay = wave(SOURCE, 'plan-retry', create)
+    verify_plans()
+    invoke(SOURCE, ['coordinator', 'once'])
+    before = AGENT_CALLS
+    workers = wave(SOURCE, 'execute', [['worker', 'once']] * CLIENTS)
+    require(AGENT_CALLS - before == CLIENTS * CASES, ('wrong agent call count', AGENT_CALLS - before))
+    rows = sql(SOURCE, f"""SELECT run_id,execution_id,binding_id,evaluator_id,evaluator_ref,evaluator_version,
+                raw_ordinal,judgment,normalized_score,outcome,error_code,error_message FROM evaluator_results
+                WHERE run_id IN ({selected})""").splitlines()
+    actual = Counter()
+    for row in rows:
+        run, case, binding, eid, reference, version, label, state, score, outcome, code, message = row.split("|", 11)
+        require(outcome == "completed" and score, row)
+        k = int(binding.split('-')[-1])
+        i = indices[k]
+        require((binding, eid, reference, version, label, state, float(score)) ==
+                (f'sentiment-{k:02}', ids[VERSION + str(i)], ref('vigilo', i), VERSION + str(i), 'positive', 'passed', 1.0), row)
+        actual[run, case, k] += 1
+    cases = sql(SOURCE, f"SELECT run_id,id FROM executions WHERE run_id IN ({selected}) AND status='completed'").splitlines()
+    require(Counter(x.split('|')[0] for x in cases) == Counter({r: CASES for r in runs}), 'incomplete executions')
+    require(actual == Counter((*x.split('|'), k) for x in cases for k in range(len(indices))), 'result set differs')
+    require(sql(SOURCE, f"SELECT count(*) FROM run_chunks WHERE run_id IN ({selected}) AND status='completed'") == str(CLIENTS), 'chunks')
+    return [plans, replay, workers]
+
+
+def campaign(url):
+    for port in [SOURCE, TARGET]:
+        sql(port, 'CREATE EXTENSION pg_stat_statements')
+        invoke(port, ['setup', '--skip-evaluators'])
+    dataset = dict(dataset_id=stable('dataset'), dataset_version='1.0.0',
+                   cases=[dict(id=stable(f'case-{j}'), task_type='classification', tags=['performance'],
+                               input=dict(user_message=f'case {j}: good reliable input', payload='x' * 1024),
+                               expected=dict(label='positive'), metadata=dict(ordinal=j)) for j in range(CASES)])
+    (OUT / 'cases.json').write_text(json.dumps(dataset))
+    register(SOURCE, 'vigilo')
+    bad = publish('vigilo', 0)
+    bad[-1] = FIXTURE / 'vigilo-1.sig'
+    invoke(SOURCE, bad, reject=True)
+    require(sql(SOURCE, 'SELECT count(*) FROM evaluator_package_releases') == '0', 'wrong signature admitted')
+    _, ids = publication('vigilo', list(range(CLIENTS)))
+    print('signed setup and negative control passed')
+    shapes = [('repeated', [0] * CLIENTS), ('distinct', list(range(CLIENTS)))]
+    for block in range(ROUNDS + 1):
+        for shape, indices in shapes:
+            ns = f"trial{2 * block + (shape == 'distinct'):02}"
+            results, _ = publication(ns, indices)
+            results.extend(runtime(block, shape, indices, url, ids))
+            print(block, shape, [(r['phase'], r['sql']['calls'], r['objects'].get('GET', 0)) for r in results])
+            if block:
+                with (OUT / 'samples.jsonl').open('a') as report:
+                    for row in results:
+                        print(json.dumps(dict(block=block, shape=shape, **row)), file=report)
+        shapes.reverse()
+
+
+if __name__ == '__main__':
+    require(MODE in ('timing', 'memory'), 'invalid mode')
+    require(1 <= ROUNDS <= 25, 'expected 1..25 rounds')
+    command('b3sum', '--check', 'BLAKE3SUMS', cwd=FIXTURE)
+    KEY = digest(command('openssl', 'pkey', '-pubin', '-in', FIXTURE / 'public.pem', '-outform', 'DER'))
+    FIXTURES = []
+    for i in range(CLIENTS):
+        info = json.loads((FIXTURE / f'{i}.json').read_text())['data']
+        archive = (FIXTURE / f'{i}.tar.gz').read_bytes()
+        require((info['name'], info['version']) == (NAME, VERSION + str(i)), 'fixture mismatch')
+        checksum = digest(archive)
+        FIXTURES.append(dict(**info, archive=checksum, archive_size=len(archive), pin=publication_id(KEY, i, checksum)))
+    require(len({r['pin'] for r in FIXTURES}) == CLIENTS, 'wrong pin cardinality')
+    (OUT / 'inputs.json').write_text(json.dumps(dict(rounds=ROUNDS, mode=MODE, fixture=FIXTURE.name, key=KEY, packages=FIXTURES,
+            binary=command('b3sum', '--no-names', BINARY).decode().strip(), fixture_digest=digest((FIXTURE / 'BLAKE3SUMS').read_bytes())), indent=2))
+    ThreadingHTTPServer.request_queue_size = 128
+    with ThreadingHTTPServer((HOST, 0), Handler) as server:
+        url = f'http://{HOST}:{server.server_port}'
+        for var in ['VIGILO_S3_OWNER_ENDPOINT', 'VIGILO_S3_READ_ENDPOINT', 'VIGILO_S3_RESPONSE_ENDPOINT',
+                    'VIGILO_EVALUATOR_REGISTRY_ENDPOINT']:
+            ENV[var] = url
+        ENV['VIGILO_SYSTEM_CONFIG'] = str(Path('System.toml').resolve())
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            campaign(url)
+        finally:
+            server.shutdown()

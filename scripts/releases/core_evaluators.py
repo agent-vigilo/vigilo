@@ -9,6 +9,7 @@ import argparse
 import base64
 import datetime
 import gzip
+import io
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,7 @@ PREPARED_CATALOG = "catalog.json"
 SIGNED_CATALOG = "catalog.v3.json"
 SIGNATURE = "catalog.v3.jws"
 SIGNATURE_TYPE = "vigilo-evaluator-catalog-v3+json"
+MAX_CATALOG_BYTES = 4 * 1024 * 1024
 MAX_SIGNATURE_BYTES = 8 * 1024
 ML_DSA_87_SIGNATURE_BYTES = 4627
 SIGNING_SECRET = "VIGILO_CORE_EVALUATOR_SIGNING_KEY"
@@ -59,7 +61,7 @@ def describe(path, package):
 def write_catalog(output, filename, collection, entries, **metadata):
     catalog = dict(format=FORMAT, collection=collection, **metadata, evaluators=entries)
     body = (json.dumps(catalog, indent=2) + "\n").encode()
-    if len(body) > 4 * 1024 * 1024:
+    if len(body) > MAX_CATALOG_BYTES:
         raise ValueError("catalog exceeds byte limit")
     (output / filename).write_bytes(body)
     return body
@@ -72,17 +74,18 @@ def base64url(value):
 PROTECTED_HEADER = base64url(json.dumps({"alg": "ML-DSA-87", "typ": SIGNATURE_TYPE}).encode())
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON fields")
+    return fields
+
+
 def verify_catalog_signature(body, document, public_keys):
     """Check the release script's detached JWS over the original catalog bytes."""
     keys = re.findall(rb"-----BEGIN PUBLIC KEY-----\s+[A-Za-z0-9+/=\s]+?-----END PUBLIC KEY-----", public_keys)
     if not 1 <= len(keys) <= 8 or len(public_keys) > 32 * 1024:
         raise ValueError("expected 1..=8 trusted evaluator signer public keys")
-
-    def unique_fields(pairs):
-        fields = dict(pairs)
-        if len(fields) != len(pairs):
-            raise ValueError("duplicate signature document fields")
-        return fields
 
     if len(document) > MAX_SIGNATURE_BYTES:
         return False
@@ -138,57 +141,97 @@ def sign_catalog(body, private_key, public_keys):
     return document
 
 
-def compare(entries, previous):
-    """Validate version transitions and return changed package entries in name order."""
-    old = {e["name"]: e for e in previous}
-    current = {e["name"]: e for e in entries}
-    if len(current) != len(entries):
-        raise ValueError("duplicate evaluator name")
+def stable_version(version):
+    if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
+        raise ValueError("core releases require stable semantic evaluator versions")
+    return tuple(map(int, version.split(".")))
+
+
+def validate_snapshot(entries, latest):
+    """Check each name against its last appearance, including withdrawn names."""
+    current = {}
     for entry in entries:
-        prior = old.get(entry["name"])
-        def stable_version(version):
-            if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
-                raise ValueError("core releases require stable semantic evaluator versions")
-            return tuple(map(int, version.split(".")))
+        name = entry["name"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+            raise ValueError("invalid evaluator identity")
+        if name in current:
+            raise ValueError("duplicate evaluator name")
+        current[name] = entry
         version = stable_version(entry["version"])
+        prior = latest.get(name)
         if prior and version < stable_version(prior["version"]):
-            raise ValueError(f'{entry["name"]}: evaluator version cannot decrease')
+            raise ValueError(f"{name}: evaluator version cannot decrease")
         if prior and prior["version"] == entry["version"] and prior != entry:
-            raise ValueError(f'{entry["name"]}: changed package requires a version bump')
+            raise ValueError(f"{name}: changed package requires a version bump")
+    return current
+
+
+def compare(entries, previous, *, history=None):
+    """Enforce history across removals but describe changes relative to the last snapshot."""
+    old = {e["name"]: e for e in previous}
+    current = validate_snapshot(entries, old if history is None else history)
     return [(name, old.get(name), current.get(name))
             for name in sorted(old.keys() | current.keys())
             if old.get(name) != current.get(name)]
 
 
-def compare_published(entries, release, public_keys):
-    """Reuse an unchanged collection only if its original signature still verifies."""
-    tag = release["tag_name"]
+def authenticated_catalog(tag, assets, public_keys):
+    """Authenticate the exact bytes before parsing any version or digest."""
+    def download(name, limit):
+        size = assets.get(name, {}).get("size")
+        if type(size) is not int or not 0 < size <= limit:
+            raise ValueError(f"{tag}: missing or invalid {name}")
+        command("gh", "release", "download", tag, "--repo", REPO,
+                "--pattern", name, "--dir", directory)
+        with (Path(directory) / name).open("rb") as file:
+            data = file.read(size + 1)
+        if len(data) != size:
+            raise ValueError(f"{tag}: incorrect size for {name}")
+        return data
+
     with tempfile.TemporaryDirectory() as directory:
-        command("gh", "release", "download", tag, "--repo", REPO,
-                "--pattern", SIGNED_CATALOG, "--dir", directory)
-        path = Path(directory) / SIGNED_CATALOG
-        if path.stat().st_size > 4 * 1024 * 1024:
-            raise ValueError("catalog exceeds byte limit")
-        body = path.read_bytes()
-        catalog = json.loads(body)
-        if catalog["format"] != FORMAT or catalog["collection"] != tag.removeprefix("evaluators/"):
-            raise ValueError("published catalog identity mismatch")
-        changes = compare(entries, catalog["evaluators"])
-        assets = {asset["name"]: asset for asset in release["assets"]}
-        if any("size_bytes" in e and assets.get(e["asset"], {}).get("size") != e["size_bytes"]
-               for e in entries):
-            return changes, False
-        if any(assets.get(asset_name(p), {}).get("size") != p["bytes"]
-               for entry in entries for p in case_pins(entry)):
-            return changes, False
-        if (changes or not {SIGNED_CATALOG, SIGNATURE, BLAKE3SUMS}.issubset(assets)
-                or not 0 < assets[SIGNATURE]["size"] <= MAX_SIGNATURE_BYTES):
-            return changes, False
-        command("gh", "release", "download", tag, "--repo", REPO,
-                "--pattern", SIGNATURE, "--dir", directory)
-        with (Path(directory) / SIGNATURE).open("rb") as file:
-            signature = file.read(MAX_SIGNATURE_BYTES + 1)
-        return changes, verify_catalog_signature(body, signature, public_keys)
+        body = download(SIGNED_CATALOG, MAX_CATALOG_BYTES)
+        signature = download(SIGNATURE, MAX_SIGNATURE_BYTES)
+    if not verify_catalog_signature(body, signature, public_keys):
+        raise ValueError(f"{tag}: invalid catalog signature")
+    catalog = json.loads(body, object_pairs_hook=unique_fields)
+    entries = catalog["evaluators"]
+    if (catalog["format"] != FORMAT or catalog["collection"] != tag.removeprefix("evaluators/")
+            or not isinstance(entries, list) or not 1 <= len(entries) <= 1000):
+        raise ValueError(f"{tag}: invalid published catalog identity or entry count")
+    for entry in entries:
+        if (entry.get("asset") != f'{entry["name"]}-{entry["version"]}.tar.gz'
+                or type(entry.get("size_bytes")) is not int or entry["size_bytes"] <= 0
+                or not isinstance(entry.get("wit"), dict)
+                or not all(re.fullmatch("[0-9a-f]{64}", entry.get(key, ""))
+                           for key in ("archive_blake3", "artifact_blake3"))):
+            raise ValueError(f"{tag}: invalid historical package metadata")
+    return entries
+
+
+def compare_published(entries, published, public_keys):
+    """Replay signed snapshots oldest first. Only a complete latest release can be reused."""
+    if not published:
+        raise ValueError("missing official evaluator release history")
+    history = {}
+    seen = set()
+    for release in published:
+        tag = release["tag_name"]
+        assets = {a["name"]: a for a in release["assets"]}
+        if tag in seen or len(assets) != len(release["assets"]):
+            raise ValueError(f"{tag}: duplicate release or asset")
+        seen.add(tag)
+        previous = authenticated_catalog(tag, assets, public_keys)
+        # Stable versions only increase, so one entry per name catches both
+        # conflicting reuse and rollback without retaining every snapshot.
+        history.update(validate_snapshot(previous, history))
+
+    changes = compare(entries, previous, history=history)
+    reusable = (not changes and BLAKE3SUMS in assets
+                and all(assets.get(e["asset"], {}).get("size") == e["size_bytes"] for e in entries)
+                and all(assets.get(asset_name(p), {}).get("size") == p["bytes"]
+                        for e in entries for p in case_pins(e)))
+    return changes, reusable
 
 
 def release_notes(changes):
@@ -371,34 +414,84 @@ def build(root, output, binary):
     return entries
 
 
-def archive_summary(archive):
-    """The signing job never executes a build-job binary or signs a partial suite."""
+def trusted_wit():
+    """Use the signing checkout's ABI contract, independent of build-job metadata."""
+    contract = Path(__file__).resolve().parents[2] / "vigilo/wit/evaluator/v1.0.0/evaluator.wit"
+    return dict(package="vigilo:evaluator", version="1.0.0", world="evaluator-world",
+                interface="evaluator", contract_hash=blake3_digest(contract))
+
+
+def read_member(stream, name, maximum, output):
+    """Stream a canonical regular tar member without extracting archive-provided paths."""
+    member = tarfile.TarInfo.frombuf(stream.read(512), "utf-8", "strict")
+    if (member.name != name or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+            or not 0 <= member.size <= maximum):
+        raise ValueError(f"expected a bounded regular member: {name}")
+    remaining = member.size
+    while remaining:
+        chunk = stream.read(min(remaining, 1024 * 1024))
+        if not chunk:
+            raise ValueError(f"truncated evaluator member: {name}")
+        if output is not None:
+            output.write(chunk)
+        remaining -= len(chunk)
+    padding = -member.size % 512
+    if stream.read(padding) != bytes(padding):
+        raise ValueError(f"invalid tar padding: {name}")
+    return member.size
+
+
+def archive_summary(archive, wit):
+    """Derive signer metadata from the exact archive without running build output."""
     with gzip.open(archive, "rb") as stream:
-        member = tarfile.TarInfo.frombuf(stream.read(512), "utf-8", "strict")
-        if (member.name != "Vigilo.toml" or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
-                or not 0 < member.size <= 1024 * 1024):
-            raise ValueError("expected a bounded evaluator manifest as the first member")
-        raw = stream.read(member.size)
-        if len(raw) != member.size:
-            raise ValueError("truncated evaluator manifest")
-        return tomllib.loads(raw.decode("utf-8")).get("cases")
+        raw = io.BytesIO()
+        read_member(stream, "Vigilo.toml", 1024 * 1024, raw)
+        manifest = tomllib.loads(raw.getvalue().decode("utf-8"))
+        if (manifest.get("format") != "vigilo/evaluator-package/v2" or manifest.get("wit") != wit
+                or manifest.get("artifact", {}).get("path") != "evaluator.wasm"):
+            raise ValueError("unexpected evaluator manifest format, WIT or component path")
+        with tempfile.TemporaryDirectory() as directory:
+            component = Path(directory) / "evaluator.wasm"
+            with component.open("wb") as output:
+                if not read_member(stream, "evaluator.wasm", 64 * 1024 * 1024, output):
+                    raise ValueError("empty evaluator component")
+            digest = blake3_digest(component)
+        if manifest["artifact"]["blake3"] != digest:
+            raise ValueError("evaluator component digest disagrees with manifest")
+
+        # The package writer emits documentation in sorted order after Wasm.
+        # Check the complete framing so no later member can shadow either input.
+        files = manifest.get("files", {})
+        if not isinstance(files, dict) or len(files) > 126 or {"Vigilo.toml", "evaluator.wasm"} & files.keys():
+            raise ValueError("invalid evaluator file list")
+        remaining = 20 * 1024 * 1024
+        for name in sorted(files):
+            limit = 256 * 1024 if name == "README.md" else 5 * 1024 * 1024
+            remaining -= read_member(stream, name, min(remaining, limit), None)
+        tail = stream.read(1024 + 128 * 1024 + 1)
+        if not 1024 <= len(tail) <= 1024 + 128 * 1024 or any(tail):
+            raise ValueError("unexpected evaluator archive trailer")
+
+    package = manifest["package"]
+    return dict(name=package["name"], version=package["version"], artifact_blake3=digest,
+                wit=wit), manifest.get("cases")
 
 
 def copy_prepared(source, output):
     """Admit only catalogued archives from the separate build job."""
     path = source / PREPARED_CATALOG
-    if path.stat().st_size > 4 * 1024 * 1024:
-        raise ValueError("prepared catalog exceeds byte limit")
-    catalog = json.loads(path.read_bytes())
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_CATALOG_BYTES:
+        raise ValueError("missing, invalid or oversized prepared catalog")
+    catalog = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
     entries = catalog["evaluators"]
-    if (catalog["format"], catalog["collection"]) != (FORMAT, "1970.01.01.1") or not 1 <= len(entries) <= 1000:
+    if ((catalog["format"], catalog["collection"]) != (FORMAT, "1970.01.01.1")
+            or not isinstance(entries, list) or not 1 <= len(entries) <= 1000):
         raise ValueError("invalid prepared catalog")
     check_asset_budget(entries)
+    validate_snapshot(entries, {})
+    wit = trusted_wit()
     result = []
     for entry in entries:
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", entry["name"]) or not re.fullmatch(
-                r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", entry["version"]):
-            raise ValueError("invalid prepared evaluator identity")
         asset = f'{entry["name"]}-{entry["version"]}.tar.gz'
         archive = source / asset
         target = output / asset
@@ -406,13 +499,17 @@ def copy_prepared(source, output):
                 or target.exists() or not 0 < archive.stat().st_size == entry["size_bytes"] <= 86 * 1024 * 1024):
             raise ValueError("invalid prepared evaluator archive")
         shutil.copyfile(archive, target)
-        copy = describe(target, entry)
-        admit_cases(source, output, entry, archive_summary(target))
+        try:
+            package, cases = archive_summary(target, wit)
+        except (gzip.BadGzipFile, EOFError, tarfile.HeaderError) as error:
+            raise ValueError("prepared evaluator archive changed before signing") from error
+        verified = describe(target, package)
         if "cases" in entry:
-            copy["cases"] = entry["cases"]
-        if copy != entry:
+            verified["cases"] = entry["cases"]
+        if verified != entry:
             raise ValueError("prepared evaluator archive changed before signing")
-        result.append(copy)
+        admit_cases(source, output, verified, cases)
+        result.append(verified)
     return result
 
 
@@ -456,18 +553,17 @@ def main():
     all_releases = releases()
     published = sorted((r for r in all_releases if not r["draft"] and not r["prerelease"]
                         and r["tag_name"].startswith("evaluators/")),
-                       key=lambda r: collection_key(r["tag_name"].removeprefix("evaluators/")), reverse=True)
+                       key=lambda r: collection_key(r["tag_name"].removeprefix("evaluators/")))
     public_keys = (root / "vigilo/trust/vigilo-evaluators-signer.pem").read_bytes()
-    if published:
-        changes, reusable = compare_published(entries, published[0], public_keys)
-        if reusable:
-            collection = published[0]["tag_name"].removeprefix("evaluators/")
-            print(f"No evaluator changes. Reusing evaluators/{collection}.")
-            return collection
-    else:
-        changes = compare(entries, [])
+    changes, reusable = compare_published(entries, published, public_keys)
+    if reusable:
+        collection = published[-1]["tag_name"].removeprefix("evaluators/")
+        print(f"No evaluator changes. Reusing evaluators/{collection}.")
+        return collection
     # Include drafts when reserving the next sequence: never overwrite a failed release.
     today = datetime.datetime.now(datetime.timezone.utc).date()
+    if today < collection_key(published[-1]["tag_name"].removeprefix("evaluators/"))[0]:
+        raise ValueError("new collection date would precede published history")
     sequence = 1
     for release in all_releases:
         if release["tag_name"].startswith("evaluators/"):
