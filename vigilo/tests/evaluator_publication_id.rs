@@ -1,13 +1,7 @@
-//! Offline conformance checks for the proposed publication ID wire format.
-//! This reference encoder only checks identity bytes. It grants no authority
-//! to import a package, assign a namespace or replace an original signer.
-
+//! Exercise the public publication ID and proof contracts against frozen offline vectors.
 use std::io::Read;
 
-use anyhow::{
-    Result,
-    ensure,
-};
+use anyhow::Result;
 use aws_lc_rs::{
     encoding::AsDer,
     signature::{
@@ -18,57 +12,25 @@ use aws_lc_rs::{
         UnparsedPublicKey,
     },
 };
+use base64::{
+    Engine as _,
+    engine::general_purpose::STANDARD,
+};
 use flate2::read::GzDecoder;
 use serde_json::Value;
 use vigilo::operations::evaluators::{
     EvaluatorId,
+    PublicationEvidence,
+    PublicationId,
     PublisherSignature,
+    VerifiedPublication,
 };
 
-const CONTEXT: &str = "vigilo evaluator publication id";
 const VECTORS: &str = include_str!("../fixtures/examples/evaluator-publication-id/vectors.json");
 
-fn digest(hex: &str) -> Result<blake3::Hash> {
-    let value = blake3::Hash::from_hex(hex)?;
-    ensure!(value.to_hex().as_str() == hex);
-    Ok(value)
-}
-
-fn encode(reference: &str, key: &str, archive: &str) -> Result<Vec<u8>> {
-    let id = EvaluatorId::parse(reference)?;
-    ensure!(id.to_string() == reference);
-    ensure!(
-        id.namespace().len() <= 128
-            && id
-                .namespace()
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-    );
-    ensure!(
-        id.name()
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
-    );
-    cargo_metadata::semver::Version::parse(id.version())?;
-    let mut bytes = vec![1];
-    bytes.extend(digest(key)?.as_bytes());
-    for field in [id.name(), id.version()] {
-        bytes.extend(u16::try_from(field.len())?.to_be_bytes());
-        bytes.extend(field.as_bytes());
-    }
-    bytes.extend(digest(archive)?.as_bytes());
-    Ok(bytes)
-}
-
-fn pin(bytes: &[u8]) -> String {
-    let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
-    hasher.update(bytes);
-    format!("v1:{}", hasher.finalize().to_hex())
-}
-
-fn encode_row(row: &Value) -> Result<Vec<u8>> {
+fn derive(row: &Value) -> Result<PublicationId> {
     let field = |name: &str| row[name].as_str().unwrap();
-    encode(
+    PublicationId::derive(
         field("signed_reference"),
         field("original_key_id"),
         field("archive_blake3"),
@@ -78,29 +40,43 @@ fn encode_row(row: &Value) -> Result<Vec<u8>> {
 #[test]
 fn canonical_publication_vectors() -> Result<()> {
     let vectors: Value = serde_json::from_str(VECTORS)?;
-    assert_eq!(vectors["context"], CONTEXT);
     let rows = vectors["valid"].as_array().unwrap();
+    assert_eq!(rows.len(), 12);
     for row in rows {
-        let bytes = encode_row(row)?;
-        assert_eq!(pin(&bytes), row["publication_id"], "{}", row["case"]);
-        let hex = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        assert_eq!(hex, row["encoded_hex"], "{}", row["case"]);
+        let pin = derive(row)?;
+        let text = row["publication_id"].as_str().unwrap();
+        assert_eq!(pin.to_string(), text, "{}", row["case"]);
+        assert_eq!(text.parse::<PublicationId>()?, pin);
+        assert_eq!(serde_json::to_value(pin)?, text);
+        assert_eq!(
+            serde_json::from_value::<PublicationId>(row["publication_id"].clone())?,
+            pin
+        );
     }
-    for edit in vectors["reject_overrides"].as_array().unwrap() {
+    let edits = vectors["reject_overrides"].as_array().unwrap();
+    assert_eq!(edits.len(), 23);
+    for edit in edits {
         let mut row = rows[0].clone();
         let field = edit["field"].as_str().unwrap();
         assert!(row.get(field).is_some());
         row[field] = edit["value"].clone();
         if field == "publication_id" {
-            assert_ne!(pin(&encode_row(&row)?), row[field], "{edit}");
+            let expected = derive(&row)?;
+            let supplied = row[field].as_str().unwrap().parse::<PublicationId>();
+            if rows.iter().any(|known| known[field] == row[field]) {
+                assert_ne!(supplied?, expected, "{edit}");
+            } else {
+                assert!(supplied.is_err(), "{edit}");
+                assert!(serde_json::from_value::<PublicationId>(row[field].clone()).is_err());
+            }
         } else {
-            assert!(encode_row(&row).is_err(), "{edit}");
+            assert!(derive(&row).is_err(), "{edit}");
         }
     }
     let boundary = format!("a/{}:1.0.0", "x".repeat(4088));
     let key = "00".repeat(32);
-    assert_eq!(encode(&boundary, &key, &key)?.len(), 4162);
-    assert!(encode(&format!("x{boundary}"), &key, &key).is_err());
+    PublicationId::derive(&boundary, &key, &key)?;
+    assert!(PublicationId::derive(&format!("x{boundary}"), &key, &key).is_err());
     Ok(())
 }
 
@@ -139,7 +115,7 @@ fn repeated_signatures_and_distinct_original_keys() -> Result<()> {
     let archive = blake3::hash(b"fixture bytes");
     let message =
         PublisherSignature::signing_payload(&EvaluatorId::parse(reference)?, archive.as_bytes());
-    let signed_id = |signer: &PqdsaKeyPair| -> Result<String> {
+    let signed_id = |signer: &PqdsaKeyPair| -> Result<PublicationId> {
         let mut signature = [0; 4627];
         assert_eq!(
             signer.sign(&message, &mut signature).unwrap(),
@@ -150,10 +126,101 @@ fn repeated_signatures_and_distinct_original_keys() -> Result<()> {
             .verify(&message, &signature)
             .unwrap();
         let key = blake3::hash(der.as_ref()).to_hex();
-        Ok(pin(&encode(reference, &key, &archive.to_hex())?))
+        let pem = public_pem(signer);
+        let proof = VerifiedPublication::verify_publisher(
+            reference,
+            archive.as_bytes(),
+            pem.as_bytes(),
+            &signature,
+        )?;
+        assert_eq!(proof.signed_reference(), reference);
+        assert_eq!(
+            proof.id(),
+            PublicationId::derive(reference, &key, &archive.to_hex())?
+        );
+        let PublicationEvidence::Publisher {
+            key_id,
+            payload,
+            signature: raw,
+        } = proof.evidence()
+        else {
+            panic!("expected publisher statement")
+        };
+        assert_eq!(key_id, key.as_str());
+        assert_eq!(STANDARD.decode(payload)?, message);
+        assert_eq!(STANDARD.decode(raw)?, signature);
+        Ok(proof.id())
     };
     let first = signed_id(&original)?;
     assert_eq!(signed_id(&original)?, first);
     assert_ne!(signed_id(&replacement)?, first);
+    Ok(())
+}
+
+fn public_pem(key: &PqdsaKeyPair) -> String {
+    let der = key.public_key().as_der().unwrap();
+    format!(
+        "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+        STANDARD.encode(der.as_ref())
+    )
+}
+
+#[test]
+fn proof_is_bound_to_exact_statement_even_when_aliases_share_a_pin() -> Result<()> {
+    let key = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).unwrap();
+    let other = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).unwrap();
+    let pem = public_pem(&key);
+    let archive = blake3::hash(b"exact archive");
+    let sign = |reference| -> Result<_> {
+        let message = PublisherSignature::signing_payload(
+            &EvaluatorId::parse(reference)?,
+            archive.as_bytes(),
+        );
+        let mut signature = [0; 4627];
+        key.sign(&message, &mut signature).unwrap();
+        Ok(signature)
+    };
+    let original = "one/sample:1.0.0+Case";
+    let alias = "two/sample:1.0.0+Case";
+    let signature = sign(original)?;
+    let verify = |reference, signature: &[u8]| {
+        VerifiedPublication::verify_publisher(
+            reference,
+            archive.as_bytes(),
+            pem.as_bytes(),
+            signature,
+        )
+    };
+    let first = verify(original, &signature)?;
+    let second = verify(alias, &sign(alias)?)?;
+    assert_eq!(first.id(), second.id());
+    assert_ne!(first.signed_reference(), second.signed_reference());
+    for changed in [
+        alias,
+        "one/sample:1.0.0+case",
+        "one/other:1.0.0+Case",
+        " one/sample:1.0.0+Case",
+    ] {
+        assert!(verify(changed, &signature).is_err());
+    }
+    assert!(verify(original, &signature[..4626]).is_err());
+    assert!(
+        VerifiedPublication::verify_publisher(
+            original,
+            archive.as_bytes(),
+            public_pem(&other).as_bytes(),
+            &signature
+        )
+        .is_err()
+    );
+    assert!(
+        VerifiedPublication::verify_publisher(
+            original,
+            blake3::hash(b"changed").as_bytes(),
+            pem.as_bytes(),
+            &signature
+        )
+        .is_err()
+    );
     Ok(())
 }

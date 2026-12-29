@@ -20,6 +20,8 @@ use super::{
     Error,
     EvaluatorClient,
     EvaluatorId,
+    PublicationId,
+    VerifiedOfficialManifest,
     bounded,
 };
 
@@ -48,6 +50,10 @@ impl PublisherSignature {
     /// Bytes to sign with pure ML-DSA-87 and an empty context.
     /// The digest covers the exact compressed archive bytes.
     pub fn signing_payload(evaluator: &EvaluatorId, archive_blake3: &[u8; 32]) -> Vec<u8> {
+        Self::statement(evaluator, archive_blake3)
+    }
+
+    fn statement(evaluator: impl std::fmt::Display, archive_blake3: &[u8; 32]) -> Vec<u8> {
         format!(
             "vigilo/evaluator-publication/v2\n{evaluator}\n{}\n",
             blake3::Hash::from_bytes(*archive_blake3).to_hex()
@@ -63,28 +69,10 @@ pub struct SignedOfficialManifest {
     pub signature: Vec<u8>,
 }
 
-pub(crate) struct VerifiedOfficialManifest {
-    digest: String,
-    signed: SignedOfficialManifest,
-}
-
-impl VerifiedOfficialManifest {
-    /// Wrap exact manifest bytes after the official verifier accepts their JWS.
-    pub(crate) fn verified(manifest: Vec<u8>, signature: Vec<u8>) -> Self {
-        Self {
-            digest: blake3::hash(&manifest).to_hex().to_string(),
-            signed: SignedOfficialManifest {
-                manifest,
-                signature,
-            },
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(super) enum Authorization {
     Publisher(PublisherSignature),
-    Official(Arc<VerifiedOfficialManifest>, String),
+    Official(Arc<VerifiedOfficialManifest>),
 }
 
 /// Durable proof recorded with the evaluator version.
@@ -106,13 +94,93 @@ pub enum PublicationEvidence {
     },
 }
 
+/// Authenticated statement for exact archive bytes. This value can only be
+/// constructed by checking a signature. Registry ownership, historical priority
+/// and lifecycle decisions remain separate from cryptographic verification.
+pub struct VerifiedPublication {
+    id: PublicationId,
+    reference: String,
+    evidence: PublicationEvidence,
+}
+
+impl VerifiedPublication {
+    /// Verify a detached v2 statement using a caller-pinned ML-DSA-87 key.
+    /// Supply the exact reference from the package and the locally measured
+    /// compressed digest. The caller is responsible for establishing key trust.
+    pub fn verify_publisher(
+        reference: &str,
+        archive_blake3: &[u8; 32],
+        trusted_public_key_pem: &[u8],
+        signature: &[u8],
+    ) -> anyhow::Result<Self> {
+        let der = super::publisher_trust::public_key(trusted_public_key_pem)?;
+        Self::publisher(
+            reference,
+            blake3::Hash::from_bytes(*archive_blake3),
+            &der,
+            signature,
+            None,
+        )
+    }
+
+    /// The ID under the key which authenticated this statement.
+    pub fn id(&self) -> PublicationId {
+        self.id
+    }
+
+    /// The original signed reference, including the namespace excluded from the ID.
+    pub fn signed_reference(&self) -> &str {
+        &self.reference
+    }
+
+    /// The original proof, suitable for storage alongside the publication.
+    pub fn evidence(&self) -> &PublicationEvidence {
+        &self.evidence
+    }
+
+    fn publisher(
+        reference: &str,
+        archive: blake3::Hash,
+        der: &[u8],
+        signature: &[u8],
+        expected_key: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        let signer = blake3::hash(der);
+        let key_id = signer.to_hex();
+        if expected_key.is_some_and(|key| key != key_id.as_str()) {
+            return Err(Error::Conflict(
+                "evaluator publisher key ID does not match its public key",
+            )
+            .into());
+        }
+        let id = PublicationId::from_digests(reference, signer, archive)?;
+        let payload = PublisherSignature::statement(reference, archive.as_bytes());
+        UnparsedPublicKey::new(&ML_DSA_87, der)
+            .verify(&payload, signature)
+            .map_err(|_| {
+                Error::InvalidInput("evaluator publisher signature verification failed")
+            })?;
+        Ok(Self {
+            id,
+            reference: reference.into(),
+            evidence: PublicationEvidence::Publisher {
+                key_id: key_id.to_string(),
+                payload: STANDARD.encode(payload),
+                signature: STANDARD.encode(signature),
+            },
+        })
+    }
+}
+
 impl Authorization {
     pub(super) async fn verify(
         &self,
         connection: &mut sqlx::PgConnection,
         evaluator: &EvaluatorId,
         archive_blake3: &str,
-    ) -> anyhow::Result<PublicationEvidence> {
+    ) -> anyhow::Result<VerifiedPublication> {
+        let reference = evaluator.to_string();
+        let archive = crate::contracts::evaluator_publication::digest(archive_blake3)?;
         match self {
             Self::Publisher(proof) => {
                 let key: Option<Vec<u8>> =
@@ -124,44 +192,33 @@ impl Authorization {
                 let key = key.ok_or(Error::Conflict(
                     "evaluator publisher key is unknown or revoked",
                 ))?;
-                if blake3::hash(&key).to_hex().as_str() != proof.key_id {
-                    return Err(Error::Conflict(
-                        "evaluator publisher key ID does not match its public key",
-                    )
-                    .into());
-                }
-                let digest = blake3::Hash::from_hex(archive_blake3)?;
-                let payload = PublisherSignature::signing_payload(evaluator, digest.as_bytes());
-                UnparsedPublicKey::new(&ML_DSA_87, key)
-                    .verify(&payload, &proof.signature)
-                    .map_err(|_| {
-                        Error::InvalidInput("evaluator publisher signature verification failed")
-                    })?;
-                Ok(PublicationEvidence::Publisher {
-                    key_id: proof.key_id.clone(),
-                    payload: STANDARD.encode(payload),
-                    signature: STANDARD.encode(&proof.signature),
-                })
+                VerifiedPublication::publisher(
+                    &reference,
+                    archive,
+                    &key,
+                    &proof.signature,
+                    Some(&proof.key_id),
+                )
             }
-            Self::Official(manifest, expected) => {
-                if expected != archive_blake3 || evaluator.namespace() != "vigilo" {
-                    return Err(Error::InvalidInput(
-                        "official evaluator archive differs from signed manifest",
-                    )
-                    .into());
-                }
+            Self::Official(manifest) => {
+                let id = manifest.publication_id(&reference, archive)?;
+                let (digest, signed) = manifest.proof();
                 sqlx::query(
                     "INSERT INTO evaluator_official_manifests (digest,manifest,signature)
                              VALUES ($1,$2,$3) ON CONFLICT (digest) DO NOTHING",
                 )
-                .bind(&manifest.digest)
-                .bind(&manifest.signed.manifest)
-                .bind(&manifest.signed.signature)
+                .bind(digest)
+                .bind(&signed.manifest)
+                .bind(&signed.signature)
                 .execute(connection)
                 .await?;
-                Ok(PublicationEvidence::Official {
-                    manifest_digest: manifest.digest.clone(),
-                    archive_blake3: expected.clone(),
+                Ok(VerifiedPublication {
+                    id,
+                    reference,
+                    evidence: PublicationEvidence::Official {
+                        manifest_digest: digest.to_owned(),
+                        archive_blake3: archive_blake3.into(),
+                    },
                 })
             }
         }
@@ -340,13 +397,20 @@ mod tests {
         invalid.rollback().await.unwrap();
 
         let mut publication = pool.begin().await.unwrap();
+        let verified = proof
+            .verify(&mut publication, &id, archive_blake3.as_str())
+            .await
+            .unwrap();
         assert!(matches!(
-            proof
-                .verify(&mut publication, &id, archive_blake3.as_str())
-                .await
-                .unwrap(),
+            verified.evidence(),
             PublicationEvidence::Publisher { .. }
         ));
+        assert_eq!(verified.signed_reference(), id.to_string());
+        assert_eq!(
+            verified.id(),
+            PublicationId::derive(&id.to_string(), &registered.key_id, archive_blake3.as_str())
+                .unwrap()
+        );
         let publisher_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *publication)
             .await

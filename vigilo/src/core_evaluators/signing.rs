@@ -5,9 +5,12 @@ use anyhow::{
     Context as _,
     ensure,
 };
-use aws_lc_rs::signature::{
-    ML_DSA_87,
-    UnparsedPublicKey,
+use aws_lc_rs::{
+    encoding::AsDer as _,
+    signature::{
+        ML_DSA_87,
+        UnparsedPublicKey,
+    },
 };
 use base64::{
     Engine as _,
@@ -60,13 +63,22 @@ impl Trust {
             "expected 1..=8 official evaluator signer public keys; use --skip-evaluators for database-only setup"
         );
         for key in &keys {
-            aws_lc_rs::signature::ParsedPublicKey::new(&ML_DSA_87, key.as_ref())
+            let parsed = aws_lc_rs::signature::ParsedPublicKey::new(&ML_DSA_87, key.as_ref())
                 .map_err(|_| anyhow::anyhow!("invalid ML-DSA-87 official evaluator signer"))?;
+            let canonical = parsed
+                .as_der()
+                .map_err(|_| anyhow::anyhow!("invalid official signer DER"))?;
+            ensure!(
+                canonical.as_ref() == key.as_ref(),
+                "noncanonical official signer DER"
+            );
         }
         Ok(Self(keys))
     }
 
-    pub(super) fn verify(&self, manifest: &[u8], document: &[u8]) -> anyhow::Result<()> {
+    /// Return the fingerprint of the key authenticating these exact bytes.
+    /// A later catalog signature alone cannot establish historical ownership.
+    pub(super) fn verify(&self, manifest: &[u8], document: &[u8]) -> anyhow::Result<blake3::Hash> {
         let signature: Signature<'_> = serde_json::from_slice(document)
             .context("invalid official evaluator signature document")?;
         ensure!(
@@ -85,16 +97,18 @@ impl Trust {
             .decode(signature.signature)
             .map_err(|_| anyhow::anyhow!("invalid encoding of official evaluator signature"))?;
         let message = signing_input(signature.protected, manifest);
-        ensure!(
-            raw.len() == 4627
-                && self.0.iter().any(|key| {
-                    UnparsedPublicKey::new(&ML_DSA_87, key.as_ref())
-                        .verify(message.as_bytes(), &raw)
-                        .is_ok()
-                }),
-            "official evaluator manifest signature does not match a trusted key"
-        );
-        Ok(())
+        let invalid = "official evaluator manifest signature does not match a trusted key";
+        ensure!(raw.len() == 4627, "{invalid}");
+        let signer = self
+            .0
+            .iter()
+            .find(|key| {
+                UnparsedPublicKey::new(&ML_DSA_87, key.as_ref())
+                    .verify(message.as_bytes(), &raw)
+                    .is_ok()
+            })
+            .context(invalid)?;
+        Ok(blake3::hash(signer.as_ref()))
     }
 }
 
@@ -148,4 +162,19 @@ fn rejects_changed_bytes_and_untrusted_keys() {
     assert!(trust.verify(&bytes[..bytes.len() - 1], &signature).is_err());
     assert!(fixture().0.verify(bytes, &signature).is_err());
     assert!(trust.verify(bytes, b"{}").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn identifies_the_matching_official_signer_during_rotation() {
+    let (mut trust, first) = fixture();
+    let (replacement, second) = fixture();
+    let bytes = b"exact signed catalog";
+    trust.0.extend(replacement.0);
+    for (index, signature) in [first(bytes), second(bytes)].iter().enumerate() {
+        assert_eq!(
+            trust.verify(bytes, signature).unwrap(),
+            blake3::hash(trust.0[index].as_ref())
+        );
+    }
 }

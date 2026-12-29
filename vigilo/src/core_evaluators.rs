@@ -34,6 +34,10 @@ use crate::{
         PackageLimits,
         Wit,
     },
+    operations::evaluators::{
+        PublicationId,
+        SignedOfficialManifest,
+    },
 };
 
 mod companions;
@@ -101,7 +105,7 @@ struct Catalog {
     source_commit: String,
     evaluators: Vec<Entry>,
     #[serde(skip)]
-    signed: Option<Arc<crate::operations::evaluators::VerifiedOfficialManifest>>,
+    signed: Option<Arc<VerifiedOfficialManifest>>,
 }
 
 #[derive(Deserialize)]
@@ -130,9 +134,74 @@ fn valid_hex(value: &str, length: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Only the authenticated catalog parser can issue this receipt. Every entry
+/// uses the same signed bytes, so verification and indexing happen once.
+pub(crate) struct VerifiedOfficialManifest {
+    digest: String,
+    signer: blake3::Hash,
+    archives: HashMap<String, blake3::Hash>,
+    signed: SignedOfficialManifest,
+}
+
+impl VerifiedOfficialManifest {
+    pub(crate) fn proof(&self) -> (&str, &SignedOfficialManifest) {
+        (&self.digest, &self.signed)
+    }
+
+    /// Match exact bytes and address before attributing a signature to a package.
+    pub(crate) fn publication_id(
+        &self,
+        reference: &str,
+        archive: blake3::Hash,
+    ) -> anyhow::Result<PublicationId> {
+        if self.archives.get(reference) != Some(&archive) {
+            return Err(crate::operations::Error::InvalidInput(
+                "official evaluator archive differs from signed manifest",
+            )
+            .into());
+        }
+        PublicationId::from_digests(reference, self.signer, archive)
+    }
+}
+
 impl Catalog {
+    /// Index only entries decoded from this exact authenticated catalog. Admission
+    /// can then check the reference and digest together without reparsing the JWS.
+    fn authenticate(
+        trust: &signing::Trust,
+        bytes: Vec<u8>,
+        signature: Vec<u8>,
+        collection: &str,
+        archive_bytes: u64,
+    ) -> anyhow::Result<Self> {
+        let signer = trust.verify(&bytes, &signature)?;
+        let mut catalog: Self = serde_json::from_slice(&bytes)?;
+        let archives = catalog.validate(collection, archive_bytes)?;
+        catalog.signed = Some(Arc::new(VerifiedOfficialManifest {
+            digest: blake3::hash(&bytes).to_string(),
+            signed: SignedOfficialManifest {
+                manifest: bytes,
+                signature,
+            },
+            signer,
+            archives,
+        }));
+        Ok(catalog)
+    }
+
     /// Rejects malformed catalogs before deciding whether their ABI is supported.
-    fn validate(&self, collection: &str, archive_bytes: u64) -> anyhow::Result<()> {
+    fn validate(
+        &self,
+        collection: &str,
+        archive_bytes: u64,
+    ) -> anyhow::Result<HashMap<String, blake3::Hash>> {
+        use crate::contracts::{
+            evaluator_publication::digest,
+            evaluator_ref::{
+                MAX_REFERENCE_BYTES,
+                validate_identity,
+            },
+        };
         ensure!(
             self.format == FORMAT && self.collection == collection,
             "catalog format or collection mismatch"
@@ -145,20 +214,21 @@ impl Catalog {
             !self.evaluators.is_empty() && self.evaluators.len() <= 1000,
             "catalog must contain 1..=1000 evaluators"
         );
-        let mut names = HashSet::new();
+        let mut names = HashSet::with_capacity(self.evaluators.len());
+        let mut archives = HashMap::with_capacity(self.evaluators.len());
         for entry in &self.evaluators {
             ensure!(
-                !entry.name.is_empty()
-                    && entry
-                        .name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-                "invalid evaluator name"
+                "vigilo/:".len() + entry.name.len() + entry.version.len() <= MAX_REFERENCE_BYTES,
+                "official evaluator reference exceeds limit"
+            );
+            validate_identity(&entry.name, &entry.version)?;
+            ensure!(
+                !entry.version.contains(['-', '+']),
+                "expected a stable three-part official version"
             );
             if let Some(c) = &entry.cases {
                 c.validate()?;
             }
-            cargo_metadata::semver::Version::parse(&entry.version)?;
             ensure!(names.insert(&entry.name), "duplicate evaluator name");
             ensure!(
                 entry.asset == format!("{}-{}.tar.gz", entry.name, entry.version),
@@ -169,13 +239,15 @@ impl Catalog {
                 "invalid evaluator archive size"
             );
             ensure!(
-                valid_hash(&entry.archive_blake3)
-                    && valid_hash(&entry.artifact_blake3)
-                    && valid_hash(&entry.wit.contract_hash),
+                valid_hash(&entry.artifact_blake3) && valid_hash(&entry.wit.contract_hash),
                 "invalid catalog checksum"
             );
+            archives.insert(
+                format!("vigilo/{}:{}", entry.name, entry.version),
+                digest(&entry.archive_blake3).context("invalid catalog checksum")?,
+            );
         }
-        Ok(())
+        Ok(archives)
     }
 
     fn compatible(&self) -> anyhow::Result<bool> {
@@ -318,9 +390,7 @@ where
             signature_size,
         )
         .await?;
-        trust.verify(&bytes, &signature)?;
-        let mut catalog: Catalog = serde_json::from_slice(&bytes)?;
-        catalog.validate(collection, archive_bytes)?;
+        let catalog = Catalog::authenticate(trust, bytes, signature, collection, archive_bytes)?;
         for entry in &catalog.evaluators {
             if let Some(cases) = &entry.cases {
                 cases.check_release(&release)?;
@@ -331,9 +401,6 @@ where
             );
         }
         if catalog.compatible()? {
-            catalog.signed = Some(Arc::new(
-                crate::operations::evaluators::VerifiedOfficialManifest::verified(bytes, signature),
-            ));
             return Ok(catalog);
         }
         ensure!(
@@ -502,7 +569,7 @@ async fn publish_archive(
     publisher: &crate::operations::evaluators::EvaluatorClient,
     path: impl AsRef<std::path::Path> + Send + 'static,
     entry: &Entry,
-    signed: Arc<crate::operations::evaluators::VerifiedOfficialManifest>,
+    signed: Arc<VerifiedOfficialManifest>,
 ) -> anyhow::Result<bool> {
     let file = tokio::fs::File::open(path).await?;
     let package = publisher
@@ -527,7 +594,7 @@ async fn publish_archive(
     }
     verify_component(&package.component, entry)?;
     let publication = publisher
-        .publish(package.with_official_manifest(signed, entry.archive_blake3.clone()))
+        .publish(package.with_official_manifest(signed))
         .await?;
     if publication.reused {
         use crate::operations::evaluators::{

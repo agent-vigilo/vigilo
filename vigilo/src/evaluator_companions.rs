@@ -283,16 +283,7 @@ pub(crate) fn verify_with_index(
     proof: Option<LocalSignature<'_>>,
     index: Option<&Path>,
 ) -> anyhow::Result<serde_json::Value> {
-    use aws_lc_rs::signature::{
-        ML_DSA_87,
-        UnparsedPublicKey,
-    };
-
-    use crate::operations::evaluators::{
-        EvaluatorId,
-        PublisherSignature,
-        publisher_trust,
-    };
+    use crate::operations::evaluators::VerifiedPublication;
     limits.validate()?;
     companions.validate(assets)?;
     ensure!(
@@ -306,15 +297,17 @@ pub(crate) fn verify_with_index(
     result["archive_blake3"] = digest.to_hex().to_string().into();
     result["signature_verified"] = proof.is_some().into();
     if let Some(proof) = proof {
-        let key = publisher_trust::public_key(proof.public_key_pem)?;
-        let id = EvaluatorId::parse(&format!(
+        crate::operations::evaluators::namespace(proof.namespace)?;
+        let reference = format!(
             "{}/{}:{}",
             proof.namespace, package.input.name, package.input.version
-        ))?;
-        let payload = PublisherSignature::signing_payload(&id, digest.as_bytes());
-        UnparsedPublicKey::new(&ML_DSA_87, key)
-            .verify(&payload, proof.signature)
-            .map_err(|_| anyhow::anyhow!("publisher signature verification failed"))?;
+        );
+        VerifiedPublication::verify_publisher(
+            &reference,
+            digest.as_bytes(),
+            proof.public_key_pem,
+            proof.signature,
+        )?;
     }
     drop(package.input);
     let dir = sidecar(path)?;

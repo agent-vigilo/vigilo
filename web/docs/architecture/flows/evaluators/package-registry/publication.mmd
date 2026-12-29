@@ -17,7 +17,9 @@ sequenceDiagram
         Publisher->>Storage: Read archive and compute its BLAKE3 digest
         Publisher->>Storage: Record extraction path and file count
         Publisher->>Storage: Write and verify extracted objects
-        Publisher->>Registry: Lock active key, verify fingerprint and signature, then commit claim and evidence
+        Publisher->>Registry: Lock active namespace key
+        Publisher->>Publisher: Verify fingerprint and signature, then derive publication ID
+        Publisher->>Registry: Commit claim and evidence
         Publisher->>Storage: Remove marker after confirmed commit
         Publisher-->>Host: Committed release
     end

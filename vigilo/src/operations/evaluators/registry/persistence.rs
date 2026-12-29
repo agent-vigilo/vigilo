@@ -71,10 +71,11 @@ impl PackageRegistry {
             if claimed == 0 {
                 return Ok(false);
             }
-            let evidence = authorization.verify(&mut tx, &EvaluatorId::parse(&format!(
+            let verified = authorization.verify(&mut tx, &EvaluatorId::parse(&format!(
                 "{}/{}:{}", release.evaluator.namespace, release.evaluator.name, release.evaluator.version
             ))?, &release.archive.blake3).await?;
-            let (publisher_key, manifest) = match &evidence {
+            let evidence = verified.evidence();
+            let (publisher_key, manifest) = match evidence {
                 PublicationEvidence::Publisher { key_id, .. } => (Some(key_id), None),
                 PublicationEvidence::Official { manifest_digest, .. } => (None, Some(manifest_digest)),
             };

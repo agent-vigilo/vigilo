@@ -18,7 +18,7 @@ flowchart TD
     Ready -- No --> Pending([Return error and retain attempt marker])
     Ready -- Yes --> Signed{Active key and signature verified at commit?}
     Signed -- No --> Pending
-    Signed -- Yes --> Commit{Release and signature evidence committed?}
+    Signed -- Yes --> Derive[Derive publication ID] --> Commit{Release and signature evidence committed?}
     Commit -- Yes --> Clear[Clear marker] --> Success
     Commit -- Version raced --> Match
     Commit -- Uncertain --> Pending

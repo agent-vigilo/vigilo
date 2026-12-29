@@ -34,7 +34,9 @@ sequenceDiagram
             Vigilo->>Objects: Upload missing volumes and verify retained versions
             Vigilo->>DB: Checkpoint object batches and ordinal pages
         end
-        Vigilo->>DB: Lock active key, verify signature and atomically commit release and evidence
+        Vigilo->>DB: Lock the active namespace key
+        Vigilo->>Vigilo: Verify signature and derive publication ID
+        Vigilo->>DB: Commit release and evidence atomically
         opt Concurrent version publication
             Vigilo->>DB: Recheck exact version and fingerprint
         end

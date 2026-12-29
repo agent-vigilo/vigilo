@@ -281,17 +281,7 @@ fn archive_members(reader: impl Read, limits: PackageLimits) -> anyhow::Result<F
     Ok(members)
 }
 
-pub(crate) fn validate_identity(name: &str, version: &str) -> anyhow::Result<()> {
-    ensure!(
-        !name.is_empty()
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-        "invalid evaluator package name"
-    );
-    cargo_metadata::semver::Version::parse(version).context("invalid evaluator package version")?;
-    Ok(())
-}
+pub(crate) use crate::contracts::evaluator_ref::validate_identity;
 
 fn verify(
     manifest: Manifest,

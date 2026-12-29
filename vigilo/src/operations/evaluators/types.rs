@@ -29,7 +29,7 @@ pub struct EvaluatorId {
 }
 impl EvaluatorId {
     pub fn parse(value: &str) -> Result<Self, Error> {
-        if value.len() > 4096 {
+        if value.len() > crate::contracts::evaluator_ref::MAX_REFERENCE_BYTES {
             return Err(Error::InvalidInput("evaluator identifier exceeds limit"));
         }
         let id = crate::contracts::evaluator_ref::parse_fully_qualified_evaluator(value)

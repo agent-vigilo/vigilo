@@ -5,6 +5,30 @@
 //! Avoid accepting legacy or shorthand forms in new code so persisted refs,
 //! profile bindings, and operator commands stay unambiguous.
 
+use anyhow::Context as _;
+
+pub(crate) const MAX_REFERENCE_BYTES: usize = 4096;
+
+pub(crate) fn valid_namespace(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+pub(crate) fn validate_identity(name: &str, version: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "invalid evaluator package name"
+    );
+    cargo_metadata::semver::Version::parse(version).context("invalid evaluator package version")?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EvaluatorIdentity {
     pub(crate) namespace: String,

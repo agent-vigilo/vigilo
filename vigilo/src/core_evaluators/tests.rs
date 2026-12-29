@@ -318,6 +318,7 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     let mut newer_entry = catalog().evaluators.remove(0);
     newer_entry.name = entry.name.clone();
     newer_entry.version = newer_version.into();
+    newer_entry.asset = format!("{}-{}.tar.gz", newer_entry.name, newer_entry.version);
     newer_entry.artifact_blake3 = blake3::hash(&newer_bytes).to_hex().to_string();
     crate::evaluator_package::write(
         &newer_path,
@@ -368,10 +369,10 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     }))
     .unwrap();
     let signature = sign(&manifest);
-    trust.verify(&manifest, &signature).unwrap();
-    let signed = Arc::new(
-        crate::operations::evaluators::VerifiedOfficialManifest::verified(manifest, signature),
-    );
+    let signed = Catalog::authenticate(&trust, manifest, signature, "2026.10.29.1", MAX_ARCHIVE)
+        .unwrap()
+        .signed
+        .unwrap();
     let original_hash = entry.artifact_blake3.clone();
     entry.artifact_blake3 = "0".repeat(64);
     let failure = publish_archive(&publisher, path, &entry, signed.clone())
@@ -875,4 +876,51 @@ async fn discovery_paginates_and_stops_at_an_explicit_limit() {
         .err()
         .unwrap();
     assert!(error.to_string().contains("discovery limit reached"));
+}
+
+#[test]
+fn official_proof_binds_verified_signer_reference_and_compressed_archive() -> anyhow::Result<()> {
+    let (trust, sign) = signing::fixture();
+    let bytes = serde_json::to_vec(&catalog())?;
+    let signature = sign(&bytes);
+    let signer = trust.verify(&bytes, &signature)?;
+    let signed = Catalog::authenticate(&trust, bytes, signature, "2026.10.28.1", MAX_ARCHIVE)?
+        .signed
+        .unwrap();
+    let reference = "vigilo/sentiment-basic-en:0.2.0";
+    let digest = blake3::Hash::from_hex("a".repeat(64))?;
+    let expected = PublicationId::derive(reference, &signer.to_hex(), &digest.to_hex())?;
+    assert_eq!(signed.publication_id(reference, digest)?, expected);
+    for wrong in [
+        "alias/sentiment-basic-en:0.2.0",
+        "vigilo/sentiment-basic-en:0.2.1",
+        "vigilo/other:0.2.0",
+    ] {
+        assert!(signed.publication_id(wrong, digest).is_err());
+    }
+    assert!(
+        signed
+            .publication_id(reference, blake3::hash(b"changed"))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn official_catalog_requires_stable_bounded_publication_references() {
+    for (name, version) in [
+        ("sample".to_owned(), "1.0.0-beta"),
+        ("sample".to_owned(), "1.0.0+build"),
+        ("x".repeat(4084), "1.0.0"),
+    ] {
+        let mut value = catalog();
+        let entry = &mut value.evaluators[0];
+        entry.asset = format!("{name}-{version}.tar.gz");
+        entry.name = name;
+        entry.version = version.into();
+        assert!(
+            value.validate("2026.10.28.1", MAX_ARCHIVE).is_err(),
+            "accepted {version}"
+        );
+    }
 }

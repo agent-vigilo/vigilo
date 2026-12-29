@@ -29,11 +29,11 @@ pub use http::{
     TestRequest,
     TestResolver,
 };
-pub(crate) use publication_signatures::VerifiedOfficialManifest;
 pub use publication_signatures::{
     PublicationEvidence,
     PublisherSignature,
     SignedOfficialManifest,
+    VerifiedPublication,
 };
 pub use publisher_trust::{
     CompromiseScope,
@@ -56,14 +56,18 @@ use super::{
     UserClient,
     UserContext,
 };
-use crate::context::{
-    Context,
-    wasm::{
-        Component,
-        Wasm,
+use crate::{
+    context::{
+        Context,
+        wasm::{
+            Component,
+            Wasm,
+        },
     },
+    core_evaluators::VerifiedOfficialManifest,
 };
 pub use crate::{
+    contracts::evaluator_publication::PublicationId,
     evaluator_companions::{
         CompanionLimits,
         LocalSignature,
@@ -186,12 +190,8 @@ impl PreparedPackage {
     pub(crate) fn with_official_manifest(
         mut self,
         manifest: Arc<VerifiedOfficialManifest>,
-        archive_blake3: String,
     ) -> Self {
-        self.authorization = Some(publication_signatures::Authorization::Official(
-            manifest,
-            archive_blake3,
-        ));
+        self.authorization = Some(publication_signatures::Authorization::Official(manifest));
         self
     }
     pub fn name(&self) -> &str {
@@ -225,12 +225,7 @@ impl TestInput {
     }
 }
 pub(crate) fn namespace(value: &str) -> Result<(), Error> {
-    if value.is_empty()
-        || value.len() > 128
-        || !value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    {
+    if !crate::contracts::evaluator_ref::valid_namespace(value) {
         return Err(Error::InvalidInput("invalid evaluator namespace"));
     }
     Ok(())

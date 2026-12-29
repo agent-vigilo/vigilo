@@ -57,6 +57,30 @@ The registry retains publication evidence for contained versions.
 
 <Mermaid value={compromiseFlow} />
 
+## Publication identity
+
+A publication ID combines the original ML-DSA-87 public key fingerprint,
+exact package name and version, and BLAKE3-256 digest of the compressed archive.
+Its text form is `v1:` followed by 64 lowercase hexadecimal digits. Repacking
+the same files can change this ID while leaving the logical package fingerprint
+and Wasm digest unchanged. The signed reference includes the namespace.
+The ID excludes the namespace and signature bytes.
+
+Embedding hosts can call `PublicationId::derive` in
+`vigilo::operations::evaluators` to compute a pin offline. To check a publisher
+statement, pass the exact reference, locally computed archive digest,
+trusted public key PEM and detached signature to
+`VerifiedPublication::verify_publisher`. Compare the returned `id()` with the
+expected pin. Reject any mismatch. Verify the package identity, publisher
+authority and lifecycle separately.
+
+Official setup verifies the detached catalog signature against the bundled
+keys. It requires stable three-part versions and fully qualified references
+of at most 4,096 bytes. It associates the matching key with the exact signed
+references and archive digests when admitting a new release. Publisher
+packages can use SemVer prerelease identifiers and build metadata. Both
+contribute to the publication ID.
+
 ## Publication
 
 Direct publication computes the archive's BLAKE3 digest while receiving it
