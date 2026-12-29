@@ -28,8 +28,12 @@ is a second PostgreSQL registry on the same local Ceph gateway.
 Before sampling, both shapes must pass and a mismatched signature must fail.
 The harness verifies stored signatures with OpenSSL, signed references,
 archive and Wasm hashes, logical fingerprints, stable release IDs on replay
-and independent UUIDs across registries. It derives [publication IDs](../../../vigilo/fixtures/examples/evaluator-publication-id/README.md)
-outside the timer. The measured binary resolves references. Each ready plan
+and independent UUIDs across registries. Outside the timer it derives
+[publication IDs](../../../vigilo/fixtures/examples/evaluator-publication-id/README.md)
+from the frozen inputs and compares each with the stored release and owner
+version binding. Every alias must belong to the original local owner and
+retain the first release as its origin. Verified publication and import
+retries must make zero object requests. Each ready plan
 must match its registry IDs and hashes before and after replay. Each completed
 execution must have exactly one positive, passing result with score 1 for
 every expected binding, evaluator ID, version and reference. The same checks
@@ -49,7 +53,22 @@ bash scripts/testing/evaluator-identity-fixture.sh target/release/vigilo
 ```
 
 Reuse that exact directory for both builds. Set FIXTURE to its path and
-VIGILO_TEST_CEPH_IMAGE to the cached local image ID. Set RUN and MEMORY_RUN to the two directories
+VIGILO_TEST_CEPH_IMAGE to the cached local image ID.
+
+For a correctness-only pass, run the following command. It runs both preflight
+shapes and authorizes all 52 fixture aliases in each disposable registry.
+It verifies that revoking one grant leaves another usable, then contains the
+key in the source registry. The same fresh reference must fail there and
+succeed in the target. Exact historical replay must preserve the original
+releases. Require a successful exit and `cleanup.ok` in the printed directory.
+This mode writes no timing samples.
+
+```bash
+VIGILO_TEST_CEPH_IMAGE="$VIGILO_TEST_CEPH_IMAGE" \
+  bash scripts/testing/evaluator-identity.sh target/release/vigilo "$FIXTURE" 0 qualify
+```
+
+For measurements, set RUN and MEMORY_RUN to the two directories
 printed by the runner, in order. The report requires successful teardown of the unique
 Compose project, including its containers, volumes and networks.
 
@@ -198,3 +217,25 @@ not establish a causal latency change.
 | Release executable | `f386f0b5d934c559faac43425988100ef550f4156d6c6277b532f4c7f850bdc3` |
 | Timing samples | `88e014008409e572fde4d4ddcf26c4f7e25555ca2460b44c2b86896079d30498` |
 | Memory samples | `50517f59f5e539d80d5d4979863dc0cba513ed6cc28a39a431995c6502a4837a` |
+
+## Local ownership qualification
+
+A Linux debug build at `8c3e94b` passed the correctness-only run with the
+baseline fixture manifest. Each registry had one independent owner for the
+fixture key and 52 authorized aliases. Repeated submissions converged on
+one local release per reference. The portable pins matched across registries
+and the local release UUIDs differed. All 256 Wasm results matched the
+expected evaluator, binding and score.
+
+| Four-client retry wave | SQL calls | Object requests |
+| --- | ---: | ---: |
+| Repeated publication | 8 | 0 |
+| Distinct publications | 8 | 0 |
+| Repeated import | 8 | 0 |
+| Distinct imports | 8 | 0 |
+
+A fresh alias publication succeeded after revocation of the original grant.
+After source containment, a new alias publication failed in the source and
+succeeded in the target. Historical source replay preserved all four original
+releases without storage traffic. Teardown verified that no project containers,
+volumes or networks remained. These are preflight observations only.
