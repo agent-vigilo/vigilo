@@ -1192,3 +1192,9 @@ mod admission_scope;
 
 #[path = "postgres_tests/scoped_preparation.rs"]
 mod scoped_preparation;
+
+/// A live plan lease for exercising shared artifact preparation across runs.
+pub(crate) async fn staging_lease(db: &PgPool) -> Lease {
+    let f = Fixture::with_size(db, 1, 1, 2).await;
+    claim(db, f.plan.run_id).await.unwrap()
+}

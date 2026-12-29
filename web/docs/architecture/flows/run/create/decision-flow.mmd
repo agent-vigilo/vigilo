@@ -5,8 +5,11 @@ flowchart TD
     Source -- No --> Ingest[Bounded ingestion into immutable case segments]
     Source -- Yes --> Catalog[Verify catalog and physical storage binding]
     Ingest --> Catalog --> Freeze[Freeze profile, evaluator artifacts and initial placements]
-    Freeze --> Stage[Pin and verify Wasm in cell storage]
-    Stage --> Prepare[Verify cases and publish immutable configuration and plan]
+    Freeze --> Stage[Pin ready Wasm and stage owned digests]
+    Stage -->|Other writers| Wait[Wait within the staging budget]
+    Wait -->|Ready or abandoned| Stage
+    Wait -->|Deadline or cancellation| Error
+    Stage -->|All pinned| Prepare[Verify cases and publish immutable configuration and plan]
     Prepare --> Hold{Prepare only?}
     Hold -- Yes --> Held([Creating run with held ready plan])
     Hold -- No --> Accept{Exact published plan accepted with no contained evaluator?}

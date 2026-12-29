@@ -44,7 +44,8 @@ Inline and file YAML/JSON inputs use the same ingestion and preparation path.
 Configure `services.storage.runs` in [System.toml](../../configuration/system-toml.mdx) for creators, coordinators, and workers. An explicit `--storage-config` selects the binding for creation. Runtime credentials need read access to the
 recorded owner; workers do not write capability probes.
 Set `services.storage.registry` for creators that stage cold evaluator Wasm. The creator records the exact verified cell objects in the
-ready plan. Workers use the run's cell binding to read those objects.
+ready plan. Concurrent creators [share one writer per cold generation](../flows/evaluators/package-registry/index.mdx#cell-staging-and-eviction).
+Workers use the run's cell binding to read those objects.
 
 ## Preparation Flow
 

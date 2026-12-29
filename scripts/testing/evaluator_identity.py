@@ -94,6 +94,8 @@ class Handler(BaseHTTPRequestHandler):
             data = response.read((8 << 20) + 1)
             require(len(data) <= 8 << 20, 'unexpected object size')
             with LOCK:
+                if self.command == 'PUT' and '/vigilo/evaluators/' in self.path:
+                    OBJECTS['wasm_writes'] += 1
                 OBJECTS[self.command] += 1
                 OBJECTS['sent'] += len(body)
                 OBJECTS['received'] += len(data)
@@ -272,13 +274,14 @@ def runtime(block, shape, indices, url, ids):
     runs = [stable(f'{block}/{shape}/{j}') for j in range(CLIENTS)]
     selected = ','.join(f"'{run}'" for run in runs)
     create = [['run', 'create', '--profile-file', path, '--dataset-file', OUT / 'cases.json', '--run-id', run] for run in runs]
-    try:
-        plans = wave(SOURCE, 'plan', create)
-    except RuntimeError as error:
-        if block or 'staged evaluator ownership changed' not in str(error):
-            raise
-        print('Cold staging conflict in preflight, replaying identical run IDs', error)
-        plans = wave(SOURCE, 'plan', create)
+    # Preflight stages version zero first, then the three remaining versions.
+    # A retry would hide concurrent first-use failures from the correctness gate.
+    plans = wave(SOURCE, 'plan', create)
+    expected_writes = (1 if shape == 'repeated' else CLIENTS - 1) if not block else 0
+    require(plans['objects'].get('wasm_writes', 0) == expected_writes, plans)
+    if not block:
+        print('cold staging', shape, 'Wasm PUTs', expected_writes)
+
     def verify_plans():
         rows = sql(SOURCE, f"""SELECT execution_plan->'evaluators' FROM run_plans
                      WHERE status='ready' AND run_id IN ({selected})""").splitlines()
@@ -289,6 +292,7 @@ def runtime(block, shape, indices, url, ids):
             require(actual == expected, ('wrong attribution', actual))
     verify_plans()
     replay = wave(SOURCE, 'plan-retry', create)
+    require(not replay['objects'].get('wasm_writes'), replay)
     verify_plans()
     invoke(SOURCE, ['coordinator', 'once'])
     before = AGENT_CALLS

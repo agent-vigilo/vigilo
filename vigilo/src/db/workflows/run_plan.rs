@@ -487,4 +487,4 @@ pub(crate) async fn publish(
 }
 #[cfg(test)]
 #[path = "run_plan/postgres_tests.rs"]
-mod postgres_tests;
+pub(crate) mod postgres_tests;

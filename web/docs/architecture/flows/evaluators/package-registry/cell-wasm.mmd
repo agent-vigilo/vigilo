@@ -1,16 +1,26 @@
 flowchart TD
-    Prepare["Prepare a run"] --> Pin["Pin the current cell generation"]
-    Pin --> Ready{"Generation ready?"}
-    Ready -->|Cold| Stage["Verify registry Wasm and store the exact cell copy"]
-    Ready -->|Ready| Plan["Publish verified run plan"]
-    Stage --> Plan
+    Prepare["Prepare a run"] --> Reserve["Reserve generations by tenant, binding and digest"]
+    Reserve --> Ready{"Generation ready?"}
+    Ready -->|Yes| Pin["Pin the exact verified version"]
+    Ready -->|No| Owner{"Own this write?"}
+    Owner -->|Yes| Stage["Verify registry Wasm and write a unique cell key"]
+    Stage --> Commit["Verify the version and commit it with the first pin"]
+    Commit --> Check{"All digests pinned?"}
+    Pin --> Check
+    Owner -->|No| Wait["Finish owned writes, then wait for outstanding writers"]
+    Check -->|No| Wait
+    Wait -->|Ready or expired| Reserve
+    Wait -->|Deadline or cancellation| RetryPlan["Retry creation with the same run ID"]
+    Stage -->|Failure or expired writer| Abandon["Isolate the unfinished key for deferred cleanup"]
+    Abandon --> RetryPlan
+    RetryPlan --> Reserve
+    Check -->|Yes| Plan["Publish verified run plan"]
     Plan --> Run["Admission, execution and retries retain the pin"]
     Run --> Terminal["Terminal run releases its pins"]
     Terminal --> Last{"Last pin?"}
     Last -->|Yes| Idle["Eligible after 24 hours idle"]
-    Idle -->|New pin| Pin
+    Idle -->|New pin| Reserve
     Idle -->|Eviction claim| Retired["Retire the generation and delete its exact key"]
+    Abandon -->|After cleanup deadline| Retired
     Retired -->|Interrupted delete| Retry["Retry the retired key in a later pass"]
     Retired -->|Confirmed delete| Gone["Remove retired generation metadata"]
-    Retired -. New work .-> New["Allocate a different generation"]
-    New --> Stage

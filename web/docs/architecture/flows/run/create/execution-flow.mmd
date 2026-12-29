@@ -12,11 +12,15 @@ sequenceDiagram
         CLI->>Storage: Validate and publish immutable dataset
     end
     CLI->>Control: Freeze creating run and exact evaluator and placement identities
-    CLI->>Control: Pin cell Wasm generations for the run
-    opt Cold evaluator digest
+    CLI->>Control: Pin ready Wasm versions and reserve missing generations
+    opt Owned cold evaluator digests
         CLI->>Registry: Read and verify the immutable Wasm
         CLI->>Storage: Write and verify the exact staged generation
-        CLI->>Control: Confirm staged generation
+        CLI->>Control: Check writer authority and pin verified versions
+    end
+    opt Outstanding writers
+        CLI->>Control: Check remaining generations together with bounded backoff
+        CLI->>Control: Pin ready versions or reserve new keys for abandoned writes
     end
     loop Bounded verified case segments
         CLI->>Storage: Verify cases and publish immutable chunk, gate and configuration files

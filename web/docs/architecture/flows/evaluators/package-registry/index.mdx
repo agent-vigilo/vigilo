@@ -228,7 +228,19 @@ object's key, digest and size. Workers load and compile those exact objects
 using the run's existing storage authority. Accepted admission and workers can
 continue while the artifact registry is unavailable.
 
-Terminal runs release their pins. Every staged copy becomes eligible for
+One run preparation lease owns each cold generation. The owner reads the
+registry, verifies the cell copy and commits its exact version with the first
+run pin. Other creators finish their own writes before checking the remaining
+digests together. Checks back off from 25 milliseconds to one second. No
+transaction stays open during storage transfers or between checks.
+
+The 120-second staging deadline includes waiting and verification. On failure,
+retry creation with the same run ID and inputs. A released or expired writer
+cannot publish its unfinished copy. A replacement uses a new key, so a late
+write cannot change the replacement. Cleanup can reclaim the abandoned key
+from five minutes after reservation, subject to object retention.
+
+Terminal runs release their pins. Every ready copy becomes eligible for
 eviction 24 hours after its last pin is released. An eviction claim retires the
 specific generation before deleting its key. New work can pin a replacement
 generation during that deletion. A failed deletion leaves the retired

@@ -216,6 +216,17 @@ async fn plan_scenario(db: sqlx::PgPool) -> Result<()> {
         let rejected_result = output(&plan_args(restaged)).await;
         sqlx::raw_sql("DROP TRIGGER interrupt_staging ON cell_evaluator_artifacts; DROP FUNCTION interrupt_staging()").execute(&db).await?;
         ensure!(!rejected_result?.status.success(), "interrupted staging was admitted");
+        // The PUT completed, but its receipt never committed. Cleanup owns
+        // that exact key and a retry must use an independent generation.
+        let abandoned: Uuid = sqlx::query_scalar(
+            "SELECT id FROM cell_evaluator_artifacts a WHERE binding_hash=$1 AND id<>$2
+             AND state='evicting' AND idle_after IS NOT NULL AND revision IS NULL
+             AND NOT EXISTS (SELECT FROM cell_evaluator_pins WHERE artifact_id=a.id)"
+        ).bind(&binding).bind(old).fetch_one(&db).await?;
+        let unused=client.get_object().bucket(&bucket)
+            .key(format!("{prefix}/evaluators/{tenant}/{digest}/{abandoned}.wasm"))
+            .send().await?.body.collect().await?.into_bytes();
+        assert_eq!(unused,original);
         let id = EvaluatorId::parse(&format!("{namespace}/sentiment-basic-en:0.2.0"))?;
         publisher.set_state(&id, State::Removed, Some("withdraw version".into())).await?;
         let pins:i64=sqlx::query_scalar("SELECT count(*) FROM evaluator_package_preparations WHERE evaluator_id=$1")
@@ -230,6 +241,7 @@ async fn plan_scenario(db: sqlx::PgPool) -> Result<()> {
         let fresh: Uuid = sqlx::query_scalar("SELECT artifact_id FROM cell_evaluator_pins WHERE run_id=$1")
             .bind(restaged).fetch_one(&db).await?;
         assert_ne!(fresh, old);
+        assert_ne!(fresh, abandoned);
         assert_eq!(root_client.evict_cell_evaluators(&owner, 1, &cancel).await?.pending_retry, 1);
         assert!(client.get_object().bucket(&bucket).key(format!("{prefix}/evaluators/{tenant}/{digest}/{old}.wasm")).send().await.is_ok());
         let staged = client.get_object().bucket(&bucket).key(format!("{prefix}/evaluators/{tenant}/{digest}/{fresh}.wasm"))

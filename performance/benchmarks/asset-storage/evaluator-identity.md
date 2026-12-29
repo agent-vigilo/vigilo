@@ -124,9 +124,9 @@ timings from that pass.
 In preflight, concurrent first-time plans sharing a digest returned
 `staged evaluator ownership changed` in both shapes. Replaying the identical
 run IDs and inputs recovered ready plans and all expected results. This also
-occurred in pilot runs. Only preflight permits one such replay. Treat cold
-concurrent staging as a separate unresolved failure. The timings above cover
-already staged artifacts.
+occurred in pilot runs. The baseline allowed one such replay during
+preflight and timed only already staged artifacts. The [single-writer
+check](#single-writer-staging) requires first-attempt success.
 
 ### BLAKE3-256 records
 
@@ -137,3 +137,64 @@ already staged artifacts.
 | Service image list | `715df9c1d324bb686c2b168612a38c682f74f2a04dda0063b3709f95bce8f5a8` |
 | Timing samples | `4682d49da259378bc1fef2f065d733334dde1bddbc2adc9bf84c87c5f9a5c725` |
 | Memory samples | `fe7c08dbd0ee774d426b01e7ab91dc50283a8d0ae7bb7cc61ecff07bb0439897` |
+
+## Single-writer staging
+
+The local release build reserves a cold Wasm generation for one run at a
+time. All four creators must finish on their first attempt. The benchmark
+checks the number of Wasm PUTs before admitting timing samples. It rejects
+any further Wasm uploads during measured planning and replay.
+
+| Four concurrent creators | Shared version | Four versions, one already staged |
+| --- | ---: | ---: |
+| New digests | 1 | 3 |
+| Wasm PUTs | 1 | 3 |
+| Ready plans without retry | 4 | 4 |
+| Cumulative stored Wasm versions | 1 | 4 |
+
+The timing pass used normal scheduling. A separate local diagnostic in the
+memory pass held the first Wasm PUT at the loopback proxy until PostgreSQL
+had seen all four reservations. It compared the object version listing
+against every ready generation in the database before execution. The old
+binary failed the shared-version check with an ownership conflict. The new
+binary produced one matching version per digest. Forcing overlap changes
+the waiting time, so the diagnostic contributes no latency samples.
+
+The original cold-start counts describe retries after partial success.
+There is no comparable successful cold latency baseline. With staged inputs,
+both builds used 784 SQL calls and 88 object requests per four new plans.
+Replay used 68 SQL calls and 12 requests. These figures include other run
+preparation work. Waiting on a cold writer adds bounded metadata checks
+that depend on how long that writer takes.
+
+For the matched timing pass, 25 alternating pairs produced 6,400 verified
+results. The same four signed packages, service images, cases and profiles
+were used, allowing for the loopback port. Timing and peak memory follow
+the definitions above. The builds ran in separate sessions. Warm planning
+throughput changed from 7.03 to 7.08 and 7.00 to 7.10 runs/s for repeated
+and distinct versions respectively. Corresponding p95 latency increased
+from 628.80 to 650.26 ms and 613.38 to 643.78 ms. These measurements do
+not establish a causal latency change.
+
+| Operation | Versions | CLI/s | p50 ms | p95 ms | p99 ms | MiB | SQL | Requests | Bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| publish | repeated | 12.38 | 310.48 | 351.3 | 417.51 | 56.25 | 33 | 42 | 1885295 |
+| publish | distinct | 11.84 | 319.74 | 394.8 | 521.68 | 55.76 | 36 | 48 | 1889786 |
+| retry | repeated | 25.59 | 143.31 | 173.1 | 194.69 | 52.53 | 8 | 0 | 0 |
+| retry | distinct | 25.62 | 140.88 | 188.12 | 220.11 | 52.72 | 8 | 0 | 0 |
+| import | repeated | 12.3 | 312.81 | 367.87 | 395.52 | 56.44 | 33 | 42 | 1885295 |
+| import | distinct | 11.57 | 327.16 | 428.37 | 442.78 | 57.14 | 36 | 48 | 1889786 |
+| warm | repeated | 26.15 | 141.8 | 170.03 | 193.09 | 52.82 | 8 | 0 | 0 |
+| warm | distinct | 26.22 | 142.16 | 163.25 | 169.34 | 53.36 | 8 | 0 | 0 |
+| plan | repeated | 7.08 | 548.89 | 650.26 | 696.01 | 25.01 | 784 | 88 | 156620 |
+| plan | distinct | 7.1 | 545.82 | 643.78 | 663.92 | 24.93 | 784 | 88 | 197804 |
+| plan-retry | repeated | 76.27 | 48.04 | 70.22 | 80.42 | 23.27 | 68 | 12 | 33376 |
+| plan-retry | distinct | 81.43 | 46.97 | 52.29 | 54.49 | 23.3 | 68 | 12 | 47104 |
+| execute | repeated | 2.37 | 1615.69 | 2096.7 | 2241.71 | 60.32 | 392.08 (392–394) | 40 | 744560 |
+| execute | distinct | 2.03 | 1933.1 | 2123.35 | 2193.89 | 78.02 | 392.12 (392–395) | 52 | 2728588 |
+
+| BLAKE3-256 record | Digest |
+| --- | --- |
+| Release executable | `f386f0b5d934c559faac43425988100ef550f4156d6c6277b532f4c7f850bdc3` |
+| Timing samples | `88e014008409e572fde4d4ddcf26c4f7e25555ca2460b44c2b86896079d30498` |
+| Memory samples | `50517f59f5e539d80d5d4979863dc0cba513ed6cc28a39a431995c6502a4837a` |

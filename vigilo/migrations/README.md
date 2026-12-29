@@ -41,6 +41,8 @@ placement owns.
 | 0057 | Placement-local retention, publication coverage and renewal checkpoints |
 | 0058 | Bounded archive inventories for immutable dataset asset trees |
 | 0059 | Evaluator case summaries, staging, verified index pages and retained companion versions |
+| 0060 | Bundled evaluator dataset sources |
+| 0061 | Single-writer cell Wasm staging and recovery |
 
 ## Record protection
 
