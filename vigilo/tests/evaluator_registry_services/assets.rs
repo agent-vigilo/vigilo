@@ -94,10 +94,13 @@ async fn exercise_assets(
         .await?;
     publisher.publish(official_signer.attach(archive)?).await?;
 
-    let rotated_signer = publisher_fixture::Signer::register(db, "vigilo").await?;
-    PublisherTrust::new(db.clone(), "vigilo")?
-        .revoke(official_signer.key_id())
+    let trust = PublisherTrust::new(db.clone(), "vigilo")?;
+    let publisher_owner = trust.register(official_signer.public_pem()).await?.owner_id;
+    let rotated_signer = publisher_fixture::Signer::generate("vigilo")?;
+    trust
+        .register_for_owner(rotated_signer.public_pem(), publisher_owner)
         .await?;
+    trust.revoke(official_signer.key_id()).await?;
     let private_signer = publisher_fixture::Signer::register(db, "private").await?;
     for (publisher, signer, archive) in [
         (&publisher, &rotated_signer, &archive_v2),

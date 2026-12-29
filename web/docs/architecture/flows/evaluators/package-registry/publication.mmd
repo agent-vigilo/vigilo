@@ -19,7 +19,7 @@ sequenceDiagram
         Publisher->>Storage: Write and verify extracted objects
         Publisher->>Registry: Lock active namespace key
         Publisher->>Publisher: Verify fingerprint and signature, then derive publication ID
-        Publisher->>Registry: Commit claim and evidence
+        Publisher->>Registry: Bind owner version and commit claim and evidence atomically
         Publisher->>Storage: Remove marker after confirmed commit
         Publisher-->>Host: Committed release
     end

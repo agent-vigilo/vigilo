@@ -37,7 +37,22 @@ vigilo evaluator publisher-key --namespace acme register publisher-public.pem
 
 Set `KEY_ID` in your signing shell to the `data.key_id` returned by that
 command. It is the lowercase BLAKE3-256 fingerprint of the public key’s
-SubjectPublicKeyInfo DER. Registering an active key again returns the same ID.
+SubjectPublicKeyInfo DER. Registering an active key again in the same namespace
+returns the existing grant.
+
+A fresh key gets its own registry-local publisher owner by default. Save
+`data.owner_id` as `OWNER_ID`. The key belongs to that owner permanently.
+Only an operator who has verified common ownership should grant the same
+active key in another namespace.
+
+```bash
+vigilo evaluator publisher-key --namespace acme-labs register publisher-public.pem --owner-id "$OWNER_ID"
+```
+
+Sign the exact reference separately for each namespace. For a given owner,
+the first publication fixes the signing key and exact archive for that name
+and version across namespaces. An alias keeps its own signature and registry
+record. Use a new version when either the signing key or archive changes.
 
 ## Portable Packages
 
@@ -262,11 +277,19 @@ History shows the newest changes first. Pass `meta.next_cursor` to
 
 ## Key rotation and compromise
 
-Register the replacement key in the same namespace and switch your publisher
-to its fingerprint. Once the replacement is in use, revoke the old fingerprint.
+Find the original key's `owner_id` with `list`. Register the replacement for
+that owner in each authorized namespace.
 
 ```bash
 vigilo evaluator publisher-key --namespace acme list
+vigilo evaluator publisher-key --namespace acme register replacement.pem --owner-id "$OWNER_ID"
+```
+
+Publish a new version with the replacement key and verify it before revoking
+the old grant. After all grants for a key are revoked, the key cannot receive
+a new grant. The owner can still register a replacement key.
+
+```bash
 vigilo evaluator publisher-key "$OLD_KEY_ID" --namespace acme revoke
 ```
 

@@ -18,6 +18,9 @@ pub(crate) enum Command {
         /// PEM file containing one public signing key
         #[arg(value_parser = parse_filepath)]
         public_key: PathBuf,
+        /// Authorize sharing or rotation for an existing registry publisher owner
+        #[arg(long)]
+        owner_id: Option<uuid::Uuid>,
     },
     /// List public key fingerprints and their status
     List {
@@ -63,6 +66,12 @@ impl Command {
             matches!(self, Self::Revoke | Self::ContainCompromise { .. }),
             "publisher key ID",
         )?;
+        if let Self::Register {
+            owner_id: Some(id), ..
+        } = self
+        {
+            anyhow::ensure!(!id.is_nil(), "publisher owner ID cannot be nil");
+        }
         if let Self::ContainCompromise {
             all_versions: false,
             versions,
@@ -83,7 +92,10 @@ impl Command {
         let selected = || key_id.context("missing publisher key ID");
         let trust = PublisherTrust::operator(context.clone(), namespace)?;
         let result = match self {
-            Self::Register { public_key } => {
+            Self::Register {
+                public_key,
+                owner_id,
+            } => {
                 let mut pem = Vec::new();
                 tokio::fs::File::open(public_key)
                     .await?
@@ -91,7 +103,11 @@ impl Command {
                     .read_to_end(&mut pem)
                     .await
                     .context("read evaluator publisher public key")?;
-                json!({"data": trust.register(&pem).await?})
+                let key = match owner_id {
+                    Some(id) => trust.register_for_owner(&pem, id).await?,
+                    None => trust.register(&pem).await?,
+                };
+                json!({"data": key})
             }
             Self::List { after } => json!({"data": trust.list(after.as_deref()).await?}),
             Self::Revoke => json!({"data": trust.revoke(selected()?).await?}),

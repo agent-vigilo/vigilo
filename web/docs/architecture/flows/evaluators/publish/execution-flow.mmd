@@ -36,7 +36,10 @@ sequenceDiagram
         end
         Vigilo->>DB: Lock the active namespace key
         Vigilo->>Vigilo: Verify signature and derive publication ID
-        Vigilo->>DB: Commit release and evidence atomically
+        Vigilo->>DB: Bind owner version and commit release and evidence atomically
+        break Conflicting owner version
+            Vigilo-->>User: Publication conflict
+        end
         opt Concurrent version publication
             Vigilo->>DB: Recheck exact version and fingerprint
         end

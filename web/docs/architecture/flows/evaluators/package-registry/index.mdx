@@ -36,7 +36,19 @@ handle scoped to one namespace and an operator-owned control database pool.
 Embedding hosts authorize key management before granting that handle.
 The control database identifies each public key by the BLAKE3-256 digest of
 its canonical DER and stores its registration and revocation timestamps.
-Retaining revoked keys preserves the namespace's trust history.
+Each fingerprint and its immutable DER belong to one registry-local owner.
+`register` creates a new owner for a new key. Before calling
+`register_for_owner`, the operator must independently authorize the existing
+owner and target namespace. This permits an additional grant for an active
+key or a replacement key for that owner. Revocation closes one grant
+permanently. Historical signer records preserve ownership after retirement.
+
+A fresh publisher release binds its owner's package name and version to
+the first verified publication ID, key and archive digest in the release
+transaction. Competing aliases serialize on that specific version. A conflict
+rolls back the release and claim. Each matching alias retains its namespace,
+name, version, original signed payload and signature under its own registry ID.
+Official manifest verification uses a separate trust authority.
 
 ## Publisher Key Compromise
 

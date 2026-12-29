@@ -599,6 +599,8 @@ async fn publisher_scope_is_validated_before_configuration() {
     check_preflight(
         &[
             "evaluator publisher-key --namespace= list",
+            "evaluator publisher-key --namespace vigilo register public.pem --owner-id invalid",
+            "evaluator publisher-key --namespace vigilo register public.pem --owner-id NIL",
             "evaluator publisher-key --namespace bad/name list",
             &format!("{scope} --version E --version E"),
             &format!("{scope} --version other/test:1.0.0"),
@@ -606,6 +608,7 @@ async fn publisher_scope_is_validated_before_configuration() {
         ],
         &[
             &full,
+            "evaluator publisher-key --namespace vigilo register public.pem --owner-id ID",
             &format!("{scope} --all-versions"),
             &format!("{scope} --version E"),
         ],

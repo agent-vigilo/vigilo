@@ -24,7 +24,9 @@ read without extraction. The publication transaction verifies the detached
 ML-DSA-87 signature over the evaluator identity and exact archive digest, checks
 that the publisher key is active in that namespace, and records the evidence.
 It derives the [publication ID](../package-registry/index.mdx#publication-identity)
-from the verified signer, package identity and archive digest. An existing
+from the verified signer, package identity and archive digest. The transaction
+binds the owner's name and version to that ID. A different signing key or
+archive for the same owner and version conflicts across namespaces. An existing
 version lookup compares the logical package fingerprint. A matching fingerprint
 alone provides no proof of the submitted signer or exact compressed bytes.
 

@@ -337,7 +337,11 @@ mod tests {
         );
         let mismatched_key_id = "0".repeat(64);
         sqlx::query(
-            "INSERT INTO evaluator_publisher_keys (namespace,key_id,public_key_der) VALUES ('acme',$1,$2)",
+            "WITH seeded AS (
+                 INSERT INTO evaluator_publisher_signers (key_id,public_key_der) VALUES ($1,$2)
+                 RETURNING key_id,owner_id
+             ) INSERT INTO evaluator_publisher_keys (namespace,key_id,owner_id)
+               SELECT 'acme',key_id,owner_id FROM seeded",
         )
         .bind(&mismatched_key_id)
         .bind(public.as_ref())

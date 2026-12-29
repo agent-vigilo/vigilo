@@ -329,3 +329,103 @@ async fn race(pool: &PgPool, storage: &Storage) -> Result<()> {
     );
     Ok(())
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn publisher_versions_bind_aliases_and_rotated_keys(pool: PgPool) -> Result<()> {
+    with_storage(&pool, publisher_versions).await
+}
+
+async fn publisher_versions(pool: &PgPool, storage: &Storage) -> Result<()> {
+    use vigilo::operations::evaluators::PublicationId;
+
+    let registry = Client::new(Config::new(
+        pool.connect_options().to_url_lossy().to_string(),
+    ))?
+    .with_evaluator_registry(RegistryBinding::new(&storage.toml)?);
+    let (_, archive) = package()?;
+    let altered = reframed(&archive);
+    let signer = Signer::generate("alpha")?;
+    let root = PublisherTrust::new(pool.clone(), "alpha")?;
+    let owner = root.register(signer.public_pem()).await?.owner_id;
+    for ns in ["beta", "alias"] {
+        PublisherTrust::new(pool.clone(), ns)?
+            .register_for_owner(signer.public_pem(), owner)
+            .await?;
+    }
+    let cancel = CancellationToken::new();
+    let publish = async |ns: &str, bytes: &[u8], key: &Signer| {
+        let client = registry.evaluators(ns, Options::default())?;
+        let id = EvaluatorId::parse(&format!("{ns}/verified-origin:0.1.0"))?;
+        let prepared = client.prepare_package(bytes, &cancel).await?;
+        let signature = key.sign(&id, bytes).unwrap();
+        client.publish(prepared.with_signature(signature)).await
+    };
+    let (alpha, beta) = tokio::join!(
+        publish("alpha", &archive, &signer),
+        publish("beta", &altered, &signer)
+    );
+    let (winner, loser, bytes, first) = match (alpha, beta) {
+        (Ok(first), Err(Error::Conflict(_))) => ("alpha", "beta", &archive, first),
+        (Err(Error::Conflict(_)), Ok(first)) => ("beta", "alpha", &altered, first),
+        pair => anyhow::bail!("expected one committed origin, got {pair:?}"),
+    };
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM evaluator_package_claims WHERE published),
+                (SELECT count(*) FROM evaluator_package_releases),
+                (SELECT count(*) FROM evaluator_publisher_versions)",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(counts, (1, 1, 1));
+    let pin = PublicationId::derive(
+        &format!("{winner}/verified-origin:0.1.0"),
+        signer.key_id(),
+        &blake3::hash(bytes).to_string(),
+    )?
+    .to_string();
+    let original = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT descriptor->'publication_evidence' FROM evaluator_package_releases",
+    )
+    .fetch_one(pool)
+    .await?;
+    let alias = publish(loser, bytes, &signer).await?;
+    assert_ne!(first.evaluator.id, alias.evaluator.id);
+    assert!(publish(winner, bytes, &signer).await?.reused);
+    let replacement = Signer::generate("alias")?;
+    PublisherTrust::new(pool.clone(), "alias")?
+        .register_for_owner(replacement.public_pem(), owner)
+        .await?;
+    PublisherTrust::new(pool.clone(), winner)?
+        .revoke(signer.key_id())
+        .await?;
+    assert!(matches!(
+        publish("alias", bytes, &replacement).await,
+        Err(Error::Conflict(_))
+    ));
+    let rows: Vec<(String, Uuid, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT namespace,attempt_id,publication_id,descriptor->'publication_evidence'
+         FROM evaluator_package_releases ORDER BY namespace=$1 DESC",
+    )
+    .bind(winner)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0],
+        (winner.into(), first.evaluator.id, pin.clone(), original)
+    );
+    assert_eq!(rows[1].0, loser);
+    assert_eq!(rows[1].1, alias.evaluator.id);
+    assert_eq!(rows[1].2, pin);
+    assert_ne!(rows[0].3["payload"], rows[1].3["payload"]);
+    let binding: (Uuid, Uuid, String, String) = sqlx::query_as(
+        "SELECT owner_id,first_attempt_id,key_id,publication_id FROM evaluator_publisher_versions",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        binding,
+        (owner, first.evaluator.id, signer.key_id().into(), pin)
+    );
+    Ok(())
+}

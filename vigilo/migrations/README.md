@@ -43,6 +43,14 @@ placement owns.
 | 0059 | Evaluator case summaries, staging, verified index pages and retained companion versions |
 | 0060 | Bundled evaluator dataset sources |
 | 0061 | Single-writer cell Wasm staging and recovery |
+| 0062 | Permanent publisher signing keys, namespace grants and owner version bindings |
+
+The registry operator manages `evaluator_publisher_signers` and namespace
+grants in `evaluator_publisher_keys`. Keep both signer material and
+`evaluator_publisher_versions` private. Publishers need execution of
+`vigilo_lock_evaluator_publisher_key(text,text)` to verify a namespace grant.
+The release insert trigger binds the version under the schema owner's authority.
+Withhold direct writes to the binding table from runtime roles.
 
 ## Record protection
 

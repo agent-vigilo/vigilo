@@ -223,7 +223,11 @@ def verify_release(port, ns, indices, fixtures, key):
 
 
 def register(port, ns):
-    invoke(port, ['evaluator', 'publisher-key', '--namespace', ns, 'register', FIXTURE / 'public.pem'])
+    args = ['evaluator', 'publisher-key', '--namespace', ns, 'register', FIXTURE / 'public.pem']
+    if ns != 'vigilo':
+        owner = sql(port, f"SELECT owner_id FROM evaluator_publisher_keys WHERE namespace='vigilo' AND key_id='{KEY}'")
+        args.extend(['--owner-id', owner])
+    invoke(port, args)
 
 
 def publish(ns, i):

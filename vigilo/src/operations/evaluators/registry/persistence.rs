@@ -81,8 +81,8 @@ impl PackageRegistry {
             };
             let inserted = sqlx::query(
                 "INSERT INTO evaluator_package_releases
-                   (namespace, name, version, attempt_id, tenant_id, fingerprint, descriptor, publisher_key_id, official_manifest_digest,suite)
-                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9,$11 WHERE clock_timestamp() < to_timestamp($10::bigint)
+                   (namespace, name, version, attempt_id, tenant_id, fingerprint, descriptor, publisher_key_id, official_manifest_digest,suite,publication_id)
+                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9,$11,$12 WHERE clock_timestamp() < to_timestamp($10::bigint)
                  ON CONFLICT (namespace, name, version) DO NOTHING",
             )
             .bind(&release.evaluator.namespace)
@@ -101,8 +101,15 @@ impl PackageRegistry {
             .bind(publisher_key)
             .bind(manifest)
             .bind(publish_before).bind(suite.map(Json))
+            .bind(publisher_key.map(|_| verified.id().to_string()))
             .execute(&mut *tx)
-            .await?
+            .await.map_err(|err| {
+                if err.as_database_error().is_some_and(|db| db.code().as_deref() == Some("VGP01")) {
+                    anyhow::Error::new(Error::Conflict("publisher version already bound to another publication"))
+                } else {
+                    err.into()
+                }
+            })?
             .rows_affected();
             if inserted == 0 {
                 return Ok(false);

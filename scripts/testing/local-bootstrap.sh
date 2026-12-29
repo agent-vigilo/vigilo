@@ -115,8 +115,8 @@ compose run --rm -T --no-deps --entrypoint target/debug/xtask local-bootstrap __
 reject 'pg_hba.conf rejects connection' \
     compose exec -T postgres psql -w -h 127.0.0.1 -U vigilo_local_bootstrap -d agent_vigilo -c 'SELECT 1'
 reject 'row-level security policy' bootstrap_sql "
-    INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,fingerprint,descriptor,publisher_key_id)
-    SELECT 'vigilo',name,version,attempt_id,fingerprint,descriptor,publisher_key_id FROM evaluator_package_releases"
+    INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,fingerprint,descriptor,publisher_key_id,publication_id)
+    SELECT 'vigilo',name,version,attempt_id,fingerprint,descriptor,publisher_key_id,publication_id FROM evaluator_package_releases"
 reject 'bootstrap can only publish a local registry evaluator' \
     bootstrap_sql "INSERT INTO evaluators(namespace) VALUES ('vigilo')"
 reject 'permission denied for table staged_keys' bootstrap_sql "

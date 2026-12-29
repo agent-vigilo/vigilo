@@ -47,6 +47,8 @@ pub struct PublisherKey {
     pub namespace: String,
     /// Lowercase BLAKE3-256 fingerprint of the canonical SubjectPublicKeyInfo DER.
     pub key_id: String,
+    /// Permanent registry-local owner shared by authorized aliases and signing keys.
+    pub owner_id: uuid::Uuid,
     pub registered_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
 }
@@ -135,23 +137,88 @@ impl PublisherTrust {
     /// Register a public ML-DSA-87 key. An active identical key is idempotent.
     /// A revoked key cannot be reactivated by registering it again.
     pub async fn register(&self, public_key_pem: &[u8]) -> Result<PublisherKey, Error> {
+        self.register_key(public_key_pem, None).await
+    }
+
+    /// Grant an existing owner's key in this namespace or rotate to a new key.
+    /// The operator must authorize both the owner and namespace independently.
+    /// Knowing an owner ID is never sufficient authority for a caller.
+    pub async fn register_for_owner(
+        &self,
+        public_key_pem: &[u8],
+        owner_id: uuid::Uuid,
+    ) -> Result<PublisherKey, Error> {
+        if owner_id.is_nil() {
+            return Err(Error::InvalidInput("publisher owner ID cannot be nil"));
+        }
+        self.register_key(public_key_pem, Some(owner_id)).await
+    }
+
+    async fn register_key(
+        &self,
+        public_key_pem: &[u8],
+        owner_id: Option<uuid::Uuid>,
+    ) -> Result<PublisherKey, Error> {
         let der = public_key(public_key_pem)?;
         let key_id = blake3::hash(&der).to_hex();
         bounded(async {
-            let pool = self.database.pool().await?;
-            let row = sqlx::query_as::<_, PublisherKey>(
-                "INSERT INTO evaluator_publisher_keys AS existing (namespace,key_id,public_key_der)
-                 VALUES ($1,$2,$3)
-                 ON CONFLICT (namespace,key_id) DO UPDATE SET key_id=EXCLUDED.key_id
-                 WHERE existing.revoked_at IS NULL AND existing.public_key_der=EXCLUDED.public_key_der
-                 RETURNING namespace,key_id,registered_at,revoked_at",
+            let mut tx = self.database.pool().await?.begin().await?;
+            let claimed = sqlx::query(
+                "INSERT INTO evaluator_publisher_signers(key_id,public_key_der,owner_id)
+                 SELECT $1,$2,COALESCE($3,gen_random_uuid())
+                 WHERE $3::uuid IS NULL OR EXISTS (
+                     SELECT FROM evaluator_publisher_signers WHERE owner_id=$3
+                 ) ON CONFLICT (key_id) DO NOTHING",
+            )
+            .bind(key_id.as_str())
+            .bind(&der)
+            .bind(owner_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1;
+            // A second statement sees a concurrent winner after the unique
+            // index wait. Exclusive retries may only reuse their own grant.
+            let inserted = sqlx::query_as::<_, PublisherKey>(
+                "INSERT INTO evaluator_publisher_keys (namespace,key_id,owner_id)
+                 SELECT $1,s.key_id,s.owner_id FROM evaluator_publisher_signers s
+                 WHERE s.key_id=$2 AND s.public_key_der=$3
+                   AND ($5 OR (s.owner_id=$4 AND EXISTS (
+                       SELECT FROM evaluator_publisher_keys
+                       WHERE key_id=$2 AND revoked_at IS NULL FOR SHARE
+                   )))
+                 ON CONFLICT (namespace,key_id) DO NOTHING
+                 RETURNING namespace,key_id,owner_id,registered_at,revoked_at",
             )
             .bind(&self.namespace)
             .bind(key_id.as_str())
-            .bind(der)
-            .fetch_optional(pool)
+            .bind(&der)
+            .bind(owner_id)
+            .bind(claimed)
+            .fetch_optional(&mut *tx)
             .await?;
-            Ok(row.ok_or(Error::Conflict("publisher key is revoked or conflicts with existing data"))?)
+            let row = match inserted {
+                Some(key) => key,
+                None => sqlx::query_as::<_, PublisherKey>(
+                    "SELECT namespace,key_id,owner_id,registered_at,revoked_at
+                     FROM evaluator_publisher_keys k
+                     JOIN evaluator_publisher_signers s USING (owner_id,key_id)
+                     WHERE namespace=$1 AND key_id=$2 AND public_key_der=$3
+                       AND ($4::uuid IS NULL OR owner_id=$4) AND revoked_at IS NULL
+                     FOR SHARE OF k",
+                )
+                .bind(&self.namespace)
+                .bind(key_id.as_str())
+                .bind(der)
+                .bind(owner_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Error::Conflict(
+                    "publisher key is revoked or conflicts with publisher ownership",
+                ))?,
+            };
+            tx.commit().await?;
+            Ok(row)
         })
         .await
     }
@@ -164,7 +231,7 @@ impl PublisherTrust {
         bounded(async {
             let pool = self.database.pool().await?;
             let mut keys = sqlx::query_as::<_, PublisherKey>(
-                "SELECT namespace,key_id,registered_at,revoked_at FROM evaluator_publisher_keys
+                "SELECT namespace,key_id,owner_id,registered_at,revoked_at FROM evaluator_publisher_keys
                  WHERE namespace=$1 AND key_id > $2 ORDER BY key_id LIMIT $3",
             )
             .bind(&self.namespace)
@@ -276,7 +343,7 @@ impl PublisherTrust {
             "UPDATE evaluator_publisher_keys
              SET revoked_at=COALESCE(revoked_at,GREATEST(registered_at,clock_timestamp()))
              WHERE namespace=$1 AND key_id=$2
-             RETURNING namespace,key_id,registered_at,revoked_at",
+             RETURNING namespace,key_id,owner_id,registered_at,revoked_at",
         )
         .bind(&self.namespace)
         .bind(key_id)
@@ -405,10 +472,28 @@ mod tests {
         let wrapped = first.replace('\n', "\r\n");
         assert_eq!(alpha.register(wrapped.as_bytes()).await.unwrap(), first_key);
         assert!(beta.revoke(&first_key.key_id).await.is_err());
-        let other_namespace = beta.register(first.as_bytes()).await.unwrap();
+        assert!(matches!(
+            beta.register(first.as_bytes()).await,
+            Err(Error::Conflict(_))
+        ));
+        let other_namespace = beta
+            .register_for_owner(first.as_bytes(), first_key.owner_id)
+            .await
+            .unwrap();
+        assert_eq!(other_namespace.owner_id, first_key.owner_id);
         assert_eq!(first_key.key_id, other_namespace.key_id);
         assert_ne!(first_key.namespace, other_namespace.namespace);
-        let second_key = alpha.register(second.as_bytes()).await.unwrap();
+        assert!(matches!(
+            alpha
+                .register_for_owner(second.as_bytes(), uuid::Uuid::now_v7())
+                .await,
+            Err(Error::Conflict(_))
+        ));
+        let second_key = alpha
+            .register_for_owner(second.as_bytes(), first_key.owner_id)
+            .await
+            .unwrap();
+        assert_eq!(second_key.owner_id, first_key.owner_id);
         assert_ne!(first_key.key_id, second_key.key_id);
         assert!(second_key.revoked_at.is_none());
 
@@ -430,14 +515,18 @@ mod tests {
         let pem = fixture(&ML_DSA_87_SIGNING);
         let key = trust.register(pem.as_bytes()).await.unwrap();
         assert!(
-            sqlx::query("INSERT INTO evaluator_publisher_keys (namespace,key_id,public_key_der) VALUES ('alpha',repeat('0',96),decode('00','hex'))")
+            sqlx::query("INSERT INTO evaluator_publisher_signers (key_id,public_key_der) VALUES (repeat('0',96),decode('00','hex'))")
                 .execute(&pool)
                 .await
                 .is_err()
         );
         sqlx::query(
-            "INSERT INTO evaluator_publisher_keys (namespace,key_id,public_key_der)
-             SELECT 'alpha',lpad(to_hex(i),64,'0'),decode('00','hex') FROM generate_series(1,65) i",
+            "WITH seeded AS (
+                 INSERT INTO evaluator_publisher_signers (key_id,public_key_der)
+                 SELECT lpad(to_hex(i),64,'0'),decode('00','hex') FROM generate_series(1,65) i
+                 RETURNING key_id,owner_id
+             ) INSERT INTO evaluator_publisher_keys (namespace,key_id,owner_id)
+               SELECT 'alpha',key_id,owner_id FROM seeded",
         )
         .execute(&pool)
         .await

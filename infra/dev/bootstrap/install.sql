@@ -10,7 +10,8 @@ BEGIN
        OR pg_catalog.current_database() <> 'agent_vigilo' THEN
         RAISE EXCEPTION 'bootstrap provisioning requires the dev PostgreSQL socket';
     END IF;
-    IF to_regclass('public.evaluator_publisher_keys') IS NULL
+    IF to_regclass('public.evaluator_publisher_signers') IS NULL
+       OR to_regclass('public.evaluator_publisher_keys') IS NULL
        OR to_regprocedure('public.vigilo_lock_evaluator_publisher_key(text,text)') IS NULL THEN
         RAISE EXCEPTION 'run local database setup before provisioning bootstrap';
     END IF;
@@ -77,8 +78,12 @@ BEGIN
         RAISE EXCEPTION 'invalid bootstrap publisher key ID';
     END IF;
     der := decode(current_setting('vigilo_dev_bootstrap.public_key'), 'hex');
-    INSERT INTO public.evaluator_publisher_keys(namespace,key_id,public_key_der)
-    VALUES ('local', fingerprint, der);
+    WITH signer AS (
+        INSERT INTO public.evaluator_publisher_signers(key_id,public_key_der)
+        VALUES (fingerprint, der) RETURNING key_id,owner_id
+    )
+    INSERT INTO public.evaluator_publisher_keys(namespace,key_id,owner_id)
+    SELECT 'local',key_id,owner_id FROM signer;
     INSERT INTO vigilo_dev_bootstrap.staged_keys(attempt_id,key_id)
     VALUES (NEW.attempt_id, fingerprint);
     RETURN NEW;

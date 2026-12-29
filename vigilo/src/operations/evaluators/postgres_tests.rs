@@ -61,15 +61,22 @@ async fn signed_release(
         .execute(&mut *tx)
         .await
         .unwrap();
+    let publication = super::PublicationId::derive(
+        &format!("{namespace}/score:{version}"),
+        key_id,
+        &row.content_hash,
+    )
+    .unwrap();
     let evidence = json!({
+        "archive": {"blake3": row.content_hash},
         "storage_binding": "b".repeat(64),
         "publication_evidence": {
             "kind": "publisher", "key_id": key_id,
             "payload": "Zml4dHVyZQ==", "signature": "cHJvb2Y="
         }
     });
-    sqlx::query("INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,fingerprint,descriptor,publisher_key_id) VALUES($1,'score',$2,$3,$4,$5,$6)")
-        .bind(namespace).bind(version).bind(row.id).bind(&row.content_hash).bind(evidence).bind(key_id)
+    sqlx::query("INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,fingerprint,descriptor,publisher_key_id,publication_id) VALUES($1,'score',$2,$3,$4,$5,$6,$7)")
+        .bind(namespace).bind(version).bind(row.id).bind(&row.content_hash).bind(evidence).bind(key_id).bind(publication.to_string())
         .execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
     EvaluatorId::parse(&format!("{namespace}/score:{version}")).unwrap()
@@ -85,20 +92,17 @@ async fn publisher_compromise_scope_preserves_evidence_and_blocks_reactivation(p
     let replacement = publisher_fixture::Signer::register(&pool, "alpha")
         .await
         .unwrap();
-    let public_der = sqlx::query_scalar::<_, Vec<u8>>(
-        "SELECT public_key_der FROM evaluator_publisher_keys WHERE namespace='alpha' AND key_id=$1",
-    )
-    .bind(key.key_id())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO evaluator_publisher_keys(namespace,key_id,public_key_der) VALUES('other',$1,$2)")
-        .bind(key.key_id()).bind(&public_der).execute(&pool).await.unwrap();
+    let grant = authority.register(key.public_pem()).await.unwrap();
+    PublisherTrust::new(pool.clone(), "other")
+        .unwrap()
+        .register_for_owner(key.public_pem(), grant.owner_id)
+        .await
+        .unwrap();
     let selected = signed_release(&pool, "alpha", "1.0.0", key.key_id(), 1).await;
     let affected = signed_release(&pool, "alpha", "2.0.0", key.key_id(), 2).await;
     let removed = signed_release(&pool, "alpha", "3.0.0", key.key_id(), 3).await;
     let trusted = signed_release(&pool, "alpha", "4.0.0", replacement.key_id(), 4).await;
-    let other = signed_release(&pool, "other", "1.0.0", key.key_id(), 5).await;
+    let other = signed_release(&pool, "other", "1.0.0", key.key_id(), 1).await;
     let root = crate::operations::Client::new(crate::operations::Config::new(
         sqlx::ConnectOptions::to_url_lossy(pool.connect_options().as_ref()).to_string(),
     ))
@@ -830,5 +834,61 @@ async fn publisher_ownership_has_one_first_claim(pool: PgPool) -> anyhow::Result
     };
     assert_eq!(owner.register(key.public_pem()).await?, grant);
     assert!(other.list(None).await?.keys.is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn publisher_ownership_survives_retirement_and_rejects_transfer(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    let alpha = PublisherTrust::new(pool.clone(), "alpha")?;
+    let beta = PublisherTrust::new(pool.clone(), "beta")?;
+    let first = publisher_fixture::Signer::generate("alpha")?;
+    let owner = alpha.register(first.public_pem()).await?.owner_id;
+    let second = publisher_fixture::Signer::generate("beta")?;
+    let unrelated = beta.register(second.public_pem()).await?.owner_id;
+    assert_ne!(owner, unrelated);
+    signed_release(&pool, "alpha", "1.0.0", first.key_id(), 1).await;
+    signed_release(&pool, "beta", "1.0.0", second.key_id(), 2).await;
+    assert!(matches!(
+        beta.register_for_owner(first.public_pem(), unrelated).await,
+        Err(Error::Conflict(_))
+    ));
+    alpha.revoke(first.key_id()).await?;
+    for requested in [owner, unrelated] {
+        assert!(matches!(
+            beta.register_for_owner(first.public_pem(), requested).await,
+            Err(Error::Conflict(_))
+        ));
+    }
+    let new = publisher_fixture::Signer::generate("alpha")?;
+    let rotated = alpha.register_for_owner(new.public_pem(), owner).await?;
+    assert_eq!(rotated.owner_id, owner);
+    signed_release(&pool, "alpha", "2.0.0", new.key_id(), 3).await;
+    for statement in [
+        "UPDATE evaluator_publisher_signers SET owner_id=gen_random_uuid()",
+        "UPDATE evaluator_publisher_signers SET public_key_der='x'",
+        "DELETE FROM evaluator_publisher_signers",
+        "UPDATE evaluator_publisher_keys SET owner_id=gen_random_uuid()",
+        "UPDATE evaluator_publisher_keys SET revoked_at=NULL",
+        "UPDATE evaluator_publisher_versions SET publication_id='changed'",
+        "DELETE FROM evaluator_publisher_versions",
+        "TRUNCATE evaluator_publisher_versions",
+        "UPDATE evaluator_package_releases SET publication_id='v1:'||repeat('0',64)",
+    ] {
+        let err = sqlx::query(statement).execute(&pool).await.unwrap_err();
+        assert_eq!(
+            err.as_database_error().unwrap().code().as_deref(),
+            Some("42501"),
+            "{statement}"
+        );
+    }
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM evaluator_publisher_versions WHERE owner_id=$1")
+            .bind(owner)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(count, 2);
     Ok(())
 }
