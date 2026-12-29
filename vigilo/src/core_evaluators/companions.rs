@@ -37,7 +37,7 @@ use crate::{
 const ROWS: usize = 65536;
 const WIDTH: usize = 17;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Pin {
     blake3: String,
@@ -48,7 +48,7 @@ impl Pin {
         format!("cases-{}", self.blake3)
     }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Assets {
     objects: Vec<Pin>,

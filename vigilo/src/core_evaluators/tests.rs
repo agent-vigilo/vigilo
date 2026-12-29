@@ -167,8 +167,8 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         wasm,
     };
     let invalid_digest = sqlx::query(
-        "INSERT INTO evaluator_official_manifests(digest,manifest,signature)
-         VALUES (repeat('0',96),decode('01','hex'),decode('01','hex'))",
+        "INSERT INTO evaluator_official_manifests(digest,manifest)
+         VALUES (repeat('0',96),decode('01','hex'))",
     )
     .execute(&pool)
     .await
@@ -404,8 +404,10 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .unwrap();
     assert!(matches!(
         publisher.publication_evidence(&newer_id).await.unwrap(),
-        Some(crate::operations::evaluators::PublicationEvidence::Official { archive_blake3, manifest_digest })
-            if archive_blake3 == newer_entry.archive_blake3
+        Some(crate::operations::evaluators::PublicationEvidence::Official { archive_blake3, manifest_digest, signer_id, publication_id })
+            if signer_id == trust.verify(&evidence.manifest,&evidence.signature).unwrap().to_string()
+                && publication_id == PublicationId::derive(&newer_id.to_string(),&signer_id,&archive_blake3).unwrap()
+                && archive_blake3 == newer_entry.archive_blake3
                 && manifest_digest == blake3::hash(&evidence.manifest).to_hex().as_str()
     ));
     trust
@@ -425,8 +427,19 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     let [first, second] = pinned.evaluators.as_slice() else {
         unreachable!()
     };
-    let failure = install_fixture(
-        &context,
+    let (catalog_trust, catalog_sign) = signing::fixture();
+    let install = async |catalog: &Catalog, archives: Vec<(&str, Option<Vec<u8>>)>| {
+        install_fixture(
+            &context,
+            catalog,
+            archives,
+            &catalog_trust,
+            &catalog_sign,
+            None,
+        )
+        .await
+    };
+    let failure = install(
         &pinned,
         vec![(&first.asset, Some(first_archive)), (&second.asset, None)],
     )
@@ -446,15 +459,31 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .execute(&pool)
         .await
         .unwrap();
+    // Resume with another directory key. Both versions first appeared in the
+    // original catalog, including the one this registry has not installed.
+    let (rotated, resign) = signing::fixture();
+    let overlap = rotated.with_rotation(&catalog_trust);
+    let mut later: Catalog =
+        serde_json::from_value(serde_json::to_value(&pinned).unwrap()).unwrap();
+    later.collection = "2026.10.30.1".into();
+    later.source_commit = "f".repeat(40);
+    let original_bytes = serde_json::to_vec(&pinned).unwrap();
+    let original_signature = catalog_sign(&original_bytes);
+    let original_signer = catalog_trust
+        .verify(&original_bytes, &original_signature)
+        .unwrap();
     let replay = install_fixture(
         &context,
-        &pinned,
+        &later,
         vec![(&second.asset, Some(other_archive))],
+        &overlap,
+        &resign,
+        Some((&pinned, original_signature)),
     )
     .await
     .unwrap();
     assert_eq!((replay.installed, replay.already_present), (1, 1));
-    let complete = install_fixture(&context, &pinned, vec![]).await.unwrap();
+    let complete = install(&pinned, vec![]).await.unwrap();
     assert_eq!((complete.installed, complete.already_present), (0, 2));
     // The fixture offered no companion responses during setup. The signed
     // index remains independently readable with a missing payload volume.
@@ -463,6 +492,44 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         second.name, second.version
     ))
     .unwrap();
+    let proof = publisher
+        .official_publication_manifest(&official)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(proof.manifest, original_bytes);
+    assert_eq!(
+        overlap.verify(&proof.manifest, &proof.signature).unwrap(),
+        original_signer
+    );
+    let expected = PublicationId::derive(
+        &official.to_string(),
+        &original_signer.to_string(),
+        &second.archive_blake3,
+    )
+    .unwrap();
+    assert!(
+        matches!(publisher.publication_evidence(&official).await.unwrap(),
+        Some(crate::operations::evaluators::PublicationEvidence::Official{signer_id,publication_id,..}) if signer_id==original_signer.to_string() && publication_id==expected)
+    );
+    let replayed = install_fixture(&context, &later, vec![], &overlap, &resign, None)
+        .await
+        .unwrap();
+    assert_eq!((replayed.installed, replayed.already_present), (0, 2));
+    assert!(
+        install_fixture(&context, &later, vec![], &rotated, &resign, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        publisher
+            .official_publication_manifest(&official)
+            .await
+            .unwrap()
+            .unwrap()
+            .signature,
+        proof.signature
+    );
     let volume = case_dir.join(format!("cases-{}", pins[1]["blake3"].as_str().unwrap()));
     let saved = std::fs::read(&volume).unwrap();
     std::fs::remove_file(&volume).unwrap();
@@ -506,10 +573,75 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         (3, 2),
         "the two entries in the pinned collection share a manifest"
     );
-    pinned.evaluators[0].archive_blake3 = "0".repeat(64);
-    let conflict = install_fixture(&context, &pinned, vec![])
+    let mut failures = Vec::new();
+    if install_fixture(&context, &pinned, vec![], &overlap, &resign, None)
         .await
-        .unwrap_err();
+        .is_ok()
+    {
+        failures.push("installer accepted a different signer for the original manifest");
+    }
+    let counter_signature = resign(&evidence.manifest);
+    let counter_signer = rotated
+        .verify(&evidence.manifest, &counter_signature)
+        .unwrap()
+        .to_string();
+    let manifest_digest = blake3::hash(&evidence.manifest).to_string();
+    // Another verified proof over the same immutable bytes must not change
+    // the exact signer or signature returned for an existing release.
+    sqlx::query("INSERT INTO evaluator_official_proofs(manifest_digest,signer_id,signature) VALUES($1,$2,$3)")
+        .bind(&manifest_digest).bind(&counter_signer).bind(&counter_signature).execute(&pool).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM evaluator_official_proofs WHERE manifest_digest=$1",
+    )
+    .bind(&manifest_digest)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 2);
+    for statement in [
+        "UPDATE evaluator_official_proofs SET signature='x'",
+        "DELETE FROM evaluator_official_proofs",
+        "UPDATE evaluator_package_releases SET official_signer_id=repeat('0',64) WHERE official_manifest_digest IS NOT NULL",
+    ] {
+        let error = sqlx::query(statement).execute(&pool).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("42501")
+        );
+    }
+    let rotated_receipt = Catalog::authenticate(
+        &rotated,
+        evidence.manifest.clone(),
+        resign(&evidence.manifest),
+        "2026.10.29.1",
+        MAX_ARCHIVE,
+    )
+    .unwrap()
+    .signed
+    .unwrap();
+    let package = publisher
+        .prepare_package(newer_archive.as_slice(), &cancel)
+        .await
+        .unwrap();
+    if publisher
+        .publish(package.with_official_manifest(rotated_receipt))
+        .await
+        .is_ok()
+    {
+        failures.push("registry accepted a different signer for identical manifest bytes");
+    }
+    let mut altered = serde_json::to_value(&later).unwrap();
+    altered["evaluators"][1]["cases"]["index"][0]["blake3"] = "0".repeat(64).into();
+    let altered: Catalog = serde_json::from_value(altered).unwrap();
+    if install_fixture(&context, &altered, vec![], &overlap, &resign, None)
+        .await
+        .is_ok()
+    {
+        failures.push("installer accepted changed companion commitments");
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    pinned.evaluators[0].archive_blake3 = "0".repeat(64);
+    let conflict = install(&pinned, vec![]).await.unwrap_err();
     assert!(format!("{conflict:#}").contains("lacks matching official publication evidence"));
     let newer_after: serde_json::Value =
         sqlx::query_scalar("SELECT to_jsonb(e) FROM evaluators e WHERE version = $1")
@@ -522,9 +654,7 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         "installing an older collection must preserve the newer row exactly"
     );
     pinned.evaluators[0].artifact_blake3 = "0".repeat(64);
-    let error = install_fixture(&context, &pinned, vec![])
-        .await
-        .unwrap_err();
+    let error = install(&pinned, vec![]).await.unwrap_err();
     assert!(format!("{error:#}").contains("conflicts with catalog"));
     let states: Vec<String> =
         sqlx::query_scalar("SELECT state::text FROM evaluators ORDER BY name, version")
@@ -570,10 +700,12 @@ async fn install_fixture(
     context: &Context,
     catalog: &Catalog,
     archives: Vec<(&str, Option<Vec<u8>>)>,
+    trust: &Trust,
+    sign: &impl Fn(&[u8]) -> Vec<u8>,
+    earlier: Option<(&Catalog, Vec<u8>)>,
 ) -> anyhow::Result<EvaluatorInstallation> {
     let bytes = serde_json::to_vec(catalog).unwrap();
     let digest = blake3::hash(&bytes).to_hex().to_string();
-    let (trust, sign) = signing::fixture();
     let signature = sign(&bytes);
     let mut assets = [
         serde_json::json!({"name":MANIFEST_NAME,"size":bytes.len()}),
@@ -606,14 +738,33 @@ async fn install_fixture(
         (false, MANIFEST_NAME, Some(bytes)),
         (false, SIGNATURE_NAME, Some(signature)),
     ]);
+    let mut listing = vec![release.clone()];
+    if let Some((prior, signature)) = earlier {
+        let bytes = serde_json::to_vec(prior).unwrap();
+        let mut metadata = release.clone();
+        metadata["tag_name"] = format!("evaluators/{}", prior.collection).into();
+        metadata["assets"][0]["size"] = bytes.len().into();
+        metadata["assets"][1]["size"] = signature.len().into();
+        listing.push(metadata);
+        responses.push_back((false, MANIFEST_NAME, Some(bytes)));
+        responses.push_back((false, SIGNATURE_NAME, Some(signature)));
+    }
+    let mut listed = false;
     responses.extend(archives.into_iter().map(|(name, data)| (false, name, data)));
     let result = install_from_source(
         context,
         Some(&catalog.collection),
         Some(&digest),
         Default::default(),
-        &trust,
+        trust,
         |url, api| {
+            if api && url.path().ends_with("/releases") {
+                assert!(!listed && listing.len() <= 2);
+                listed = true;
+                return std::future::ready(Ok(response_body(
+                    serde_json::to_vec(&listing).unwrap(),
+                )));
+            }
             let (expected_api, expected_name, data) =
                 responses.pop_front().expect("unexpected archive request");
             assert_eq!(api, expected_api);
@@ -923,4 +1074,67 @@ fn official_catalog_requires_stable_bounded_publication_references() {
             "accepted {version}"
         );
     }
+}
+
+#[tokio::test]
+async fn official_history_requires_one_trusted_consistent_origin() -> anyhow::Result<()> {
+    let (old, sign) = signing::fixture();
+    let (current, resign) = signing::fixture();
+    let overlap = current.with_rotation(&old);
+    let mut selected = catalog();
+    selected.collection = "2026.10.30.1".into();
+    let bytes = serde_json::to_vec(&selected)?;
+    let signature = resign(&bytes);
+    let resolve = async |trust: &Trust, prior: Catalog, duplicate: bool| {
+        let mut choice = Catalog::authenticate(
+            trust,
+            bytes.clone(),
+            signature.clone(),
+            &selected.collection,
+            MAX_ARCHIVE,
+        )?;
+        let prior_bytes = serde_json::to_vec(&prior)?;
+        let prior_signature = sign(&prior_bytes);
+        let first = release_json(&prior.collection);
+        let mut releases = vec![release_json(&selected.collection), first.clone()];
+        if duplicate {
+            releases.push(first);
+        }
+        let listing = serde_json::to_vec(&releases)?;
+        let mut replies = std::collections::VecDeque::from([listing, prior_bytes, prior_signature]);
+        let mut fetch = |_: reqwest::Url, _: bool| {
+            std::future::ready(Ok(response_body(
+                replies.pop_front().expect("unexpected history request"),
+            )))
+        };
+        history::plan(&mut choice, &HashMap::new(), trust, &mut fetch).await
+    };
+    let mut groups = resolve(&overlap, catalog(), false).await?;
+    assert_eq!(groups.len(), 1);
+    let proof = groups.pop().unwrap().proof.load(&overlap).await?;
+    assert_eq!(proof.signed.manifest, serde_json::to_vec(&catalog())?);
+    assert_eq!(
+        proof.signer,
+        old.verify(&proof.signed.manifest, &proof.signed.signature)?
+    );
+    assert!(resolve(&current, catalog(), false).await.is_err());
+    assert!(resolve(&overlap, catalog(), true).await.is_err());
+    let mut changed = catalog();
+    changed.evaluators[0].artifact_blake3 = "d".repeat(64);
+    assert!(resolve(&overlap, changed, false).await.is_err());
+    let mut missing = Catalog::authenticate(
+        &overlap,
+        bytes,
+        signature,
+        &selected.collection,
+        MAX_ARCHIVE,
+    )?;
+    assert!(
+        history::plan(&mut missing, &HashMap::new(), &overlap, &mut |_, _| {
+            std::future::ready(Ok(response_body(b"[]".to_vec())))
+        })
+        .await
+        .is_err()
+    );
+    Ok(())
 }

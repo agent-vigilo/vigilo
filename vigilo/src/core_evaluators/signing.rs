@@ -46,6 +46,11 @@ struct Header<'a> {
 }
 
 impl Trust {
+    #[cfg(test)]
+    pub(super) fn with_rotation(&self, other: &Self) -> Self {
+        Self(self.0.iter().chain(&other.0).cloned().collect())
+    }
+
     pub(super) fn bundled() -> anyhow::Result<Self> {
         Self::from_pem(PUBLIC_KEYS)
     }

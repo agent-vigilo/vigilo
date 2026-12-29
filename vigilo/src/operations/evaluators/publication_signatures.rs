@@ -96,6 +96,10 @@ pub enum PublicationEvidence {
         signature: String,
     },
     Official {
+        /// Fingerprint of the trusted signer of the original version.
+        signer_id: String,
+        /// Portable identity derived from the verified original statement.
+        publication_id: PublicationId,
         /// BLAKE3-256 digest of the exact signed manifest bytes.
         manifest_digest: String,
         /// BLAKE3-256 digest of the exact archive from the signed manifest.
@@ -186,7 +190,10 @@ impl VerifiedPublication {
 #[serde(rename_all = "snake_case")]
 pub(super) enum Origin {
     Publisher(String),
-    Official(String),
+    Official {
+        manifest_digest: String,
+        signer_id: String,
+    },
 }
 
 /// Read only through the visible release. A retained signer authenticates
@@ -197,13 +204,17 @@ pub(super) struct RetainedOrigin {
     signer_der: Option<Vec<u8>>,
     publication_id: Option<String>,
     official_manifest_digest: Option<String>,
+    official_signer_id: Option<String>,
 }
 
 impl Authorization {
     pub(super) fn origin(&self) -> Origin {
         match self {
             Self::Publisher(proof) => Origin::Publisher(proof.key_id.clone()),
-            Self::Official(manifest) => Origin::Official(manifest.proof().0.into()),
+            Self::Official(manifest) => Origin::Official {
+                manifest_digest: manifest.proof().0.into(),
+                signer_id: manifest.signer_id(),
+            },
         }
     }
 
@@ -228,10 +239,13 @@ impl Authorization {
                 }
             }
             Self::Official(manifest) => {
-                if retained.official_manifest_digest.as_deref() != Some(manifest.proof().0) {
+                let pin = manifest.publication_id(&reference, archive)?;
+                if retained.official_manifest_digest.as_deref() != Some(manifest.proof().0)
+                    || retained.official_signer_id != Some(manifest.signer_id())
+                    || retained.publication_id != Some(pin.to_string())
+                {
                     return Err(conflict().into());
                 }
-                manifest.publication_id(&reference, archive)?;
             }
         }
         Ok(())
@@ -261,19 +275,27 @@ impl Authorization {
             Self::Official(manifest) => {
                 let id = manifest.publication_id(&reference, archive)?;
                 let (digest, signed) = manifest.proof();
+                let signer_id = manifest.signer_id();
                 sqlx::query(
-                    "INSERT INTO evaluator_official_manifests (digest,manifest,signature)
-                             VALUES ($1,$2,$3) ON CONFLICT (digest) DO NOTHING",
+                    "WITH body AS (
+                        INSERT INTO evaluator_official_manifests (digest,manifest)
+                        VALUES ($1,$2) ON CONFLICT (digest) DO NOTHING
+                     )
+                     INSERT INTO evaluator_official_proofs (manifest_digest,signer_id,signature)
+                     VALUES ($1,$4,$3) ON CONFLICT (manifest_digest,signer_id) DO NOTHING",
                 )
                 .bind(digest)
                 .bind(&signed.manifest)
                 .bind(&signed.signature)
+                .bind(&signer_id)
                 .execute(connection)
                 .await?;
                 Ok(VerifiedPublication {
                     id,
                     reference,
                     evidence: PublicationEvidence::Official {
+                        signer_id,
+                        publication_id: id,
                         manifest_digest: digest.to_owned(),
                         archive_blake3: archive_blake3.into(),
                     },
@@ -316,9 +338,11 @@ impl EvaluatorClient {
         bounded(async {
             let mut connection = self.connection().await?;
             let manifest: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
-                "SELECT m.manifest,m.signature FROM evaluator_package_releases r
+                "SELECT m.manifest,p.signature FROM evaluator_package_releases r
                  JOIN evaluators e ON e.id=r.attempt_id
                  JOIN evaluator_official_manifests m ON m.digest=r.official_manifest_digest
+                 JOIN evaluator_official_proofs p ON (p.manifest_digest,p.signer_id) =
+                     (r.official_manifest_digest,r.official_signer_id)
                  WHERE r.namespace=$1 AND r.name=$2 AND r.version=$3 AND e.state <> 'removed'",
             )
             .bind(id.namespace())

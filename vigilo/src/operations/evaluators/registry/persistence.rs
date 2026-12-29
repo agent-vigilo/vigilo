@@ -23,7 +23,7 @@ impl PackageRegistry {
             static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
                 format!("SELECT r.fingerprint, CASE WHEN r.fingerprint = $4 AND e.state <> 'removed'
                            THEN r.descriptor || jsonb_build_object('evaluator', {}, 'fingerprint', r.fingerprint) END AS release,
-                           r.publisher_key_id, r.publication_id, r.official_manifest_digest,
+                           r.publisher_key_id, r.publication_id, r.official_manifest_digest, r.official_signer_id,
                            vigilo_evaluator_signer_der(r.publisher_key_id) AS signer_der
                            FROM evaluator_package_releases r JOIN evaluators e ON e.id = r.attempt_id
                           WHERE r.namespace = $1 AND r.name = $2 AND r.version = $3", db::DESCRIPTOR)
@@ -92,14 +92,14 @@ impl PackageRegistry {
                 "{}/{}:{}", release.evaluator.namespace, release.evaluator.name, release.evaluator.version
             ))?, &release.archive.blake3).await?;
             let evidence = verified.evidence();
-            let (publisher_key, manifest) = match evidence {
-                PublicationEvidence::Publisher { key_id, .. } => (Some(key_id), None),
-                PublicationEvidence::Official { manifest_digest, .. } => (None, Some(manifest_digest)),
+            let (publisher_key, manifest, official_signer) = match evidence {
+                PublicationEvidence::Publisher { key_id, .. } => (Some(key_id), None, None),
+                PublicationEvidence::Official { manifest_digest, signer_id, .. } => (None, Some(manifest_digest), Some(signer_id)),
             };
             let inserted = sqlx::query(
                 "INSERT INTO evaluator_package_releases
-                   (namespace, name, version, attempt_id, tenant_id, fingerprint, descriptor, publisher_key_id, official_manifest_digest,suite,publication_id)
-                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9,$11,$12 WHERE clock_timestamp() < to_timestamp($10::bigint)
+                   (namespace, name, version, attempt_id, tenant_id, fingerprint, descriptor, publisher_key_id, official_manifest_digest,suite,publication_id,official_signer_id)
+                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9,$11,$12,$13 WHERE clock_timestamp() < to_timestamp($10::bigint)
                  ON CONFLICT (namespace, name, version) DO NOTHING",
             )
             .bind(&release.evaluator.namespace)
@@ -118,7 +118,8 @@ impl PackageRegistry {
             .bind(publisher_key)
             .bind(manifest)
             .bind(publish_before).bind(suite.map(Json))
-            .bind(publisher_key.map(|_| verified.id().to_string()))
+            .bind(verified.id().to_string())
+            .bind(official_signer)
             .execute(&mut *tx)
             .await.map_err(|err| {
                 if err.as_database_error().is_some_and(|db| db.code().as_deref() == Some("VGP01")) {

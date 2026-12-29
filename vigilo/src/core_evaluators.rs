@@ -42,6 +42,7 @@ use crate::{
 
 mod companions;
 pub(crate) use companions::Companions;
+mod history;
 mod http;
 mod signing;
 use http::response;
@@ -106,9 +107,11 @@ struct Catalog {
     evaluators: Vec<Entry>,
     #[serde(skip)]
     signed: Option<Arc<VerifiedOfficialManifest>>,
+    #[serde(skip)]
+    earlier: Option<Vec<Release>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(serde::Serialize))]
 struct Entry {
@@ -144,6 +147,10 @@ pub(crate) struct VerifiedOfficialManifest {
 }
 
 impl VerifiedOfficialManifest {
+    pub(crate) fn signer_id(&self) -> String {
+        self.signer.to_string()
+    }
+
     pub(crate) fn proof(&self) -> (&str, &SignedOfficialManifest) {
         (&self.digest, &self.signed)
     }
@@ -174,9 +181,25 @@ impl Catalog {
         collection: &str,
         archive_bytes: u64,
     ) -> anyhow::Result<Self> {
+        Self::authenticate_body(trust, bytes, signature, Some(collection), archive_bytes)
+    }
+
+    fn authenticate_body(
+        trust: &Trust,
+        bytes: Vec<u8>,
+        signature: Vec<u8>,
+        collection: Option<&str>,
+        archive_bytes: u64,
+    ) -> anyhow::Result<Self> {
+        ensure!(
+            bytes.len() as u64 <= MAX_CATALOG && signature.len() as u64 <= MAX_SIGNATURE_BYTES,
+            "official proof exceeds limits"
+        );
         let signer = trust.verify(&bytes, &signature)?;
         let mut catalog: Self = serde_json::from_slice(&bytes)?;
-        let archives = catalog.validate(collection, archive_bytes)?;
+        collection_key(&catalog.collection)?;
+        let archives =
+            catalog.validate(collection.unwrap_or(&catalog.collection), archive_bytes)?;
         catalog.signed = Some(Arc::new(VerifiedOfficialManifest {
             digest: blake3::hash(&bytes).to_string(),
             signed: SignedOfficialManifest {
@@ -312,7 +335,78 @@ fn collection_releases(releases: Vec<Release>) -> anyhow::Result<Vec<Release>> {
         }
     }
     candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+    ensure!(
+        candidates.windows(2).all(|pair| pair[0].0 != pair[1].0),
+        "duplicate official collection"
+    );
     Ok(candidates.into_iter().map(|(_, release)| release).collect())
+}
+
+async fn list_releases<F, Fut>(fetch: &mut F) -> anyhow::Result<Vec<Release>>
+where
+    F: FnMut(reqwest::Url, bool) -> Fut,
+    Fut: Future<Output = anyhow::Result<reqwest::Response>>,
+{
+    let mut releases = Vec::new();
+    for page in 1..=MAX_RELEASES {
+        let url = format!("{API}/releases?per_page=100&page={page}").parse()?;
+        let batch: Vec<Release> = bounded_json(fetch(url, true).await?, 16 * 1024 * 1024).await?;
+        let finished = batch.len() < 100;
+        releases.extend(batch);
+        if finished {
+            break;
+        }
+        ensure!(page < MAX_RELEASES, "release discovery limit reached");
+    }
+
+    Ok(releases)
+}
+
+async fn read_catalog<F, Fut>(
+    release: &Release,
+    catalog_blake3: Option<&str>,
+    archive_bytes: u64,
+    trust: &Trust,
+    fetch: &mut F,
+) -> anyhow::Result<Catalog>
+where
+    F: FnMut(reqwest::Url, bool) -> Fut,
+    Fut: Future<Output = anyhow::Result<reqwest::Response>>,
+{
+    let collection = release
+        .tag_name
+        .strip_prefix("evaluators/")
+        .context("invalid evaluator tag")?;
+    let manifest_size = asset_size(release, MANIFEST_NAME, MAX_CATALOG)?;
+    let signature_size = asset_size(release, SIGNATURE_NAME, MAX_SIGNATURE_BYTES)?;
+    let bytes = bounded_bytes(
+        fetch(asset_url(collection, MANIFEST_NAME)?, false).await?,
+        manifest_size,
+    )
+    .await?;
+    if let Some(expected) = catalog_blake3 {
+        ensure!(
+            blake3::hash(&bytes).to_hex().as_str() == expected,
+            "catalog BLAKE3-256 does not match pin"
+        );
+    }
+    let signature = bounded_bytes(
+        fetch(asset_url(collection, SIGNATURE_NAME)?, false).await?,
+        signature_size,
+    )
+    .await?;
+    let catalog = Catalog::authenticate(trust, bytes, signature, collection, archive_bytes)?;
+    for entry in &catalog.evaluators {
+        if let Some(cases) = &entry.cases {
+            cases.check_release(release)?;
+        }
+        ensure!(
+            asset_size(release, &entry.asset, archive_bytes)? == entry.size_bytes,
+            "catalog archive has a different size"
+        );
+    }
+
+    Ok(catalog)
 }
 
 /// Resolves release metadata independently of transport so selection stays testable offline.
@@ -336,24 +430,10 @@ where
             .push(&format!("evaluators/{pin}"));
         vec![bounded_json(fetch(url, true).await?, MAX_CATALOG).await?]
     } else {
-        let mut releases = Vec::new();
-        for page in 1..=MAX_RELEASES {
-            let url = format!("{API}/releases?per_page=100&page={page}").parse()?;
-            let batch: Vec<Release> =
-                bounded_json(fetch(url, true).await?, 16 * 1024 * 1024).await?;
-            let finished = batch.len() < 100;
-            releases.extend(batch);
-            if finished {
-                break;
-            }
-            ensure!(
-                page < MAX_RELEASES,
-                "release discovery limit reached; pin --evaluators"
-            );
-        }
-        releases
+        list_releases(&mut fetch).await?
     };
-    for release in collection_releases(releases)? {
+    let mut candidates = collection_releases(releases)?.into_iter();
+    while let Some(release) = candidates.next() {
         let collection = release.tag_name.strip_prefix("evaluators/").unwrap();
         ensure!(
             pin.is_none_or(|pin| pin == collection),
@@ -372,35 +452,12 @@ where
             );
             continue;
         }
-        let manifest_size = asset_size(&release, MANIFEST_NAME, MAX_CATALOG)?;
-        let signature_size = asset_size(&release, SIGNATURE_NAME, MAX_SIGNATURE_BYTES)?;
-        let bytes = bounded_bytes(
-            fetch(asset_url(collection, MANIFEST_NAME)?, false).await?,
-            manifest_size,
-        )
-        .await?;
-        if let Some(expected) = catalog_blake3 {
-            ensure!(
-                blake3::hash(&bytes).to_hex().as_str() == expected,
-                "catalog BLAKE3-256 does not match pin"
-            );
-        }
-        let signature = bounded_bytes(
-            fetch(asset_url(collection, SIGNATURE_NAME)?, false).await?,
-            signature_size,
-        )
-        .await?;
-        let catalog = Catalog::authenticate(trust, bytes, signature, collection, archive_bytes)?;
-        for entry in &catalog.evaluators {
-            if let Some(cases) = &entry.cases {
-                cases.check_release(&release)?;
-            }
-            ensure!(
-                asset_size(&release, &entry.asset, archive_bytes)? == entry.size_bytes,
-                "catalog archive has a different size"
-            );
-        }
+        let mut catalog =
+            read_catalog(&release, catalog_blake3, archive_bytes, trust, &mut fetch).await?;
         if catalog.compatible()? {
+            if pin.is_none() {
+                catalog.earlier = Some(candidates.collect());
+            }
             return Ok(catalog);
         }
         ensure!(
@@ -466,10 +523,8 @@ where
     F: FnMut(reqwest::Url, bool) -> Fut,
     Fut: Future<Output = anyhow::Result<reqwest::Response>>,
 {
-    let catalog = discover(pin, catalog_blake3, limits.archive_bytes, trust, &mut fetch).await?;
-    let signed = catalog
-        .signed
-        .context("official evaluator catalog has no verified signature")?;
+    let mut catalog =
+        discover(pin, catalog_blake3, limits.archive_bytes, trust, &mut fetch).await?;
     info!(collection = %catalog.collection, "installing official core evaluators");
     let db = context.dbr().await?.control().await?;
     let identities = catalog
@@ -484,30 +539,13 @@ where
         })
         .collect::<Vec<_>>();
     // One indexed metadata read handles replays without loading stored Wasm.
-    let mut existing: HashMap<_, _> =
-        select_evaluator_runtime_metadata_by_identities(db, &identities)
-            .await?
-            .into_iter()
-            .map(|row| (row.name.clone(), row))
-            .collect();
-    let mut official_archives = HashMap::new();
-    if !existing.is_empty() {
-        let ids: Vec<_> = existing.values().map(|row| row.id).collect();
-        official_archives.extend(
-            sqlx::query_as::<_, (uuid::Uuid, Option<String>)>(
-                "SELECT attempt_id, descriptor->'publication_evidence'->>'archive_blake3'
-                   FROM evaluator_package_releases
-                  WHERE attempt_id = ANY($1) AND official_manifest_digest IS NOT NULL",
-            )
-            .bind(ids)
-            .fetch_all(db)
-            .await?,
-        );
-    }
+    let existing = select_evaluator_runtime_metadata_by_identities(db, &identities).await?;
+    let installed = history::verify_installed_proofs(db, &catalog, &existing, trust).await?;
+    let batches = history::plan(&mut catalog, &installed, trust, &mut fetch).await?;
     let mut outcome = EvaluatorInstallation {
         collection: catalog.collection,
         installed: 0,
-        already_present: 0,
+        already_present: installed.len(),
     };
     let publisher = crate::operations::evaluators::EvaluatorClient::operator_with_limits(
         context.clone(),
@@ -515,28 +553,31 @@ where
         limits,
     )
     .await?;
-    for entry in catalog.evaluators {
-        let installed = async {
-            if let Some(row) = existing.remove(&entry.name) {
-                verify_installed(&row, &entry)?;
-                ensure!(
-                    official_archives.get(&row.id).and_then(Option::as_ref) == Some(&entry.archive_blake3),
-                    "installed evaluator lacks matching official publication evidence"
-                );
-                info!(name = %entry.name, version = %entry.version, "core evaluator already installed");
-                return Ok(false);
+    for batch in batches {
+        let signed = batch.proof.load(trust).await?;
+        for index in batch.entries {
+            let entry = &catalog.evaluators[index];
+            let installed = async {
+                let path = tempfile::Builder::new()
+                    .suffix(".tar.gz")
+                    .tempfile()?
+                    .into_temp_path();
+                let response = fetch(asset_url(&outcome.collection, &entry.asset)?, false).await?;
+                download(response, &path, entry).await?;
+                publish_archive(&publisher, path, entry, signed.clone()).await
             }
-            let path = tempfile::Builder::new().suffix(".tar.gz").tempfile()?.into_temp_path();
-            let response = fetch(asset_url(&outcome.collection, &entry.asset)?, false).await?;
-            download(response, &path, &entry).await?;
-            publish_archive(&publisher, path, &entry, signed.clone()).await
-        }
-        .await
-        .with_context(|| format!("install vigilo/{}:{} from {}", entry.name, entry.version, outcome.collection))?;
-        if installed {
-            outcome.installed += 1;
-        } else {
-            outcome.already_present += 1;
+            .await
+            .with_context(|| {
+                format!(
+                    "install vigilo/{}:{} from {}",
+                    entry.name, entry.version, outcome.collection
+                )
+            })?;
+            if installed {
+                outcome.installed += 1;
+            } else {
+                outcome.already_present += 1;
+            }
         }
     }
     info!(collection = %outcome.collection, "core evaluator collection installed");
@@ -596,21 +637,6 @@ async fn publish_archive(
     let publication = publisher
         .publish(package.with_official_manifest(signed))
         .await?;
-    if publication.reused {
-        use crate::operations::evaluators::{
-            EvaluatorId,
-            PublicationEvidence,
-        };
-        let id = EvaluatorId::parse(&format!("vigilo/{}:{}", entry.name, entry.version))?;
-        ensure!(
-            matches!(
-                publisher.publication_evidence(&id).await?,
-                Some(PublicationEvidence::Official { archive_blake3, .. })
-                    if archive_blake3 == entry.archive_blake3
-            ),
-            "installed evaluator lacks matching official publication evidence"
-        );
-    }
     Ok(!publication.reused)
 }
 

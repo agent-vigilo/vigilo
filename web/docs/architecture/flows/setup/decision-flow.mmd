@@ -10,15 +10,19 @@ flowchart TD
     Select --> Valid{Catalog trusted, assets present and ABI supported?}
     Valid -->|No| Fail
     Valid -->|Yes| Load[Batch read evaluator metadata and official signature evidence]
-    Load --> Next{More evaluators?}
+    Load --> Proofs{Original signatures, pins, entries and ABI verified?}
+    Proofs -->|No| Fail
+    Proofs -->|Yes| Missing{Missing versions?}
+    Missing -->|No| Done
+    Missing -->|Yes| History[Authenticate earlier catalogs oldest first]
+    History --> Origins{Unambiguous original versions?}
+    Origins -->|No| Fail
+    Origins -->|Yes| Next{More missing versions?}
     Next -->|No| Done
-    Next -->|Yes| Existing{Installed version?}
-    Existing -->|Archive evidence and ABI match| Next
-    Existing -->|Evidence or ABI mismatch| Fail
-    Existing -->|Absent| Download[Bounded download and BLAKE3 verification]
+    Next -->|Yes| Download[Bounded download and BLAKE3 verification]
     Download --> Verify{Package and host ABI match catalog?}
     Verify -->|No| Fail
-    Verify -->|Yes| Publish[Insert missing version with signed manifest evidence]
+    Verify -->|Yes| Publish[Insert missing version with original proof and publication ID]
     Publish --> Next
     Download -. Request or integrity failure .-> Fail
     Publish -. Database failure .-> Fail

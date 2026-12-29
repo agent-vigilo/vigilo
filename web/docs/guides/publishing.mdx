@@ -366,7 +366,9 @@ Downloads are sequential and streamed into temporary files. Catalogs are limited
 to 4 MiB. The release has a total budget of 1,000 assets including archives,
 case assets, the catalog, signature, license and checksums. Setup enforces the same
 [package limits](#package-limits) as local publishing. Discovery scans
-at most 1,000 GitHub releases; pin a collection if that limit is reached. HTTP
+up to ten pages of 100 GitHub releases. Setup stops if the listing cannot
+establish the end of history within that bound. A pin selects a collection
+directly. Installing missing versions still requires the release listing. HTTP
 requests have a 10-second connection timeout and a 120-second total timeout.
 Set `VIGILO_GITHUB_TOKEN` when authenticated GitHub API requests are needed to
 avoid anonymous rate limits; it is not sent to archive downloads.
@@ -383,7 +385,16 @@ release into a single directory. Set
 to that directory. Vigilo verifies each required file on use. Restore a
 missing or corrupt file from the same release and retry the import.
 
-Matching installed versions are skipped without downloading their archives.
+Setup uses the earliest authenticated catalog entry for each version to
+identify its original signing key. Later collections can use a replacement
+key while retaining the same version, archive and companion commitments.
+Keep the original verification keys trusted. Missing or untrusted proofs,
+duplicate collection IDs, version regressions and changed entries stop
+installation. Independent catalog signatures cannot prove that the external
+release listing includes every historical release.
+
+Setup verifies installed versions against their retained original signatures
+and publication IDs without downloading their archives.
 Conflicting content fails; old versions and operator-set lifecycle states are
 preserved. Selecting an older collection adds its missing evaluator versions;
 it does not remove newer versions or switch profiles to older evaluators.

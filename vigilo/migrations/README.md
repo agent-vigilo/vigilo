@@ -45,6 +45,12 @@ placement owns.
 | 0061 | Single-writer cell Wasm staging and recovery |
 | 0062 | Permanent publisher signing keys, namespace grants and owner version bindings |
 | 0063 | Restricted public key lookup for evaluator publication replay |
+| 0064 | Immutable official signer proofs and release publication IDs |
+
+Official installation writes manifest bodies to `evaluator_official_manifests`
+and detached signatures to `evaluator_official_proofs`. Grant read access to
+both tables to roles serving official proofs. Restrict inserts to the trusted
+installer. A release references one exact manifest digest and signer pair.
 
 The registry operator manages `evaluator_publisher_signers` and namespace
 grants in `evaluator_publisher_keys`. Keep both signer material and

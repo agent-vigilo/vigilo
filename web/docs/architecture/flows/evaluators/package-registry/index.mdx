@@ -157,8 +157,11 @@ at commit. The publication window is one hour.
 
 `EvaluatorClient::publication_evidence` reads the evidence for a visible
 evaluator version. `official_publication_manifest` returns the exact manifest
-and detached signature for a visible official version. A role serving this
-second operation needs read access to `evaluator_official_manifests`.
+and detached signature for the original signer of a visible official version.
+Official evidence includes the original signer fingerprint and publication ID.
+The registry stores each manifest body once and keeps the first detached
+signature for each digest and signer pair. A role serving this operation needs
+read access to `evaluator_official_manifests` and `evaluator_official_proofs`.
 
 <Mermaid value={publishFlow} />
 

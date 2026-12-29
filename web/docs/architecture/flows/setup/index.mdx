@@ -33,11 +33,19 @@ run submission, and execution.
   metadata endpoint and accepts an explicit optional GitHub token. A pin
   mismatch or an invalid ML-DSA-87 signature fails before registry access.
 
-Installation preserves completed work on failure. Batched lookups check
-installed versions and their official signature evidence without downloading
-their Wasm artifacts. Setup skips versions whose signed archive BLAKE3 digest and ABI
-match the collection. Publication records each signed manifest under the BLAKE3-256
-digest of its exact bytes and links the official versions it authorizes. Pinning an older collection
+Installation preserves completed work on failure. Batched lookups stream each
+distinct installed proof once. Setup verifies its original signature against
+the bundled keys, recomputes the publication ID and compares the exact entry,
+archive size, digests, ABI and companion pins to the selected collection.
+
+For missing versions, setup verifies earlier signed catalogs in collection
+order before downloading archives. The earliest authenticated matching entry
+supplies the original signer and proof. Temporary files hold distinct historical
+manifests needed for installation. A new collection signature can authorize
+selection without replacing the original proof. Conflicting entries, duplicate
+collection identities and unverifiable history stop installation.
+
+Pinning an older collection
 adds missing versions while retaining newer ones; using an older evaluator
 requires an explicit profile reference change. There is no transaction across
 a whole collection. Temporary downloads are cleaned up on success and failure.

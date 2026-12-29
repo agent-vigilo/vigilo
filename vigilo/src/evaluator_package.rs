@@ -87,7 +87,7 @@ struct Artifact {
     blake3: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Wit {
     pub(crate) package: String,
