@@ -1,93 +1,69 @@
 # Evaluator publication ID v1 conformance vectors
 
-[Machine-readable vectors](vectors.json) · [Archive fixture](../evaluator-companions/README.md)
+[Machine-readable vectors](vectors.json) · [Companion example](../evaluator-companions/README.md)
 
-A publication ID identifies the original signing key, package name, package
-version and exact compressed archive. It accompanies the fully qualified
-evaluator reference. It carries no authorization or lifecycle state.
+The publication ID identifies a verified package. The same logical package
+has the same ID across namespaces, signers and tar or gzip layouts. The
+ID confers no authority. Verify the signature over the exact archive
+commitment and signed reference separately. Recompression requires a new
+signature.
 
 ## Encoding
 
-Use the following fields in order, without padding, separators or a final
-newline. All lengths count bytes. Encode each length as an unsigned 16-bit
-big-endian integer. Hash the binary fields directly.
+Hash the following frame once with BLAKE3 derive-key mode and the exact ASCII
+context `vigilo evaluator package fingerprint v1` without a terminator.
+Render the 32 output bytes as 64 lowercase hex digits prefixed with `v1:`.
+The context is a constant. There is no second package digest in the frame.
 
-| Field | Encoding |
+Use the validated, typed TOML manifest. All integers are big-endian.
+A string is a u32 byte length followed by exact UTF-8, without normalization.
+A digest is 32 raw bytes decoded from 64 lowercase hex digits. An optional
+value starts with byte 00 for absence or 01 followed by the value for presence.
+Lists start with a u32 count followed by elements in declared order.
+Maps start with a u32 count followed by string keys and their values in
+unsigned UTF-8 key order. Missing tags, metadata and files are empty.
+Concatenate these fields without padding or separators.
+
+| Order | Fields |
 | --- | --- |
-| Format | One byte `01` in hex |
-| Original signing key | 32 raw bytes, BLAKE3-256 of the original ML-DSA-87 public key's canonical SubjectPublicKeyInfo DER |
-| Name | Two-byte length followed by the exact package name in ASCII |
-| Version | Two-byte length followed by the exact semantic version in ASCII |
-| Archive | 32 raw bytes, BLAKE3-256 of the complete compressed archive |
+| 1 | Byte 01, format string |
+| 2 | Name string, exact version string including build, optional description string, list of tag strings, map of metadata values |
+| 3 | Artifact path string, verified Wasm digest |
+| 4 | WIT package, world, interface and version strings, contract digest |
+| 5 | Map of file paths to verified digests |
+| 6 | Optional cases summary containing u64 inventory bytes, inventory digest, u64 root bytes, root digest, list of task type strings, list of collections |
 
-Apply **BLAKE3 derive-key mode** to this byte sequence with the exact
-UTF-8 context `vigilo evaluator publication id` and 32 output bytes.
-The context excludes the backticks and any terminator. The canonical text
-is `v1:` followed by 64 lowercase hexadecimal digits. The prefix specifies
-the encoding version. It is outside the hashed bytes. Unknown versions,
-malformed pins and mismatches fail closed.
+Each collection contains a name string, optional description string, u32
+file count, u32 case count and list of u32 task indexes.
 
-For the first example, the two length fields are `0006` and `0005`.
-The 80-byte encoding produces
-`v1:07226bcee4a55e2e080011ca96484ca918cc24cd595fb9e239a415884699ed06`.
+Each metadata value begins with a one-byte hexadecimal tag.
 
-## Input validation
+| Tag | Payload |
+| --- | --- |
+| 01 | String |
+| 02 | Boolean byte 00 or 01 |
+| 03 | Two's complement i64 |
+| 04 | IEEE 754 binary64 preserving signed zero, with every NaN encoded as 7ff8000000000000 |
+| 05 | List of tagged values |
+| 06 | Map of tagged values |
+| 07 | Local date as u16 year, month byte, day byte |
+| 08 | Local time as hour, minute and second bytes, then u32 nanoseconds |
+| 09 | Local date and time payloads without inner tags |
+| 0a | Local date and time payloads followed by signed i16 offset minutes, with Z encoded as zero |
 
-- Preserve the exact signed reference `<namespace>/<name>:<version>` up to
-  4,096 bytes. A namespace has 1–128 ASCII letters, digits, dots, hyphens
-  or underscores. A package name has one or more ASCII letters, digits,
-  hyphens or underscores. The namespace stays in the signed evidence.
-- Apply the package's SemVer grammar. Major, minor and patch are unsigned
-  64-bit integers. Preserve the original spelling, including case, prerelease
-  identifiers and build metadata. Do not trim, normalize, discard build
-  metadata or convert through a floating-point representation. Official
-  releases additionally require stable three-part versions.
-- The encoded length is 69 plus the combined name and version lengths,
-  at most 4,162 bytes for a valid reference. Reject ambiguous boundaries,
-  malformed lengths, missing bytes or trailing data. The JSON digest fields
-  each contain 64 lowercase hex digits. Decode each once before framing.
-- Obtain the name and version from the verified package and require agreement
-  with the original signed reference. Recompute the key fingerprint and
-  archive digest locally. Recompute the ID on import and compare it with
-  the expected pin. A name lookup cannot repair a mismatch.
+## Checking implementations
 
-## Proofs and continuity
+For each valid row, parse `manifest` as TOML. Use the top-level `wasm_hex`
+unless the row overrides it. Files contain exact UTF-8 text. The companion
+row uses the linked example. Check both the complete `encoded_hex` frame
+and the resulting `publication_id`. JSON formatting is irrelevant.
 
-For publisher signatures, verify the existing signed publication statement
-with its original reference. For official releases, verify the original
-detached JWS and locate the unique matching signed entry. In each case use
-the public key that verified the original publication. Check trust, publisher
-ownership, authorization, archive bytes and manifest separately. Offline
-derivation alone establishes no right to install or execute a publication.
+Four pairs intentionally have identical IDs. They cover implicit defaults,
+map order, NaN sign and equivalent UTC offsets. The boundary names and
+versions would collide under naive concatenation. The longest name forms
+a 4096-byte reference with a one-byte namespace.
 
-A namespace alias, local database UUID, repeated signature or newly signed
-directory leaves the original ID unchanged. Each alias still needs its own
-authorization. Rotation preserves the original publication and evidence.
-New versions signed by a replacement key use that key. A different signer
-claiming an existing release cannot supersede the original proof by deriving
-a new ID. The logical package fingerprint and Wasm digest remain separate.
-
-## Running the vectors
-
-```sh
-cargo test --locked --offline -p vigilo --test evaluator_publication_id
-```
-
-The JSON file is a container. Its formatting and line endings have no
-effect. For each `valid` row, compare both `encoded_hex` and `publication_id`.
-The two key fingerprints are synthetic byte patterns. These encoding cases
-do not represent authorized releases. The Rust test also generates two
-disposable keys and verifies real signatures locally.
-
-`archive_hex` contains the compressed [companion example](../evaluator-companions/README.md).
-The archive digest matches its [original statement](../evaluator-companions/publication.txt).
-For `changed-gzip-mtime`, replace byte 4 (zero-based) with `01`. Both
-archives expand to the same tar bytes. The pair `boundary-a` and
-`boundary-b` would collide under simple concatenation. The 256-byte name
-exercises the high length byte.
-
-Apply each `reject_overrides` edit independently to the first valid row.
-Reject malformed input fields before hashing. For an edited publication
-ID, require exact equality with the canonical ID recomputed from the other
-inputs. One edit deliberately supplies a well-formed pin for a different
-signer.
+Apply each rejection independently. For proof inputs use the bare reference
+`fixture/sample:1.0.0` and two 32-byte zero digests as syntactic controls.
+For ID checks use the minimal package. The last override is a well-formed ID
+for the companion package and must fail equality with the minimal package.

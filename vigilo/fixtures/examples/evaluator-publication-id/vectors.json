@@ -1,102 +1,181 @@
 {
-  "context": "vigilo evaluator publication id",
-  "archive_hex": "1f8b08000000000000ffed95cd6edb300cc7bdab81bd43e17b537d7f0cd86bec12040125518911270e6c2541de7e92d726cd50a0d8a13dacf99d24cae29fa469fa57bb6abb7e96fa6d577d1424a38478d39ea1428a9775a1ac9594bafa140e6382214b565f93d80f5b480f3f1f9ae3d4094f7884ee00a91f1ef7e037b0c2a7236dea7afebc5bd43bd862797e84edbec3a63ee230b6fdae98e88ccc485327588d793b5f5cafcdb698204082628321b5117c5ad47b48eb72f1223a3bc1b86d6ad7c10679391126706068c03ae2032a66b9031d95314c80d581281b88555108ce2558340a10a564dc041fbc3325f4533b494d815c33fd71116dea533f74e12690c7c9d4d4ed2ee19083c59bd3b7b2f6fd2e0d39abe51ac629294995714444a08246642a728d4233129d223c089a8d1139412b2d09962b80c05c544c50d44185a9ea1e461c17398a23eeb2ee79e9ce094b71a9a1f4b5f95230701e0d0712644e9f0688d2321e35d18c6b67a3a09e19c9301a2f350f46e85c30267d94dae4ea46dbd443dfa78b8ee2e4d9705530c233e722938c0ad4423baf2d0d841323a503e623cf19520d81182a62104c44e21d8214517b6b4a838c9b653aef2785f94b2795d6f893f0ccf75d873ee5028f8b6bc775185353c7b6c3a5ef0fbbd2b5b42e175e6d8bebc92b79d7ddd0aed6ffe4affa0fb9fdf2aa0fe19df99fff00e4eff9af39b9cfff4f21bff5efd5b7eace9d3b77ee7c2d7e0305da74a3000e0000",
+  "context": "vigilo evaluator package fingerprint v1",
+  "wasm_hex": "0061736d0d000100",
   "valid": [
     {
-      "case": "original",
-      "signed_reference": "fixture/sample:1.0.0",
-      "original_key_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "archive_blake3": "295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "encoded_hex": "01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000673616d706c650005312e302e30295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "publication_id": "v1:07226bcee4a55e2e080011ca96484ca918cc24cd595fb9e239a415884699ed06"
+      "case": "minimal",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e300000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:e7bbb2abae40e2f85824b7a80841d3960634ee60bad52c4f04cf7ca42ea8bad1"
     },
     {
-      "case": "namespace-alias",
-      "signed_reference": "renamed/sample:1.0.0",
-      "original_key_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "archive_blake3": "295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "encoded_hex": "01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000673616d706c650005312e302e30295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "publication_id": "v1:07226bcee4a55e2e080011ca96484ca918cc24cd595fb9e239a415884699ed06"
+      "case": "implicit defaults",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e300000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:e7bbb2abae40e2f85824b7a80841d3960634ee60bad52c4f04cf7ca42ea8bad1"
     },
     {
-      "case": "different-original-signer",
-      "signed_reference": "fixture/sample:1.0.0",
-      "original_key_id": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100",
-      "archive_blake3": "295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "encoded_hex": "011f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100000673616d706c650005312e302e30295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "publication_id": "v1:a6296e0df4ba0169f5550332e3752f9f91c36f8f4ad5b884f0045b0aff71e357"
+      "case": "empty description",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ndescription = \"\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e30010000000000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:7f5040033144cda424cd6d7c5e0144a568d1d2702cf76eabade7079dc8cbec2a"
     },
     {
-      "case": "changed-gzip-mtime",
-      "signed_reference": "fixture/sample:1.0.0",
-      "original_key_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "archive_blake3": "2e502066bd5d096c6b8fd5f01a4409fecd984944ac5d47a946138ad1ed20fa46",
-      "encoded_hex": "01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000673616d706c650005312e302e302e502066bd5d096c6b8fd5f01a4409fecd984944ac5d47a946138ad1ed20fa46",
-      "publication_id": "v1:e944c8c30089622a035050312a36c6ad260263192e9e2a80e6e749097a641c8a"
+      "case": "name case",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"Sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000653616d706c6500000005312e302e300000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:f4238e9b779b07cfdccff49648035f664e53e15aee58b765144cd7f78dfbb040"
     },
     {
-      "case": "case-sensitive-name",
-      "signed_reference": "fixture/Sample:1.0.0",
-      "original_key_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "archive_blake3": "295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "encoded_hex": "01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000653616d706c650005312e302e30295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "publication_id": "v1:83e7449693b7b2c5c84755c01e22c363549b090e20013525eaa4bc1b72a8c523"
+      "case": "version Build",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0-rc.1+Build\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000010312e302e302d72632e312b4275696c640000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:6cf3dded1810438570c6b137780fd24653f0e91c76ef6d16e1b9125d714c1a97"
     },
     {
-      "case": "new-version",
-      "signed_reference": "fixture/sample:1.0.1",
-      "original_key_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "archive_blake3": "295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "encoded_hex": "01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000673616d706c650005312e302e31295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "publication_id": "v1:bfcf968533d7a4e509efb91f73fa392cf1c3c8516babfe63ca0cf9d215bbdd55"
+      "case": "version build",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0-rc.1+build\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000010312e302e302d72632e312b6275696c640000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:a218d7a7197ddd92e46c46b84359ea4f6118e0b3b402ca3e4d0598c93f5c26d1"
     },
     {
-      "case": "rotated-new-version",
-      "signed_reference": "fixture/sample:1.0.1",
-      "original_key_id": "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100",
-      "archive_blake3": "295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "encoded_hex": "011f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100000673616d706c650005312e302e31295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "publication_id": "v1:671423daf76a99785735a4ba1c37b393fdd87077204ae1d6214fde955ca5a113"
+      "case": "tags \"a\", \"b\"",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = [\"a\", \"b\"]\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e30000000000200000001610000000162000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:17017b1c91fb5b21019ec8afca948b4d6075fad86405a52724bcad34ed6e215d"
     },
     {
-      "case": "prerelease",
-      "signed_reference": "fixture/score_V2:1.0.0-rc.1+Build.007",
-      "original_key_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "archive_blake3": "295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "encoded_hex": "01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000873636f72655f56320014312e302e302d72632e312b4275696c642e303037295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "publication_id": "v1:f483aea978d94e0768175bae673ac11e998126c1b34d8781329fa3cd509c84e2"
+      "case": "tags \"b\", \"a\"",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = [\"b\", \"a\"]\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e30000000000200000001620000000161000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:99adcab64a890d2a8ebd541c72bcb778fc2fe43c69179dff6bd9196bee6884fb"
     },
     {
-      "case": "build-metadata",
-      "signed_reference": "fixture/sample:1.0.0+build.2",
-      "original_key_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "archive_blake3": "295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "encoded_hex": "01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000673616d706c65000d312e302e302b6275696c642e32295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "publication_id": "v1:6cdd98d15cfd2c6e90e45d20bb53882ed5debe3dd9c87223c9a73c1a1c6e53de"
+      "case": "nested",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\n\"𐀀\" = { z = [true, false, \"é\"], a = -9223372036854775808 }\n\"\" = 9223372036854775807\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e3000000000000000000200000003ee8080037fffffffffffffff00000004f090808006000000020000000161038000000000000000000000017a0500000003020102000100000002c3a90000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:a958874d75c6809ecfbefd071dd542a974ae2a72044c661fbfe447af396e69d9"
+    },
+    {
+      "case": "map order",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\n# comment\n\"\"=9223372036854775807\n\"𐀀\"={ a=-9223372036854775808,z=[true,false,\"é\"] }\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e3000000000000000000200000003ee8080037fffffffffffffff00000004f090808006000000020000000161038000000000000000000000017a0500000003020102000100000002c3a90000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:a958874d75c6809ecfbefd071dd542a974ae2a72044c661fbfe447af396e69d9"
+    },
+    {
+      "case": "value \"é\"",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\nv = \"é\"\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e3000000000000000000100000001760100000002c3a90000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:621fc104fe663457bbd822f1dca51ed2a83c5ed5e6ee2c64ab95d3189b624fc4"
+    },
+    {
+      "case": "value \"é\"",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\nv = \"é\"\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e300000000000000000010000000176010000000365cc810000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:3bdb791e914122e2433e5d9d60e6460dbcbc630ad361fbefe8b23805542c35a9"
+    },
+    {
+      "case": "value 0",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\nv = 0\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e3000000000000000000100000001760300000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:9144f8b04e9e587ed84baa744d3910e83e7d5c32f30ba9797c075c0e7db7bdbb"
+    },
+    {
+      "case": "value 0.0",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\nv = 0.0\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e3000000000000000000100000001760400000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:5e483ff2a2ee84dde52c5a5d0802d145f81eef91c770e974a12a8ae1fa40e10e"
+    },
+    {
+      "case": "value -0.0",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\nv = -0.0\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e3000000000000000000100000001760480000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:a0b66231ba76121098575d3d0a7db4fb8c1109cc5421ef71236091301748693d"
+    },
+    {
+      "case": "value nan",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\nv = nan\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e300000000000000000010000000176047ff80000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:bc070ba50c1a14b236b5849317f4c81911caafebebe6f2183d30192f2f8bd010"
+    },
+    {
+      "case": "value -nan",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\nv = -nan\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e300000000000000000010000000176047ff80000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:bc070ba50c1a14b236b5849317f4c81911caafebebe6f2183d30192f2f8bd010"
+    },
+    {
+      "case": "value [inf, -inf, 1.25]",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\nv = [inf, -inf, 1.25]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e3000000000000000000100000001760500000003047ff000000000000004fff0000000000000043ff40000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:fcc4ed2ecba3fe3094dce0d8e7f287681576df84ac33d51e6553da5f3e47ae18"
+    },
+    {
+      "case": "temporal Z",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\nv = [2024-02-29, 01:02:03.123456, 2024-02-29T01:02:03, 2024-02-29T01:02:03Z]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e30000000000000000001000000017605000000040707e8021d08010203075bca000907e8021d010203000000000a07e8021d0102030000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:dd9d3da440b3acd724062a6eb0122b1e279dbc6459d110a87de871a47f63c8c5"
+    },
+    {
+      "case": "temporal +00:00",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\nv = [2024-02-29, 01:02:03.123456, 2024-02-29T01:02:03, 2024-02-29T01:02:03+00:00]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e30000000000000000001000000017605000000040707e8021d08010203075bca000907e8021d010203000000000a07e8021d0102030000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:dd9d3da440b3acd724062a6eb0122b1e279dbc6459d110a87de871a47f63c8c5"
+    },
+    {
+      "case": "temporal -03:30",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\nv = [2024-02-29, 01:02:03.123456, 2024-02-29T01:02:03, 2024-02-29T01:02:03-03:30]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e30000000000000000001000000017605000000040707e8021d08010203075bca000907e8021d010203000000000a07e8021d01020300000000ff2e0000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:0583eeacbc1042662e14753ed8a6b0a70d83e4c9d520ccd545ffff3b95bd988e"
+    },
+    {
+      "case": "artifact",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"27bd5536b1afaa11ec2b812872a088477dbd3f1b48e8d35b9c9f6d0deb2da3e9\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "wasm_hex": "0061736d0d00010000060570726f6265",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e300000000000000000000000000e6576616c7561746f722e7761736d27bd5536b1afaa11ec2b812872a088477dbd3f1b48e8d35b9c9f6d0deb2da3e900000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:40e182d759c76d66b5e8f9b239253e5411962c4179926f974f1c2d90070fcaf6"
+    },
+    {
+      "case": "documentation # Example",
+      "manifest": "format = \"vigilo/evaluator-package/v2\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n\n[files]\n\"README.md\" = \"a0f5e8f16750f4638b7d8ed55e400ea266f7d938bd19c42a8c626fb9025d97ec\"\n",
+      "files": {
+        "README.md": "# Example\n"
+      },
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76320000000673616d706c6500000005312e302e300000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000100000009524541444d452e6d64a0f5e8f16750f4638b7d8ed55e400ea266f7d938bd19c42a8c626fb9025d97ec00",
+      "publication_id": "v1:de09f3ad87eaffdf78185864142d8e73a140cc62722ce8c24bd03f8ec2353bfe"
+    },
+    {
+      "case": "documentation # Edit",
+      "manifest": "format = \"vigilo/evaluator-package/v2\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n\n[files]\n\"README.md\" = \"a4a6bb7aaf6ded12592190f53395b3d9ee045e85755ad10ac596d1828d96b09b\"\n",
+      "files": {
+        "README.md": "# Edit\n"
+      },
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76320000000673616d706c6500000005312e302e300000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000100000009524541444d452e6d64a4a6bb7aaf6ded12592190f53395b3d9ee045e85755ad10ac596d1828d96b09b00",
+      "publication_id": "v1:45ae9e5327a58993aa8dae6369a937adf38812e70fad3428dcde2fb4fd3a291d"
     },
     {
       "case": "boundary-a",
-      "signed_reference": "fixture/sample1:2.0.0",
-      "original_key_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "archive_blake3": "295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "encoded_hex": "01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000773616d706c65310005322e302e30295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "publication_id": "v1:ce23bd93d9a98aab1aabde9e6b5e6a52255af7a45fa5bc328c0cf230c4ba7cb7"
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample1\"\nversion = \"2.0.0\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000773616d706c653100000005322e302e300000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:2cc8cf415af4ac5fb704d47e6e8426b1ec1b79c432c69c39f57309133cfab002"
     },
     {
       "case": "boundary-b",
-      "signed_reference": "fixture/sample:12.0.0",
-      "original_key_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "archive_blake3": "295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "encoded_hex": "01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000673616d706c65000631322e302e30295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "publication_id": "v1:550dc34664b4b4d9920ff757e8f003f93d62a7803df50ba022964a6784d148d0"
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"12.0.0\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c650000000631322e302e300000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:9e72f467c8b2a67cad3dc3ab15a5d4eb841819f788bd1cc918f5d79f0080b659"
     },
     {
-      "case": "multi-byte-length",
-      "signed_reference": "a/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn:1.0.0",
-      "original_key_id": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-      "archive_blake3": "295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "encoded_hex": "01000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f01006e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e0005312e302e30295f4332d45f0bdd2eb6d69bb99ef0786ba9957bd368f5c9e8e51344d45b6fde",
-      "publication_id": "v1:f920f2e7cc6ec8a73b25b7a2135455bb0a8d8a8e0125e8cda9d96f321245acb6"
+      "case": "maximum reference name",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f763100000ff86e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e00000005312e302e300000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d10000000000",
+      "publication_id": "v1:c3b0c61c95ce80f1b6565f8079fbb30ae5ef179c1e059def1efd319f72094202"
+    },
+    {
+      "case": "companion",
+      "manifest": "format = \"vigilo/evaluator-package/v1\"\n\n[package]\nname = \"sample\"\nversion = \"1.0.0\"\ntags = []\n\n[package.metadata]\n\n[artifact]\npath = \"evaluator.wasm\"\nblake3 = \"48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb8\"\n\n[wit]\npackage = \"vigilo:evaluator\"\nworld = \"evaluator-world\"\ninterface = \"evaluator\"\nversion = \"1.0.0\"\ncontract_hash = \"5168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d1\"\n\n[cases]\ninventory_bytes = 1811\ninventory_blake3 = \"abce83a0d5dcb1daf5923f707237b9f41c2852ef8c573d8476ae25cf578e62f9\"\nroot_bytes = 630\nroot_blake3 = \"a84c2bbf25214e747bc791d030855ba2cf3b6017ad0814fd424f0cbea54f7c98\"\ntask_types = [\"sample\"]\n\n[[cases.collections]]\nname = \"left\"\nfile_count = 1\ncase_count = 1\ntasks = [0]\n\n[[cases.collections]]\nname = \"right\"\nfile_count = 1\ncase_count = 1\ntasks = [0]\n",
+      "encoded_hex": "010000001b766967696c6f2f6576616c7561746f722d7061636b6167652f76310000000673616d706c6500000005312e302e300000000000000000000000000e6576616c7561746f722e7761736d48d3a2e8a9b0cde6293ba7f68824a97d069d096f44335a9e86aee55238dcdcb800000010766967696c6f3a6576616c7561746f720000000f6576616c7561746f722d776f726c64000000096576616c7561746f7200000005312e302e305168b04fa141fe26f37e4720fb603d411fefe30e9590d936aad2bf6241e7d6d100000000010000000000000713abce83a0d5dcb1daf5923f707237b9f41c2852ef8c573d8476ae25cf578e62f90000000000000276a84c2bbf25214e747bc791d030855ba2cf3b6017ad0814fd424f0cbea54f7c98000000010000000673616d706c6500000002000000046c65667400000000010000000100000001000000000000000572696768740000000001000000010000000100000000",
+      "publication_id": "v1:bce93c203b97bdff6f0d336aebbb70f8bedb529dfb971c86d986e662ce7eb05b"
     }
   ],
   "reject_overrides": [
@@ -122,7 +201,7 @@
     },
     {
       "field": "signed_reference",
-      "value": "a/sampl\u00e9:1.0.0"
+      "value": "a/samplé:1.0.0"
     },
     {
       "field": "signed_reference",
@@ -190,7 +269,7 @@
     },
     {
       "field": "publication_id",
-      "value": "v1:a6296e0df4ba0169f5550332e3752f9f91c36f8f4ad5b884f0045b0aff71e357"
+      "value": "v1:bce93c203b97bdff6f0d336aebbb70f8bedb529dfb971c86d986e662ce7eb05b"
     }
   ]
 }

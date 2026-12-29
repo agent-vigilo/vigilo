@@ -1083,8 +1083,7 @@ fn official_proof_binds_verified_signer_reference_and_compressed_archive() -> an
         .unwrap();
     let reference = "vigilo/sentiment-basic-en:0.2.0";
     let digest = blake3::Hash::from_hex("a".repeat(64))?;
-    let expected = PublicationId::derive(reference, &signer.to_hex(), &digest.to_hex())?;
-    assert_eq!(signed.publication_id(reference, digest)?, expected);
+    assert_eq!(signed.signer_id(), signer.to_hex().as_str());
     for wrong in [
         "alias/sentiment-basic-en:0.2.0",
         "vigilo/sentiment-basic-en:0.2.1",
@@ -1096,6 +1095,10 @@ fn official_proof_binds_verified_signer_reference_and_compressed_archive() -> an
         signed
             .publication_id(reference, blake3::hash(b"changed"))
             .is_err()
+    );
+    assert!(
+        signed.publication_id(reference, digest).is_err(),
+        "official proof returned a publication ID without a verified package"
     );
     Ok(())
 }

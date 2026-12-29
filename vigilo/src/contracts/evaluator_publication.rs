@@ -141,31 +141,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_publication_framing() -> Result<()> {
+    fn publication_id_frozen_frames_match_their_digests() -> Result<()> {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
             "../../fixtures/examples/evaluator-publication-id/vectors.json"
         ))?;
-        assert_eq!(vectors["context"], CONTEXT);
+        assert_eq!(
+            vectors["context"],
+            "vigilo evaluator package fingerprint v1"
+        );
         for row in vectors["valid"].as_array().unwrap() {
-            let mut bytes = Vec::new();
-            frame(
-                row["signed_reference"].as_str().unwrap(),
-                digest(row["original_key_id"].as_str().unwrap())?,
-                digest(row["archive_blake3"].as_str().unwrap())?,
-                |part| bytes.extend_from_slice(part),
-            )?;
-            let hex = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-            assert_eq!(hex, row["encoded_hex"], "{}", row["case"]);
+            let hex = row["encoded_hex"].as_str().unwrap();
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+                .collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(bytes[0], 1);
+            let mut hash = blake3::Hasher::new_derive_key(vectors["context"].as_str().unwrap());
+            hash.update(&bytes);
+            assert_eq!(
+                row["publication_id"],
+                format!("v1:{}", hash.finalize()),
+                "{}",
+                row["case"]
+            );
         }
-        let hash = blake3::hash(b"fixture");
-        let mut size = 0;
-        frame(
-            &format!("a/{}:1.0.0", "x".repeat(4088)),
-            hash,
-            hash,
-            |part| size += part.len(),
-        )?;
-        assert_eq!(size, 4162);
         Ok(())
     }
 }

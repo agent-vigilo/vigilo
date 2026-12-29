@@ -382,13 +382,11 @@ async fn race(pool: &PgPool, storage: &Storage) -> Result<()> {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn publisher_versions_bind_aliases_and_rotated_keys(pool: PgPool) -> Result<()> {
+async fn publication_id_rejects_duplicate_handles_and_rotated_keys(pool: PgPool) -> Result<()> {
     with_storage(&pool, publisher_versions).await
 }
 
 async fn publisher_versions(pool: &PgPool, storage: &Storage) -> Result<()> {
-    use vigilo::operations::evaluators::PublicationId;
-
     let registry = Client::new(Config::new(
         pool.connect_options().to_url_lossy().to_string(),
     ))?
@@ -428,19 +426,15 @@ async fn publisher_versions(pool: &PgPool, storage: &Storage) -> Result<()> {
     .fetch_one(pool)
     .await?;
     assert_eq!(counts, (1, 1, 1));
-    let pin = PublicationId::derive(
-        &format!("{winner}/verified-origin:0.1.0"),
-        signer.key_id(),
-        &blake3::hash(bytes).to_string(),
-    )?
-    .to_string();
+    let pin: String = sqlx::query_scalar("SELECT publication_id FROM evaluator_package_releases")
+        .fetch_one(pool)
+        .await?;
     let original = sqlx::query_scalar::<_, serde_json::Value>(
         "SELECT descriptor->'publication_evidence' FROM evaluator_package_releases",
     )
     .fetch_one(pool)
     .await?;
-    let alias = publish(loser, bytes, &signer).await?;
-    assert_ne!(first.evaluator.id, alias.evaluator.id);
+    let alias = publish(loser, bytes, &signer).await;
     assert!(publish(winner, bytes, &signer).await?.reused);
     let replacement = Signer::generate("alias")?;
     PublisherTrust::new(pool.clone(), "alias")?
@@ -460,15 +454,10 @@ async fn publisher_versions(pool: &PgPool, storage: &Storage) -> Result<()> {
     .bind(winner)
     .fetch_all(pool)
     .await?;
-    assert_eq!(rows.len(), 2);
     assert_eq!(
         rows[0],
         (winner.into(), first.evaluator.id, pin.clone(), original)
     );
-    assert_eq!(rows[1].0, loser);
-    assert_eq!(rows[1].1, alias.evaluator.id);
-    assert_eq!(rows[1].2, pin);
-    assert_ne!(rows[0].3["payload"], rows[1].3["payload"]);
     let binding: (Uuid, Uuid, String, String) = sqlx::query_as(
         "SELECT owner_id,first_attempt_id,key_id,publication_id FROM evaluator_publisher_versions",
     )
@@ -478,5 +467,140 @@ async fn publisher_versions(pool: &PgPool, storage: &Storage) -> Result<()> {
         binding,
         (owner, first.evaluator.id, signer.key_id().into(), pin)
     );
+    ensure!(
+        matches!(alias, Err(Error::Conflict(_))) && rows.len() == 1,
+        "duplicate handle accepted, {} releases after retry",
+        rows.len()
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn publication_id_has_one_winner_across_independent_publishers(pool: PgPool) -> Result<()> {
+    with_storage(&pool, competing_owners).await
+}
+
+async fn competing_owners(pool: &PgPool, storage: &Storage) -> Result<()> {
+    let client = Client::new(Config::new(
+        pool.connect_options().to_url_lossy().to_string(),
+    ))?
+    .with_evaluator_registry(RegistryBinding::new(&storage.toml)?);
+    let (_, bytes) = package()?;
+    let cancel = CancellationToken::new();
+    let submit = async |namespace: &str, signer: &Signer| {
+        let publisher = client.evaluators(namespace, Options::default())?;
+        let prepared = publisher.prepare_package(&bytes[..], &cancel).await?;
+        publisher.publish(signer.attach(prepared).unwrap()).await
+    };
+    let a = Signer::register(pool, "one").await?;
+    let b = Signer::register(pool, "two").await?;
+    let (left, right) = tokio::join!(submit("one", &a), submit("two", &b));
+    let (winner, key, loser, other, release) = match (left, right) {
+        (Ok(r), Err(Error::Conflict(_))) => ("one", &a, "two", &b, r),
+        (Err(Error::Conflict(_)), Ok(r)) => ("two", &b, "one", &a, r),
+        (Ok(_), Ok(_)) => anyhow::bail!("both publishers committed identical package bytes"),
+        pair => anyhow::bail!("expected one winner and one conflict: {pair:?}"),
+    };
+    assert!(!release.reused);
+    let original = retained(pool).await?;
+    assert_eq!(original.0, release.evaluator.id);
+    assert_eq!(original.1, key.key_id());
+    let retry = submit(winner, key).await?;
+    assert!(retry.reused);
+    assert_eq!(retry.evaluator.id, release.evaluator.id);
+    assert!(matches!(
+        submit(loser, other).await,
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(retained(pool).await?, original);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn publication_id_remains_reserved_after_removal(pool: PgPool) -> Result<()> {
+    with_storage(&pool, removed).await
+}
+
+async fn removed(pool: &PgPool, storage: &Storage) -> Result<()> {
+    let client = publisher(pool, storage)?;
+    let (id, bytes) = package()?;
+    let signer = Signer::register(pool, "vigilo").await?;
+    let cancel = CancellationToken::new();
+    let prepared = client.prepare_package(&bytes[..], &cancel).await?;
+    client.publish(signer.attach(prepared)?).await?;
+    let before = retained(pool).await?;
+    client
+        .set_state(
+            &id,
+            vigilo::operations::evaluators::State::Removed,
+            Some("withdraw".into()),
+        )
+        .await?;
+    let other = Client::new(Config::new(
+        pool.connect_options().to_url_lossy().to_string(),
+    ))?
+    .with_evaluator_registry(RegistryBinding::new(&storage.toml)?)
+    .evaluators("other", Options::default())?;
+    let key = Signer::register(pool, "other").await?;
+    let changed = reframed(&bytes);
+    let prepared = other.prepare_package(&changed[..], &cancel).await?;
+    ensure!(
+        matches!(
+            other.publish(key.attach(prepared)?).await,
+            Err(Error::Conflict(_))
+        ),
+        "a second publisher reclaimed removed content by changing gzip framing"
+    );
+    assert_eq!(retained(pool).await?, before);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn publication_id_preflight_cannot_substitute_another_package(pool: PgPool) -> Result<()> {
+    with_storage(&pool, forged).await
+}
+
+async fn forged(pool: &PgPool, storage: &Storage) -> Result<()> {
+    let client = publisher(pool, storage)?;
+    let registry = client
+        .package_registry(&storage.toml, upload_policy()?)
+        .await?;
+    let (id, bytes) = package()?;
+    let signer = Signer::register(pool, "vigilo").await?;
+    let cancel = CancellationToken::new();
+    let proof = signer.sign(&id, &bytes)?;
+    let request = upload_request(&client, &id, &bytes, &cancel).await?;
+    let mut forged = request.clone();
+    forged.fingerprint = "ab".repeat(32);
+    let ticket = upload(registry.begin_upload(&forged, &proof).await?);
+    assert_eq!(
+        send(&storage.upload_client(true)?, &ticket, bytes.clone()).await?,
+        200
+    );
+    assert!(matches!(
+        registry
+            .finish_upload(&forged, ticket.attempt, &proof, &cancel)
+            .await,
+        Err(Error::InvalidInput(_))
+    ));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluator_package_releases")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(count, 0);
+    let valid = upload(registry.begin_upload(&request, &proof).await?);
+    assert_eq!(
+        send(&storage.upload_client(true)?, &valid, bytes).await?,
+        200
+    );
+    let committed = registry
+        .finish_upload(&request, valid.attempt, &proof, &cancel)
+        .await?;
+    assert!(matches!(
+        registry
+            .finish_upload(&forged, valid.attempt, &proof, &cancel)
+            .await,
+        Err(Error::Conflict(_) | Error::InvalidInput(_))
+    ));
+    assert_eq!(retained(pool).await?.0, committed.evaluator.id);
     Ok(())
 }

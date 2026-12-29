@@ -539,3 +539,70 @@ fn source_rejects_readme_dependencies_in_dev() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn publication_id_matches_verified_content_vectors() -> anyhow::Result<()> {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../fixtures/examples/evaluator-publication-id/vectors.json"
+    ))?;
+    let mut mismatches = Vec::new();
+    for row in vectors["valid"].as_array().unwrap() {
+        let case = row["case"].as_str().unwrap();
+        let manifest = row["manifest"].as_str().unwrap();
+        let hex = row
+            .get("wasm_hex")
+            .unwrap_or(&vectors["wasm_hex"])
+            .as_str()
+            .unwrap();
+        let wasm = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut members = vec![
+            (MANIFEST, manifest.as_bytes(), b'0'),
+            (WASM, wasm.as_slice(), b'0'),
+        ];
+        if let Some(files) = row["files"].as_object() {
+            for (name, content) in files {
+                members.push((name.as_str(), content.as_str().unwrap().as_bytes(), b'0'));
+            }
+        }
+        let verified =
+            decode(archive(&members, None).as_slice(), LIMITS).with_context(|| case.to_string())?;
+        let data = serde_json::to_value(verified.summary)?;
+        if data["publication_id"] != row["publication_id"] || data.get("fingerprint").is_some() {
+            mismatches.push(case);
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "expected a single canonical publication_id for {mismatches:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn publication_id_manifest_limit_applies_before_ignoring_comments() -> anyhow::Result<()> {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../fixtures/examples/evaluator-publication-id/vectors.json"
+    ))?;
+    let row = &vectors["valid"][0];
+    let mut bytes = row["manifest"].as_str().unwrap().as_bytes().to_vec();
+    bytes.push(b'#');
+    bytes.resize(MAX_MANIFEST as usize, b'x');
+    let read = |manifest: &[u8]| {
+        let archive = archive(
+            &[
+                (MANIFEST, manifest, b'0'),
+                (WASM, b"\0asm\x0d\0\x01\0", b'0'),
+            ],
+            None,
+        );
+        load_archive(archive.as_slice(), LIMITS)
+    };
+    let summary = serde_json::to_value(read(&bytes)?.summary)?;
+    bytes.push(b'x');
+    assert!(read(&bytes).is_err());
+    assert_eq!(summary["publication_id"], row["publication_id"]);
+    Ok(())
+}

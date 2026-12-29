@@ -143,11 +143,22 @@ fn production_matches_reference_and_authenticates_the_exact_archive() -> Result<
     let changed = make(root, "changed", Default::default())?;
     let newer = verify(&changed)?;
     assert_eq!(data["artifact_blake3"], newer["artifact_blake3"]);
-    assert_ne!(data["fingerprint"], newer["fingerprint"]);
     assert!(signed(&changed, "fixture", &signature).is_err());
     let plain = root.join("plain");
     evaluator_package::write(&plain, input(), Files::new(), Default::default())?;
     assert!(verify(&plain)?.get("cases").is_none());
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../fixtures/examples/evaluator-publication-id/vectors.json"
+    ))?;
+    let expected = vectors["valid"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["case"] == "companion")
+        .unwrap();
+    assert_eq!(data["publication_id"], expected["publication_id"]);
+    assert_ne!(data["publication_id"], newer["publication_id"]);
+    assert!(data.get("fingerprint").is_none());
     Ok(())
 }
 
