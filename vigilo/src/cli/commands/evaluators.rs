@@ -133,6 +133,13 @@ pub(crate) enum SubCommand {
         #[command(subcommand)]
         command: cleanup::Command,
     },
+    /// Manage registry-wide signing key incidents across all namespaces
+    SigningKey {
+        #[arg(value_parser=publisher_keys::parse_key)]
+        key_id: String,
+        #[command(subcommand)]
+        command: publisher_keys::RegistryCommand,
+    },
     /// Manage public signing keys for an evaluator namespace
     #[command(
         override_usage = "vigilo evaluator publisher-key [KEY_ID] --namespace <NAMESPACE> <COMMAND>"
@@ -254,6 +261,7 @@ impl Executable for Command {
             }
             SubCommand::List => list(context).await,
             SubCommand::Cleanup { command } => command.exec(context).await,
+            SubCommand::SigningKey { key_id, command } => command.exec(context, &key_id).await,
             SubCommand::PublisherKey {
                 namespace,
                 key_id,

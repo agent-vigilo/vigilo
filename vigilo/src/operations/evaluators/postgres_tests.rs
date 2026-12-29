@@ -282,6 +282,13 @@ async fn publisher_compromise_fails_closed_with_filtered_release_visibility(pool
         .await
         .unwrap();
     let scoped = PublisherTrust::new(limited.clone(), "alpha").unwrap();
+    let incidents = RegistrySigningKeys::new(limited.clone());
+    assert!(
+        incidents
+            .contain_compromise(key.key_id(), "unauthorized")
+            .await
+            .is_err()
+    );
     assert!(
         scoped
             .contain_compromise(key.key_id(), CompromiseScope::AllVersions, "incident")
@@ -327,6 +334,48 @@ async fn publisher_compromise_fails_closed_with_filtered_release_visibility(pool
         .await
         .unwrap(),
         "active"
+    );
+    let other = publisher_fixture::Signer::register(&pool, "beta")
+        .await
+        .unwrap();
+    let keys = RegistrySigningKeys::new(pool.clone());
+    keys.contain_compromise(other.key_id(), "hidden")
+        .await
+        .unwrap();
+    let incident = keys
+        .contain_compromise(key.key_id(), "private reason")
+        .await
+        .unwrap();
+    let visible = scoped.list(None).await.unwrap().keys;
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].compromised_at, Some(incident.compromised_at));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM evaluator_signing_key_incidents")
+            .fetch_one(&limited)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM evaluator_signing_keys")
+            .fetch_one(&limited)
+            .await
+            .unwrap(),
+        1
+    );
+    // The same login requires an explicit, independent registry privilege.
+    sqlx::query(
+        "GRANT EXECUTE ON FUNCTION vigilo_contain_signing_key(text,text) TO pg_read_all_data",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        incidents
+            .contain_compromise(key.key_id(), "retry")
+            .await
+            .unwrap(),
+        incident
     );
     limited.close().await;
 }
@@ -890,5 +939,183 @@ async fn publisher_ownership_survives_retirement_and_rejects_transfer(
             .fetch_one(&pool)
             .await?;
     assert_eq!(count, 2);
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn registry_compromise_blocks_shared_grants(pool: PgPool) -> anyhow::Result<()> {
+    let alpha = PublisherTrust::new(pool.clone(), "alpha")?;
+    let beta = PublisherTrust::new(pool.clone(), "beta")?;
+    let gamma = PublisherTrust::new(pool.clone(), "gamma")?;
+    let signer = publisher_fixture::Signer::generate("alpha")?;
+    let owner = alpha.register(signer.public_pem()).await?.owner_id;
+    beta.register_for_owner(signer.public_pem(), owner).await?;
+    signed_release(&pool, "beta", "1.0.0", signer.key_id(), 1).await;
+    alpha
+        .contain_compromise(signer.key_id(), CompromiseScope::AllVersions, "incident")
+        .await?;
+    // Scoped containment alone leaves the alias authorized.
+    assert!(beta.list(None).await?.keys[0].revoked_at.is_none());
+    let key = signer.key_id();
+    let keys = RegistrySigningKeys::new(pool.clone());
+    for reason in ["", "   ", "a\0b", &"é".repeat(32769)] {
+        assert!(matches!(
+            keys.contain_compromise(key, reason).await,
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    for invalid in ["invalid", &"a".repeat(64)] {
+        assert!(matches!(
+            keys.contain_compromise(invalid, "incident").await,
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT * FROM vigilo_contain_signing_key($1,'rolled back')")
+        .bind(key)
+        .execute(&mut *tx)
+        .await?;
+    tx.rollback().await?;
+    let available: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT vigilo_lock_evaluator_publisher_key('beta',$1)")
+            .bind(key)
+            .fetch_one(&pool)
+            .await?;
+    assert!(available.is_some());
+    let (a, b) = tokio::join!(
+        keys.contain_compromise(key, "incident A"),
+        keys.contain_compromise(key, "incident B")
+    );
+    let original = a?;
+    assert_eq!(original, b?);
+    assert!(matches!(
+        original.reason.as_str(),
+        "incident A" | "incident B"
+    ));
+    assert_eq!(original, keys.contain_compromise(key, "retry").await?);
+    assert_eq!(
+        original.recorded_by,
+        sqlx::query_scalar::<_, String>("SELECT session_user::text")
+            .fetch_one(&pool)
+            .await?
+    );
+    for grant in [alpha.list(None).await?, beta.list(None).await?] {
+        assert_eq!(grant.keys[0].compromised_at, Some(original.compromised_at));
+    }
+    assert!(beta.list(None).await?.keys[0].revoked_at.is_none());
+    assert!(matches!(
+        beta.register(signer.public_pem()).await,
+        Err(Error::Conflict(_))
+    ));
+    for statement in [
+        "DELETE FROM evaluator_signing_key_incidents",
+        "UPDATE evaluator_signing_key_incidents SET reason='changed'",
+        "TRUNCATE evaluator_signing_key_incidents",
+        "UPDATE evaluator_signing_keys SET compromised_at=NULL",
+        "DELETE FROM evaluator_signing_keys",
+    ] {
+        assert!(
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+    }
+    let replacement = publisher_fixture::Signer::generate("beta")?;
+    beta.register_for_owner(replacement.public_pem(), owner)
+        .await?;
+    signed_release(&pool, "beta", "2.0.0", replacement.key_id(), 2).await;
+    let (old,new):(uuid::Uuid,uuid::Uuid)=sqlx::query_as("SELECT a.id,b.id FROM evaluators a,evaluators b WHERE a.version='1.0.0' AND b.version='2.0.0'").fetch_one(&pool).await?;
+    sqlx::query("SELECT vigilo_lock_case_sources($1)")
+        .bind([new])
+        .execute(&pool)
+        .await?;
+    let err = sqlx::query("SELECT vigilo_lock_case_sources($1)")
+        .bind([new, old])
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("signing key compromised"));
+    let denied = sqlx::query(
+        "INSERT INTO evaluator_publisher_keys(namespace,key_id,owner_id) VALUES('gamma',$1,$2)",
+    )
+    .bind(key)
+    .bind(owner)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        denied.as_database_error().unwrap().code().as_deref(),
+        Some("VGP02")
+    );
+    let denied=sqlx::query("INSERT INTO evaluator_package_releases SELECT * FROM evaluator_package_releases WHERE attempt_id=$1 ON CONFLICT DO NOTHING").bind(old).execute(&pool).await.unwrap_err();
+    assert_eq!(
+        denied.as_database_error().unwrap().code().as_deref(),
+        Some("VGP02")
+    );
+    let allowed: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT vigilo_lock_evaluator_publisher_key('beta',$1)")
+            .bind(signer.key_id())
+            .fetch_one(&pool)
+            .await?;
+    let grant = gamma.register_for_owner(signer.public_pem(), owner).await;
+    assert_eq!(
+        (allowed.is_some(), grant.is_ok()),
+        (false, false),
+        "shared publication and new grant after incident"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn registry_compromise_serializes_grants_and_publication(pool: PgPool) -> anyhow::Result<()> {
+    let alpha = PublisherTrust::new(pool.clone(), "alpha")?;
+    for commit in [false, true] {
+        let signer = publisher_fixture::Signer::generate("alpha")?;
+        let grant = alpha.register(signer.public_pem()).await?;
+        let mut tx = pool.begin().await?;
+        let pid: i32 = sqlx::query_scalar(
+            "SELECT pg_backend_pid() FROM vigilo_contain_signing_key($1,'incident')",
+        )
+        .bind(&grant.key_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let beta = PublisherTrust::new(pool.clone(), "beta")?;
+        let mut register = Box::pin(beta.register_for_owner(signer.public_pem(), grant.owner_id));
+        let mut publish = Box::pin(
+            sqlx::query_scalar::<_, Option<Vec<u8>>>(
+                "SELECT vigilo_lock_evaluator_publisher_key('alpha',$1)",
+            )
+            .bind(&grant.key_id)
+            .fetch_one(&pool),
+        );
+        let waiting = async {
+            loop {
+                let count:i64=sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))").bind(pid).fetch_one(&pool).await.unwrap();
+                if count == 2 {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            result=&mut register=>panic!("grant skipped key lock: {result:?}"),
+            result=&mut publish=>panic!("publication skipped key lock: {result:?}"),
+            result=tokio::time::timeout(std::time::Duration::from_secs(10),waiting)=>result.expect("both wait for the fingerprint"),
+        }
+        if commit {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
+        assert_eq!(publish.await?.is_none(), commit);
+        if commit {
+            assert!(matches!(register.await, Err(Error::Conflict(_))));
+        } else {
+            register.await?;
+        }
+    }
     Ok(())
 }

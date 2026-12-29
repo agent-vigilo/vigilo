@@ -679,6 +679,49 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .unwrap();
     assert_eq!(retained.manifest, evidence.manifest);
     assert_eq!(retained.signature, evidence.signature);
+
+    // A later directory signature never becomes the release's authority.
+    let keys = crate::operations::evaluators::RegistrySigningKeys::new(pool.clone());
+    let id: uuid::Uuid = sqlx::query_scalar(
+        "SELECT attempt_id FROM evaluator_package_releases WHERE name=$1 AND version=$2",
+    )
+    .bind(official.name())
+    .bind(official.version())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    keys.contain_compromise(&counter_signer, "directory")
+        .await
+        .unwrap();
+    sqlx::query("SELECT vigilo_lock_case_sources($1)")
+        .bind([id])
+        .execute(&pool)
+        .await
+        .unwrap();
+    keys.contain_compromise(&original_signer.to_string(), "original")
+        .await
+        .unwrap();
+    let denied = sqlx::query("SELECT vigilo_lock_case_sources($1)")
+        .bind([id])
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert!(denied.to_string().contains("signing key compromised"));
+    let denied=sqlx::query("INSERT INTO evaluator_official_proofs SELECT * FROM evaluator_official_proofs WHERE signer_id=$1 ON CONFLICT DO NOTHING")
+       .bind(original_signer.to_string()).execute(&pool).await.unwrap_err();
+    assert_eq!(
+        denied.as_database_error().unwrap().code().as_deref(),
+        Some("VGP02")
+    );
+    assert_eq!(
+        publisher
+            .official_publication_manifest(&official)
+            .await
+            .unwrap()
+            .unwrap()
+            .signature,
+        proof.signature
+    );
     context
         .dbr()
         .await

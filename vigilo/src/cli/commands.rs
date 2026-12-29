@@ -430,6 +430,7 @@ mod tests {
                 "verify",
                 "package",
                 "cleanup",
+                "signing-key",
                 "publisher-key",
                 "evict",
                 "show",

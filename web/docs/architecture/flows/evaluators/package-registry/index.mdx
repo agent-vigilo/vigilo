@@ -52,15 +52,28 @@ Official manifest verification uses a separate trust authority.
 
 ## Publisher Key Compromise
 
-`PublisherTrust::revoke` closes new publication for a key.
+`RegistrySigningKeys::contain_compromise` requires a dedicated registry
+permission. One exclusive fingerprint lock protects the first incident and
+permanent timestamp across all grants and official version proofs. Concurrent
+retries return that same audit record. The transaction performs no scan or
+update of affected releases. Namespace operators see the timestamp only
+through visible grants. Incident details stay private.
+
+Grant creation and publication take a shared lock on the original signing key.
+First run acceptance and bundled case admission lock evaluator rows in ID order,
+then distinct signing keys in fingerprint order. They reject a compromised
+original even if a new key signs a later collection. Historical reads and
+verified retries preserve the original evidence.
+
+`PublisherTrust::revoke` closes new publication for one namespace grant.
 `PublisherTrust::contain_compromise` additionally disables the affected
 versions and records the incident reason. The operator supplies either the
-verified affected identities or the whole key scope. Whole-key containment
+verified affected identities or the whole namespace grant. Entire-grant containment
 requires an operator database role with complete visibility into the affected
-releases and evaluator rows. PostgreSQL rejects a row-filtered whole-key
+releases and evaluator rows. PostgreSQL rejects a row-filtered entire-grant
 operation.
 
-Containment takes the same publisher key lock used at publication commit.
+Namespace containment takes the same publisher key lock used at publication commit.
 It locks affected evaluator rows in ID order and commits revocation and
 disablement together. First run acceptance checks those rows under shared
 locks using the frozen evaluator IDs. Previously accepted runs continue under

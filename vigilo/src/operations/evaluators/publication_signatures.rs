@@ -289,7 +289,8 @@ impl Authorization {
                 .bind(&signed.signature)
                 .bind(&signer_id)
                 .execute(connection)
-                .await?;
+                .await
+                .map_err(super::signing_keys::admission_error)?;
                 Ok(VerifiedPublication {
                     id,
                     reference,

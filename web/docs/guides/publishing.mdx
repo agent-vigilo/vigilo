@@ -302,15 +302,37 @@ The list includes revoked keys. Pass its `next` fingerprint to `list --after`
 to read the next page. Revocation blocks new publications with that key and is
 permanent within the namespace.
 
-Use `contain-compromise` for a suspected or confirmed key compromise. It
-revokes the key and disables affected versions for new runs in one transaction.
+For a suspected or confirmed signing key compromise, a registry incident
+responder can permanently block the fingerprint across **every namespace
+in this registry**.
+
+```bash
+vigilo evaluator signing-key "$KEY_ID" contain-compromise --reason "Incident IR-42"
+```
+
+This action requires separate database authorization. Supply a known fingerprint
+and a nonblank reason of at most 64 KiB. Use an incident reference and keep
+secrets out of command arguments. Retrying returns the first incident with its
+original reason, database login and timestamp. Unknown keys fail. Namespace
+key lists show `compromised_at` for visible grants and omit the private reason.
+
+Containment blocks new grants, new publications, bundled case admission and
+first run acceptance for releases signed by that fingerprint. It applies to
+both publisher and official version proofs. It preserves historical evidence,
+grant revocation times and version states. Other keys of the same owner remain
+independent. Repeat containment separately in any other affected registry.
+Embedding hosts authorize `RegistrySigningKeys::contain_compromise` separately
+from namespace operations.
+
+For an incident limited to one namespace, use the namespace command. It
+revokes that grant and disables affected versions in one transaction.
 
 ```bash
 vigilo evaluator publisher-key "$KEY_ID" --namespace acme contain-compromise \
   --all-versions --reason "Publisher key compromise"
 ```
 
-Use `--all-versions` when the scope is unknown. When the scope is known,
+Use `--all-versions` to cover that grant’s entire publication history. When the scope is known,
 repeat `--version acme/my-evaluator:0.1.0` for up to 64 distinct affected
 versions in the selected namespace. Vigilo verifies that each selected
 version was signed by that key.

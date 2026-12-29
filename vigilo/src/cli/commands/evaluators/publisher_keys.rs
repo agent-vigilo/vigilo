@@ -1,4 +1,4 @@
-//! CLI adapter for namespace-scoped publisher trust maintenance.
+//! CLI adapter for separate registry and namespace signing authorities.
 
 use anyhow::Context as _;
 use tokio::io::AsyncReadExt;
@@ -10,6 +10,34 @@ use crate::operations::evaluators::{
     PublisherTrust,
     publisher_trust::MAX_PUBLIC_KEY_PEM_BYTES,
 };
+
+fn parse_reason(value: &str) -> Result<String, crate::operations::Error> {
+    crate::operations::evaluators::signing_keys::validate_reason(value)?;
+    Ok(value.into())
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum RegistryCommand {
+    /// Permanently block a compromised signing fingerprint throughout this registry
+    ContainCompromise {
+        /// Private incident reason, up to 64 KiB
+        #[arg(long,value_parser=parse_reason)]
+        reason: String,
+    },
+}
+
+impl RegistryCommand {
+    pub(super) async fn exec(self, context: Context, key_id: &str) -> anyhow::Result<()> {
+        let Self::ContainCompromise { reason } = self;
+        let keys = crate::operations::evaluators::RegistrySigningKeys::operator(context.clone());
+        let incident = keys.contain_compromise(key_id, &reason).await?;
+        context
+            .out()
+            .await?
+            .write_value(&json!({"data":incident}))?;
+        Ok(())
+    }
+}
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
@@ -39,7 +67,7 @@ pub(crate) enum Command {
     )]
     ContainCompromise {
         /// Reason recorded with newly contained versions
-        #[arg(long,value_parser=required_reason)]
+        #[arg(long,value_parser=parse_reason)]
         reason: String,
         /// Contain every evaluator version published with the key
         #[arg(

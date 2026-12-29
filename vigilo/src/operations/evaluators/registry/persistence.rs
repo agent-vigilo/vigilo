@@ -125,7 +125,7 @@ impl PackageRegistry {
                 if err.as_database_error().is_some_and(|db| db.code().as_deref() == Some("VGP01")) {
                     anyhow::Error::new(Error::Conflict("publisher version already bound to another publication"))
                 } else {
-                    err.into()
+                    super::super::signing_keys::admission_error(err)
                 }
             })?
             .rows_affected();

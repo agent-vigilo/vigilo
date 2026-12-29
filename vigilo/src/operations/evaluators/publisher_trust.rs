@@ -51,6 +51,8 @@ pub struct PublisherKey {
     pub owner_id: uuid::Uuid,
     pub registered_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
+    /// Permanent registry-wide containment, independent of grant revocation.
+    pub compromised_at: Option<DateTime<Utc>>,
 }
 
 /// One bounded page of registered keys, ordered by fingerprint.
@@ -188,7 +190,7 @@ impl PublisherTrust {
                        WHERE key_id=$2 AND revoked_at IS NULL FOR SHARE
                    )))
                  ON CONFLICT (namespace,key_id) DO NOTHING
-                 RETURNING namespace,key_id,owner_id,registered_at,revoked_at",
+                 RETURNING namespace,key_id,owner_id,registered_at,revoked_at,NULL::timestamptz AS compromised_at",
             )
             .bind(&self.namespace)
             .bind(key_id.as_str())
@@ -196,15 +198,16 @@ impl PublisherTrust {
             .bind(owner_id)
             .bind(claimed)
             .fetch_optional(&mut *tx)
-            .await?;
+            .await.map_err(super::signing_keys::admission_error)?;
             let row = match inserted {
                 Some(key) => key,
                 None => sqlx::query_as::<_, PublisherKey>(
-                    "SELECT namespace,key_id,owner_id,registered_at,revoked_at
+                    "SELECT namespace,key_id,owner_id,registered_at,revoked_at,f.compromised_at
                      FROM evaluator_publisher_keys k
                      JOIN evaluator_publisher_signers s USING (owner_id,key_id)
+                     JOIN evaluator_signing_keys f USING (key_id)
                      WHERE namespace=$1 AND key_id=$2 AND public_key_der=$3
-                       AND ($4::uuid IS NULL OR owner_id=$4) AND revoked_at IS NULL
+                       AND f.compromised_at IS NULL AND ($4::uuid IS NULL OR owner_id=$4) AND revoked_at IS NULL
                      FOR SHARE OF k",
                 )
                 .bind(&self.namespace)
@@ -231,7 +234,7 @@ impl PublisherTrust {
         bounded(async {
             let pool = self.database.pool().await?;
             let mut keys = sqlx::query_as::<_, PublisherKey>(
-                "SELECT namespace,key_id,owner_id,registered_at,revoked_at FROM evaluator_publisher_keys
+                "SELECT namespace,key_id,owner_id,registered_at,revoked_at,compromised_at FROM evaluator_publisher_keys JOIN evaluator_signing_keys USING (key_id)
                  WHERE namespace=$1 AND key_id > $2 ORDER BY key_id LIMIT $3",
             )
             .bind(&self.namespace)
@@ -268,11 +271,7 @@ impl PublisherTrust {
         reason: &str,
     ) -> Result<PublisherCompromise, Error> {
         validate_id(key_id)?;
-        if reason.len() > 64 * 1024 || reason.trim().is_empty() {
-            return Err(Error::InvalidInput(
-                "compromise reason must contain text within 64 KiB",
-            ));
-        }
+        super::signing_keys::validate_reason(reason)?;
         let (names, versions) = match scope {
             CompromiseScope::AllVersions => (None, None),
             CompromiseScope::Versions(ids) => {
@@ -343,7 +342,8 @@ impl PublisherTrust {
             "UPDATE evaluator_publisher_keys
              SET revoked_at=COALESCE(revoked_at,GREATEST(registered_at,clock_timestamp()))
              WHERE namespace=$1 AND key_id=$2
-             RETURNING namespace,key_id,owner_id,registered_at,revoked_at",
+             RETURNING namespace,key_id,owner_id,registered_at,revoked_at,
+                (SELECT compromised_at FROM evaluator_signing_keys WHERE key_id=$2) AS compromised_at",
         )
         .bind(&self.namespace)
         .bind(key_id)

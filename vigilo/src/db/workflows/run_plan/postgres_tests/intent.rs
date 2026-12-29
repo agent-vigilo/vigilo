@@ -117,6 +117,16 @@ async fn acceptance_binds_exact_root_and_survives_replay_without_replacement(db:
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn acceptance_fences_compromised_versions_without_revoking_existing_approval(db: PgPool) {
+    check_compromise_race(db, false).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn acceptance_fences_compromised_signers_without_revoking_existing_approval(db: PgPool) {
+    check_compromise_race(db, true).await;
+}
+
+async fn check_compromise_race(db: PgPool, registry: bool) {
     let abi = crate::evaluator_abi::current_identity();
     let evaluator_id: Uuid = sqlx::query_scalar(
         "INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint)
@@ -124,6 +134,17 @@ async fn acceptance_fences_compromised_versions_without_revoking_existing_approv
     )
     .bind("a".repeat(64)).bind(format!("{}/{}", abi.package, abi.interface)).bind(&abi.version)
     .bind(&abi.world).bind(&abi.contract_hash).bind(&abi.adapter).fetch_one(&db).await.unwrap();
+    let signer = crate::publisher_fixture::Signer::register(&db, "vigilo")
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO evaluator_package_claims(attempt_id,published) VALUES($1,true)")
+        .bind(evaluator_id)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,fingerprint,descriptor,publisher_key_id,publication_id)
+         VALUES('vigilo','sentiment-basic-en','0.2.0',$1,repeat('a',64),$2,$3,'v1:'||repeat('b',64))")
+         .bind(evaluator_id).bind(serde_json::json!({"archive":{"blake3":"a".repeat(64)},"storage_binding":"b".repeat(64),"publication_evidence":{"kind":"publisher","key_id":signer.key_id(),"payload":"Zml4dHVyZQ==","signature":"cHJvb2Y="}})).bind(signer.key_id()).execute(&db).await.unwrap();
     let evaluator = crate::contracts::evaluator_abi::ResolvedEvaluator {
         http_rules: vec![],
         evaluator_ref: "vigilo/sentiment-basic-en:0.2.0".into(),
@@ -150,8 +171,18 @@ async fn acceptance_fences_compromised_versions_without_revoking_existing_approv
         .unwrap();
 
     let mut containment = db.begin().await.unwrap();
-    sqlx::query("UPDATE evaluators SET state='disabled',state_reason='compromise fixture',publisher_compromised_at=now() WHERE id=$1")
+    let expected = if registry {
+        sqlx::query("SELECT * FROM vigilo_contain_signing_key($1,'incident')")
+            .bind(signer.key_id())
+            .execute(&mut *containment)
+            .await
+            .unwrap();
+        "signing key compromised"
+    } else {
+        sqlx::query("UPDATE evaluators SET state='disabled',state_reason='compromise fixture',publisher_compromised_at=now() WHERE id=$1")
         .bind(evaluator_id).execute(&mut *containment).await.unwrap();
+        "disabled after publisher key compromise"
+    };
     let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *containment)
         .await
@@ -177,10 +208,7 @@ async fn acceptance_fences_compromised_versions_without_revoking_existing_approv
     .await
     .expect("acceptance must wait on the evaluator being contained");
     containment.commit().await.unwrap();
-    assert!(
-        format!("{:#}", accept.await.unwrap().unwrap_err())
-            .contains("disabled after publisher key compromise")
-    );
+    assert!(format!("{:#}", accept.await.unwrap().unwrap_err()).contains(expected));
     assert!(admission::claim(&db, id).await.is_err());
     admission::accept(&db, earlier.plan.run_id, &earlier_root)
         .await

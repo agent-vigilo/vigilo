@@ -12,7 +12,7 @@ sequenceDiagram
     else Presigned uploads disabled
         Publisher-->>Host: Issuance refused
     else Version is available and issuance enabled
-        Publisher->>Registry: Check active namespace key
+        Publisher->>Registry: Check active namespace grant and signing fingerprint
         Publisher->>Publisher: Verify signature over reference and digest
         Publisher->>Storage: Record caller, archive digest and signer in marker
         Publisher-->>Host: Signed conditional PUT URL
@@ -26,7 +26,7 @@ sequenceDiagram
         else Active matching attempt
             Publisher->>Storage: Read archive and compare its BLAKE3 digest before extraction
             Publisher->>Storage: Record inventory, write and verify extracted objects
-            Publisher->>Registry: Lock active namespace key
+            Publisher->>Registry: Lock active namespace grant and signing fingerprint
             Publisher->>Publisher: Verify signature and derive publication ID
             Publisher->>Registry: Bind owner version and commit claim and evidence atomically
             alt Own commit confirmed

@@ -46,6 +46,16 @@ placement owns.
 | 0062 | Permanent publisher signing keys, namespace grants and owner version bindings |
 | 0063 | Restricted public key lookup for evaluator publication replay |
 | 0064 | Immutable official signer proofs and release publication IDs |
+| 0065 | Registry-wide signing key containment and private incident evidence |
+
+Grant execution of `vigilo_contain_signing_key(text,text)` only to registry
+incident responders. It records the database login, timestamp and reason in
+`evaluator_signing_key_incidents`. Keep incident details private. Withhold
+direct write privileges on both incident and status tables. Namespace trust
+operators need SELECT on `evaluator_signing_keys` alongside their access to
+`evaluator_publisher_keys`. Row security restricts status to visible grants.
+No runtime role needs direct access to the incident function or
+`vigilo_lock_release_signers(uuid[])`.
 
 Official installation writes manifest bodies to `evaluator_official_manifests`
 and detached signatures to `evaluator_official_proofs`. Grant read access to

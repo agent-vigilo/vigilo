@@ -14,6 +14,11 @@ pub(crate) mod local;
 mod publication_signatures;
 pub(crate) mod publisher_trust;
 mod registry;
+pub(crate) mod signing_keys;
+pub use signing_keys::{
+    RegistrySigningKeys,
+    SigningKeyIncident,
+};
 #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
 pub(crate) mod test_storage;
 mod types;
