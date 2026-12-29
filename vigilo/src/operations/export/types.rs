@@ -139,6 +139,7 @@ pub struct EvaluatorResultMetadata {
     pub evaluator_profile_id: String,
     pub evaluator_profile_version: String,
     pub evaluator_interface_version: Option<String>,
+    /// Worker runtime used for scoring, absent when validation prevented the call.
     pub evaluator_runtime_version: Option<String>,
     pub dimension: String,
     pub outcome: String,

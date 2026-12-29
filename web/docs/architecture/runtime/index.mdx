@@ -41,7 +41,7 @@ expected execution per case. Cases are grouped into chunks, and each chunk
 belongs to one of 128 logical shards. Several shards can share a database.
 
 Preparation freezes the evaluator registry IDs, Wasm hashes, ABI, host
-adapters, runtime version, and scoring policy. It stages the exact Wasm in cell
+adapters, publication runtime version, and scoring policy. It stages the exact Wasm in cell
 storage and records the case membership and expected gate counts for each
 shard. First acceptance checks that the pinned evaluator versions have not been
 disabled for a publisher key compromise.
@@ -87,7 +87,9 @@ Vigilo maps the response once per attempt. It checks each evaluator’s evidence
 requirements and runs its pinned component in a fresh, resource-limited Wasm
 store. Evaluators read the original bytes or the mapped evidence their contract
 declares. [Response mapping](../../configuration/run-profile.mdx#explicit-response-contracts)
-defines what the evaluator sees.
+defines what the evaluator sees. The worker records its
+[scoring runtime version](../../guides/evaluator-compatibility.mdx)
+on each result that reached the scoring call.
 
 Each required binding must return one valid measurement. An error or abstention
 from a required binding leaves the execution without an authoritative numeric

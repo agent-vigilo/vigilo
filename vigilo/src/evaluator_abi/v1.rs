@@ -5,7 +5,10 @@ use std::sync::LazyLock;
 use serde_json::Value;
 use wasmtime::component;
 
-use super::EvaluatorAbiAdapter;
+use super::{
+    EvaluatorAbiAdapter,
+    ScoringInvocation,
+};
 use crate::{
     context::wasm::{
         EvaluatorHost,
@@ -103,7 +106,7 @@ impl EvaluatorAbiAdapter for V1Adapter {
         runtime: &Wasm,
         instance_pre: &component::InstancePre<EvaluatorHost>,
         input: EvaluatorInput,
-    ) -> anyhow::Result<EvaluatorOutput> {
+    ) -> anyhow::Result<ScoringInvocation> {
         let mut store = runtime.evaluator_store()?;
         let instance = instance_pre.instantiate(&mut store)?;
         let bindings = bindings::EvaluatorWorld::new(&mut store, &instance)?;
@@ -121,18 +124,24 @@ impl EvaluatorAbiAdapter for V1Adapter {
         let output = bindings
             .vigilo_evaluator_evaluator()
             .call_evaluate(&mut store, &input)
-            .map_err(|err| anyhow::anyhow!("evaluator trapped in wasm sandbox: {}", err))?
-            .map_err(|err| {
-                anyhow::Error::new(EvaluatorReportedError {
-                    code: if err.code.trim().is_empty() {
-                        "invalid_evaluator_error".to_string()
-                    } else {
-                        err.code
-                    },
-                    message: err.message,
+            .map_err(|err| anyhow::anyhow!("evaluator trapped in wasm sandbox: {}", err))
+            .and_then(|result| {
+                result.map_err(|err| {
+                    anyhow::Error::new(EvaluatorReportedError {
+                        code: if err.code.trim().is_empty() {
+                            "invalid_evaluator_error".to_string()
+                        } else {
+                            err.code
+                        },
+                        message: err.message,
+                    })
                 })
-            })?;
-        map_output(output)
+            })
+            .and_then(map_output);
+        Ok(ScoringInvocation {
+            runtime_version: runtime.runtime_version(),
+            output,
+        })
     }
 }
 

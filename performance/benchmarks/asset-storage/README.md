@@ -87,3 +87,6 @@ selective downloads and repeated publication after a small edit.
 
 [Measure signed evaluator publication and execution](evaluator-identity.md)
 with repeated and distinct versions across two local registries.
+
+[Compare evaluator dependency lookups](evaluator-resolution.md) for bare,
+pinned and mixed batches under two PostgreSQL roles.

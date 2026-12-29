@@ -52,7 +52,15 @@ pub(crate) trait EvaluatorAbiAdapter: Send + Sync {
         runtime: &Wasm,
         instance_pre: &InstancePre<EvaluatorHost>,
         input: EvaluatorInput,
-    ) -> anyhow::Result<EvaluatorOutput>;
+    ) -> anyhow::Result<ScoringInvocation>;
+}
+
+/// Only created once the adapter calls the guest scoring export. Traps,
+/// guest errors and invalid outputs still belong to that invocation.
+#[derive(Debug)]
+pub(crate) struct ScoringInvocation {
+    pub(crate) runtime_version: &'static str,
+    pub(crate) output: anyhow::Result<EvaluatorOutput>,
 }
 
 static ADAPTERS: [&dyn EvaluatorAbiAdapter; 1] = [&v1::ADAPTER];
@@ -112,6 +120,15 @@ impl PreparedEvaluator {
         runtime: &Wasm,
         input: EvaluatorInput,
     ) -> anyhow::Result<EvaluatorOutput> {
+        self.invoke(runtime, input)?.output
+    }
+
+    /// Setup and evidence failures occur before scoring and have no scoring runtime.
+    pub(crate) fn invoke(
+        &self,
+        runtime: &Wasm,
+        input: EvaluatorInput,
+    ) -> anyhow::Result<ScoringInvocation> {
         self.adapter.execute(runtime, &self.instance_pre, input)
     }
 
@@ -494,7 +511,7 @@ mod tests {
         })
         .unwrap();
         let evaluator = PreparedEvaluator::compile(&runtime, &bytes, &current_identity()).unwrap();
-        assert!(evaluator.execute(&runtime, evaluator_input()).is_err());
+        assert!(evaluator.invoke(&runtime, evaluator_input()).is_err());
         for (representation, text, success) in [
             ("json_value", "bad ".repeat(20_000), true),
             ("base64", "YmFk".into(), true),
@@ -607,7 +624,9 @@ mod tests {
             } else {
                 config.clone()
             };
-            let result = evaluator.execute(&runtime, input);
+            let invocation = evaluator.invoke(&runtime, input).unwrap();
+            assert_eq!(invocation.runtime_version, env!("VIGILO_WASMTIME_VERSION"));
+            let result = invocation.output;
             if ["trap", "error", "exit"]
                 .iter()
                 .any(|key| config.get(key).is_some())
@@ -625,6 +644,6 @@ mod tests {
                 ));
             }
         }
-        assert!(evaluator.execute(&runtime, evaluator_input()).is_err());
+        assert!(evaluator.invoke(&runtime, evaluator_input()).is_err());
     }
 }

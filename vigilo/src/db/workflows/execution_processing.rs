@@ -278,7 +278,6 @@ pub(crate) struct RunEvaluatorCatalogEntry {
     pub(crate) evaluator_version: String,
     pub(crate) content_hash: String,
     pub(crate) abi: EvaluatorAbiIdentity,
-    pub(crate) evaluator_runtime_version: String,
     pub(crate) staged: Option<StagedEvaluator>,
 }
 
@@ -378,7 +377,6 @@ pub(crate) fn build_pinned_evaluator_catalog(
             evaluator_version: identity.version,
             content_hash: evaluator.content_hash,
             abi: evaluator.abi,
-            evaluator_runtime_version: evaluator.runtime_version,
             staged: None,
         };
         if catalog
@@ -1106,15 +1104,19 @@ async fn evaluate_case_execution(
                         actual: agent_output,
                         evaluator_config: binding.config.clone(),
                     };
-                    let output = task::spawn_blocking(move || {
+                    let invocation = task::spawn_blocking(move || {
                         let _wasm_permit = wasm_permit;
-                        wasm.test_evaluator_component(&component, evaluator_input)
+                        component.invoke(&wasm, evaluator_input)
                     })
                     .await
                     .map_err(|err| {
                         anyhow::anyhow!("evaluator blocking task join failed: {}", err)
                     })?;
 
+                    let (runtime_version, output) = match invocation {
+                        Ok(call) => (Some(call.runtime_version), call.output),
+                        Err(error) => (None, Err(error)),
+                    };
                     let blocking = binding.blocking || dimension_policy_blocking;
                     let base_row =
                         |status: &EvaluationStatus| evaluator_results::EvaluatorResultInsertRow {
@@ -1129,9 +1131,7 @@ async fn evaluate_case_execution(
                             evaluator_profile_id: profile_id.clone(),
                             evaluator_profile_version: profile_version.clone(),
                             evaluator_interface_version: Some(evaluator_entry.abi.version.clone()),
-                            evaluator_runtime_version: Some(
-                                evaluator_entry.evaluator_runtime_version.clone(),
-                            ),
+                            evaluator_runtime_version: runtime_version.map(str::to_owned),
                             dimension: binding.dimension.clone(),
                             outcome: "error".to_string(),
                             judgment: None,
@@ -2079,7 +2079,6 @@ mod tests {
             evaluator_version: "1.0.0".to_string(),
             content_hash: "artifact-hash".to_string(),
             abi: crate::evaluator_abi::current_identity(),
-            evaluator_runtime_version: "44.0.0".to_string(),
             staged: None,
         }
     }

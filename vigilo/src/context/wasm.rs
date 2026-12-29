@@ -942,6 +942,11 @@ impl Wasm {
         evaluator.execute(self, input)
     }
 
+    /// Version of the runtime linked into this host.
+    pub(crate) fn runtime_version(&self) -> &'static str {
+        WASM_RUNTIME_VERSION
+    }
+
     pub(crate) fn engine(&self) -> &Engine {
         &self.engine
     }

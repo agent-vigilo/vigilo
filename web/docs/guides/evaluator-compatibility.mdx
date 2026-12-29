@@ -106,10 +106,17 @@ for package signing and namespace authorization.
 ## Run Pinning
 
 Run preparation records each evaluator’s registry identity, Wasm hash and
-size, ABI, host adapter, and runtime version. Before acceptance, the cell
+size, ABI, host adapter, and runtime version used at publication. Before acceptance, the cell
 stages and pins the matching object. Workers verify the frozen run
 configuration and staged Wasm before compiling it. A missing or corrupt object
 fails verification.
+
+Each evaluator result records the worker’s Wasmtime version in
+`evaluator_runtime_version` when the worker calls the scoring function.
+This includes calls that trap or return an error. The field is `null` if a
+failure prevents the call, for example when required response mapping fails.
+The value can differ from the publication runtime. Both full and summary
+persistence retain it in JSON and JSONL exports.
 
 An accepted run can execute its pinned artifact if the registry goes offline
 or the version is later deprecated or yanked. Publisher key compromise blocks

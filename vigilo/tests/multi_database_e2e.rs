@@ -38,6 +38,9 @@ mod recovery;
 #[path = "multi_database_e2e/response_queries.rs"]
 mod response_queries;
 
+#[path = "multi_database_e2e/runtime_attribution.rs"]
+mod runtime_attribution;
+
 #[path = "multi_database_e2e/selectors.rs"]
 mod selectors;
 
@@ -1539,6 +1542,14 @@ impl E2eFixture {
     // Give the regular CLI a fresh schema and the same deployment settings
     // for setup and runtime. Keep the other scenarios' existing fault injection.
     async fn setup_runtime(with_system_file: bool) -> anyhow::Result<Option<Self>> {
+        let Some(fixture) = Self::unseeded(with_system_file).await? else {
+            return Ok(None);
+        };
+        seed_sentiment_evaluator(&fixture.config.primary_url).await?;
+        Ok(Some(fixture))
+    }
+
+    async fn unseeded(with_system_file: bool) -> anyhow::Result<Option<Self>> {
         let Some(config) = IntegrationConfig::from_env()? else {
             return Ok(None);
         };
@@ -1568,7 +1579,6 @@ impl E2eFixture {
             migrate(&primary).await?;
             migrate(&shard).await?;
         }
-        seed_sentiment_evaluator(&config.primary_url).await?;
         configure_shard_placement(&primary).await?;
 
         Ok(Some(Self {
@@ -1866,6 +1876,8 @@ fn handle_agent_request(stream: &mut (impl Read + Write)) -> anyhow::Result<()> 
             "HTTP/1.1 200 OK",
             json!({"text":"good reliable response","data":"AP8="}).to_string(),
         )
+    } else if request.contains("force-blank-text") {
+        ("HTTP/1.1 200 OK", json!({"text": " "}).to_string())
     } else if request.contains("force-mapping-error") {
         ("HTTP/1.1 200 OK", "{malformed".to_string())
     } else {
