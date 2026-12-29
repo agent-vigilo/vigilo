@@ -26,9 +26,11 @@ that the publisher key is active in that namespace, and records the evidence.
 It derives the [publication ID](../package-registry/index.mdx#publication-identity)
 from the verified signer, package identity and archive digest. The transaction
 binds the owner's name and version to that ID. A different signing key or
-archive for the same owner and version conflicts across namespaces. An existing
-version lookup compares the logical package fingerprint. A matching fingerprint
-alone provides no proof of the submitted signer or exact compressed bytes.
+archive for the same owner and version conflicts across namespaces. For a visible version,
+the registry compares the fingerprint, archive length and digest, verifies the
+submitted proof against the original signer and checks the publication ID.
+A concurrent writer repeats this check against the committed winner. Reuse
+preserves the original signature and lifecycle state.
 
 `vigilo evaluator package` performs local preparation and writes a deterministic
 portable archive without contacting the database. For declared case collections

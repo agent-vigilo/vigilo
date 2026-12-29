@@ -25,20 +25,13 @@ impl PackageRegistry {
         &self,
         auth: &Authorization,
         request: &PackageUploadRequest,
-        digest: &str,
     ) -> Result<(), Error> {
         if !matches!(auth, Authorization::Publisher(_)) {
             return Err(Error::InvalidInput(
                 "suite publication requires a publisher signature",
             ));
         }
-        self.client.suite_permissions().await?;
-        bounded(async {
-            let mut c = self.client.connection().await?;
-            auth.verify(&mut c, &request.evaluator, digest).await?;
-            c.finish().await
-        })
-        .await
+        self.check_authority(auth, request).await
     }
 
     /// A fresh marker precedes all writes. Concurrent first attempts may
@@ -46,7 +39,7 @@ impl PackageRegistry {
     pub(super) async fn resume_suite(
         &self,
         request: &PackageUploadRequest,
-        digest: &str,
+        origin: &Origin,
         suite: &VerifiedSuite,
     ) -> Result<(UploadAttempt, i64), Error> {
         let caller = self.client.caller;
@@ -59,7 +52,8 @@ impl PackageRegistry {
                 tenant,
                 actor,
                 request.evaluator.to_string(),
-                digest,
+                &request.archive_blake3,
+                origin,
             ))
             .expect("serializable release scope"),
         )
@@ -103,7 +97,7 @@ impl PackageRegistry {
             if !marker.suite
                 || marker.key != key
                 || marker.publish_before != publish_before
-                || !marker.matches(request, caller)
+                || !marker.matches(request, origin, caller)
             {
                 return Err(Error::Conflict("mismatched evaluator staging marker"));
             }
@@ -111,7 +105,7 @@ impl PackageRegistry {
         }
         let (attempt, marker) = tokio::time::timeout(
             PUBLISH_BUDGET,
-            self.record_until(request, limits.staging_seconds, true),
+            self.record_until(request, origin, limits.staging_seconds, true),
         )
         .await
         .map_err(|e| Error::Dependency(e.into()))?
@@ -226,7 +220,6 @@ impl PackageRegistry {
         suite: &VerifiedSuite,
         auth: &Authorization,
         request: &PackageUploadRequest,
-        digest: &str,
     ) -> Result<(), Error> {
         let limits = self.client.runtime.options.companions.transfer;
         let prefix = format!("{}cases/", self.storage.objects(attempt));
@@ -234,7 +227,7 @@ impl PackageRegistry {
         for (page, members) in suite.members.chunks(OBJECT_PAGE).enumerate() {
             Self::check_publication_window(deadline)?;
             if tokio::time::Instant::now() >= authority {
-                self.check_suite_authority(auth, request, digest).await?;
+                self.check_suite_authority(auth, request).await?;
                 authority = tokio::time::Instant::now() + PUBLISH_BUDGET;
             }
             let previous = bounded(async {

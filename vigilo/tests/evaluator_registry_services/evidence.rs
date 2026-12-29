@@ -47,6 +47,7 @@ async fn upload_request(
         evaluator: id.clone(),
         fingerprint: prepared.package_fingerprint().into(),
         archive_bytes: bytes.len() as u64,
+        archive_blake3: blake3::hash(bytes).to_string(),
     })
 }
 
@@ -177,9 +178,44 @@ async fn recovery(pool: &PgPool, storage: &Storage) -> Result<()> {
     let other = Signer::register(pool, "vigilo").await?;
     let cancel = CancellationToken::new();
     let request = upload_request(&client, &id, &bytes, &cancel).await?;
-    let first = upload(registry.begin_upload(&request).await?);
-    let expired = upload(registry.begin_upload(&request).await?);
     let proof = signer.sign(&id, &bytes)?;
+    let invalid = signer.sign(&id, b"wrong archive")?;
+    assert!(matches!(
+        registry.begin_upload(&request, &invalid).await,
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(storage.keys().await?.is_empty());
+    let first = upload(registry.begin_upload(&request, &proof).await?);
+    let expired = upload(registry.begin_upload(&request, &proof).await?);
+    let changed = reframed(&bytes);
+    let changed_proof = signer.sign(&id, &changed)?;
+    let changed_request = PackageUploadRequest {
+        archive_blake3: blake3::hash(&changed).to_string(),
+        ..request.clone()
+    };
+    let wrong = upload(registry.begin_upload(&request, &proof).await?);
+    assert_eq!(
+        send(&storage.upload_client(true)?, &wrong, changed).await?,
+        200
+    );
+    for (declaration, signature) in [
+        (&request, &proof),
+        (&changed_request, &changed_proof),
+        (&request, &other.sign(&id, &bytes)?),
+    ] {
+        assert!(matches!(
+            registry
+                .finish_upload(declaration, wrong.attempt, signature, &cancel)
+                .await,
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM evaluator_package_releases")
+            .fetch_one(pool)
+            .await?,
+        0
+    );
     assert_eq!(
         send(&storage.upload_client(true)?, &first, bytes.clone()).await?,
         200
@@ -198,13 +234,24 @@ async fn recovery(pool: &PgPool, storage: &Storage) -> Result<()> {
     data["publish_before"] = (chrono::Utc::now().timestamp() - 1).into();
     storage.put(key, serde_json::to_vec(&data)?).await?;
     let mut accepted = Vec::new();
-    match registry.begin_upload(&request).await {
-        Ok(PackagePreflight::Published(_)) => {
-            accepted.push("unsigned terminal preflight".to_string())
-        }
-        Ok(PackagePreflight::Upload(_)) | Err(Error::InvalidInput(_) | Error::Conflict(_)) => (),
-        Err(e) => return Err(e.into()),
+    PublisherTrust::new(pool.clone(), "vigilo")?
+        .revoke(signer.key_id())
+        .await?;
+    for (declaration, signature) in [
+        (&request, &invalid),
+        (&changed_request, &changed_proof),
+        (&request, &other.sign(&id, &bytes)?),
+    ] {
+        assert!(matches!(
+            registry.begin_upload(declaration, signature).await,
+            Err(Error::InvalidInput(_) | Error::Conflict(_))
+        ));
     }
+    let resigned = signer.sign(&id, &bytes)?;
+    assert!(
+        matches!(registry.begin_upload(&request,&resigned).await?,PackagePreflight::Published(r) if r.evaluator.id == winner.evaluator.id)
+    );
+    assert_eq!(storage.keys().await?, keys);
     for (path, attempt) in [("missing", first.attempt), ("expired", expired.attempt)] {
         let retry = registry
             .finish_upload(&request, attempt, &proof, &cancel)
@@ -255,16 +302,20 @@ async fn race(pool: &PgPool, storage: &Storage) -> Result<()> {
     let signer = Signer::register(pool, "vigilo").await?;
     let cancel = CancellationToken::new();
     let request = upload_request(&client, &id, &bytes, &cancel).await?;
-    let a = upload(registry.begin_upload(&request).await?);
+    let first = signer.sign(&id, &bytes)?;
+    let second = signer.sign(&id, &altered)?;
+    let competing = PackageUploadRequest {
+        archive_blake3: blake3::hash(&altered).to_string(),
+        ..request.clone()
+    };
+    let a = upload(registry.begin_upload(&request, &first).await?);
     let peer = publisher(pool, storage)?
         .package_registry(&storage.toml, upload_policy()?)
         .await?;
-    let b = upload(peer.begin_upload(&request).await?);
+    let b = upload(peer.begin_upload(&competing, &second).await?);
     let http = storage.upload_client(true)?;
     assert_eq!(send(&http, &a, bytes.clone()).await?, 200);
     assert_eq!(send(&http, &b, altered.clone()).await?, 200);
-    let first = signer.sign(&id, &bytes)?;
-    let second = signer.sign(&id, &altered)?;
 
     // Allow reads, then release both contenders only after observing both blocked writes.
     let mut gate = pool.begin().await?;
@@ -297,7 +348,7 @@ async fn race(pool: &PgPool, storage: &Storage) -> Result<()> {
     };
     let (left, right, observed) = tokio::join!(
         registry.finish_upload(&request, a.attempt, &first, &cancel),
-        peer.finish_upload(&request, b.attempt, &second, &cancel),
+        peer.finish_upload(&competing, b.attempt, &second, &cancel),
         open
     );
     observed?;

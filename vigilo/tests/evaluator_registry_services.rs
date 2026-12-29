@@ -324,13 +324,14 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         evaluator: EvaluatorId::parse("vigilo/registry-fixture:0.1.0")?,
         fingerprint: prepared.package_fingerprint().into(),
         archive_bytes: archive.len() as u64,
+        archive_blake3: blake3::hash(&archive).to_string(),
     };
     let signer = publisher_fixture::Signer::register(pool, "vigilo").await?;
     let signature = signer.sign(&request.evaluator, &archive)?;
     drop(prepared);
     let before = storage.keys().await?;
     assert!(matches!(
-        disabled.begin_upload(&request).await,
+        disabled.begin_upload(&request, &signature).await,
         Err(Error::Conflict("presigned registry uploads are disabled"))
     ));
     assert_eq!(
@@ -338,8 +339,8 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         before,
         "disabled registry created an upload attempt"
     );
-    let first = upload(registry.begin_upload(&request).await?);
-    let second = upload(registry.begin_upload(&request).await?);
+    let first = upload(registry.begin_upload(&request, &signature).await?);
+    let second = upload(registry.begin_upload(&request, &signature).await?);
     assert_ne!(first.attempt, second.attempt);
     assert_eq!(
         first
@@ -390,12 +391,18 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         evaluator: EvaluatorId::parse("vigilo/wrong-evaluator:0.1.0")?,
         fingerprint: request.fingerprint.clone(),
         archive_bytes: wrong_archive.len() as u64,
+        archive_blake3: blake3::hash(&wrong_archive).to_string(),
     };
-    let wrong = upload(registry.begin_upload(&wrong_request).await?);
+    let wrong_signature = signer.sign(&wrong_request.evaluator, &wrong_archive)?;
+    let wrong = upload(
+        registry
+            .begin_upload(&wrong_request, &wrong_signature)
+            .await?,
+    );
     assert_eq!(send(&http, &wrong, wrong_archive).await?, 200);
     assert!(matches!(
         registry
-            .finish_upload(&wrong_request, wrong.attempt, &signature, &cancel)
+            .finish_upload(&wrong_request, wrong.attempt, &wrong_signature, &cancel)
             .await,
         Err(Error::InvalidInput(_))
     ));
@@ -460,7 +467,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         .find(|key| key.ends_with(&format!("/pending/{losing_id}")))
         .context("losing attempt marker")?;
     assert!(matches!(
-        disabled.begin_upload(&request).await?,
+        disabled.begin_upload(&request, &signature).await?,
         PackagePreflight::Published(_)
     ));
     assert_eq!(
@@ -474,7 +481,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     );
     request.fingerprint = "0".repeat(64);
     assert!(matches!(
-        registry.begin_upload(&request).await,
+        registry.begin_upload(&request, &signature).await,
         Err(Error::Conflict(_))
     ));
     assert_eq!(
@@ -532,7 +539,8 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         .restore(&request.evaluator, "review completed")
         .await?;
     request.fingerprint.clone_from(&a.fingerprint);
-    let PackagePreflight::Published(restored) = disabled.begin_upload(&request).await? else {
+    let PackagePreflight::Published(restored) = disabled.begin_upload(&request, &signature).await?
+    else {
         anyhow::bail!("restore lost the published release")
     };
     assert_eq!(restored.evaluator.id, a.evaluator.id);
@@ -762,7 +770,8 @@ async fn hosted_isolation(pool: &PgPool, storage: &Storage) -> Result<()> {
          ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
          GRANT SELECT, INSERT ON evaluators TO {role};
          GRANT SELECT ON evaluator_package_registry TO {role};
-         GRANT EXECUTE ON FUNCTION vigilo_lock_evaluator_publisher_key(text,text) TO {role};
+         GRANT EXECUTE ON FUNCTION vigilo_lock_evaluator_publisher_key(text,text),
+             vigilo_evaluator_signer_der(text) TO {role};
          CREATE POLICY fixture_registry ON evaluators TO {role} USING (namespace = 'caller');
          GRANT SELECT, INSERT ON evaluator_package_claims, evaluator_package_releases TO {role};
          CREATE POLICY fixture_claims ON evaluator_package_claims TO {role} USING
@@ -820,12 +829,13 @@ async fn hosted_publish(
         evaluator: EvaluatorId::parse("caller/hosted-fixture:0.1.0")?,
         fingerprint: prepared.package_fingerprint().into(),
         archive_bytes: archive.len() as u64,
+        archive_blake3: blake3::hash(&archive).to_string(),
     };
     let signer = publisher_fixture::Signer::register(pool, "caller").await?;
     let signature = signer.sign(&request.evaluator, &archive)?;
     drop(prepared);
     let publisher = service.user(actor);
-    let ticket = upload(publisher.begin_upload(&request).await?);
+    let ticket = upload(publisher.begin_upload(&request, &signature).await?);
     let http = storage.upload_client(true)?;
     assert_eq!(send(&http, &ticket, archive).await?, 200);
     assert!(matches!(
@@ -848,5 +858,16 @@ async fn hosted_publish(
         .finish_upload(&request, ticket.attempt, &signature, &cancel)
         .await?;
     assert_eq!(release.evaluator.namespace, "caller");
+    assert!(matches!(
+        publisher.begin_upload(&request, &signature).await?,
+        PackagePreflight::Published(_)
+    ));
+    assert!(matches!(
+        service
+            .user(UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap())
+            .finish_upload(&request, ticket.attempt, &signature, &cancel)
+            .await,
+        Err(Error::Conflict(_))
+    ));
     Ok(())
 }

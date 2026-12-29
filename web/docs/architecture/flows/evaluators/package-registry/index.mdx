@@ -105,7 +105,7 @@ the publisher signature and call `publish`. Never accept a host path from a
 remote caller. The reader-only and presigned paths cannot supply companions.
 
 The publisher checks the signature before storing objects and again at
-activation. Checkpoints bind the caller, registry, storage, evaluator ID
+activation. Checkpoints bind the caller, registry, storage, evaluator ID, signing key
 and exact archive digest. The publisher records up to 16 object receipts
 at a time. It indexes case UUIDs and task types in pages of 256. A release
 transaction verifies coverage and schedules renewal of every pinned version.
@@ -127,20 +127,32 @@ row-protected access to `evaluator_suite_stages`. Scope staging to the
 caller and expose committed pages only through visible releases.
 Keep cleanup authority separate from publisher roles.
 
-`begin_upload` looks up the version with one indexed query. A matching
-fingerprint returns the committed release. A mismatch returns a conflict.
-For a new version with presigned uploads enabled, the service records a private marker and issues a 15-minute
+`begin_upload` accepts a `PackageUploadRequest` and a detached `PublisherSignature`.
+Include the fully qualified evaluator ID, logical fingerprint, compressed length
+and lowercase BLAKE3-256 archive digest in `archive_blake3`. An indexed lookup
+returns a visible committed release only after the archive, signer and
+publication ID match and the signature verifies. This also works when new
+presigned uploads are disabled.
+
+For a new version with presigned uploads enabled, the service verifies the
+active key and signature, records the caller, digest and signer in a private
+marker and issues a 15-minute
 PUT URL signed for the declared compressed length and conditional creation.
 Send every returned header and keep the URL private. Use the original
-preflight request to recover the outcome after an uncertain response.
+preflight request and signature to recover the outcome after an uncertain
+response. Missing or expired markers and concurrent publication use the same
+verified release lookup. A mismatch or an unavailable winner fails closed.
 
 `finish_upload` computes the archive's BLAKE3 digest while reading the uploaded
-bytes. It verifies the archive, logical fingerprint, embedded identity, and
+bytes. It rejects a digest mismatch before extraction. It verifies the archive,
+logical fingerprint, embedded identity, and
 supported ABI. It verifies each extracted object before committing the
 release, signature evidence, and attempt claim in one transaction. The commit
 locks the active publisher key, verifies its fingerprint, and verifies the
 signature against the exact archive's BLAKE3-256 digest. A hosted publishing role needs explicit `EXECUTE` on
-`vigilo_lock_evaluator_publisher_key(text,text)`. The version becomes visible
+`vigilo_lock_evaluator_publisher_key(text,text)` for new admission and
+`vigilo_evaluator_signer_der(text)` for replay. The latter returns only immutable
+public key bytes by fingerprint. It grants no signing authority. The version becomes visible
 at commit. The publication window is one hour.
 
 `EvaluatorClient::publication_evidence` reads the evidence for a visible

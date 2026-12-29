@@ -248,6 +248,21 @@ async fn companion_publication_is_atomic_resumable_and_indexed(pool: PgPool) -> 
         sqlx::query_scalar("SELECT attempt_id FROM evaluator_suite_pages WHERE kind='objects'")
             .fetch_one(&pool)
             .await?;
+    let replacement = publisher_fixture::Signer::register(&pool, "vigilo").await?;
+    let submit = async |key: &publisher_fixture::Signer| {
+        let prepared = client
+            .prepare_local_package(&path, &Default::default())
+            .await?;
+        client.publish(key.attach(prepared).unwrap()).await
+    };
+    let interrupted = submit(&replacement).await.unwrap_err();
+    assert!(format!("{interrupted:#?}").contains("interrupt"));
+    let attempts: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT attempt_id) FROM evaluator_suite_pages WHERE kind='objects'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(attempts, 2, "a different signer must start its own stage");
     sqlx::query("ALTER TABLE evaluator_suite_pages DROP CONSTRAINT interrupt")
         .execute(&pool)
         .await?;
@@ -258,21 +273,20 @@ async fn companion_publication_is_atomic_resumable_and_indexed(pool: PgPool) -> 
 
     // Both keys are active. A valid signature alone cannot claim an existing suite.
     let original = serde_json::to_value(client.publication_evidence(&id).await?.unwrap())?;
-    let replacement = publisher_fixture::Signer::register(&pool, "vigilo").await?;
-    let submit = async |key: &publisher_fixture::Signer| {
-        let prepared = client
-            .prepare_local_package(&path, &Default::default())
-            .await?;
-        client.publish(key.attach(prepared).unwrap()).await
-    };
     let same = submit(&signer).await?;
     assert!(same.reused);
     assert_eq!(same.evaluator.id, attempt);
     let different_key = submit(&replacement).await;
     let mut changed = std::fs::read(&path)?;
     changed[4] ^= 1; // gzip MTIME, preserving every suite commitment
-    std::fs::write(&path, changed)?;
+    std::fs::write(&path, &changed)?;
     let different_bytes = submit(&signer).await;
+    changed[4] ^= 1;
+    std::fs::write(&path, &changed)?;
+    crate::operations::evaluators::PublisherTrust::new(pool.clone(), "vigilo")?
+        .revoke(signer.key_id())
+        .await?;
+    assert_eq!(submit(&signer).await?.evaluator.id, attempt);
     assert_eq!(
         serde_json::to_value(client.publication_evidence(&id).await?)?,
         original

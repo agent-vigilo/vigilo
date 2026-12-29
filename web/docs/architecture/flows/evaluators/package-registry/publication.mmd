@@ -3,23 +3,39 @@ sequenceDiagram
     participant Publisher
     participant Registry as PostgreSQL registry
     participant Storage as Private S3 storage
-    Host->>Publisher: Preflight identity and fingerprint
+    Host->>Publisher: Preflight identity, fingerprint, archive length, digest and signature
     Publisher->>Registry: Indexed version lookup
     alt Version exists
-        Publisher-->>Host: Matching release or conflict
+        Registry-->>Publisher: Visible release, pin and retained signer
+        Publisher->>Publisher: Verify supplied proof and match exact archive and origin
+        Publisher-->>Host: Matching release or rejection
     else Presigned uploads disabled
         Publisher-->>Host: Issuance refused
     else Version is available and issuance enabled
-        Publisher->>Storage: Create pending attempt marker
+        Publisher->>Registry: Check active namespace key
+        Publisher->>Publisher: Verify signature over reference and digest
+        Publisher->>Storage: Record caller, archive digest and signer in marker
         Publisher-->>Host: Signed conditional PUT URL
         Host->>Storage: PUT exact archive bytes
-        Host->>Publisher: Finish the attempt with publisher signature
-        Publisher->>Storage: Read archive and compute its BLAKE3 digest
-        Publisher->>Storage: Record extraction path and file count
-        Publisher->>Storage: Write and verify extracted objects
-        Publisher->>Registry: Lock active namespace key
-        Publisher->>Publisher: Verify fingerprint and signature, then derive publication ID
-        Publisher->>Registry: Bind owner version and commit claim and evidence atomically
-        Publisher->>Storage: Remove marker after confirmed commit
-        Publisher-->>Host: Committed release
+        Host->>Publisher: Finish with request, attempt and signature
+        Publisher->>Storage: Read and check attempt marker
+        Publisher->>Registry: Look up visible release
+        alt Missing or expired marker or existing release
+            Publisher->>Publisher: Require a winner and verify proof and archive against it
+            Publisher-->>Host: Matching release or rejection
+        else Active matching attempt
+            Publisher->>Storage: Read archive and compare its BLAKE3 digest before extraction
+            Publisher->>Storage: Record inventory, write and verify extracted objects
+            Publisher->>Registry: Lock active namespace key
+            Publisher->>Publisher: Verify signature and derive publication ID
+            Publisher->>Registry: Bind owner version and commit claim and evidence atomically
+            alt Own commit confirmed
+                Publisher->>Storage: Remove marker
+                Publisher-->>Host: Committed release
+            else Concurrent winner
+                Publisher->>Registry: Read visible winner and retained signer
+                Publisher->>Publisher: Verify proof and match exact archive and origin
+                Publisher-->>Host: Matching release or rejection
+            end
+        end
     end

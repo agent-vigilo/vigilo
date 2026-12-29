@@ -156,8 +156,9 @@ vigilo evaluator publish "$archive" --namespace acme \
 The `publish` command requires both `--publisher-key` and `--signature`.
 Use the 64 lowercase hexadecimal digits of the registered key ID.
 The registry verifies the signature and the namespace key’s active status before
-committing a new version. For a presigned upload, supply the detached signature
-to `finish_upload`. To inspect and exercise the published version, run:
+committing a new version. For a presigned upload, set `PackageUploadRequest.archive_blake3`
+to the lowercase hex digest of the compressed bytes. Supply the request and
+detached signature to both `begin_upload` and `finish_upload`. To inspect and exercise the published version, run:
 
 ```bash
 vigilo evaluator 'acme/my-evaluator:0.1.0' show
@@ -173,7 +174,7 @@ equivalent archives.
 
 Run the same signing and publication commands above. Keep the archive and
 its `.cases/` directory together until publication succeeds. If a transfer
-stops, repeat the command with the same files, caller and registry. Vigilo
+stops, repeat the command with the same files, signing key, caller and registry. Vigilo
 rechecks the package and reuses verified batches for up to 24 hours by
 default. No collection appears until the entire release commits.
 
@@ -236,11 +237,15 @@ sign, and publish independent versions in parallel.
 
 ## Duplicate Handling
 
-For a visible version, a retry with the same evaluator ID and logical package fingerprint returns the
-committed release and its original publication evidence. The fingerprint covers
-the canonical manifest, including metadata, the Wasm digest, and the digests
-of bundled files. Changing only the tar or gzip framing leaves the fingerprint
-intact. A publisher signature still authenticates one exact compressed archive.
+To retry a visible publication, use the original evaluator ID, exact compressed
+archive and a valid signature from the original signing key. The registry accepts
+a new signature over the same statement and retains the first proof. An exact
+retry can recover a publication after key retirement. It leaves the key grant
+and version state unchanged.
+
+Changing only the tar or gzip framing preserves the logical package fingerprint
+but changes the archive digest. This conflicts even if you sign the changed
+archive. A replacement key can publish a new version.
 
 Changing the Wasm, bundled README, or other package contents under a published
 ID causes a conflict. Bump the crate version, rebuild, and sign the new archive.

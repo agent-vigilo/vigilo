@@ -36,7 +36,8 @@ GRANT SELECT ON public.evaluator_package_registry, public.evaluators TO vigilo_l
 GRANT INSERT ON public.evaluators, public.evaluator_package_claims TO vigilo_local_bootstrap;
 GRANT SELECT (attempt_id) ON public.evaluator_package_claims TO vigilo_local_bootstrap;
 GRANT SELECT, INSERT ON public.evaluator_package_releases TO vigilo_local_bootstrap;
-GRANT EXECUTE ON FUNCTION public.vigilo_lock_evaluator_publisher_key(text,text) TO vigilo_local_bootstrap;
+GRANT EXECUTE ON FUNCTION public.vigilo_lock_evaluator_publisher_key(text,text),
+    public.vigilo_evaluator_signer_der(text) TO vigilo_local_bootstrap;
 
 DROP POLICY IF EXISTS dev_bootstrap_claim ON public.evaluator_package_claims;
 CREATE POLICY dev_bootstrap_claim ON public.evaluator_package_claims FOR INSERT

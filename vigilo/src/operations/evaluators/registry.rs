@@ -27,7 +27,10 @@ use serde::{
 use sqlx::types::Json;
 
 use super::{
-    publication_signatures::Authorization,
+    publication_signatures::{
+        Authorization,
+        Origin,
+    },
     *,
 };
 pub use crate::contracts::case_storage::{
@@ -212,6 +215,8 @@ pub struct PackageUploadRequest {
     pub evaluator: EvaluatorId,
     pub fingerprint: String,
     pub archive_bytes: u64,
+    /// Lowercase BLAKE3-256 hex of the exact signed compressed archive.
+    pub archive_blake3: String,
 }
 
 /// Opaque handle an uploader can retain across process restarts.
@@ -458,6 +463,8 @@ struct Marker {
     evaluator: String,
     fingerprint: String,
     archive_bytes: u64,
+    archive_blake3: String,
+    origin: Origin,
     tenant: Option<Uuid>,
     actor: Option<Uuid>,
     upload_expires: i64,
@@ -476,10 +483,17 @@ struct Extraction {
 }
 
 impl Marker {
-    fn matches(&self, request: &PackageUploadRequest, caller: Option<UserContext>) -> bool {
+    fn matches(
+        &self,
+        request: &PackageUploadRequest,
+        origin: &Origin,
+        caller: Option<UserContext>,
+    ) -> bool {
         self.evaluator == request.evaluator.to_string()
             && self.fingerprint == request.fingerprint
             && self.archive_bytes == request.archive_bytes
+            && self.archive_blake3 == request.archive_blake3
+            && &self.origin == origin
             && self.tenant == caller.map(UserContext::tenant_id)
             && self.actor == caller.map(UserContext::actor_id)
     }
@@ -574,32 +588,35 @@ impl PackageRegistry {
             ))?,
             fingerprint: prepared.package_fingerprint.clone(),
             archive_bytes: prepared.archive_bytes,
+            archive_blake3: prepared.archive_blake3.to_hex().to_string(),
         };
         registry.validate(&request)?;
-        let digest = prepared.archive_blake3.to_hex().to_string();
         if prepared.external.is_some() && !matches!(authorization, Authorization::Official(..)) {
             return Err(Error::InvalidInput(
                 "external cases require a verified official manifest",
             ));
         }
         if prepared.suite.is_some() {
-            registry
-                .check_suite_authority(&authorization, &request, &digest)
-                .await?;
+            client.suite_permissions().await?;
         }
-        if let Some(release) = registry.existing(&request).await? {
+        if let Some(release) = registry.existing(&request, &authorization).await? {
             return Ok(Publication {
                 evaluator: release.evaluator,
                 reused: true,
             });
         }
+        let origin = authorization.origin();
         let (attempt, publish_before) = if let Some(suite) = &prepared.suite {
-            registry.resume_suite(&request, &digest, suite).await?
+            registry
+                .check_suite_authority(&authorization, &request)
+                .await?;
+            registry.resume_suite(&request, &origin, suite).await?
         } else {
-            let (a, m) = tokio::time::timeout(PUBLISH_BUDGET, registry.record_attempt(&request))
-                .await
-                .map_err(|e| Error::Dependency(e.into()))?
-                .map_err(Error::Dependency)?;
+            let (a, m) =
+                tokio::time::timeout(PUBLISH_BUDGET, registry.record_attempt(&request, &origin))
+                    .await
+                    .map_err(|e| Error::Dependency(e.into()))?
+                    .map_err(Error::Dependency)?;
             (a, m.publish_before)
         };
         let PreparedPackage {
@@ -626,7 +643,7 @@ impl PackageRegistry {
                 revision,
                 key,
                 bytes: request.archive_bytes,
-                blake3: archive_blake3.to_hex().to_string(),
+                blake3: request.archive_blake3.clone(),
                 media_type: "application/gzip".into(),
             };
             registry
@@ -643,14 +660,7 @@ impl PackageRegistry {
         .map_err(|e| Error::Dependency(e.into()))??;
         if let Some(s) = &suite {
             registry
-                .transfer_suite(
-                    attempt,
-                    publish_before,
-                    s,
-                    &authorization,
-                    &request,
-                    &digest,
-                )
+                .transfer_suite(attempt, publish_before, s, &authorization, &request)
                 .await?;
         }
         let summary = suite.as_ref().map(|s| &s.summary).or(external.as_ref());
@@ -665,7 +675,7 @@ impl PackageRegistry {
             registry.clear_marker(attempt).await;
             release.evaluator
         } else {
-            registry.recover(&request).await?.evaluator
+            registry.recover(&request, &authorization).await?.evaluator
         };
         Ok(Publication {
             evaluator,
@@ -681,7 +691,8 @@ impl PackageRegistry {
         }
         evaluator_package::validate_identity(request.evaluator.name(), request.evaluator.version())
             .map_err(|_| Error::InvalidInput("invalid evaluator package name or version"))?;
-        if request.fingerprint.len() != 64
+        if crate::contracts::evaluator_publication::digest(&request.archive_blake3).is_err()
+            || request.fingerprint.len() != 64
             || !request
                 .fingerprint
                 .bytes()
@@ -690,7 +701,7 @@ impl PackageRegistry {
             || request.archive_bytes > self.client.runtime.options.package_limits.archive_bytes
         {
             return Err(Error::InvalidInput(
-                "invalid evaluator package fingerprint or length",
+                "invalid evaluator package fingerprint, digest or length",
             ));
         }
         Ok(())
@@ -709,23 +720,47 @@ impl PackageRegistry {
     pub async fn begin_upload(
         &self,
         request: &PackageUploadRequest,
+        signature: &PublisherSignature,
     ) -> Result<PackagePreflight, Error> {
         self.validate(request)?;
-        if let Some(release) = self.existing(request).await? {
+        let auth = Authorization::Publisher(signature.clone());
+        if let Some(release) = self.existing(request, &auth).await? {
             return Ok(PackagePreflight::Published(Box::new(release)));
         }
         if self.policy.presigned_uploads != Some(PresignedUploads::Enabled) {
             return Err(Error::Conflict("presigned registry uploads are disabled"));
         }
-        tokio::time::timeout(Duration::from_secs(60), self.issue_upload(request))
-            .await
-            .map_err(|e| Error::Dependency(e.into()))?
-            .map(PackagePreflight::Upload)
-            .map_err(Error::Dependency)
+        self.check_authority(&auth, request).await?;
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            self.issue_upload(request, &auth.origin()),
+        )
+        .await
+        .map_err(|e| Error::Dependency(e.into()))?
+        .map(PackagePreflight::Upload)
+        .map_err(Error::Dependency)
     }
 
-    async fn issue_upload(&self, request: &PackageUploadRequest) -> anyhow::Result<PackageUpload> {
-        let (attempt, marker) = self.record_attempt(request).await?;
+    async fn check_authority(
+        &self,
+        auth: &Authorization,
+        request: &PackageUploadRequest,
+    ) -> Result<(), Error> {
+        bounded(async {
+            let mut c = self.client.connection().await?;
+            auth.verify(&mut c, &request.evaluator, &request.archive_blake3)
+                .await?;
+            c.finish().await
+        })
+        .await
+    }
+
+    async fn issue_upload(
+        &self,
+        request: &PackageUploadRequest,
+        origin: &Origin,
+    ) -> anyhow::Result<PackageUpload> {
+        let (attempt, marker) = self.record_attempt(request, origin).await?;
         let expires_at = chrono::DateTime::from_timestamp(marker.upload_expires, 0)
             .ok_or_else(|| anyhow::anyhow!("invalid upload deadline"))?;
         let signed = self
@@ -751,13 +786,15 @@ impl PackageRegistry {
     async fn record_attempt(
         &self,
         request: &PackageUploadRequest,
+        origin: &Origin,
     ) -> anyhow::Result<(UploadAttempt, Marker)> {
-        self.record_until(request, PUBLISH_LIFETIME.as_secs(), false)
+        self.record_until(request, origin, PUBLISH_LIFETIME.as_secs(), false)
             .await
     }
     async fn record_until(
         &self,
         request: &PackageUploadRequest,
+        origin: &Origin,
         lifetime: u64,
         suite: bool,
     ) -> anyhow::Result<(UploadAttempt, Marker)> {
@@ -770,6 +807,8 @@ impl PackageRegistry {
             evaluator: request.evaluator.to_string(),
             fingerprint: request.fingerprint.clone(),
             archive_bytes: request.archive_bytes,
+            archive_blake3: request.archive_blake3.clone(),
+            origin: origin.clone(),
             tenant: self.client.caller.map(UserContext::tenant_id),
             actor: self.client.caller.map(UserContext::actor_id),
             upload_expires: now + UPLOAD_LIFETIME.as_secs() as i64,
@@ -812,6 +851,7 @@ impl PackageRegistry {
         attempt: UploadAttempt,
         signature: &PublisherSignature,
     ) -> Result<PackageRelease, Error> {
+        let auth = Authorization::Publisher(signature.clone());
         let marker_key = self.storage.marker(attempt);
         let bytes = match self
             .storage
@@ -820,33 +860,33 @@ impl PackageRegistry {
             .await
         {
             Ok(bytes) => bytes,
-            Err(error) if missing(&error) => return self.recover(request).await,
+            Err(error) if missing(&error) => return self.recover(request, &auth).await,
             Err(error) => return Err(Error::Dependency(error)),
         };
         let marker: Marker =
             serde_json::from_slice(&bytes).map_err(|e| Error::Dependency(e.into()))?;
-        if marker.key != marker_key || !marker.matches(request, self.client.caller) {
+        if marker.suite
+            || marker.key != marker_key
+            || !marker.matches(request, &auth.origin(), self.client.caller)
+        {
             return Err(Error::InvalidInput(
                 "evaluator upload does not belong to this request",
             ));
         }
         if Utc::now().timestamp() >= marker.publish_before {
-            return self.recover(request).await;
+            return self.recover(request, &auth).await;
+        }
+        if let Some(release) = self.existing(request, &auth).await? {
+            return Ok(release);
         }
         let release = self
             .prepare_release(request, attempt, marker.publish_before)
             .await?;
         if !self
-            .commit(
-                attempt,
-                marker.publish_before,
-                &release,
-                &Authorization::Publisher(signature.clone()),
-                None,
-            )
+            .commit(attempt, marker.publish_before, &release, &auth, None)
             .await?
         {
-            return self.recover(request).await;
+            return self.recover(request, &auth).await;
         }
         self.clear_marker(attempt).await;
         Ok(release)
@@ -863,8 +903,12 @@ impl PackageRegistry {
         }
     }
 
-    async fn recover(&self, request: &PackageUploadRequest) -> Result<PackageRelease, Error> {
-        self.existing(request).await?.ok_or(Error::Conflict(
+    async fn recover(
+        &self,
+        request: &PackageUploadRequest,
+        auth: &Authorization,
+    ) -> Result<PackageRelease, Error> {
+        self.existing(request, auth).await?.ok_or(Error::Conflict(
             "evaluator upload expired, was reclaimed, or is unavailable",
         ))
     }
@@ -899,11 +943,16 @@ impl PackageRegistry {
                     Error::Dependency(error)
                 }
             })?;
+        if digest.to_hex().as_str() != request.archive_blake3 {
+            return Err(Error::InvalidInput(
+                "uploaded evaluator archive digest differs from preflight",
+            ));
+        }
         let archive = PackageObject {
             revision,
             key: archive_key,
             bytes: request.archive_bytes,
-            blake3: digest.to_hex().to_string(),
+            blake3: request.archive_blake3.clone(),
             media_type: "application/gzip".into(),
         };
         let wasm = runtime.wasm().await.map_err(Error::Dependency)?;

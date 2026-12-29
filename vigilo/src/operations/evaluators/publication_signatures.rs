@@ -47,6 +47,15 @@ impl PublisherSignature {
         })
     }
 
+    fn verify(
+        &self,
+        reference: &str,
+        archive: blake3::Hash,
+        der: &[u8],
+    ) -> anyhow::Result<VerifiedPublication> {
+        VerifiedPublication::publisher(reference, archive, der, &self.signature, Some(&self.key_id))
+    }
+
     /// Bytes to sign with pure ML-DSA-87 and an empty context.
     /// The digest covers the exact compressed archive bytes.
     pub fn signing_payload(evaluator: &EvaluatorId, archive_blake3: &[u8; 32]) -> Vec<u8> {
@@ -172,7 +181,62 @@ impl VerifiedPublication {
     }
 }
 
+/// Stable authority for an upload. Randomized signature bytes are excluded.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Origin {
+    Publisher(String),
+    Official(String),
+}
+
+/// Read only through the visible release. A retained signer authenticates
+/// retries even after retirement, never a new publication.
+#[derive(sqlx::FromRow)]
+pub(super) struct RetainedOrigin {
+    publisher_key_id: Option<String>,
+    signer_der: Option<Vec<u8>>,
+    publication_id: Option<String>,
+    official_manifest_digest: Option<String>,
+}
+
 impl Authorization {
+    pub(super) fn origin(&self) -> Origin {
+        match self {
+            Self::Publisher(proof) => Origin::Publisher(proof.key_id.clone()),
+            Self::Official(manifest) => Origin::Official(manifest.proof().0.into()),
+        }
+    }
+
+    pub(super) fn verify_replay(
+        &self,
+        evaluator: &EvaluatorId,
+        archive_blake3: &str,
+        retained: RetainedOrigin,
+    ) -> anyhow::Result<()> {
+        let reference = evaluator.to_string();
+        let archive = crate::contracts::evaluator_publication::digest(archive_blake3)?;
+        let conflict = || Error::Conflict("evaluator version has a different publication origin");
+        match self {
+            Self::Publisher(proof) => {
+                if retained.publisher_key_id.as_ref() != Some(&proof.key_id) {
+                    return Err(conflict().into());
+                }
+                let der = retained.signer_der.ok_or_else(conflict)?;
+                let verified = proof.verify(&reference, archive, &der)?;
+                if retained.publication_id != Some(verified.id().to_string()) {
+                    return Err(conflict().into());
+                }
+            }
+            Self::Official(manifest) => {
+                if retained.official_manifest_digest.as_deref() != Some(manifest.proof().0) {
+                    return Err(conflict().into());
+                }
+                manifest.publication_id(&reference, archive)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn verify(
         &self,
         connection: &mut sqlx::PgConnection,
@@ -192,13 +256,7 @@ impl Authorization {
                 let key = key.ok_or(Error::Conflict(
                     "evaluator publisher key is unknown or revoked",
                 ))?;
-                VerifiedPublication::publisher(
-                    &reference,
-                    archive,
-                    &key,
-                    &proof.signature,
-                    Some(&proof.key_id),
-                )
+                proof.verify(&reference, archive, &key)
             }
             Self::Official(manifest) => {
                 let id = manifest.publication_id(&reference, archive)?;

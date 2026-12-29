@@ -2,20 +2,33 @@
 
 use super::*;
 
+#[derive(sqlx::FromRow)]
+struct Lookup {
+    fingerprint: String,
+    release: Option<Json<PackageRelease>>,
+    #[sqlx(flatten)]
+    origin: publication_signatures::RetainedOrigin,
+}
+
 impl PackageRegistry {
+    /// All terminal reuse decisions pass through the same visible, immutable
+    /// release. Check the caller's proof after releasing the database connection.
     pub(super) async fn existing(
         &self,
         request: &PackageUploadRequest,
+        authorization: &Authorization,
     ) -> Result<Option<PackageRelease>, Error> {
         bounded(async {
             let mut connection = self.client.connection().await?;
             static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
                 format!("SELECT r.fingerprint, CASE WHEN r.fingerprint = $4 AND e.state <> 'removed'
-                           THEN r.descriptor || jsonb_build_object('evaluator', {}, 'fingerprint', r.fingerprint) END
+                           THEN r.descriptor || jsonb_build_object('evaluator', {}, 'fingerprint', r.fingerprint) END AS release,
+                           r.publisher_key_id, r.publication_id, r.official_manifest_digest,
+                           vigilo_evaluator_signer_der(r.publisher_key_id) AS signer_der
                            FROM evaluator_package_releases r JOIN evaluators e ON e.id = r.attempt_id
                           WHERE r.namespace = $1 AND r.name = $2 AND r.version = $3", db::DESCRIPTOR)
             });
-            let found: Option<(String, Option<Json<PackageRelease>>)> = sqlx::query_as(QUERY.as_str())
+            let found: Option<Lookup> = sqlx::query_as(QUERY.as_str())
             .bind(&request.evaluator.namespace)
             .bind(&request.evaluator.name)
             .bind(&request.evaluator.version)
@@ -23,7 +36,7 @@ impl PackageRegistry {
             .fetch_optional(&mut *connection)
             .await?;
             connection.finish().await?;
-            let Some((fingerprint, release)) = found else {
+            let Some(Lookup{fingerprint, release, origin}) = found else {
                 return Ok(None);
             };
             if request.fingerprint != fingerprint {
@@ -38,6 +51,10 @@ impl PackageRegistry {
                     && self.storage.binding == release.storage_binding,
                 "published evaluator storage binding or fingerprint differs"
             );
+            if release.archive.bytes != request.archive_bytes || release.archive.blake3 != request.archive_blake3 {
+                return Err(Error::Conflict("evaluator version has a different archive").into());
+            }
+            authorization.verify_replay(&request.evaluator,&release.archive.blake3,origin)?;
             Ok(Some(release))
         })
         .await

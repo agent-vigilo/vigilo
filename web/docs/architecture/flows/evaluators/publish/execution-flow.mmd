@@ -21,16 +21,15 @@ sequenceDiagram
         Vigilo-->>User: Reject incomplete publication
     end
     Vigilo->>DB: Look up exact version and logical fingerprint
-    alt Matching release
-        DB-->>Vigilo: Current release metadata
-        Vigilo-->>User: Reused release
-    else Version conflict
-        Vigilo-->>User: Publication conflict
+    alt Existing release
+        DB-->>Vigilo: Visible release, publication pin and retained signer
+        Vigilo->>Vigilo: Check exact archive and verify proof against original publication
+        Vigilo-->>User: Reused release or rejection
     else Version available
         Vigilo->>Objects: Record upload attempt
         Vigilo->>Objects: Store and verify exact archive, Wasm and files
         opt Signed case suite
-            Vigilo->>DB: Check active key and locate caller-bound checkpoints
+            Vigilo->>DB: Check active key and locate checkpoints for this caller, archive and signer
             Vigilo->>Objects: Upload missing volumes and verify retained versions
             Vigilo->>DB: Checkpoint object batches and ordinal pages
         end
@@ -41,7 +40,8 @@ sequenceDiagram
             Vigilo-->>User: Publication conflict
         end
         opt Concurrent version publication
-            Vigilo->>DB: Recheck exact version and fingerprint
+            Vigilo->>DB: Read visible winner and retained signer
+            Vigilo->>Vigilo: Verify the submitted proof and compare the winning publication
         end
         Vigilo->>Objects: Clear marker after confirmed own commit
         Vigilo-->>User: Release or conflict
