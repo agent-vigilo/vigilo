@@ -1,0 +1,10 @@
+flowchart TD
+    A{All pins visible and archive-only?} -->|No| F[Reject export]
+    A -->|Yes| B{Original proof and exact archive verified for every pin?}
+    B -->|No| X[Discard staging]
+    B -->|Yes| C{Still authorized and within deadline?}
+    C -->|No| X
+    C -->|Yes| D{Atomic rename to new directory succeeds?}
+    D -->|No| X
+    D -->|Yes| E[Return inventory digest]
+    X --> F

@@ -19,6 +19,7 @@ use super::{
 use crate::{
     contracts::{
         case_storage::identity::canonical_json,
+        evaluator_abi::ResolvedEvaluator,
         run::RunProfile,
     },
     dataset_ingestion::input::{
@@ -58,7 +59,36 @@ impl EvaluatorClient {
     /// Embedded callers can lock callback profiles without installing a delivery
     /// service. The run host still checks its delivery support during preparation.
     pub async fn lock_profile(&self, source: &[u8]) -> Result<Value, Error> {
-        let mut payload = document(source)
+        let (mut payload, profile) = self.parse_profile(source)?;
+        let resolved = self.resolve_profile(&profile).await?;
+        // The resolver already authenticated pinned selectors, including aliases.
+        // Only bare references need rewriting, always by exact signed reference.
+        let pins: HashMap<_, _> = resolved
+            .into_iter()
+            .map(|r| (r.evaluator_ref, r.publication_id))
+            .collect();
+        for (g, group) in profile.case_groups.iter().enumerate() {
+            for (b, binding) in group.evaluators.iter().enumerate() {
+                let authored = &binding.evaluator_ref;
+                if EvaluatorSelector::parse(authored)
+                    .map_err(Error::Dependency)?
+                    .publication_id()
+                    .is_none()
+                {
+                    let pin = pins
+                        .get(authored)
+                        .ok_or(Error::InvalidInput("missing evaluator publication"))?;
+                    payload["case_groups"][g]["evaluators"][b]["ref"] =
+                        format!("{authored}@{pin}").into();
+                }
+            }
+        }
+        check_size(&payload).map_err(|_| Error::InvalidInput("locked profile exceeds 8 MiB"))?;
+        Ok(payload)
+    }
+
+    pub(super) fn parse_profile(&self, source: &[u8]) -> Result<(Value, RunProfile), Error> {
+        let payload = document(source)
             .map_err(|_| Error::InvalidInput("invalid or oversized run profile document"))?;
         let profile: RunProfile = serde_json::from_value(payload.clone())
             .map_err(|_| Error::InvalidInput("invalid run profile schema"))?;
@@ -86,11 +116,18 @@ impl EvaluatorClient {
         {
             return Err(Error::InvalidInput("duplicate case group"));
         }
+        Ok((payload, profile))
+    }
+
+    pub(super) async fn resolve_profile(
+        &self,
+        profile: &RunProfile,
+    ) -> Result<Vec<ResolvedEvaluator>, Error> {
         self.validate_release_permissions().await?;
         let resolved = bounded(async {
             let mut connection = self.connection().await?;
             let rows =
-                run_profile_validation::resolve_evaluators_with(&mut connection, &profile).await?;
+                run_profile_validation::resolve_evaluators_with(&mut connection, profile).await?;
             connection.finish().await?;
             Ok(rows)
         })
@@ -98,29 +135,6 @@ impl EvaluatorClient {
         if resolved.is_empty() {
             return Err(Error::InvalidInput("profile requires evaluator bindings"));
         }
-        // The resolver already authenticated pinned selectors, including aliases.
-        // Only bare references need rewriting, always by exact signed reference.
-        let pins: HashMap<_, _> = resolved
-            .into_iter()
-            .map(|r| (r.evaluator_ref, r.publication_id))
-            .collect();
-        for (g, group) in profile.case_groups.iter().enumerate() {
-            for (b, binding) in group.evaluators.iter().enumerate() {
-                let authored = &binding.evaluator_ref;
-                if EvaluatorSelector::parse(authored)
-                    .map_err(Error::Dependency)?
-                    .publication_id()
-                    .is_none()
-                {
-                    let pin = pins
-                        .get(authored)
-                        .ok_or(Error::InvalidInput("missing evaluator publication"))?;
-                    payload["case_groups"][g]["evaluators"][b]["ref"] =
-                        format!("{authored}@{pin}").into();
-                }
-            }
-        }
-        check_size(&payload).map_err(|_| Error::InvalidInput("locked profile exceeds 8 MiB"))?;
-        Ok(payload)
+        Ok(resolved)
     }
 }

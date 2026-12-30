@@ -135,7 +135,7 @@ impl VerifiedPackage {
 pub(crate) struct PackageSummary {
     name: String,
     version: String,
-    artifact_blake3: String,
+    pub(crate) artifact_blake3: String,
     wit: Wit,
     files: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]

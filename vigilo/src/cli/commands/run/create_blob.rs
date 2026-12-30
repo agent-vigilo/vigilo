@@ -20,7 +20,7 @@ use crate::{
 
 /// A bounded profile source; input configuration cannot become a dataset-sized
 /// allocation merely because a wrong file was supplied to plan preparation.
-pub(super) fn profile_bytes(
+pub(in crate::cli::commands) fn profile_bytes(
     inline: Option<String>,
     file: Option<PathBuf>,
 ) -> anyhow::Result<Vec<u8>> {

@@ -2,6 +2,7 @@
 
 use tokio::io::AsyncReadExt;
 use vigilo::operations::evaluators::{
+    ExportRequest,
     PublicationEvidence,
     PublisherTrust,
     RegistryBinding,
@@ -23,6 +24,11 @@ async fn versioned_assets_obey_access_and_retention(pool: PgPool) -> Result<()> 
          GRANT USAGE ON SCHEMA public TO {role};
          ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
          GRANT SELECT ON evaluators, evaluator_package_registry, evaluator_package_releases TO {role};
+         ALTER TABLE evaluator_http_policies ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY asset_http ON evaluator_http_policies FOR SELECT TO {role}
+            USING (tenant_id = NULLIF(current_setting('vigilo.tenant_id', true), '')::uuid);
+         GRANT SELECT ON evaluator_http_policies TO {role};
+         GRANT EXECUTE ON FUNCTION vigilo_evaluator_signer_der(text) TO {role};
          CREATE POLICY asset_evaluators ON evaluators TO {role} USING
            (namespace = 'vigilo' OR (namespace = 'private'
             AND current_setting('vigilo.tenant_id', true) = '{}'
@@ -132,6 +138,78 @@ async fn exercise_assets(
         service.user(owner).publication_evidence(&private).await?,
         Some(PublicationEvidence::Publisher { key_id, .. }) if key_id == private_signer.key_id()
     ));
+    // Exercise both release policies and the original, now retired key.
+    let pin = |id: &EvaluatorId| {
+        let reference = id.to_string();
+        async move {
+            let publication: String = sqlx::query_scalar(
+                "SELECT publication_id FROM evaluator_package_releases WHERE registry_ref=$1",
+            )
+            .bind(&reference)
+            .fetch_one(db)
+            .await?;
+            Ok::<_, anyhow::Error>(format!("{reference}@{publication}"))
+        }
+    };
+    let mut profile: serde_json::Value =
+        serde_yaml::from_str(include_str!("../fixtures/run-profile.yaml"))?;
+    let bindings = profile["case_groups"][0]["evaluators"]
+        .as_array_mut()
+        .unwrap();
+    bindings[0]["ref"] = pin(&v1).await?.into();
+    let mut second = bindings[0].clone();
+    second["id"] = "private".into();
+    second["ref"] = pin(&private).await?.into();
+    bindings.push(second);
+    let bytes = serde_json::to_vec(&profile)?;
+    let request = || ExportRequest {
+        profile: Some(&bytes),
+        case_sources: &[],
+        include_cases: false,
+    };
+    let out = tempfile::tempdir()?;
+    let bundle = out.path().join("bundle");
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    assert!(matches!(
+        service
+            .user(owner)
+            .export_evaluators(request(), &bundle, &stopped)
+            .await,
+        Err(Error::Cancelled)
+    ));
+    assert!(
+        service
+            .user(anonymous)
+            .export_evaluators(request(), &bundle, &cancel)
+            .await
+            .is_err()
+    );
+    assert_eq!(out.path().read_dir()?.count(), 0);
+    let receipt = service
+        .user(owner)
+        .export_evaluators(request(), &bundle, &cancel)
+        .await?;
+    let body_bytes = std::fs::read(bundle.join("inventory.json"))?;
+    assert_eq!(receipt.digest, blake3::hash(&body_bytes).to_string());
+    let records = serde_json::from_slice::<serde_json::Value>(&body_bytes)?;
+    let entries = records["publications"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["evaluator_ref"], private.to_string());
+    assert_eq!(entries[1]["evaluator_ref"], v1.to_string());
+    assert_eq!(
+        entries[1]["publication_evidence"]["key_id"],
+        official_signer.key_id()
+    );
+    assert_eq!(
+        std::fs::read(bundle.join("000/package.tar.gz"))?,
+        private_archive
+    );
+    assert_eq!(
+        std::fs::read(bundle.join("001/package.tar.gz"))?,
+        archive_v1
+    );
+
     let file = "docs/input sample.txt";
     for (id, expected) in [(&v1, b"one"), (&v2, b"two")] {
         let readme = assets.url(id, Some("README.md"), true)?;
@@ -260,6 +338,14 @@ async fn exercise_assets(
         ));
     }
     assert!(publisher.publication_evidence(&v1).await?.is_none());
+    assert!(
+        service
+            .user(owner)
+            .export_evaluators(request(), &out.path().join("withdrawn"), &cancel)
+            .await
+            .is_err()
+    );
+    assert_eq!(out.path().read_dir()?.count(), 1);
     let cleanup = root.evaluator_registry_cleanup(&storage.toml).await?;
     cleanup
         .sweep(CleanupLimits::default(), None, &cancel)

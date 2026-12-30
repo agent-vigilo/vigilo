@@ -67,7 +67,7 @@ const URL_ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
-const ARCHIVE: &str = "package.tar.gz";
+pub(super) const ARCHIVE: &str = "package.tar.gz";
 const PUBLIC_CACHE: &str = "public, no-cache, must-revalidate";
 const PRIVATE_CACHE: &str = "private, no-store";
 
@@ -284,38 +284,15 @@ impl PackageAssets {
             .registry_storage()
             .await
             .map_err(Error::Dependency)?;
-        let base = format!("evaluators/v1/{binding}/attempts/{registry}/{attempt}/");
-        let suffix = object.key.strip_prefix(&base);
-        let owns_key = match path.file.as_deref() {
-            None => suffix == Some(ARCHIVE),
-            Some(WASM) => suffix == Some(WASM),
-            Some(_) => suffix
-                .and_then(|key| key.strip_prefix("files/"))
-                .is_some_and(|index| index.len() >= 4 && index.bytes().all(|b| b.is_ascii_digit())),
-        };
-        if binding != store.storage_hash() || !owns_key {
-            return Err(Error::Conflict(
-                "evaluator asset binding or ownership differs",
-            ));
-        }
-
-        let limits = client.runtime.options.package_limits;
         let member = path.file.as_deref();
-        let (media, max_bytes) = match member {
-            None => ("application/gzip", limits.archive_bytes),
-            Some(WASM) => ("application/wasm", limits.wasm_bytes),
-            Some(README) => ("text/markdown", limits.readme_bytes),
-            Some(evaluator_package::MANIFEST) => {
-                ("application/toml", evaluator_package::MAX_MANIFEST)
-            }
-            Some(file) => (
-                assets::asset_media_type(file).map_err(Error::Dependency)?,
-                limits.asset_bytes,
-            ),
-        };
-        if media != object.media_type || object.bytes > max_bytes {
-            return Err(Error::Conflict("evaluator asset media or size differs"));
-        }
+        let media = store.validate_member(
+            registry,
+            attempt,
+            &binding,
+            &object,
+            member,
+            client.runtime.options.package_limits,
+        )?;
         let s3 = store.transport().await.map_err(Error::Dependency)?;
         let (reader, length, media, permit): (Pin<Box<dyn AsyncRead + Send>>, _, _, _) =
             if member == Some(README) {
@@ -382,6 +359,52 @@ impl PackageAssets {
                 "sandbox allow-same-origin allow-downloads; default-src 'none'; img-src 'self'; base-uri 'none'; form-action 'none'")
             .body(PackageAssetBody { reader, _permit: permit })
             .map_err(|error| Error::Dependency(error.into()))
+    }
+}
+
+impl super::RegistryBinding {
+    /// Check the registered owner, exact attempt path and media limits before
+    /// either an HTTP download or a local transfer may open the object.
+    pub(super) fn validate_member(
+        &self,
+        registry: Uuid,
+        attempt: Uuid,
+        binding: &str,
+        object: &PackageObject,
+        member: Option<&str>,
+        limits: super::PackageLimits,
+    ) -> Result<&'static str, Error> {
+        let base = format!("evaluators/v1/{binding}/attempts/{registry}/{attempt}/");
+        let suffix = object.key.strip_prefix(&base);
+        let owns_key = match member {
+            None => suffix == Some(ARCHIVE),
+            Some(WASM) => suffix == Some(WASM),
+            Some(_) => suffix
+                .and_then(|key| key.strip_prefix("files/"))
+                .is_some_and(|index| index.len() >= 4 && index.bytes().all(|b| b.is_ascii_digit())),
+        };
+        if binding != self.storage_hash() || !owns_key {
+            return Err(Error::Conflict(
+                "evaluator asset binding or ownership differs",
+            ));
+        }
+
+        let (media, max_bytes) = match member {
+            None => ("application/gzip", limits.archive_bytes),
+            Some(WASM) => ("application/wasm", limits.wasm_bytes),
+            Some(README) => ("text/markdown", limits.readme_bytes),
+            Some(evaluator_package::MANIFEST) => {
+                ("application/toml", evaluator_package::MAX_MANIFEST)
+            }
+            Some(file) => (
+                assets::asset_media_type(file).map_err(Error::Dependency)?,
+                limits.asset_bytes,
+            ),
+        };
+        if media != object.media_type || object.bytes > max_bytes {
+            return Err(Error::Conflict("evaluator asset media or size differs"));
+        }
+        Ok(media)
     }
 }
 

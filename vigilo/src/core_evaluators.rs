@@ -168,6 +168,66 @@ impl VerifiedOfficialManifest {
     }
 }
 
+/// A retained original authenticated independently of discovery and later
+/// collections. Index once even when several exports share this proof.
+pub(crate) struct OriginalCatalog {
+    signed: Arc<VerifiedOfficialManifest>,
+    entries: HashMap<String, Entry>,
+}
+
+impl OriginalCatalog {
+    pub(crate) fn authenticate(
+        proof: SignedOfficialManifest,
+        digest: &str,
+        signer: &str,
+    ) -> anyhow::Result<Self> {
+        Self::from_trust(&Trust::bundled()?, proof, digest, signer)
+    }
+
+    fn from_trust(
+        trust: &Trust,
+        proof: SignedOfficialManifest,
+        digest: &str,
+        signer: &str,
+    ) -> anyhow::Result<Self> {
+        let catalog =
+            Catalog::authenticate_body(trust, proof.manifest, proof.signature, None, u64::MAX)?;
+        let signed = catalog.signed.context("missing original official proof")?;
+        ensure!(
+            signed.digest == digest && signed.signer_id() == signer,
+            "official proof attribution differs"
+        );
+        Ok(Self {
+            signed,
+            entries: catalog
+                .evaluators
+                .into_iter()
+                .map(|e| (format!("vigilo/{}:{}", e.name, e.version), e))
+                .collect(),
+        })
+    }
+
+    pub(crate) fn verify_member(
+        &self,
+        reference: &str,
+        bytes: u64,
+        archive: &str,
+        wasm: &str,
+        abi: &crate::contracts::evaluator_abi::EvaluatorAbiIdentity,
+    ) -> anyhow::Result<&SignedOfficialManifest> {
+        let entry = self
+            .entries
+            .get(reference)
+            .context("missing signed official release")?;
+        ensure!(
+            entry.cases.is_none() && entry.size_bytes == bytes && entry.archive_blake3 == archive,
+            "official archive or companion commitments differ"
+        );
+        verify_artifact(wasm, abi, entry)?;
+        Ok(self.signed.proof().1)
+    }
+}
+
 impl Catalog {
     /// Index only entries decoded from this exact authenticated catalog. Admission
     /// can then check the reference and digest together without reparsing the JWS.
@@ -675,14 +735,24 @@ fn verify_component(
     entry: &Entry,
 ) -> anyhow::Result<()> {
     ensure!(
-        component.name == entry.name
-            && component.version == entry.version
-            && component.wasm_hash == entry.artifact_blake3
-            && component.abi.package == entry.wit.package
-            && component.abi.world == entry.wit.world
-            && component.abi.interface == entry.wit.interface
-            && component.abi.version == entry.wit.version
-            && component.abi.contract_hash == entry.wit.contract_hash,
+        component.name == entry.name && component.version == entry.version,
+        "package name or version differs from catalog"
+    );
+    verify_artifact(&component.wasm_hash, &component.abi, entry)
+}
+
+fn verify_artifact(
+    hash: &str,
+    abi: &crate::contracts::evaluator_abi::EvaluatorAbiIdentity,
+    entry: &Entry,
+) -> anyhow::Result<()> {
+    ensure!(
+        hash == entry.artifact_blake3
+            && abi.package == entry.wit.package
+            && abi.world == entry.wit.world
+            && abi.interface == entry.wit.interface
+            && abi.version == entry.wit.version
+            && abi.contract_hash == entry.wit.contract_hash,
         "package does not match catalog"
     );
     Ok(())

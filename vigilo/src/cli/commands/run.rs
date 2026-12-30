@@ -94,6 +94,7 @@ use crate::db::workflows::run_cancel;
 mod cancel;
 mod create;
 mod create_blob;
+pub(super) use create_blob::profile_bytes;
 mod export;
 mod lock;
 mod results;

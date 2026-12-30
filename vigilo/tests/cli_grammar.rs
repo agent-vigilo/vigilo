@@ -768,7 +768,7 @@ async fn transfer_lock_operands_reach_deployment_preflight() {
 }
 
 #[tokio::test]
-async fn transfer_operands_reach_deployment_preflight() {
+async fn transfer_export_operands_reach_deployment_preflight() {
     check_preflight(
         &[],
         &[
@@ -776,8 +776,18 @@ async fn transfer_operands_reach_deployment_preflight() {
             "evaluator export --profile-file input.json --to-dir bundle --include-cases",
             &format!("evaluator export --case-source {EVALUATOR}@v1:{KEY} --include-cases --to-dir bundle"),
             &format!("evaluator export --profile-file input.json --case-source {EVALUATOR}@v1:{KEY} --include-cases --to-dir bundle"),
-            &format!("evaluator import --from-dir bundle --expected-digest {KEY}"),
         ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn transfer_import_operands_reach_deployment_preflight() {
+    check_preflight(
+        &[],
+        &[&format!(
+            "evaluator import --from-dir bundle --expected-digest {KEY}"
+        )],
     )
     .await;
 }
@@ -822,21 +832,23 @@ async fn transfer_lock_help_exposes_canonical_inputs() {
 }
 
 #[tokio::test]
-async fn transfer_help_exposes_canonical_inputs() {
-    transfer_help(&[
-        (
-            "evaluator export",
-            &[
-                "--profile ",
-                "--profile-file",
-                "--to-dir",
-                "--include-cases",
-                "--case-source",
-            ],
-        ),
-        ("evaluator import", &["--from-dir", "--expected-digest"]),
-    ])
+async fn transfer_export_help_exposes_canonical_inputs() {
+    transfer_help(&[(
+        "evaluator export",
+        &[
+            "--profile ",
+            "--profile-file",
+            "--to-dir",
+            "--include-cases",
+            "--case-source",
+        ],
+    )])
     .await;
+}
+
+#[tokio::test]
+async fn transfer_import_help_exposes_canonical_inputs() {
+    transfer_help(&[("evaluator import", &["--from-dir", "--expected-digest"])]).await;
 }
 
 async fn transfer_help(commands: &[(&str, &[&str])]) {

@@ -104,6 +104,34 @@ pub enum PublicationEvidence {
     },
 }
 
+impl PublicationEvidence {
+    /// Verify both the retained statement bytes and their signature against the
+    /// registered public key. The evidence cannot supply a replacement key.
+    pub(super) fn verify_retained_publisher(
+        &self,
+        reference: &str,
+        archive: blake3::Hash,
+        der: &[u8],
+    ) -> anyhow::Result<()> {
+        let Self::Publisher {
+            key_id,
+            payload,
+            signature,
+        } = self
+        else {
+            anyhow::bail!("expected publisher evidence");
+        };
+        anyhow::ensure!(
+            payload
+                == &STANDARD.encode(PublisherSignature::statement(reference, archive.as_bytes())),
+            "publisher statement differs"
+        );
+        PublisherSignature::new(key_id, &STANDARD.decode(signature)?)?
+            .verify(reference, archive, der)?;
+        Ok(())
+    }
+}
+
 /// Authenticated statement for exact archive bytes. This value can only be
 /// constructed by checking a signature. Registry ownership, historical priority
 /// and lifecycle decisions remain separate from cryptographic verification.
@@ -370,6 +398,47 @@ mod tests {
 
     use super::*;
     use crate::operations::evaluators::PublisherTrust;
+
+    #[test]
+    fn verify_retained_publisher_binds_statement_signature_and_archive() {
+        let key = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).unwrap();
+        let der = key.public_key().as_der().unwrap();
+        let reference = "acme/score:1.0.0";
+        let hash = blake3::hash(b"body");
+        let bytes = PublisherSignature::statement(reference, hash.as_bytes());
+        let mut sig = [0u8; 4627];
+        key.sign(&bytes, &mut sig).unwrap();
+        let evidence = |payload: &[u8], signature: &[u8]| PublicationEvidence::Publisher {
+            key_id: blake3::hash(der.as_ref()).to_string(),
+            payload: STANDARD.encode(payload),
+            signature: STANDARD.encode(signature),
+        };
+        let proof = evidence(&bytes, &sig);
+        proof
+            .verify_retained_publisher(reference, hash, der.as_ref())
+            .unwrap();
+        assert!(
+            proof
+                .verify_retained_publisher("other/score:1.0.0", hash, der.as_ref())
+                .is_err()
+        );
+        assert!(
+            proof
+                .verify_retained_publisher(reference, blake3::hash(b"changed"), der.as_ref())
+                .is_err()
+        );
+        assert!(
+            evidence(b"changed", &sig)
+                .verify_retained_publisher(reference, hash, der.as_ref())
+                .is_err()
+        );
+        sig[0] ^= 1;
+        assert!(
+            evidence(&bytes, &sig)
+                .verify_retained_publisher(reference, hash, der.as_ref())
+                .is_err()
+        );
+    }
 
     #[test]
     fn signing_payload_uses_the_v2_statement_with_lf_terminated_lines() {

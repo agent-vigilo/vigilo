@@ -43,6 +43,7 @@ use crate::{
 mod cleanup;
 mod collection;
 pub(in crate::cli) mod dev;
+mod export;
 mod publish;
 mod publisher_keys;
 mod search;
@@ -70,6 +71,9 @@ fn get_manifest_profile(release: bool, profile: Option<String>) -> String {
 pub(crate) enum SubCommand {
     /// List evaluator versions in the default namespace
     List,
+
+    /// Export immutable archives and signing evidence from a locked profile
+    Export(export::Args),
 
     /// Publish evaluator version
     Publish {
@@ -266,6 +270,7 @@ impl Executable for Command {
             SubCommand::Local(_) => {
                 anyhow::bail!("local evaluator cannot use a deployment context")
             }
+            SubCommand::Export(args) => args.exec(context).await,
             SubCommand::List => list(context).await,
             SubCommand::Cleanup { command } => command.exec(context).await,
             SubCommand::SigningKey { key_id, command } => command.exec(context, &key_id).await,
@@ -478,6 +483,7 @@ impl Command {
             "evaluator <namespace>/<name>:<version>",
         )?;
         match &self.command {
+            SubCommand::Export(args) => args.validate(),
             SubCommand::SetState {
                 state: EvaluatorState::Removed,
                 state_reason,

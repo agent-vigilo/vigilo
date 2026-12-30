@@ -1198,3 +1198,50 @@ async fn official_history_requires_one_trusted_consistent_origin() -> anyhow::Re
     );
     Ok(())
 }
+
+#[test]
+fn transfer_authenticates_the_retained_catalog_and_exact_entry() -> anyhow::Result<()> {
+    let (trust, sign) = signing::fixture();
+    let manifest = serde_json::to_vec(&catalog())?;
+    let signature = sign(&manifest);
+    let signer = trust.verify(&manifest, &signature)?.to_string();
+    let digest = blake3::hash(&manifest).to_string();
+    let proof = || SignedOfficialManifest {
+        manifest: manifest.clone(),
+        signature: signature.clone(),
+    };
+    assert!(OriginalCatalog::from_trust(&trust, proof(), &digest, "bad").is_err());
+    assert!(OriginalCatalog::from_trust(&trust, proof(), "bad", &signer).is_err());
+    let mut changed = proof();
+    changed.signature[0] ^= 1;
+    assert!(OriginalCatalog::from_trust(&trust, changed, &digest, &signer).is_err());
+    let original = OriginalCatalog::from_trust(&trust, proof(), &digest, &signer)?;
+    let abi = crate::evaluator_abi::current_identity();
+    let reference = "vigilo/sentiment-basic-en:0.2.0";
+    let archive = "a".repeat(64);
+    let wasm = "b".repeat(64);
+    let signed = original.verify_member(reference, 123, &archive, &wasm, &abi)?;
+    assert_eq!(signed.manifest, manifest);
+    assert_eq!(signed.signature, signature);
+    assert!(
+        original
+            .verify_member(reference, 124, &archive, &wasm, &abi)
+            .is_err()
+    );
+    assert!(
+        original
+            .verify_member(reference, 123, &wasm, &wasm, &abi)
+            .is_err()
+    );
+    assert!(
+        original
+            .verify_member(reference, 123, &archive, &archive, &abi)
+            .is_err()
+    );
+    assert!(
+        original
+            .verify_member("other/sentiment-basic-en:0.2.0", 123, &archive, &wasm, &abi)
+            .is_err()
+    );
+    Ok(())
+}

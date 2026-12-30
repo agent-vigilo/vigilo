@@ -219,6 +219,39 @@ Each has a matching uppercase environment variable with a `VIGILO_` prefix
 and underscores in place of hyphens. Expanded content is checked against its
 own limits as it is read.
 
+## Export a locked profile’s evaluators
+
+With the example evaluators installed, run these commands from the repository root
+using a configured registry and a trusted, writable working directory.
+
+```bash
+vigilo run lock --profile-file example/profile.yaml --output locked.yaml
+vigilo evaluator export --profile-file locked.yaml --to-dir bundle
+```
+
+Use either `--profile-file` or inline `--profile`. Every evaluator binding must
+pin a publication ID. Export resolves up to 256 distinct dependencies under
+the caller’s access policy. It rejects case sources and packages with bundled
+cases, even with `--include-cases`.
+
+The destination must be new. Each numbered directory contains the exact
+`package.tar.gz` from the pinned registry revision. Official releases also
+include their original `manifest.json` and `manifest.jws`. The sorted
+`inventory.json` (up to 8 MiB) records publication IDs, archive sizes, BLAKE3-256
+digests and signing evidence. The profile and registry credentials stay outside
+the bundle. Send the returned `data.digest` (BLAKE3-256 of the inventory bytes)
+through an independent trusted channel. Recipients still need their own trusted
+signing keys.
+
+Export requires read access to `evaluator_http_policies`, `evaluators`,
+`evaluator_package_releases` and `evaluator_package_registry`, plus permission
+to execute `vigilo_evaluator_signer_der(text)`. Official releases also require
+read access to `evaluator_official_manifests` and `evaluator_official_proofs`.
+Scoped database roles require row-level policies on tenant tables, including
+`evaluator_http_policies`. The configured storage binding must allow reads of the recorded revisions.
+Missing or inaccessible releases, invalid evidence, mismatched bytes and
+unsupported atomic directory operations fail without replacing a destination.
+
 ## Source Packages
 
 Each evaluator crate declares its name and version in `Cargo.toml`. Its

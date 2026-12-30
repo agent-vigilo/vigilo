@@ -1,0 +1,28 @@
+---
+title: Export
+sidebar_position: 7
+description: How Vigilo verifies and exports pinned evaluator archives.
+---
+
+import Mermaid from '@theme/Mermaid';
+import executionFlowDiagram from './execution-flow.mmd';
+import decisionFlowDiagram from './decision-flow.mmd';
+
+# Export
+
+The caller supplies a locked profile and a new destination under a trusted
+parent. The evaluator operation resolves bindings in batches, groups official
+proof reads by original manifest and signer, and releases database connections
+before streaming archive bytes. It stages one archive at a time beside the
+destination. A final scoped read checks visibility before publication.
+
+## Execution Flow
+
+<Mermaid value={executionFlowDiagram} />
+
+## Decision Flow
+
+<Mermaid value={decisionFlowDiagram} />
+
+See [Export a locked profile’s evaluators](/docs/guides/publishing/#export-a-locked-profiles-evaluators)
+for permissions and output files.

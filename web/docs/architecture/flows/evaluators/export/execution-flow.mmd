@@ -1,0 +1,23 @@
+sequenceDiagram
+    participant CLI
+    participant Export
+    participant Registry
+    participant Storage
+    participant Filesystem
+    CLI->>Export: Locked profile and destination
+    Export->>Registry: Resolve pins and load scoped receipts
+    Export->>Export: Check bindings and publisher statements
+    Export->>Filesystem: Create private staging directory
+    opt Official releases
+        Export->>Registry: Load original proofs in batches
+        Export->>Filesystem: Write authenticated manifests and signatures
+    end
+    loop Each distinct publication in reference order
+        Export->>Storage: Read recorded revision
+        Storage-->>Export: Bounded archive stream
+        Export->>Filesystem: Stage archive and verify package identity
+    end
+    Export->>Filesystem: Write canonical inventory
+    Export->>Registry: Recheck visibility and state
+    Export->>Filesystem: Rename without replacement
+    Export-->>CLI: Inventory digest

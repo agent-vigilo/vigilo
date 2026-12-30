@@ -426,6 +426,7 @@ mod tests {
             visible_subcommands(evaluator),
             [
                 "list",
+                "export",
                 "publish",
                 "verify",
                 "package",
