@@ -63,6 +63,15 @@ fn local_verification_reports_one_id_across_signers_handles_and_recompression() 
         sign(&rotated, "one")?,
         sign(&rotated, "two")?,
     ];
+    // An exact content match cannot substitute for the caller's trusted key or namespace.
+    fs::write(&pem, public_pem(&original))?;
+    assert!(verify(Some("two")).is_err(), "untrusted signer accepted");
+    fs::write(&pem, public_pem(&rotated))?;
+    assert!(
+        verify(Some("one")).is_err(),
+        "wrong signing namespace accepted"
+    );
+    assert_eq!(verify(Some("two"))?, results[4]);
     archive[4] ^= 1;
     fs::write(&file, &archive)?;
     assert!(verify(Some("two")).is_err(), "stale signature accepted");

@@ -1935,12 +1935,10 @@ async fn seed_sentiment_evaluator(database_url: &str) -> anyhow::Result<()> {
     .await
 }
 
-async fn seed_evaluator(
+fn fixture_publisher(
     database_url: &str,
     namespace: &str,
-    name: &str,
-    path: &Path,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<vigilo::operations::evaluators::EvaluatorClient> {
     use vigilo::operations::{
         Client,
         Config,
@@ -1952,7 +1950,16 @@ async fn seed_evaluator(
     let owner = fs::read_to_string(std::env::var("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")?)?;
     let client = Client::new(Config::new(database_url.to_owned()))?
         .with_evaluator_registry(RegistryBinding::new(&owner)?);
-    let publisher = client.evaluators(namespace, Options::default())?;
+    Ok(client.evaluators(namespace, Options::default())?)
+}
+
+async fn seed_evaluator(
+    database_url: &str,
+    namespace: &str,
+    name: &str,
+    path: &Path,
+) -> anyhow::Result<()> {
+    let publisher = fixture_publisher(database_url, namespace)?;
     let bytes = evaluator_package::archive(name, path, &[])?;
     let prepared = publisher
         .prepare_package(

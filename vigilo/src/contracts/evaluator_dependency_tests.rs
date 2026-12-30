@@ -41,21 +41,34 @@ fn selector_frozen_dependencies_require_a_separate_canonical_pin() {
     }
 }
 
+fn resolved(id: u128, namespace: &str, byte: &str) -> Result<ResolvedEvaluator> {
+    let mut item = dependency(id);
+    item["evaluator_ref"] = format!("{namespace}/judge:1.2.3").into();
+    item["publication_id"] = format!("v1:{}", byte.repeat(32)).into();
+    Ok(serde_json::from_value(item)?)
+}
+
 #[test]
-fn selector_same_ref_distinct_pins_are_order_independent_and_share_only_wasm() -> Result<()> {
-    let resolved = |id, byte: &str| {
-        let mut item = dependency(id);
-        item["publication_id"] = format!("v1:{}", byte.repeat(32)).into();
-        serde_json::from_value::<ResolvedEvaluator>(item)
-    };
-    let a = resolved(1, "ab")?;
-    let b = resolved(2, "cd")?;
+fn selector_one_pin_cannot_identify_two_frozen_releases() -> Result<()> {
+    let a = resolved(1, "acme", "11")?;
+    let b = resolved(2, "other", "11")?;
+    assert!(
+        crate::db::workflows::execution_processing::build_pinned_evaluator_catalog(vec![a, b])
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn selector_distinct_signed_origins_are_order_independent_and_share_only_wasm() -> Result<()> {
+    let a = resolved(1, "acme", "11")?;
+    let b = resolved(2, "other", "22")?;
     let plan = |items| EvaluatorExecutionPlan::new("policy".into(), items);
     let first = plan(vec![a.clone(), b.clone()]);
     assert_eq!(first.hash()?, plan(vec![b.clone(), a.clone()]).hash()?);
     assert_ne!(
         plan(vec![a.clone()]).hash()?,
-        plan(vec![resolved(1, "cd")?]).hash()?
+        plan(vec![resolved(1, "acme", "22")?]).hash()?
     );
     assert_eq!(artifact_identities(&first.evaluators)?.len(), 1);
     let catalog = crate::db::workflows::execution_processing::build_pinned_evaluator_catalog(
