@@ -43,6 +43,7 @@ use super::{
 };
 #[cfg(test)]
 use crate::contracts::case_storage::identity::{
+    canonical_json,
     hash_serialized_json,
     normalized_case_payload,
 };
@@ -60,10 +61,7 @@ use crate::models::{
 use crate::{
     context::Context,
     contracts::{
-        case_storage::identity::{
-            canonical_json,
-            uuid_from_json,
-        },
+        case_storage::identity::uuid_from_json,
         run::RunProfile,
     },
     db::{
@@ -97,6 +95,7 @@ mod cancel;
 mod create;
 mod create_blob;
 mod export;
+mod lock;
 mod results;
 mod status;
 mod validate;
@@ -400,11 +399,30 @@ async fn select_existing_run(db: &sqlx::PgPool, run_id: Uuid) -> anyhow::Result<
         .ok_or_else(|| anyhow::anyhow!("run '{}' was not found", run_id))
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Args)]
+pub(crate) struct ProfileSource {
+    /// Run profile YAML/JSON inline string
+    #[arg(
+        long,
+        value_name = "YAML_OR_JSON",
+        conflicts_with = "profile_file",
+        required_unless_present = "profile_file"
+    )]
+    profile: Option<String>,
+
+    /// Path to run profile YAML/JSON file
+    #[arg(
+        long,
+        value_name = "FILE",
+        value_parser = parse_filepath,
+        conflicts_with = "profile",
+        required_unless_present = "profile"
+    )]
+    profile_file: Option<PathBuf>,
+}
+
 /// Run command operations.
-///
-/// `Create`, `Test`, `Watch`, `Status`, `Cancel`, `Results`, and `Export` are
-/// implemented.
+#[derive(Debug, Subcommand)]
 pub(crate) enum SubCommand {
     /// Create a run from profile + dataset inputs
     Create {
@@ -420,24 +438,8 @@ pub(crate) enum SubCommand {
         #[command(flatten)]
         run_creation: RunCreationOptions,
 
-        /// Run profile YAML/JSON inline string
-        #[arg(
-            long,
-            value_name = "YAML_OR_JSON",
-            conflicts_with = "profile_file",
-            required_unless_present = "profile_file"
-        )]
-        profile: Option<String>,
-
-        /// Path to run profile YAML/JSON file
-        #[arg(
-            long,
-            value_name = "FILE",
-            value_parser = parse_filepath,
-            conflicts_with = "profile",
-            required_unless_present = "profile"
-        )]
-        profile_file: Option<PathBuf>,
+        #[command(flatten)]
+        source: ProfileSource,
 
         /// Dataset YAML/JSON inline string
         #[arg(
@@ -474,26 +476,19 @@ pub(crate) enum SubCommand {
         prepare_only: bool,
     },
 
+    /// Write a separate profile with verified evaluator publication IDs
+    Lock {
+        #[command(flatten)]
+        source: ProfileSource,
+        /// New profile file (.json for JSON, otherwise YAML)
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+    },
+
     /// Parse and validate run profile and dataset inputs
     Validate {
-        /// Run profile YAML/JSON inline string
-        #[arg(
-            long,
-            value_name = "YAML_OR_JSON",
-            conflicts_with = "profile_file",
-            required_unless_present = "profile_file"
-        )]
-        profile: Option<String>,
-
-        /// Path to run profile YAML/JSON file
-        #[arg(
-            long,
-            value_name = "FILE",
-            value_parser = parse_filepath,
-            conflicts_with = "profile",
-            required_unless_present = "profile"
-        )]
-        profile_file: Option<PathBuf>,
+        #[command(flatten)]
+        source: ProfileSource,
 
         /// Dataset YAML/JSON inline string
         #[arg(
@@ -585,8 +580,11 @@ impl Executable for Command {
                 circuit_breaker: _,
                 database_operation_timeout: _,
                 run_creation,
-                profile,
-                profile_file,
+                source:
+                    ProfileSource {
+                        profile,
+                        profile_file,
+                    },
                 dataset,
                 dataset_file,
                 dataset_upload_id,
@@ -657,9 +655,13 @@ impl Executable for Command {
                 )
                 .await
             }
+            SubCommand::Lock { source, output } => lock::exec(context, source, output).await,
             SubCommand::Validate {
-                profile,
-                profile_file,
+                source:
+                    ProfileSource {
+                        profile,
+                        profile_file,
+                    },
                 dataset,
                 dataset_file,
             } => {
@@ -675,7 +677,7 @@ impl Command {
     pub(super) fn validate(&self) -> anyhow::Result<()> {
         let item = !matches!(
             self.command,
-            SubCommand::Create { .. } | SubCommand::Validate { .. }
+            SubCommand::Create { .. } | SubCommand::Validate { .. } | SubCommand::Lock { .. }
         );
         super::selector(self.run_id.is_some(), item, "run UUID")?;
         if let SubCommand::Shard(shard) = &self.command {

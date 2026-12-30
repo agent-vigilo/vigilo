@@ -1,0 +1,18 @@
+sequenceDiagram
+    actor User
+    participant CLI
+    participant Registry as Evaluator operations
+    participant DB as Control database
+    participant Files as Local files
+    User->>CLI: vigilo run lock
+    CLI->>Registry: Bounded profile document
+    Registry->>Registry: Check typed profile and selectors
+    Registry->>DB: Resolve visible releases in caller scope
+    DB-->>Registry: Signed references and publication IDs
+    Registry->>DB: Read HTTP policies for distinct releases
+    DB-->>Registry: Policy rules
+    Registry->>Registry: Validate rules and pin bare bindings
+    Registry-->>CLI: Pinned profile
+    CLI->>Files: Write private temporary file beside destination
+    CLI->>Files: Publish only if destination is absent
+    CLI-->>User: Output path

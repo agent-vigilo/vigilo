@@ -60,7 +60,7 @@ async fn lock_pins_only_typed_bindings_and_never_replaces_files() -> anyhow::Res
         "--output",
         output.to_str().unwrap(),
     ];
-    run(&f, &args)?;
+    assert_eq!(run(&f, &args)?, json!({"output":output}));
     assert_eq!(fs::read(&input)?, before);
     profile["case_groups"][0]["evaluators"][0]["ref"] =
         format!("{SENTIMENT_EVALUATOR_REF}@{pin}").into();
@@ -71,6 +71,96 @@ async fn lock_pins_only_typed_bindings_and_never_replaces_files() -> anyhow::Res
     fs::write(&output, b"keep")?;
     rejected(&f, &args)?;
     assert_eq!(fs::read(&output)?, b"keep");
+    Ok(())
+}
+
+#[tokio::test]
+async fn lock_rechecks_hints_and_rejects_invalid_profiles_without_output() -> anyhow::Result<()> {
+    let Some(f) = E2eFixture::setup().await? else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let output = dir.path().join("locked.yaml");
+    let row = release(&f, SENTIMENT_EVALUATOR_REF).await?;
+    let pin = row["publication_id"].as_str().unwrap();
+    let hint = format!("hint/sentiment-basic-en:0.2.0@{pin}");
+    let mut source: Value = serde_yaml::from_str(&profile_yaml(
+        "portable",
+        &f.agent.url,
+        SENTIMENT_EVALUATOR_REF,
+    ))?;
+    let bindings = source["case_groups"][0]["evaluators"]
+        .as_array_mut()
+        .unwrap();
+    let mut sibling = bindings[0].clone();
+    sibling["id"] = "second".into();
+    sibling["ref"] = hint.clone().into();
+    bindings.push(sibling);
+    let profile = serde_json::to_string(&source)?;
+    let target = output.to_str().unwrap();
+    for invalid in [
+        profile.replace(
+            &hint,
+            &format!("vigilo/sentiment-basic-en:0.2.0@v1:{}", "0".repeat(64)),
+        ),
+        profile.replace(&hint, &format!("hint/wrong:0.2.0@{pin}")),
+        profile.replace(&hint, &format!("hint/sentiment-basic-en:0.2.1@{pin}")),
+        profile.replacen(r#""ref":"#, r#""ref":"hidden","ref":"#, 1),
+        profile.replacen(r#""ref":"#, r#""publication_id":null,"ref":"#, 1),
+    ] {
+        rejected(
+            &f,
+            &["run", "lock", "--profile", &invalid, "--output", target],
+        )?;
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+    }
+    // The shared runtime command is quiet by default.
+    let report = runtime_command(
+        &f.config,
+        PRIMARY_ALIAS,
+        POLICY,
+        &["run", "lock", "--profile", &profile, "--output", target],
+    )
+    .env("RUST_LOG", "vigilo=warn")
+    .output()?;
+    let warning = String::from_utf8_lossy(&report.stderr);
+    assert!(report.status.success(), "{warning}");
+    assert!(
+        warning.contains("different namespace")
+            && warning.contains("hint/")
+            && warning.contains(SENTIMENT_EVALUATOR_REF),
+        "{warning}"
+    );
+    let locked = fs::read(&output)?;
+    source["case_groups"][0]["evaluators"][0]["ref"] =
+        format!("{SENTIMENT_EVALUATOR_REF}@{pin}").into();
+    assert_eq!(serde_yaml::from_slice::<Value>(&locked)?, source);
+    rejected(
+        &f,
+        &["run", "lock", "--profile-file", target, "--output", target],
+    )?;
+    assert_eq!(fs::read(&output)?, locked);
+    let second = dir.path().join("again.yaml");
+    run(
+        &f,
+        &[
+            "run",
+            "lock",
+            "--profile-file",
+            target,
+            "--output",
+            second.to_str().unwrap(),
+        ],
+    )?;
+    assert_eq!(fs::read(&second)?, locked);
+    assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+    assert_eq!(release(&f, SENTIMENT_EVALUATOR_REF).await?, row);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM run_plans")
+            .fetch_one(&f.primary)
+            .await?,
+        0
+    );
     Ok(())
 }
 

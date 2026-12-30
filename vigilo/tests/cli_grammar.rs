@@ -756,12 +756,22 @@ async fn selector_cli_rejects_invalid_pins_before_configuration() {
 }
 
 #[tokio::test]
-async fn transfer_operands_reach_deployment_preflight() {
+async fn transfer_lock_operands_reach_deployment_preflight() {
     check_preflight(
         &[],
         &[
             "run lock --profile {} --output locked.yaml",
             "run lock --profile-file input.json --output locked.json",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn transfer_operands_reach_deployment_preflight() {
+    check_preflight(
+        &[],
+        &[
             "evaluator export --profile {} --to-dir bundle",
             "evaluator export --profile-file input.json --to-dir bundle --include-cases",
             &format!("evaluator export --case-source {EVALUATOR}@v1:{KEY} --include-cases --to-dir bundle"),
@@ -807,14 +817,13 @@ async fn transfer_rejects_ambiguous_inputs_before_deployment() {
 }
 
 #[tokio::test]
+async fn transfer_lock_help_exposes_canonical_inputs() {
+    transfer_help(&[("run lock", &["--profile ", "--profile-file", "--output "])]).await;
+}
+
+#[tokio::test]
 async fn transfer_help_exposes_canonical_inputs() {
-    let fixture = Fixture::new();
-    let mut failures = Vec::new();
-    for (command, flags) in [
-        (
-            "run lock",
-            &["--profile ", "--profile-file", "--output "][..],
-        ),
+    transfer_help(&[
         (
             "evaluator export",
             &[
@@ -826,7 +835,14 @@ async fn transfer_help_exposes_canonical_inputs() {
             ],
         ),
         ("evaluator import", &["--from-dir", "--expected-digest"]),
-    ] {
+    ])
+    .await;
+}
+
+async fn transfer_help(commands: &[(&str, &[&str])]) {
+    let fixture = Fixture::new();
+    let mut failures = Vec::new();
+    for (command, flags) in commands {
         for line in [
             format!("{command} -h"),
             format!("{command} --help"),

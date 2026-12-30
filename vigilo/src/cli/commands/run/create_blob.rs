@@ -20,10 +20,10 @@ use crate::{
 
 /// A bounded profile source; input configuration cannot become a dataset-sized
 /// allocation merely because a wrong file was supplied to plan preparation.
-pub(super) fn profile_input(
+pub(super) fn profile_bytes(
     inline: Option<String>,
     file: Option<PathBuf>,
-) -> anyhow::Result<Value> {
+) -> anyhow::Result<Vec<u8>> {
     use crate::dataset_ingestion::input::{
         self,
         DOCUMENT_CAP,
@@ -36,16 +36,14 @@ pub(super) fn profile_input(
         (None, Some(path)) => input::document(std::fs::File::open(path)?, "profile")?,
         _ => anyhow::bail!("exactly one profile source is required"),
     };
-    let value = canonical_json(&input::yaml(&bytes)?);
-    anyhow::ensure!(
-        value.get("cases").is_none(),
-        "select cases in the dataset, not the profile"
-    );
-    ensure!(
-        serde_json::to_vec(&value)?.len() as u64 <= DOCUMENT_CAP,
-        "profile exceeds encoded 8 MiB limit"
-    );
-    Ok(value)
+    Ok(bytes)
+}
+
+pub(super) fn profile_input(
+    inline: Option<String>,
+    file: Option<PathBuf>,
+) -> anyhow::Result<Value> {
+    crate::operations::evaluators::profile::document(&profile_bytes(inline, file)?)
 }
 
 /// Reject invalid agent settings and incompatible response limits before opening storage or uploading cases.

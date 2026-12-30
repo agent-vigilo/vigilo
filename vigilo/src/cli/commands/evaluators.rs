@@ -50,7 +50,7 @@ mod set_state;
 mod show;
 mod test;
 
-const DEFAULT_NAMESPACE: &str = "vigilo";
+pub(super) const DEFAULT_NAMESPACE: &str = "vigilo";
 const DEFAULT_SEARCH_LIMIT: i64 = 10;
 const MAX_SEARCH_LIMIT: i64 = 20;
 

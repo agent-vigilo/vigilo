@@ -51,13 +51,14 @@ async fn signed_release(
 ) -> EvaluatorId {
     // Seed the retained release metadata. The registry service tier verifies
     // signatures and archive bytes before this metadata can become visible.
-    let row = crate::db::tables::evaluators::insert_evaluator(
-        pool,
-        &draft(namespace, "score", version, seed),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let mut metadata = draft(namespace, "score", version, seed);
+    let abi = crate::evaluator_abi::current_identity();
+    metadata.abi_contract_hash = abi.contract_hash;
+    metadata.abi_adapter = abi.adapter;
+    let row = crate::db::tables::evaluators::insert_evaluator(pool, &metadata)
+        .await
+        .unwrap()
+        .unwrap();
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("INSERT INTO evaluator_package_claims(attempt_id,published) VALUES($1,true)")
         .bind(row.id)
@@ -1184,5 +1185,32 @@ async fn selector_requires_independent_release_protection_and_rechecks_visibilit
     let (result, queries) = record_queries(client.resolve_selectors(&selectors)).await;
     assert_eq!(result?.len(), 2);
     assert_eq!(queries.len(), 2, "context plus one scoped batch");
+
+    let mut source: serde_json::Value =
+        serde_yaml::from_str(crate::contracts::run::PROFILE_FIXTURE)?;
+    let bindings = source["case_groups"][0]["evaluators"]
+        .as_array_mut()
+        .unwrap();
+    bindings[0]["ref"] = "alpha/score:1.0.0".into();
+    let mut alias = bindings[0].clone();
+    alias["id"] = "alias".into();
+    alias["ref"] = selectors[0].to_string().into();
+    bindings.push(alias);
+    let bytes = serde_json::to_vec(&source)?;
+    assert!(other.lock_profile(&bytes).await.is_err());
+    let (result, queries) = record_queries(client.lock_profile(&bytes)).await;
+    source["case_groups"][0]["evaluators"][0]["ref"] = format!("alpha/score:1.0.0@{pin}").into();
+    assert_eq!(result?, source);
+    assert_eq!(
+        queries.len(),
+        3,
+        "context plus one release and one policy batch"
+    );
+    assert!(
+        other
+            .lock_profile(&serde_json::to_vec(&source)?)
+            .await
+            .is_err()
+    );
     Ok(())
 }

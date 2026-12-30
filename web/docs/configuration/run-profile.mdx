@@ -598,6 +598,30 @@ group and binding ID to that dependency. Replay verifies these assignments
 against the original profile. A missing or inconsistent assignment stops
 execution before the worker calls the agent.
 
+### Lock a profile
+
+Use `run lock` to save a separate copy with a publication ID in every
+evaluator `ref`. Supply one profile with `--profile-file` or inline with
+`--profile`. Choose a new output path in an existing directory.
+
+```bash
+vigilo run lock --profile-file example/profile.yaml --output locked.yaml
+vigilo run validate --profile-file locked.yaml --dataset-file example/dataset.yaml
+```
+
+Locking checks registry visibility, runnable versions, adapter compatibility
+and HTTP policies. It verifies existing pins and preserves namespace hints,
+binding IDs and configuration. The copy contains the full profile, so protect
+it like the source. Comments and formatting can change. A `.json` destination
+selects JSON. Other destinations use YAML. Input and output must each fit
+8 MiB. The command leaves existing files untouched and reports the new path
+in `data.output`.
+
+Locking requires at least one evaluator. It reads no dataset and makes no
+agent calls. Use `run validate` to check case routing and gate coverage.
+A locked profile still requires access to the selected releases when creating
+a run. See the [lock flow](../architecture/flows/run/lock/index.mdx).
+
 ### `evaluators[]`
 
 ```yaml

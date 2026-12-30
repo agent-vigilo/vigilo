@@ -11,6 +11,7 @@ pub use collections::*;
 mod db;
 mod http;
 pub(crate) mod local;
+pub(crate) mod profile;
 mod publication_signatures;
 pub(crate) mod publisher_trust;
 mod registry;

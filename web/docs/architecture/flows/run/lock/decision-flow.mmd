@@ -1,0 +1,15 @@
+flowchart TD
+    Start([vigilo run lock]) --> Valid{Valid bounded profile with evaluators?}
+    Valid -- No --> Reject([Reject without writing])
+    Valid -- Yes --> Visible{All selectors visible and compatible?}
+    Visible -- No --> Reject
+    Visible -- Yes --> Policy{Valid HTTP policies?}
+    Policy -- No --> Reject
+    Policy -- Yes --> Pin[Keep verified pins and pin bare references]
+    Pin --> Write{Bounded copy written and new destination available?}
+    Write -- No --> Cleanup([Discard temporary copy and report failure])
+    Write -- Yes --> Success([Return new path])
+    class Start command
+    class Valid,Visible,Policy,Pin,Write system
+    class Reject,Cleanup error
+    class Success success

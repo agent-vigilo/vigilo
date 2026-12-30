@@ -1,0 +1,29 @@
+---
+title: Lock
+sidebar_position: 2
+description: Resolve evaluator publications in a run profile and write a separate pinned copy.
+---
+
+import Mermaid from '@theme/Mermaid';
+import executionFlowDiagram from './execution-flow.mmd';
+import decisionFlowDiagram from './decision-flow.mmd';
+
+# Lock
+
+`vigilo run lock` reads the [run profile](../../../../configuration/run-profile.mdx#lock-a-profile)
+and checks its evaluator dependencies under the caller’s current permissions.
+The registry operation resolves distinct selectors together and checks HTTP
+policies once per batch of distinct releases. It releases the database connection
+before writing the copy.
+
+Only the evaluator references in case groups receive pins. The profile carries
+no registry grants or local evaluator IDs. Locking creates no run or dataset.
+Run creation checks access again.
+
+## Execution Flow
+
+<Mermaid value={executionFlowDiagram} />
+
+## Decision Flow
+
+<Mermaid value={decisionFlowDiagram} />
