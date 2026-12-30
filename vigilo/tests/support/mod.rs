@@ -12,7 +12,7 @@ pub(crate) async fn isolated_postgres_urls(
     Ok((primary_url, shard_url))
 }
 
-async fn create_schema_url(database_url: &str, schema: &str) -> anyhow::Result<String> {
+pub(crate) async fn create_schema_url(database_url: &str, schema: &str) -> anyhow::Result<String> {
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect(database_url)

@@ -479,6 +479,8 @@ fn offline_cli_requires_independent_trust_and_reports_only_verified_facts() -> R
         std::process::Command::new(env!("CARGO_BIN_EXE_vigilo"))
             .current_dir(local.path())
             .env_clear()
+            // Keep child coverage in the runner's directory without inheriting deployment settings.
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
             .env("VIGILO_SYSTEM_CONFIG", "System.toml")
             .env("TOKIO_WORKER_THREADS", "1")
             .args(["evaluator", "verify-transfer", "--from-dir"])

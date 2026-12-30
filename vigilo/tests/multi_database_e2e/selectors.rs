@@ -156,7 +156,7 @@ async fn unknown_pin_and_mismatched_name_or_version_fail_without_fallback() -> a
     Ok(())
 }
 
-async fn replay(f: &E2eFixture, profile: &str) -> anyhow::Result<(Uuid, Value)> {
+pub(super) async fn replay(f: &E2eFixture, profile: &str) -> anyhow::Result<(Uuid, Value)> {
     let id = Uuid::now_v7();
     let run = id.to_string();
     let dataset = dataset_yaml(1, CaseMode::Passing);
@@ -189,7 +189,7 @@ async fn replay(f: &E2eFixture, profile: &str) -> anyhow::Result<(Uuid, Value)> 
     Ok((id, plan))
 }
 
-async fn score(f: &E2eFixture, id: Uuid) -> anyhow::Result<Vec<Value>> {
+pub(super) async fn score(f: &E2eFixture, id: Uuid) -> anyhow::Result<Vec<Value>> {
     drive_run_to_status(
         f,
         "selector",

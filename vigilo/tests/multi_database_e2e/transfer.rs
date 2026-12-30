@@ -10,6 +10,8 @@ use super::*;
 
 #[path = "transfer/companions.rs"]
 mod companions;
+#[path = "transfer/registries.rs"]
+mod registries;
 
 const POLICY: &str = "single-default";
 const FORMAT: &str = "vigilo/evaluator-transfer/v1";
