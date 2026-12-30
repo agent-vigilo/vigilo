@@ -338,7 +338,8 @@ async fn companion_publication_is_atomic_resumable_and_indexed(pool: PgPool) -> 
         )
         .await?;
         let mut bad = ranges.clone();
-        bad[1].origin.as_mut().unwrap().fingerprint = "0".repeat(64);
+        bad[1].origin.as_mut().unwrap().publication_id =
+            format!("v1:{}", "0".repeat(64)).parse().unwrap();
         assert!(
             crate::db::workflows::dataset_upload::check_sources((&pool).into(), &bad)
                 .await

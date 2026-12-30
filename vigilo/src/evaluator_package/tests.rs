@@ -169,7 +169,7 @@ fn a_readme_without_local_dependencies_is_a_complete_documented_package() {
         verified.files,
         Files::from([(README_PATH.into(), readme.to_vec())])
     );
-    assert_eq!(verified.summary.fingerprint, summary.fingerprint);
+    assert_eq!(verified.summary.publication_id, summary.publication_id);
     let (manifest, _) = read_archive(&output).unwrap();
     assert!(
         String::from_utf8(manifest)
@@ -201,7 +201,7 @@ fn source_packaging_discovers_markdown_links_and_fingerprints_their_exact_bytes(
     let first = write(&output, input(), files, LIMITS).unwrap();
     let original = fs::read(&output).unwrap();
     let verified = load_archive(original.as_slice(), LIMITS).unwrap();
-    assert_eq!(verified.summary.fingerprint, first.fingerprint);
+    assert_eq!(verified.summary.publication_id, first.publication_id);
     assert_eq!(verified.files["README.md"], readme);
     assert_eq!(
         verified.files["examples/sample input.json"],
@@ -221,7 +221,7 @@ fn source_packaging_discovers_markdown_links_and_fingerprints_their_exact_bytes(
     );
     assert_ne!(repacked, original);
     let repacked = load_archive(repacked.as_slice(), LIMITS).unwrap();
-    assert_eq!(repacked.summary.fingerprint, first.fingerprint);
+    assert_eq!(repacked.summary.publication_id, first.publication_id);
     assert_eq!(repacked.files, verified.files);
 
     fs::write(asset, b"{\"score\":2}").unwrap();
@@ -233,7 +233,7 @@ fn source_packaging_discovers_markdown_links_and_fingerprints_their_exact_bytes(
         LIMITS,
     )
     .unwrap();
-    assert_ne!(changed.fingerprint, first.fingerprint);
+    assert_ne!(changed.publication_id, first.publication_id);
     assert_eq!(changed.artifact_blake3, first.artifact_blake3);
 }
 
@@ -549,6 +549,15 @@ fn publication_id_matches_verified_content_vectors() -> anyhow::Result<()> {
     for row in vectors["valid"].as_array().unwrap() {
         let case = row["case"].as_str().unwrap();
         let manifest = row["manifest"].as_str().unwrap();
+        let mut frame = Vec::new();
+        identity::encode(&toml::from_str(manifest)?, |part| {
+            frame.extend_from_slice(part)
+        })?;
+        let hex = frame
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert_eq!(hex, row["encoded_hex"], "{case}");
         let hex = row
             .get("wasm_hex")
             .unwrap_or(&vectors["wasm_hex"])
@@ -604,5 +613,97 @@ fn publication_id_manifest_limit_applies_before_ignoring_comments() -> anyhow::R
     bytes.push(b'x');
     assert!(read(&bytes).is_err());
     assert_eq!(summary["publication_id"], row["publication_id"]);
+    Ok(())
+}
+
+#[test]
+fn publication_id_generated_metadata_corpus() -> anyhow::Result<()> {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../fixtures/examples/evaluator-publication-id/vectors.json"
+    ))?;
+    let mut manifest: Manifest = toml::from_str(vectors["valid"][0]["manifest"].as_str().unwrap())?;
+    let mut ids = std::collections::HashSet::new();
+    let mut corpus = blake3::Hasher::new();
+    for i in 0..4096 {
+        let fields = &mut manifest.package.metadata;
+        fields.insert("n".into(), toml::Value::Integer(i));
+        fields.insert(
+            "list".into(),
+            toml::Value::Array(vec![
+                toml::Value::Boolean(i % 2 == 0),
+                toml::Value::String("x".repeat((i % 257) as usize)),
+                toml::Value::Float(i as f64 / 16.0),
+            ]),
+        );
+        assert!(
+            ids.insert(identity::compute(&manifest)?),
+            "duplicate ID at {i}"
+        );
+        identity::encode(&manifest, |part| {
+            corpus.update(part);
+        })?;
+    }
+    // Independent Python struct.pack encoder and b3sum over consecutive frames.
+    assert_eq!(
+        corpus.finalize().to_hex().as_str(),
+        "aed5b52e123c892ff9837bc21b0bbf5335c7678bf9c2672dec6df70144b2d199"
+    );
+    Ok(())
+}
+
+#[test]
+fn publication_id_commits_each_companion_field() -> anyhow::Result<()> {
+    // Isolate the encoder. Some edits alone would also invalidate the sidecar.
+    let source = include_str!("../../fixtures/examples/evaluator-companions/Vigilo.toml");
+    let original: Manifest = toml::from_str(source)?;
+    let mut ids = std::collections::HashSet::from([identity::compute(&original)?]);
+    type Edit = fn(&mut companions::Summary);
+    let edits: &[Edit] = &[
+        |s| s.inventory_bytes += 1,
+        |s| s.inventory_blake3 = "00".repeat(32),
+        |s| s.root_bytes += 1,
+        |s| s.root_blake3 = "00".repeat(32),
+        |s| s.task_types.push("other".into()),
+        |s| s.collections.reverse(),
+        |s| s.collections[0].name = "other".into(),
+        |s| s.collections[0].description = Some(String::new()),
+        |s| s.collections[0].case_count += 1,
+        |s| s.collections[0].file_count += 1,
+        |s| s.collections[0].tasks[0] = 1,
+    ];
+    for (i, edit) in edits.iter().enumerate() {
+        let mut manifest: Manifest = toml::from_str(source)?;
+        edit(manifest.cases.as_mut().unwrap());
+        assert!(
+            ids.insert(identity::compute(&manifest)?),
+            "duplicate after edit {i}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn publication_id_source_metadata_round_trip_and_loss_rejection() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("package.tar.gz");
+    let mut source = input();
+    for value in ["nan", "inf", "-inf"] {
+        let metadata: toml::Table = toml::from_str(&format!("v=[{value}]"))?;
+        let mut invalid = input();
+        invalid.metadata = serde_json::to_value(metadata)?;
+        assert!(write(&path, invalid, Files::new(), LIMITS).is_err());
+        assert!(!path.exists());
+    }
+    let typed: toml::Table = toml::from_str("v=[2024-02-29T01:02:03.123456789-03:30,-0.0]")?;
+    source.metadata = serde_json::to_value(typed)?;
+    let summary = write(&path, source, Files::new(), LIMITS)?;
+    let (manifest, _) = read_archive(&path)?;
+    let text = std::str::from_utf8(&manifest)?;
+    assert!(text.contains("2024-02-29T01:02:03.123456789-03:30"));
+    assert!(text.contains("-0.0"));
+    assert_eq!(
+        summary.publication_id,
+        load(&path, LIMITS)?.unwrap().summary.publication_id
+    );
     Ok(())
 }

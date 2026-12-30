@@ -30,12 +30,13 @@ class ReleasePolicyTests(unittest.TestCase):
             source.mkdir(parents=True)
             (source / "Vigilo.toml").touch()
             (source / "Cargo.toml").write_text('[package]\nname="sample"\nversion="1.0.0"\n')
-            package = {"cases": {"inventory_blake3": "a" * 64}, "fingerprint": "b" * 64}
-            verified = dict(package, cases={})
-            results = ["", "", json.dumps({"data": package}), json.dumps({"data": verified})]
-            with patch("core_evaluators.command", side_effect=results), patch("core_evaluators.describe"):
-                with self.assertRaisesRegex(ValueError, "changed before release"):
-                    build(root, root, Path("vigilo"))
+            package = {"cases": {"inventory_blake3": "a" * 64}, "publication_id": "v1:" + "b" * 64}
+            for verified in (dict(package, cases={}), dict(package, publication_id="v1:" + "c" * 64)):
+                with self.subTest(verified=verified):
+                    results = ["", "", json.dumps({"data": package}), json.dumps({"data": verified})]
+                    with patch("core_evaluators.command", side_effect=results), patch("core_evaluators.describe"):
+                        with self.assertRaisesRegex(ValueError, "changed before release"):
+                            build(root, root, Path("vigilo"))
 
     def test_signing_checks_manifest_independently_of_prepared_catalog(self):
         from pathlib import Path

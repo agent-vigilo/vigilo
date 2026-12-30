@@ -29,7 +29,16 @@ Run the service-free tier with:
 ```bash
 cargo test --workspace --locked --lib --bins
 cargo test -p vigilo --locked --test cli_grammar
+cargo test -p vigilo --locked --test evaluator_publication_id
 ```
+
+The [publication ID vectors](vigilo/fixtures/examples/evaluator-publication-id/README.md)
+specify the expected byte frames. Library tests compare the encoder with these
+frames and a deterministic 4,096-case corpus. The service-free
+`evaluator_publication_id` target checks the public library, local CLI,
+signature validation and package mutations. Use the same commands and
+unchanged fixtures on each platform. Registry admission and recovery use
+the separate evaluator registry tier below.
 
 The repository-local performance harness is a separate opt-in workflow. Its
 static check remains service-free and validates that performance tooling stays

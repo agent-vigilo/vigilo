@@ -35,7 +35,7 @@ run submission, and execution.
 
 Installation preserves completed work on failure. Batched lookups stream each
 distinct installed proof once. Setup verifies its original signature against
-the bundled keys, recomputes the publication ID and compares the exact entry,
+the bundled keys, checks the immutable release binding and compares the exact entry,
 archive size, digests, ABI and companion pins to the selected collection.
 
 For missing versions, setup verifies earlier signed catalogs in collection

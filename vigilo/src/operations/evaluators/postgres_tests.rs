@@ -61,12 +61,7 @@ async fn signed_release(
         .execute(&mut *tx)
         .await
         .unwrap();
-    let publication = super::PublicationId::derive(
-        &format!("{namespace}/score:{version}"),
-        key_id,
-        &row.content_hash,
-    )
-    .unwrap();
+    let publication = format!("v1:{}", row.content_hash);
     let evidence = json!({
         "archive": {"blake3": row.content_hash},
         "storage_binding": "b".repeat(64),
@@ -75,8 +70,8 @@ async fn signed_release(
             "payload": "Zml4dHVyZQ==", "signature": "cHJvb2Y="
         }
     });
-    sqlx::query("INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,fingerprint,descriptor,publisher_key_id,publication_id) VALUES($1,'score',$2,$3,$4,$5,$6,$7)")
-        .bind(namespace).bind(version).bind(row.id).bind(&row.content_hash).bind(evidence).bind(key_id).bind(publication.to_string())
+    sqlx::query("INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,descriptor,publisher_key_id,publication_id) VALUES($1,'score',$2,$3,$4,$5,$6)")
+        .bind(namespace).bind(version).bind(row.id).bind(evidence).bind(key_id).bind(publication)
         .execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
     EvaluatorId::parse(&format!("{namespace}/score:{version}")).unwrap()

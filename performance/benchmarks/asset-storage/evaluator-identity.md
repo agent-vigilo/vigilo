@@ -27,11 +27,11 @@ is a second PostgreSQL registry on the same local Ceph gateway.
 
 Before sampling, both shapes must pass and a mismatched signature must fail.
 The harness verifies stored signatures with OpenSSL, signed references,
-archive and Wasm hashes, logical fingerprints, stable release IDs on replay
+archive and Wasm hashes, stable release IDs on replay
 and independent UUIDs across registries. Outside the timer it derives
 [publication IDs](../../../vigilo/fixtures/examples/evaluator-publication-id/README.md)
-from the frozen inputs and compares each with the stored release and owner
-version binding. Every alias must belong to the original local owner and
+from the typed manifests in the frozen archives. Each must match local CLI
+verification, the stored release and the owner version binding. Every alias must belong to the original local owner and
 retain the first release as its origin. Verified publication and import
 retries must make zero object requests. Each ready plan
 must match its registry IDs and hashes before and after replay. Each completed
@@ -42,7 +42,7 @@ apply to every measured wave. Any measured failure invalidates the campaign.
 ## Reproduction
 
 Use Linux with local Docker Compose, cached E2E images, the development
-Ceph image, PostgreSQL client tools, Python with pidfd support, OpenSSL with
+Ceph image, PostgreSQL client tools, Python 3.11+ with pidfd support, OpenSSL with
 ML-DSA-87, b3sum and a cached Rust toolchain with wasm32-wasip2. From the root
 run the following once to freeze the inputs. Retain the printed directory.
 The temporary private key is deleted on exit.

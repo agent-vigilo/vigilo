@@ -20,7 +20,6 @@ use super::{
     Error,
     EvaluatorClient,
     EvaluatorId,
-    PublicationId,
     VerifiedOfficialManifest,
     bounded,
 };
@@ -98,8 +97,6 @@ pub enum PublicationEvidence {
     Official {
         /// Fingerprint of the trusted signer of the original version.
         signer_id: String,
-        /// Portable identity derived from the verified original statement.
-        publication_id: PublicationId,
         /// BLAKE3-256 digest of the exact signed manifest bytes.
         manifest_digest: String,
         /// BLAKE3-256 digest of the exact archive from the signed manifest.
@@ -110,8 +107,13 @@ pub enum PublicationEvidence {
 /// Authenticated statement for exact archive bytes. This value can only be
 /// constructed by checking a signature. Registry ownership, historical priority
 /// and lifecycle decisions remain separate from cryptographic verification.
+///
+/// A signed claim alone cannot identify the logical package.
+/// ```compile_fail
+/// use vigilo::operations::evaluators::VerifiedPublication;
+/// fn pin(proof: &VerifiedPublication) { let _ = proof.id(); }
+/// ```
 pub struct VerifiedPublication {
-    id: PublicationId,
     reference: String,
     evidence: PublicationEvidence,
 }
@@ -134,11 +136,6 @@ impl VerifiedPublication {
             signature,
             None,
         )
-    }
-
-    /// The ID under the key which authenticated this statement.
-    pub fn id(&self) -> PublicationId {
-        self.id
     }
 
     /// The original signed reference, including the namespace excluded from the ID.
@@ -166,7 +163,7 @@ impl VerifiedPublication {
             )
             .into());
         }
-        let id = PublicationId::from_digests(reference, signer, archive)?;
+        crate::contracts::evaluator_ref::validate_reference(reference)?;
         let payload = PublisherSignature::statement(reference, archive.as_bytes());
         UnparsedPublicKey::new(&ML_DSA_87, der)
             .verify(&payload, signature)
@@ -174,7 +171,6 @@ impl VerifiedPublication {
                 Error::InvalidInput("evaluator publisher signature verification failed")
             })?;
         Ok(Self {
-            id,
             reference: reference.into(),
             evidence: PublicationEvidence::Publisher {
                 key_id: key_id.to_string(),
@@ -202,7 +198,6 @@ pub(super) enum Origin {
 pub(super) struct RetainedOrigin {
     publisher_key_id: Option<String>,
     signer_der: Option<Vec<u8>>,
-    publication_id: Option<String>,
     official_manifest_digest: Option<String>,
     official_signer_id: Option<String>,
 }
@@ -233,16 +228,12 @@ impl Authorization {
                     return Err(conflict().into());
                 }
                 let der = retained.signer_der.ok_or_else(conflict)?;
-                let verified = proof.verify(&reference, archive, &der)?;
-                if retained.publication_id != Some(verified.id().to_string()) {
-                    return Err(conflict().into());
-                }
+                proof.verify(&reference, archive, &der)?;
             }
             Self::Official(manifest) => {
-                let pin = manifest.publication_id(&reference, archive)?;
+                manifest.verify_archive(&reference, archive)?;
                 if retained.official_manifest_digest.as_deref() != Some(manifest.proof().0)
                     || retained.official_signer_id != Some(manifest.signer_id())
-                    || retained.publication_id != Some(pin.to_string())
                 {
                     return Err(conflict().into());
                 }
@@ -273,7 +264,7 @@ impl Authorization {
                 proof.verify(&reference, archive, &key)
             }
             Self::Official(manifest) => {
-                let id = manifest.publication_id(&reference, archive)?;
+                manifest.verify_archive(&reference, archive)?;
                 let (digest, signed) = manifest.proof();
                 let signer_id = manifest.signer_id();
                 sqlx::query(
@@ -292,11 +283,9 @@ impl Authorization {
                 .await
                 .map_err(super::signing_keys::admission_error)?;
                 Ok(VerifiedPublication {
-                    id,
                     reference,
                     evidence: PublicationEvidence::Official {
                         signer_id,
-                        publication_id: id,
                         manifest_digest: digest.to_owned(),
                         archive_blake3: archive_blake3.into(),
                     },
@@ -493,11 +482,6 @@ mod tests {
             PublicationEvidence::Publisher { .. }
         ));
         assert_eq!(verified.signed_reference(), id.to_string());
-        assert_eq!(
-            verified.id(),
-            PublicationId::derive(&id.to_string(), &registered.key_id, archive_blake3.as_str())
-                .unwrap()
-        );
         let publisher_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *publication)
             .await

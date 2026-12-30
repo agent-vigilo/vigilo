@@ -84,20 +84,27 @@ The registry retains publication evidence for contained versions.
 
 ## Publication identity
 
-A publication ID combines the original ML-DSA-87 public key fingerprint,
-exact package name and version, and BLAKE3-256 digest of the compressed archive.
-Its text form is `v1:` followed by 64 lowercase hexadecimal digits. Repacking
-the same files can change this ID while leaving the logical package fingerprint
-and Wasm digest unchanged. The signed reference includes the namespace.
-The ID excludes the namespace and signature bytes.
+The publication ID identifies the verified package content. It is `v1:`
+followed by 64 lowercase hexadecimal digits. Its BLAKE3-256 input includes
+the package format, exact name and version, description, ordered tags, typed
+metadata, Wasm path and digest, WIT identity, file digests and optional
+collection commitments. The encoding sorts maps by UTF-8 key bytes and
+preserves list order. It excludes external namespace labels, keys, signatures,
+runtime and tar or gzip framing. A rebuild that changes Wasm bytes changes
+the ID. See the [manifest contract](../../../../configuration/vigilo-toml.mdx).
 
-Embedding hosts can call `PublicationId::derive` in
-`vigilo::operations::evaluators` to compute a pin offline. To check a publisher
-statement, pass the exact reference, locally computed archive digest,
-trusted public key PEM and detached signature to
-`VerifiedPublication::verify_publisher`. Compare the returned `id()` with the
-expected pin. Reject any mismatch. Verify the package identity, publisher
-authority and lifecycle separately.
+For offline verification use `verify_local_package` in
+`vigilo::operations::evaluators`. Compare its `publication_id` with the
+expected ID from a trusted source. When preparing a package through an
+evaluator client, use `PreparedPackage::publication_id()`. A matching ID
+alone grants no authority.
+
+`VerifiedPublication::verify_publisher` checks the exact reference and
+compressed archive digest against a trusted public key and detached
+signature. The result authenticates the statement. To bind it to content,
+verify the same archive and check the package name and version. Registry
+admission also checks the publisher grant and stores the proof alongside
+the verified ID.
 
 Official setup verifies the detached catalog signature against the bundled
 keys. It requires stable three-part versions and fully qualified references
@@ -127,7 +134,7 @@ Failed attempts remain invisible.
 `inspect` reports collection and case totals. `list_collections`,
 `inspect_collection` and `list_collection_cases` recheck release visibility
 and return immutable pins. Case listing seeks at most two adjacent index
-pages. A cursor binds the caller, release, fingerprint and selection.
+pages. A cursor binds the caller, release, publication ID and selection.
 Local discovery reads database metadata. For official cases, listing IDs
 fetches signed index pages from the exact release or the offline directory.
 Each page holds up to 65,536 UUIDs with task dictionary ordinals. Neither
@@ -141,7 +148,7 @@ caller and expose committed pages only through visible releases.
 Keep cleanup authority separate from publisher roles.
 
 `begin_upload` accepts a `PackageUploadRequest` and a detached `PublisherSignature`.
-Include the fully qualified evaluator ID, logical fingerprint, compressed length
+Include the fully qualified evaluator ID, publication ID, compressed length
 and lowercase BLAKE3-256 archive digest in `archive_blake3`. An indexed lookup
 returns a visible committed release only after the archive, signer and
 publication ID match and the signature verifies. This also works when new
@@ -158,7 +165,7 @@ verified release lookup. A mismatch or an unavailable winner fails closed.
 
 `finish_upload` computes the archive's BLAKE3 digest while reading the uploaded
 bytes. It rejects a digest mismatch before extraction. It verifies the archive,
-logical fingerprint, embedded identity, and
+publication ID, embedded identity, and
 supported ABI. It verifies each extracted object before committing the
 release, signature evidence, and attempt claim in one transaction. The commit
 locks the active publisher key, verifies its fingerprint, and verifies the
@@ -171,7 +178,8 @@ at commit. The publication window is one hour.
 `EvaluatorClient::publication_evidence` reads the evidence for a visible
 evaluator version. `official_publication_manifest` returns the exact manifest
 and detached signature for the original signer of a visible official version.
-Official evidence includes the original signer fingerprint and publication ID.
+Official evidence identifies the original signer, manifest and archive digest.
+The release binds that evidence to its publication ID.
 The registry stores each manifest body once and keeps the first detached
 signature for each digest and signer pair. A role serving this operation needs
 read access to `evaluator_official_manifests` and `evaluator_official_proofs`.

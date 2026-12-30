@@ -29,6 +29,23 @@ pub(crate) fn validate_identity(name: &str, version: &str) -> anyhow::Result<()>
     Ok(())
 }
 
+/// Validate exact signed text without trimming or accepting a selector suffix.
+pub(crate) fn validate_reference(reference: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        reference.len() <= MAX_REFERENCE_BYTES,
+        "evaluator identifier exceeds limit"
+    );
+    // Signed text must never pass through a whitespace-normalizing parser.
+    let (namespace, package) = reference
+        .split_once('/')
+        .ok_or_else(|| anyhow::anyhow!("missing evaluator namespace"))?;
+    anyhow::ensure!(valid_namespace(namespace), "invalid evaluator namespace");
+    let (name, version) = package
+        .split_once(':')
+        .ok_or_else(|| anyhow::anyhow!("missing evaluator version"))?;
+    validate_identity(name, version)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EvaluatorIdentity {
     pub(crate) namespace: String,

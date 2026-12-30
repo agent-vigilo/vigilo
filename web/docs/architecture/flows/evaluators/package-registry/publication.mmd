@@ -3,7 +3,7 @@ sequenceDiagram
     participant Publisher
     participant Registry as PostgreSQL registry
     participant Storage as Private S3 storage
-    Host->>Publisher: Preflight identity, fingerprint, archive length, digest and signature
+    Host->>Publisher: Preflight identity, publication ID, archive length, digest and signature
     Publisher->>Registry: Indexed version lookup
     alt Version exists
         Registry-->>Publisher: Visible release, pin and retained signer
@@ -25,9 +25,10 @@ sequenceDiagram
             Publisher-->>Host: Matching release or rejection
         else Active matching attempt
             Publisher->>Storage: Read archive and compare its BLAKE3 digest before extraction
+            Publisher->>Publisher: Recompute publication ID and compare with preflight
             Publisher->>Storage: Record inventory, write and verify extracted objects
             Publisher->>Registry: Lock active namespace grant and signing fingerprint
-            Publisher->>Publisher: Verify signature and derive publication ID
+            Publisher->>Publisher: Verify signature over reference and exact archive digest
             Publisher->>Registry: Bind owner version and commit claim and evidence atomically
             alt Own commit confirmed
                 Publisher->>Storage: Remove marker

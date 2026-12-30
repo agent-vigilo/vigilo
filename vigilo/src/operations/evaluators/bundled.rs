@@ -35,7 +35,10 @@ use crate::{
         TransferLimits,
         selection,
     },
-    operations::evaluators::PackageObject,
+    operations::evaluators::{
+        PackageObject,
+        PublicationId,
+    },
 };
 
 type InputFile = (String, BundledOrigin, Arc<dyn CaseFiles>);
@@ -102,7 +105,7 @@ enum Content {
 }
 struct Plan {
     summary: Summary,
-    fingerprint: String,
+    publication_id: PublicationId,
     archive_blake3: String,
     content: Content,
 }
@@ -163,7 +166,7 @@ impl EvaluatorClient {
         Ok(Plan {
             summary,
             content,
-            fingerprint: r.release.fingerprint,
+            publication_id: r.release.publication_id,
             archive_blake3: r.release.archive_blake3,
         })
     }
@@ -311,7 +314,7 @@ impl EvaluatorClient {
                 let pin = BundledOrigin {
                     evaluator: id.clone(),
                     collection: name,
-                    fingerprint: plan.fingerprint.clone(),
+                    publication_id: plan.publication_id,
                     archive_blake3: plan.archive_blake3.clone(),
                 };
                 ordered.insert(position, (pin, paths, selected.provider.clone()));

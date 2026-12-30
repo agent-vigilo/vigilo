@@ -328,6 +328,6 @@ When generating an evaluator, point Codex to `vigilo/wit/evaluator/v1.0.0/evalua
 - **WIT metadata mismatch**: the manifest declaration and referenced WIT file disagree.
 - **`configured wasm artifact was not found`**: build the selected profile first, or fix the profile path in `Vigilo.toml`.
 - **`evaluation manifest was modified after wasm build`**: rebuild the evaluator after changing `Cargo.toml`.
-- **Existing version with a different package fingerprint**: bump the evaluator version before publishing changed content.
+- **Existing version with a different publication ID**: bump the evaluator version before publishing changed content.
 - **No evaluator trace/debug output**: run with appropriate log level filters so debug logs are visible.
 - **Evaluator not found**: use a fully qualified identifier: `<namespace>/<name>:<version>`.

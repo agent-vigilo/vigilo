@@ -209,11 +209,11 @@ impl UploadPolicy {
     }
 }
 
-/// Preflight declaration. Hosts obtain the fingerprint from the portable package.
+/// Preflight declaration. Hosts obtain the publication ID from the portable package.
 #[derive(Clone)]
 pub struct PackageUploadRequest {
     pub evaluator: EvaluatorId,
-    pub fingerprint: String,
+    pub publication_id: PublicationId,
     pub archive_bytes: u64,
     /// Lowercase BLAKE3-256 hex of the exact signed compressed archive.
     pub archive_blake3: String,
@@ -289,11 +289,11 @@ pub struct PackageObject {
     pub revision: StorageVersion,
 }
 
-/// A committed package. Archive identity is separate from logical fingerprint.
+/// A committed package. Archive identity is separate from logical package identity.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PackageRelease {
     pub evaluator: Descriptor,
-    pub fingerprint: String,
+    pub publication_id: PublicationId,
     pub storage_binding: String,
     pub archive: PackageObject,
     pub wasm: PackageObject,
@@ -461,7 +461,7 @@ struct Marker {
     suite: bool,
     key: String,
     evaluator: String,
-    fingerprint: String,
+    publication_id: PublicationId,
     archive_bytes: u64,
     archive_blake3: String,
     origin: Origin,
@@ -490,7 +490,7 @@ impl Marker {
         caller: Option<UserContext>,
     ) -> bool {
         self.evaluator == request.evaluator.to_string()
-            && self.fingerprint == request.fingerprint
+            && self.publication_id == request.publication_id
             && self.archive_bytes == request.archive_bytes
             && self.archive_blake3 == request.archive_blake3
             && &self.origin == origin
@@ -586,7 +586,7 @@ impl PackageRegistry {
                 prepared.name(),
                 prepared.version()
             ))?,
-            fingerprint: prepared.package_fingerprint.clone(),
+            publication_id: prepared.publication_id,
             archive_bytes: prepared.archive_bytes,
             archive_blake3: prepared.archive_blake3.to_hex().to_string(),
         };
@@ -601,6 +601,7 @@ impl PackageRegistry {
         }
         if let Some(release) = registry.existing(&request, &authorization).await? {
             return Ok(Publication {
+                publication_id: release.publication_id,
                 evaluator: release.evaluator,
                 reused: true,
             });
@@ -678,6 +679,7 @@ impl PackageRegistry {
             registry.recover(&request, &authorization).await?.evaluator
         };
         Ok(Publication {
+            publication_id: request.publication_id,
             evaluator,
             reused: !inserted,
         })
@@ -692,16 +694,11 @@ impl PackageRegistry {
         evaluator_package::validate_identity(request.evaluator.name(), request.evaluator.version())
             .map_err(|_| Error::InvalidInput("invalid evaluator package name or version"))?;
         if crate::contracts::evaluator_publication::digest(&request.archive_blake3).is_err()
-            || request.fingerprint.len() != 64
-            || !request
-                .fingerprint
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             || request.archive_bytes == 0
             || request.archive_bytes > self.client.runtime.options.package_limits.archive_bytes
         {
             return Err(Error::InvalidInput(
-                "invalid evaluator package fingerprint, digest or length",
+                "invalid evaluator package digest or length",
             ));
         }
         Ok(())
@@ -805,7 +802,7 @@ impl PackageRegistry {
             suite,
             key: self.storage.marker(attempt),
             evaluator: request.evaluator.to_string(),
-            fingerprint: request.fingerprint.clone(),
+            publication_id: request.publication_id,
             archive_bytes: request.archive_bytes,
             archive_blake3: request.archive_blake3.clone(),
             origin: origin.clone(),
@@ -957,7 +954,7 @@ impl PackageRegistry {
         };
         let wasm = runtime.wasm().await.map_err(Error::Dependency)?;
         let limits = runtime.options.package_limits;
-        let fingerprint = request.fingerprint.clone();
+        let publication_id = request.publication_id;
         let evaluator = request.evaluator.clone();
         let prepared = tokio::task::spawn_blocking(move || {
             use std::io::Seek;
@@ -965,7 +962,7 @@ impl PackageRegistry {
             file.rewind().map_err(|e| Error::Dependency(e.into()))?;
             let mut verified = evaluator_package::load_archive(file, limits)
                 .map_err(|_| Error::InvalidInput("invalid uploaded evaluator archive"))?;
-            if verified.summary.fingerprint != fingerprint
+            if verified.summary.publication_id != publication_id
                 || verified.input.name != evaluator.name
                 || verified.input.version != evaluator.version
             {
@@ -1043,7 +1040,7 @@ impl PackageRegistry {
         }
         Ok(PackageRelease {
             evaluator,
-            fingerprint: request.fingerprint.clone(),
+            publication_id: request.publication_id,
             storage_binding: self.storage.binding.clone(),
             archive,
             wasm,

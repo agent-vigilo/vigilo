@@ -45,7 +45,7 @@ async fn upload_request(
     let prepared = client.prepare_package(bytes, cancel).await?;
     Ok(PackageUploadRequest {
         evaluator: id.clone(),
-        fingerprint: prepared.package_fingerprint().into(),
+        publication_id: prepared.publication_id(),
         archive_bytes: bytes.len() as u64,
         archive_blake3: blake3::hash(bytes).to_string(),
     })
@@ -91,8 +91,9 @@ async fn direct(pool: &PgPool, storage: &Storage) -> Result<()> {
     ));
     let signature = signer.sign(&id, &bytes)?;
     let first = prepare(&bytes, signature.clone()).await?;
-    let fingerprint = first.package_fingerprint().to_owned();
+    let publication_id = first.publication_id();
     let original = client.publish(first).await?;
+    assert_eq!(original.publication_id, publication_id);
     assert!(!original.reused);
     let evidence = serde_json::to_value(
         client
@@ -125,7 +126,7 @@ async fn direct(pool: &PgPool, storage: &Storage) -> Result<()> {
         ),
     ] {
         let prepared = prepare(data, proof).await?;
-        assert_eq!(prepared.package_fingerprint(), fingerprint);
+        assert_eq!(prepared.publication_id(), publication_id);
         match client.publish(prepared).await {
             Err(Error::InvalidInput(_) | Error::Conflict(_)) => (),
             Err(e) => return Err(e.into()),
@@ -571,7 +572,7 @@ async fn forged(pool: &PgPool, storage: &Storage) -> Result<()> {
     let proof = signer.sign(&id, &bytes)?;
     let request = upload_request(&client, &id, &bytes, &cancel).await?;
     let mut forged = request.clone();
-    forged.fingerprint = "ab".repeat(32);
+    forged.publication_id = format!("v1:{}", "ab".repeat(32)).parse().unwrap();
     let ticket = upload(registry.begin_upload(&forged, &proof).await?);
     assert_eq!(
         send(&storage.upload_client(true)?, &ticket, bytes.clone()).await?,

@@ -320,7 +320,7 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     newer_entry.version = newer_version.into();
     newer_entry.asset = format!("{}-{}.tar.gz", newer_entry.name, newer_entry.version);
     newer_entry.artifact_blake3 = blake3::hash(&newer_bytes).to_hex().to_string();
-    crate::evaluator_package::write(
+    let newer_package = crate::evaluator_package::write(
         &newer_path,
         crate::evaluator_package::PackageInput {
             name: prepared.name.clone(),
@@ -397,6 +397,14 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         newer_entry.name, newer_entry.version
     ))
     .unwrap();
+    let stored_pin = async |id: &crate::operations::evaluators::EvaluatorId| {
+        sqlx::query_scalar::<_,String>("SELECT publication_id FROM evaluator_package_releases WHERE namespace=$1 AND name=$2 AND version=$3")
+            .bind(id.namespace()).bind(id.name()).bind(id.version()).fetch_one(&pool).await.unwrap()
+    };
+    assert_eq!(
+        stored_pin(&newer_id).await,
+        newer_package.publication_id.to_string()
+    );
     let evidence = publisher
         .official_publication_manifest(&newer_id)
         .await
@@ -404,9 +412,8 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .unwrap();
     assert!(matches!(
         publisher.publication_evidence(&newer_id).await.unwrap(),
-        Some(crate::operations::evaluators::PublicationEvidence::Official { archive_blake3, manifest_digest, signer_id, publication_id })
+        Some(crate::operations::evaluators::PublicationEvidence::Official { archive_blake3, manifest_digest, signer_id })
             if signer_id == trust.verify(&evidence.manifest,&evidence.signature).unwrap().to_string()
-                && publication_id == PublicationId::derive(&newer_id.to_string(),&signer_id,&archive_blake3).unwrap()
                 && archive_blake3 == newer_entry.archive_blake3
                 && manifest_digest == blake3::hash(&evidence.manifest).to_hex().as_str()
     ));
@@ -498,19 +505,14 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .unwrap()
         .unwrap();
     assert_eq!(proof.manifest, original_bytes);
+    assert_eq!(stored_pin(&official).await, facts["publication_id"]);
     assert_eq!(
         overlap.verify(&proof.manifest, &proof.signature).unwrap(),
         original_signer
     );
-    let expected = PublicationId::derive(
-        &official.to_string(),
-        &original_signer.to_string(),
-        &second.archive_blake3,
-    )
-    .unwrap();
     assert!(
         matches!(publisher.publication_evidence(&official).await.unwrap(),
-        Some(crate::operations::evaluators::PublicationEvidence::Official{signer_id,publication_id,..}) if signer_id==original_signer.to_string() && publication_id==expected)
+        Some(crate::operations::evaluators::PublicationEvidence::Official{signer_id,archive_blake3,..}) if signer_id==original_signer.to_string() && archive_blake3==second.archive_blake3)
     );
     let replayed = install_fixture(&context, &later, vec![], &overlap, &resign, None)
         .await
@@ -1089,17 +1091,14 @@ fn official_proof_binds_verified_signer_reference_and_compressed_archive() -> an
         "vigilo/sentiment-basic-en:0.2.1",
         "vigilo/other:0.2.0",
     ] {
-        assert!(signed.publication_id(wrong, digest).is_err());
+        assert!(signed.verify_archive(wrong, digest).is_err());
     }
     assert!(
         signed
-            .publication_id(reference, blake3::hash(b"changed"))
+            .verify_archive(reference, blake3::hash(b"changed"))
             .is_err()
     );
-    assert!(
-        signed.publication_id(reference, digest).is_err(),
-        "official proof returned a publication ID without a verified package"
-    );
+    signed.verify_archive(reference, digest)?;
     Ok(())
 }
 

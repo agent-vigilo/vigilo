@@ -20,7 +20,7 @@ sequenceDiagram
     break Missing or invalid companion
         Vigilo-->>User: Reject incomplete publication
     end
-    Vigilo->>DB: Look up exact version and logical fingerprint
+    Vigilo->>DB: Look up exact version and content-derived publication ID
     alt Existing release
         DB-->>Vigilo: Visible release, publication pin and retained signer
         Vigilo->>Vigilo: Check exact archive and verify proof against original publication
@@ -34,7 +34,7 @@ sequenceDiagram
             Vigilo->>DB: Checkpoint object batches and ordinal pages
         end
         Vigilo->>DB: Lock the active namespace key
-        Vigilo->>Vigilo: Verify signature and derive publication ID
+        Vigilo->>Vigilo: Verify signature over reference and exact archive digest
         Vigilo->>DB: Bind owner version and commit release and evidence atomically
         break Conflicting owner version
             Vigilo-->>User: Publication conflict

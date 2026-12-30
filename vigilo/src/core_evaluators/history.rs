@@ -14,7 +14,8 @@ struct Installed {
     id: uuid::Uuid,
     archive: String,
     bytes: u64,
-    pin: PublicationId,
+    #[serde(rename = "pin")]
+    _pin: crate::contracts::evaluator_publication::PublicationId,
 }
 
 #[derive(sqlx::FromRow)]
@@ -113,14 +114,14 @@ pub(super) async fn verify_installed_proofs(
                 .remove(&release.id)
                 .context("unexpected official release")?;
             let reference = format!("vigilo/{}:{}", entry.name, entry.version);
+            proof.verify_archive(
+                &reference,
+                crate::contracts::evaluator_publication::digest(&release.archive)?,
+            )?;
             ensure!(
                 entries.get(entry.name.as_str()) == Some(&entry)
                     && release.archive == entry.archive_blake3
-                    && release.bytes == entry.size_bytes
-                    && proof.publication_id(
-                        &reference,
-                        crate::contracts::evaluator_publication::digest(&release.archive)?
-                    )? == release.pin,
+                    && release.bytes == entry.size_bytes,
                 "installed evaluator lacks matching official publication evidence"
             );
             installed.insert(entry.name.clone(), proof.statement());

@@ -114,7 +114,7 @@ async fn prepared_digest_tracks_exact_archive_bytes_across_gzip_headers() {
         .unwrap();
     let digest = *prepared.archive_blake3();
     assert_eq!(digest, *blake3::hash(&archive).as_bytes());
-    let fingerprint = prepared.package_fingerprint().to_owned();
+    let publication_id = prepared.publication_id();
     drop(prepared);
 
     // Change the gzip timestamp while preserving the compressed payload.
@@ -124,7 +124,7 @@ async fn prepared_digest_tracks_exact_archive_bytes_across_gzip_headers() {
         .prepare_package(reframed.as_slice(), &cancel)
         .await
         .unwrap();
-    assert_eq!(prepared.package_fingerprint(), fingerprint);
+    assert_eq!(prepared.publication_id(), publication_id);
     assert_eq!(
         prepared.archive_blake3(),
         blake3::hash(&reframed).as_bytes()

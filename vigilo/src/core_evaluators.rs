@@ -34,10 +34,7 @@ use crate::{
         PackageLimits,
         Wit,
     },
-    operations::evaluators::{
-        PublicationId,
-        SignedOfficialManifest,
-    },
+    operations::evaluators::SignedOfficialManifest,
 };
 
 mod companions;
@@ -156,18 +153,18 @@ impl VerifiedOfficialManifest {
     }
 
     /// Match exact bytes and address before attributing a signature to a package.
-    pub(crate) fn publication_id(
+    pub(crate) fn verify_archive(
         &self,
         reference: &str,
         archive: blake3::Hash,
-    ) -> anyhow::Result<PublicationId> {
+    ) -> anyhow::Result<()> {
         if self.archives.get(reference) != Some(&archive) {
             return Err(crate::operations::Error::InvalidInput(
                 "official evaluator archive differs from signed manifest",
             )
             .into());
         }
-        PublicationId::from_digests(reference, self.signer, archive)
+        Ok(())
     }
 }
 
@@ -622,10 +619,11 @@ async fn publish_archive(
         )
         .await?;
     ensure!(
-        blake3::Hash::from_bytes(*package.archive_blake3())
-            .to_hex()
-            .as_str()
-            == entry.archive_blake3,
+        package.archive_bytes == entry.size_bytes
+            && blake3::Hash::from_bytes(*package.archive_blake3())
+                .to_hex()
+                .as_str()
+                == entry.archive_blake3,
         "prepared evaluator archive differs from signed manifest"
     );
     match (&package.external, &entry.cases) {

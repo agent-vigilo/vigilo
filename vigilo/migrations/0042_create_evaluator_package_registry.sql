@@ -20,7 +20,6 @@ CREATE TABLE evaluator_package_releases (
     version text NOT NULL,
     attempt_id uuid NOT NULL UNIQUE REFERENCES evaluator_package_claims(attempt_id),
     tenant_id uuid,
-    fingerprint text NOT NULL CHECK (fingerprint ~ '^[0-9a-f]{64}$'),
     descriptor jsonb NOT NULL,
     PRIMARY KEY (namespace, name, version)
 );

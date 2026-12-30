@@ -37,13 +37,11 @@ An exact release binds all collections. A publisher signature covers the
 existing three LF-terminated lines in the vector, with the exact evaluator
 ID and lowercase BLAKE3-256 of the **compressed evaluator archive**. Official
 catalog verification binds the same archive bytes to the release. A matching
-registry tag, transport checksum or package fingerprint alone grants no trust.
+registry tag, transport checksum or publication ID alone grants no trust.
 
 The archive's `Vigilo.toml` carries an optional `[cases]` section. Omit the
 entire section for an evaluator without cases. Include its typed fields
-in the existing canonical TOML package fingerprint. Serialize the typed
-manifest with compact `toml::to_string` and use BLAKE3 derive-key context
-`vigilo evaluator package fingerprint v1`. The fingerprint excludes archive
+in the [publication ID](../evaluator-publication-id/README.md). The ID excludes archive
 framing. The publication statement covers it. Keep the inventory and
 volumes outside the archive and its documentation file map. A scorer-only
 reader needs only the archive. A change anywhere in the suite requires a

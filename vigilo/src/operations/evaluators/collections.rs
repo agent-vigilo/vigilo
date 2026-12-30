@@ -11,6 +11,7 @@ use super::{
     EvaluatorClient,
     EvaluatorId,
     PageLimits,
+    PublicationId,
     State,
     UserContext,
     Uuid,
@@ -28,7 +29,7 @@ pub(super) const CASE_PAGE: usize = 256;
 pub struct CollectionRelease {
     pub evaluator: String,
     pub state: State,
-    pub fingerprint: String,
+    pub publication_id: PublicationId,
     pub archive_blake3: String,
     pub warning: Option<String>,
 }
@@ -104,7 +105,7 @@ impl Resolution {
             self.caller.map(|c| (c.tenant_id(), c.actor_id())),
             self.id,
             &self.release.evaluator,
-            &self.release.fingerprint,
+            &self.release.publication_id,
             selection,
             pos,
         ))
@@ -180,7 +181,7 @@ impl EvaluatorClient {
         c: &mut db::Connection,
         id: &EvaluatorId,
     ) -> anyhow::Result<Resolution> {
-        let (key, Json(state), fingerprint, archive_blake3, suite, secret,official,binding) =
+        let (key, Json(state), publication_id, archive_blake3, suite, secret,official,binding) =
             sqlx::query_as::<
                 _,
                 (
@@ -191,7 +192,7 @@ impl EvaluatorClient {
                     Option<Json<Summary>>,
                     Uuid,Option<String>,String,
                 ),
-            >("SELECT e.id,to_jsonb(e.state),r.fingerprint,r.descriptor#>>'{archive,blake3}',r.suite,r.cursor_secret,r.official_manifest_digest,r.descriptor->>'storage_binding'
+            >("SELECT e.id,to_jsonb(e.state),r.publication_id,r.descriptor#>>'{archive,blake3}',r.suite,r.cursor_secret,r.official_manifest_digest,r.descriptor->>'storage_binding'
              FROM evaluators e JOIN evaluator_package_releases r ON r.attempt_id=e.id
              WHERE (e.namespace,e.name,e.version)=($1,$2,$3) AND e.state IN ('active','deprecated','yanked')
              AND (r.publisher_key_id IS NOT NULL OR r.official_manifest_digest IS NOT NULL)")
@@ -214,7 +215,7 @@ impl EvaluatorClient {
             release: CollectionRelease {
                 evaluator: id.to_string(),
                 state,
-                fingerprint,
+                publication_id: publication_id.parse()?,
                 archive_blake3,
                 warning,
             },
@@ -325,7 +326,7 @@ impl EvaluatorClient {
 }
 
 #[test]
-fn cursor_binds_release_fingerprint_and_operation() {
+fn cursor_binds_release_publication_id_and_operation() {
     let mut r = Resolution {
         id: Uuid::now_v7(),
         binding: String::new(),
@@ -336,7 +337,7 @@ fn cursor_binds_release_fingerprint_and_operation() {
         release: CollectionRelease {
             evaluator: "example/test:1.0.0".into(),
             state: State::Active,
-            fingerprint: "a".repeat(64),
+            publication_id: format!("v1:{}", "a".repeat(64)).parse().unwrap(),
             archive_blake3: "b".repeat(64),
             warning: None,
         },
@@ -347,6 +348,6 @@ fn cursor_binds_release_fingerprint_and_operation() {
     r.release.evaluator = "example/test:2.0.0".into();
     assert!(r.position(None, Some(&cursor), 2).is_err());
     r.release.evaluator = "example/test:1.0.0".into();
-    r.release.fingerprint = "d".repeat(64);
+    r.release.publication_id = format!("v1:{}", "d".repeat(64)).parse().unwrap();
     assert!(r.position(None, Some(&cursor), 2).is_err());
 }

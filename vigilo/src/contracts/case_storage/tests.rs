@@ -92,7 +92,7 @@ fn local_and_bundled_image_files_preserve_distinct_locations_and_pins() {
             origin: Some(BundledOrigin {
                 evaluator: "vigilo/image-exact:0.1.0".into(),
                 collection: "rotation".into(),
-                fingerprint: "a".repeat(64),
+                publication_id: format!("v1:{}", "a".repeat(64)).parse().unwrap(),
                 archive_blake3: "b".repeat(64),
             }),
             end: 4,

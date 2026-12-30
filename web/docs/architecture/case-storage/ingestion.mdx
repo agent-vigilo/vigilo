@@ -191,7 +191,7 @@ For `cases.bundled`, call `PreparedDataset::prepare_with_sources` and
 The local file provider is optional. Each selected release has its own
 source root and pinned inventory. Local files precede bundled files. The
 source hash includes ordered ranges, exact releases, collection names,
-fingerprints and archive digests. Publication rechecks release access and
+publication IDs and archive digests. Publication rechecks release access and
 locks the selected versions together before committing. No lock spans
 storage I/O. A retry must reproduce the same sources. Dataset exports read
 the finalized copy independently of the registry. If two origins share a

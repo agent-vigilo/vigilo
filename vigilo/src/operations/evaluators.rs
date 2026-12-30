@@ -172,10 +172,10 @@ pub struct PreparedPackage {
     pub(crate) component: Component,
     file: tempfile::NamedTempFile,
     files: crate::evaluator_package::Files,
-    archive_bytes: u64,
+    pub(crate) archive_bytes: u64,
     archive_blake3: blake3::Hash,
     authorization: Option<publication_signatures::Authorization>,
-    package_fingerprint: String,
+    publication_id: PublicationId,
     suite: Option<crate::evaluator_companions::VerifiedSuite>,
     pub(crate) external: Option<crate::evaluator_package::companions::Summary>,
     _permit: tokio::sync::OwnedSemaphorePermit,
@@ -209,8 +209,8 @@ impl PreparedPackage {
         &self.component.wasm_hash
     }
     /// Logical package identity calculated from the validated manifest and file digests.
-    pub fn package_fingerprint(&self) -> &str {
-        &self.package_fingerprint
+    pub fn publication_id(&self) -> PublicationId {
+        self.publication_id
     }
 }
 /// Decoded local fixture with host-generated asset and response handles. It contains no
@@ -492,7 +492,7 @@ impl EvaluatorClient {
                 archive_bytes: length,
                 archive_blake3,
                 authorization: None,
-                package_fingerprint: verified.summary.fingerprint,
+                publication_id: verified.summary.publication_id,
                 external: if external {
                     verified.summary.cases
                 } else {

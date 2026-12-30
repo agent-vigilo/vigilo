@@ -349,7 +349,7 @@ pub(crate) struct SourceFile {
 pub struct BundledOrigin {
     pub evaluator: String,
     pub collection: String,
-    pub fingerprint: String,
+    pub publication_id: crate::contracts::evaluator_publication::PublicationId,
     pub archive_blake3: String,
 }
 
@@ -418,11 +418,8 @@ impl StorageDocument for DatasetSourceFields {
                     o.evaluator.len() <= 512
                         && !o.evaluator.is_empty()
                         && (1..=64).contains(&o.collection.len())
-                        && [&o.fingerprint, &o.archive_blake3]
-                            .iter()
-                            .all(|s| s.len() == 64
-                                && s.bytes()
-                                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
+                        && crate::contracts::evaluator_publication::digest(&o.archive_blake3)
+                            .is_ok(),
                     "invalid bundled origin"
                 );
             }

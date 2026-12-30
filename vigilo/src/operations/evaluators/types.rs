@@ -32,6 +32,9 @@ impl EvaluatorId {
         if value.len() > crate::contracts::evaluator_ref::MAX_REFERENCE_BYTES {
             return Err(Error::InvalidInput("evaluator identifier exceeds limit"));
         }
+        if value.contains('@') {
+            return Err(Error::InvalidInput("expected a bare evaluator identifier"));
+        }
         let id = crate::contracts::evaluator_ref::parse_fully_qualified_evaluator(value)
             .map_err(|_| Error::InvalidInput("expected <namespace>/<name>:<version>"))?;
         Ok(Self {
@@ -148,6 +151,7 @@ impl From<crate::models::evaluator::Evaluator> for Descriptor {
 /// Publication preserves exact bytes; replay does not reactivate a withdrawn version.
 #[derive(Clone, Debug, Serialize)]
 pub struct Publication {
+    pub publication_id: super::PublicationId,
     pub evaluator: Descriptor,
     pub reused: bool,
 }

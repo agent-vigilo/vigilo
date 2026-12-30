@@ -403,7 +403,7 @@ def build(root, output, binary):
             verified = json.loads(command(
                 str(binary), "-q", "-f", "json", "evaluator", "verify", str(archive), "--case-index", str(index),
             ))["data"]
-            if verified["cases"] != result["cases"] or verified["fingerprint"] != result["fingerprint"]:
+            if verified["cases"] != result["cases"] or verified["publication_id"] != result["publication_id"]:
                 raise ValueError("packaged case companion changed before release")
             entry["cases"] = prepare_cases(archive, verified, index)
         files = [str((source.parent / path).relative_to(root)) for path in result["files"]]

@@ -4,7 +4,7 @@ use super::*;
 
 #[derive(sqlx::FromRow)]
 struct Lookup {
-    fingerprint: String,
+    publication_id: String,
     release: Option<Json<PackageRelease>>,
     #[sqlx(flatten)]
     origin: publication_signatures::RetainedOrigin,
@@ -21,9 +21,9 @@ impl PackageRegistry {
         bounded(async {
             let mut connection = self.client.connection().await?;
             static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-                format!("SELECT r.fingerprint, CASE WHEN r.fingerprint = $4 AND e.state <> 'removed'
-                           THEN r.descriptor || jsonb_build_object('evaluator', {}, 'fingerprint', r.fingerprint) END AS release,
-                           r.publisher_key_id, r.publication_id, r.official_manifest_digest, r.official_signer_id,
+                format!("SELECT r.publication_id, CASE WHEN r.publication_id = $4 AND e.state <> 'removed'
+                           THEN r.descriptor || jsonb_build_object('evaluator', {}, 'publication_id', r.publication_id) END AS release,
+                           r.publisher_key_id, r.official_manifest_digest, r.official_signer_id,
                            vigilo_evaluator_signer_der(r.publisher_key_id) AS signer_der
                            FROM evaluator_package_releases r JOIN evaluators e ON e.id = r.attempt_id
                           WHERE r.namespace = $1 AND r.name = $2 AND r.version = $3", db::DESCRIPTOR)
@@ -32,14 +32,15 @@ impl PackageRegistry {
             .bind(&request.evaluator.namespace)
             .bind(&request.evaluator.name)
             .bind(&request.evaluator.version)
-            .bind(&request.fingerprint)
+            .bind(request.publication_id.to_string())
             .fetch_optional(&mut *connection)
             .await?;
             connection.finish().await?;
-            let Some(Lookup{fingerprint, release, origin}) = found else {
+            let Some(Lookup{publication_id, release, origin}) = found else {
                 return Ok(None);
             };
-            if request.fingerprint != fingerprint {
+            let pin: PublicationId = publication_id.parse()?;
+            if request.publication_id != pin {
                 return Err(
                     Error::Conflict("evaluator version already has a different package").into(),
                 );
@@ -47,9 +48,9 @@ impl PackageRegistry {
             let Json(release) =
                 release.ok_or(Error::Conflict("evaluator release is unavailable"))?;
             anyhow::ensure!(
-                fingerprint == release.fingerprint
+                pin == release.publication_id
                     && self.storage.binding == release.storage_binding,
-                "published evaluator storage binding or fingerprint differs"
+                "published evaluator storage binding or publication ID differs"
             );
             if release.archive.bytes != request.archive_bytes || release.archive.blake3 != request.archive_blake3 {
                 return Err(Error::Conflict("evaluator version has a different archive").into());
@@ -98,8 +99,8 @@ impl PackageRegistry {
             };
             let inserted = sqlx::query(
                 "INSERT INTO evaluator_package_releases
-                   (namespace, name, version, attempt_id, tenant_id, fingerprint, descriptor, publisher_key_id, official_manifest_digest,suite,publication_id,official_signer_id)
-                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9,$11,$12,$13 WHERE clock_timestamp() < to_timestamp($10::bigint)
+                   (namespace, name, version, attempt_id, tenant_id, publication_id, descriptor, publisher_key_id, official_manifest_digest,suite,official_signer_id)
+                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9,$11,$12 WHERE clock_timestamp() < to_timestamp($10::bigint)
                  ON CONFLICT (namespace, name, version) DO NOTHING",
             )
             .bind(&release.evaluator.namespace)
@@ -107,7 +108,7 @@ impl PackageRegistry {
             .bind(&release.evaluator.version)
             .bind(attempt.id)
             .bind(caller.map(UserContext::tenant_id))
-            .bind(&release.fingerprint)
+            .bind(release.publication_id.to_string())
             .bind(Json(serde_json::json!({
                 "archive": release.archive,
                 "wasm": release.wasm,
@@ -118,7 +119,6 @@ impl PackageRegistry {
             .bind(publisher_key)
             .bind(manifest)
             .bind(publish_before).bind(suite.map(Json))
-            .bind(verified.id().to_string())
             .bind(official_signer)
             .execute(&mut *tx)
             .await.map_err(|err| {

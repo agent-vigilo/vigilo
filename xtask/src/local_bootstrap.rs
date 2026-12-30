@@ -43,7 +43,7 @@ const EVALUATOR: &str = "evaluators/sentiment-basic-en";
 struct Package {
     name: String,
     version: String,
-    fingerprint: String,
+    publication_id: String,
 }
 
 #[derive(Deserialize)]
@@ -120,19 +120,19 @@ pub(crate) fn run() -> Result<()> {
     let Package {
         name,
         version,
-        fingerprint,
+        publication_id,
     } = packed.data;
     let evaluator = format!("local/{name}:{version}");
 
     let existing = control.query_opt(
-        "SELECT fingerprint FROM public.evaluator_package_releases
+        "SELECT publication_id FROM public.evaluator_package_releases
           WHERE namespace='local' AND name=$1 AND version=$2",
         &[&name, &version],
     )?;
     if let Some(existing) = existing {
         let stored: &str = existing.get(0);
         ensure!(
-            stored == fingerprint,
+            stored == publication_id,
             "{evaluator} already exists with different content"
         );
         println!("Reused {evaluator}");

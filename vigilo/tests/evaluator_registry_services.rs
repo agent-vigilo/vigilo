@@ -322,7 +322,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     assert_eq!(prepared.archive_blake3(), archive_digest.as_bytes());
     let mut request = PackageUploadRequest {
         evaluator: EvaluatorId::parse("vigilo/registry-fixture:0.1.0")?,
-        fingerprint: prepared.package_fingerprint().into(),
+        publication_id: prepared.publication_id(),
         archive_bytes: archive.len() as u64,
         archive_blake3: blake3::hash(&archive).to_string(),
     };
@@ -389,7 +389,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         evaluator_package::fixture("wrong-evaluator", "response_resource_fixture.wasm")?;
     let wrong_request = PackageUploadRequest {
         evaluator: EvaluatorId::parse("vigilo/wrong-evaluator:0.1.0")?,
-        fingerprint: request.fingerprint.clone(),
+        publication_id: request.publication_id,
         archive_bytes: wrong_archive.len() as u64,
         archive_blake3: blake3::hash(&wrong_archive).to_string(),
     };
@@ -479,7 +479,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
         a.evaluator.id,
         "retry recovered the committed release across hosts"
     );
-    request.fingerprint = "0".repeat(64);
+    request.publication_id = format!("v1:{}", "0".repeat(64)).parse().unwrap();
     assert!(matches!(
         registry.begin_upload(&request, &signature).await,
         Err(Error::Conflict(_))
@@ -538,7 +538,7 @@ async fn exercise(pool: &PgPool, storage: &Storage) -> Result<()> {
     evaluator
         .restore(&request.evaluator, "review completed")
         .await?;
-    request.fingerprint.clone_from(&a.fingerprint);
+    request.publication_id = a.publication_id;
     let PackagePreflight::Published(restored) = disabled.begin_upload(&request, &signature).await?
     else {
         anyhow::bail!("restore lost the published release")
@@ -827,7 +827,7 @@ async fn hosted_publish(
     let prepared = bound.prepare_package(archive.as_slice(), &cancel).await?;
     let request = PackageUploadRequest {
         evaluator: EvaluatorId::parse("caller/hosted-fixture:0.1.0")?,
-        fingerprint: prepared.package_fingerprint().into(),
+        publication_id: prepared.publication_id(),
         archive_bytes: archive.len() as u64,
         archive_blake3: blake3::hash(&archive).to_string(),
     };

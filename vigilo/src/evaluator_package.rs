@@ -39,6 +39,8 @@ use crate::{
 pub(crate) mod assets;
 #[path = "evaluator_package/companions.rs"]
 pub(crate) mod companions;
+#[path = "evaluator_package/identity.rs"]
+mod identity;
 #[path = "evaluator_package/limits.rs"]
 mod limits;
 
@@ -138,7 +140,7 @@ pub(crate) struct PackageSummary {
     files: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cases: Option<companions::Summary>,
-    pub(crate) fingerprint: String,
+    pub(crate) publication_id: crate::contracts::evaluator_publication::PublicationId,
 }
 
 /// Returns None only for a source directory.
@@ -336,11 +338,7 @@ fn verify(
         abi.contract_hash == wit.contract_hash,
         "evaluator WIT contract hash mismatch"
     );
-    // Canonical TOML comes from the typed manifest and ordered maps. Lengths,
-    // member order, timestamps, and other tar/gzip framing are not hashed.
-    let canonical = toml::to_string(&manifest)?;
-    let mut hash = blake3::Hasher::new_derive_key("vigilo evaluator package fingerprint v1");
-    hash.update(canonical.as_bytes());
+    let publication_id = identity::compute(&manifest)?;
     let summary = PackageSummary {
         name: manifest.package.name.clone(),
         version: manifest.package.version.clone(),
@@ -348,7 +346,7 @@ fn verify(
         wit: manifest.wit,
         files: manifest.files,
         cases: manifest.cases,
-        fingerprint: hash.finalize().to_hex().to_string(),
+        publication_id,
     };
     Ok(VerifiedPackage {
         input: PackageInput {

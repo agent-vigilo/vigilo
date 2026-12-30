@@ -74,17 +74,17 @@ BLAKE3 digest of its exact bytes.
 Members are regular USTAR files with package-relative UTF-8 paths. The reader
 verifies the exact README dependency set and checks each member's digest without
 extracting the archive to disk. Duplicate, undeclared, or non-regular members
-fail validation. The logical fingerprint hashes the canonical typed manifest,
-including the Wasm digest and path-ordered file digests, using BLAKE3
-derive-key context `vigilo evaluator package fingerprint v1`. Repacking the
-same manifest and files preserves the fingerprint.
+fail validation. The [publication ID](../architecture/flows/evaluators/package-registry/index.mdx#publication-identity)
+uses the canonical binary encoding of the typed manifest. Changes to
+TOML comments, map order or archive framing preserve the ID. Changes to
+file bytes, including line endings in a README, change it.
 
 The manifest is limited to 1 MiB. See [package limits](../guides/publishing.mdx#package-limits)
 for operator settings covering compressed and expanded archive content.
 
 A packaged `[cases]` section records ordered collection summaries, a task
 dictionary and the exact sizes and BLAKE3 digests of the inventory and its
-root. These fields participate in the package fingerprint. They occupy at
+root. These fields participate in the publication ID. They occupy at
 most 256 KiB of the manifest. Case files and media stay outside `[files]`.
 
 ## Optional case collections

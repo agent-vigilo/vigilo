@@ -9,8 +9,8 @@ config:
 flowchart TD
     Start([vigilo evaluator publish]) --> Validate{Verified archive, required companions and supported ABI?}
     Validate -- No --> Invalid([Invalid evaluator package])
-    Validate -- Yes --> Version{Version exists?}
-    Version -- Yes --> Match{Fingerprint, archive and verified origin match?}
+    Validate -- Yes --> Derive[Compute publication ID from verified content] --> Version{Version exists?}
+    Version -- Yes --> Match{Publication ID, archive and verified origin match?}
     Match -- Yes --> Success([Return committed release])
     Match -- No --> Conflict([Publication conflict])
     Version -- No --> Store[Record attempt and verify registry objects]
@@ -18,7 +18,7 @@ flowchart TD
     Ready -- No --> Pending([Return error and retain attempt marker])
     Ready -- Yes --> Signed{Active key and signature verified at commit?}
     Signed -- No --> Pending
-    Signed -- Yes --> Derive[Derive publication ID] --> Owner{Owner version free or bound to this publication?}
+    Signed -- Yes --> Owner{Owner version free or bound to this publication?}
     Owner -- No --> Conflict
     Owner -- Yes --> Commit{Binding, release and signature evidence committed?}
     Commit -- Yes --> Clear[Clear marker] --> Success

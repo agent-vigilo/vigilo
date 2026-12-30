@@ -10,7 +10,10 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
+import tarfile
+import tomllib
 import os
 from pathlib import Path
 import signal
@@ -191,16 +194,39 @@ def ref(ns, i):
     return f'{ns}/{NAME}:{VERSION}{i}'
 
 
-def publication_id(key, i, archive):
-    fields = (NAME.encode(), f'{VERSION}{i}'.encode())
-    encoded = b'\x01' + bytes.fromhex(key) + b''.join(len(f).to_bytes(2, 'big') + f for f in fields)
-    return 'v1:' + digest(encoded + bytes.fromhex(archive), '--derive-key', 'vigilo evaluator publication id')
+def publication_id(archive):
+    """Independent encoding for the documented sentiment benchmark packages."""
+    with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as package:
+        data = package.extractfile('Vigilo.toml').read(1048577)
+    require(len(data) <= 1048576, 'oversized fixture manifest')
+    manifest = tomllib.loads(data.decode())
+    require(set(manifest) == {'format', 'package', 'artifact', 'wit', 'files'}, 'unexpected fixture layout')
+    package, artifact, wit = (manifest[name] for name in ('package', 'artifact', 'wit'))
+
+    def count(n):
+        return n.to_bytes(4, 'big')
+
+    def text(value):
+        encoded = value.encode()
+        return count(len(encoded)) + encoded
+
+    def mapping(values, encode):
+        return count(len(values)) + b''.join(text(k) + encode(values[k]) for k in sorted(values))
+
+    frame = (b'\x01' + text(manifest['format']) + text(package['name']) + text(package['version'])
+             + b'\x01' + text(package['description']) + count(len(package['tags']))
+             + b''.join(map(text, package['tags']))
+             + mapping(package['metadata'], lambda value: b'\x01' + text(value))
+             + text(artifact['path']) + bytes.fromhex(artifact['blake3'])
+             + b''.join(text(wit[k]) for k in ('package', 'world', 'interface', 'version'))
+             + bytes.fromhex(wit['contract_hash']) + mapping(manifest['files'], bytes.fromhex) + b'\x00')
+    return 'v1:' + digest(frame, '--derive-key', 'vigilo evaluator package fingerprint v1')
 
 
 def verify_release(port, ns, indices, fixtures, key):
     rows = sql(port, f"""SELECT json_build_object('id',e.id,'version',e.version,'wasm',e.content_hash,
         'archive',r.descriptor#>>'{{archive,blake3}}','proof',r.descriptor->'publication_evidence',
-        'fingerprint',r.fingerprint,'key',r.publisher_key_id,'pin',r.publication_id,
+        'key',r.publisher_key_id,'pin',r.publication_id,
         'owner',k.owner_id,'root_owner',root.owner_id,'binding',v.publication_id,
         'origin',v.first_attempt_id,'original_id',original.attempt_id)
         FROM evaluators e JOIN evaluator_package_releases r ON r.attempt_id=e.id
@@ -217,7 +243,7 @@ def verify_release(port, ns, indices, fixtures, key):
         info = fixtures[i]
         proof = record['proof']
         require(record['version'] == VERSION + str(i) and record['wasm'] == info['artifact_blake3']
-                and record['archive'] == info['archive'] and record['fingerprint'] == info['fingerprint']
+                and record['archive'] == info['archive']
                 and record['key'] == proof['key_id'] == key and proof['kind'] == 'publisher', 'release mismatch')
         payload = f"vigilo/evaluator-publication/v2\n{ref(ns, i)}\n{info['archive']}\n".encode()
         require(base64.b64decode(proof['payload'], validate=True) == payload, 'signed reference mismatch')
@@ -228,7 +254,7 @@ def verify_release(port, ns, indices, fixtures, key):
             msg.flush()
             command('openssl', 'pkeyutl', '-verify', '-rawin', '-pubin', '-inkey', FIXTURE / 'public.pem',
                     '-sigfile', signature, '-in', msg.name)
-        require(record['pin'] == record['binding'] == info['pin'], 'wrong portable pin or owner binding')
+        require(record['pin'] == record['binding'] == info['publication_id'], 'wrong portable pin or owner binding')
         require(record['owner'] == record['root_owner'] and record['origin'] == record['original_id'],
                 'wrong alias owner or original release')
     return {r['version']: r['id'] for r in records}
@@ -409,8 +435,13 @@ if __name__ == '__main__':
         archive = (FIXTURE / f'{i}.tar.gz').read_bytes()
         require((info['name'], info['version']) == (NAME, VERSION + str(i)), 'fixture mismatch')
         checksum = digest(archive)
-        FIXTURES.append(dict(**info, archive=checksum, archive_size=len(archive), pin=publication_id(KEY, i, checksum)))
-    require(len({r['pin'] for r in FIXTURES}) == CLIENTS, 'wrong pin cardinality')
+        pin = publication_id(archive)
+        local = json.loads(command(BINARY, '-q', 'evaluator', 'verify', FIXTURE / f'{i}.tar.gz'))['data']
+        require(local['publication_id'] == pin and local['archive_blake3'] == checksum
+                and local['artifact_blake3'] == info['artifact_blake3'], 'incorrect package identity')
+        FIXTURES.append(dict(name=NAME, version=info['version'], artifact_blake3=info['artifact_blake3'],
+                             archive=checksum, archive_size=len(archive), publication_id=pin))
+    require(len({r['publication_id'] for r in FIXTURES}) == CLIENTS, 'wrong pin cardinality')
     (OUT / 'inputs.json').write_text(json.dumps(dict(rounds=ROUNDS, mode=MODE, fixture=FIXTURE.name, key=KEY, packages=FIXTURES,
             binary=command('b3sum', '--no-names', BINARY).decode().strip(), fixture_digest=digest((FIXTURE / 'BLAKE3SUMS').read_bytes())), indent=2))
     ThreadingHTTPServer.request_queue_size = 128

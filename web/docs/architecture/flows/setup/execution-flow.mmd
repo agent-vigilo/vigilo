@@ -19,7 +19,7 @@ sequenceDiagram
         Setup->>GitHub: Read release metadata, bounded catalog and detached signature
         Setup->>Setup: Verify ML-DSA-87 signature, BLAKE3 catalog pin and ABI set
         Setup->>DB: Batch read installed version metadata and official evidence
-        Setup->>Setup: Verify original signatures and compare publication IDs and complete entries
+        Setup->>Setup: Verify original signatures and compare release bindings and complete entries
         break Missing proof or conflicting entry
             Setup-->>Operator: Fail before publishing
         end

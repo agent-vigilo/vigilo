@@ -142,8 +142,8 @@ async fn check_compromise_race(db: PgPool, registry: bool) {
         .execute(&db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,fingerprint,descriptor,publisher_key_id,publication_id)
-         VALUES('vigilo','sentiment-basic-en','0.2.0',$1,repeat('a',64),$2,$3,'v1:'||repeat('b',64))")
+    sqlx::query("INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,descriptor,publisher_key_id,publication_id)
+         VALUES('vigilo','sentiment-basic-en','0.2.0',$1,$2,$3,'v1:'||repeat('b',64))")
          .bind(evaluator_id).bind(serde_json::json!({"archive":{"blake3":"a".repeat(64)},"storage_binding":"b".repeat(64),"publication_evidence":{"kind":"publisher","key_id":signer.key_id(),"payload":"Zml4dHVyZQ==","signature":"cHJvb2Y="}})).bind(signer.key_id()).execute(&db).await.unwrap();
     let evaluator = crate::contracts::evaluator_abi::ResolvedEvaluator {
         http_rules: vec![],

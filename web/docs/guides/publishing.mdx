@@ -88,7 +88,7 @@ vigilo evaluator package evaluators/my-evaluator --release \
 
 Packaging runs locally with Cargo and the source manifest. Vigilo verifies the WIT
 contract and component, embeds the package identity, and writes a deterministic
-archive. The command reports the logical package fingerprint and bundled file digests.
+archive. The command reports the publication ID and bundled file digests.
 
 Use CommonMark links or images to reference supporting files. Relative paths
 resolve from the evaluator directory, with URL escapes decoded once. Heading
@@ -115,7 +115,7 @@ With [case collections](../configuration/vigilo-toml.mdx#optional-case-collectio
 `package` also writes `my-evaluator-0.1.0.tar.gz.cases/`. Keep it next to
 the archive. It contains `inventory.jsonl` and a `volumes/` directory of
 compressed case files and plain tar media. Verification checks the full
-suite, including shared assets. A cases-only edit changes the fingerprint
+suite, including shared assets. A cases-only edit changes the publication ID
 and requires a new release version.
 
 **Anyone with the companion can read expected answers.** Keep confidential
@@ -167,8 +167,9 @@ vigilo evaluator 'acme/my-evaluator:0.1.0' test --input-file evaluators/my-evalu
 
 For library callers, pass `PreparedPackage::archive_blake3()` and the
 evaluator ID to `PublisherSignature::signing_payload` to build the signed
-statement. Use `package_fingerprint()` for logical package identity across
-equivalent archives.
+statement. Use `PreparedPackage::publication_id()` to compare verified packages
+across equivalent archives. Signing with another key preserves this ID.
+Verify publisher authority and the exact archive signature separately.
 
 ### Publish and browse case collections
 
@@ -243,7 +244,7 @@ a new signature over the same statement and retains the first proof. An exact
 retry can recover a publication after key retirement. It leaves the key grant
 and version state unchanged.
 
-Changing only the tar or gzip framing preserves the logical package fingerprint
+Changing only the tar or gzip framing preserves the publication ID
 but changes the archive digest. This conflicts even if you sign the changed
 archive. A replacement key can publish a new version.
 
@@ -416,7 +417,7 @@ installation. Independent catalog signatures cannot prove that the external
 release listing includes every historical release.
 
 Setup verifies installed versions against their retained original signatures
-and publication IDs without downloading their archives.
+and immutable publication bindings without downloading their archives.
 Conflicting content fails; old versions and operator-set lifecycle states are
 preserved. Selecting an older collection adds its missing evaluator versions;
 it does not remove newer versions or switch profiles to older evaluators.

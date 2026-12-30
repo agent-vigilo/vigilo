@@ -20,3 +20,6 @@ pub(crate) mod scorecard;
 
 #[path = "../../src/contracts/response_retention.rs"]
 pub(crate) mod response_retention;
+
+#[path = "../../src/contracts/evaluator_publication.rs"]
+pub(crate) mod evaluator_publication;
