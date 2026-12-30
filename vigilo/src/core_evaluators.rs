@@ -174,7 +174,7 @@ impl VerifiedOfficialManifest {
 /// A retained original authenticated independently of discovery and later
 /// collections. Index once even when several exports share this proof.
 pub(crate) struct OriginalCatalog {
-    signed: Arc<VerifiedOfficialManifest>,
+    pub(crate) signed: Arc<VerifiedOfficialManifest>,
     entries: HashMap<String, Entry>,
 }
 

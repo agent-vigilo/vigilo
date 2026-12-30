@@ -17,7 +17,9 @@ before streaming archive bytes. It stages one archive at a time beside the
 destination. The inventory is sorted by signed reference. Registry reads use
 attempt ID and page order to batch object receipts across suites. Each page
 pins up to 16 members. Only the authenticated inventory supplies volume names.
-Official suites use local files and signed object pins. Both paths replay
+Official suites use the attached registry stage when present. Otherwise,
+export reads the configured local files. Both sources must match the original
+signed object and index pins. Both paths replay
 the complete packing recipe before publication. A final scoped read checks visibility before publication.
 
 A recipient can independently verify the directory without a deployment client.
@@ -34,10 +36,15 @@ one decision for the batch. A second batch reads visible existing receipts
 when needed. Preflight releases the connection before replaying suites and
 compiling Wasm. Each package is discarded before opening the next.
 
-Publisher import preflights the complete selection. It reopens each ordinal
+Import preflights the complete selection. It reopens each ordinal
 under a directory handle, verifies the private archive copy and replays the
 companion inventory. The registry owns upload attempts, resumable suite pages,
 commit checks, retention and cleanup. Each commit stands independently.
+A fresh official release and its local case link commit together. An existing
+external release keeps its identity and gets a separate storage attempt.
+Activation locks the release and signer, seals the complete case and receipt
+pages and schedules retention before exposing the link. Readers resolve that
+link under caller scope and fail if the attached pages are unavailable.
 Confirmation checks local companion and discovery pages and rechecks release
 visibility. A retry starts with full validation and reconciles committed
 releases using the same signed origin and publication ID.

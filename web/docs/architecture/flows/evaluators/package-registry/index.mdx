@@ -142,7 +142,9 @@ Failed attempts remain invisible.
 `inspect_collection` and `list_collection_cases` recheck release visibility
 and return immutable pins. Case listing seeks at most two adjacent index
 pages. A cursor binds the caller, release, publication ID and selection.
-Local discovery reads database metadata. For official cases, listing IDs
+Local discovery reads database metadata. Imported official cases use their
+immutable attachment to find the sealed local stage. For unattached official
+cases, listing IDs
 fetches signed index pages from the exact release or the offline directory.
 Each page holds up to 65,536 UUIDs with task dictionary ordinals. Neither
 path reads case bodies or media for discovery. README routes only resolve documentation
@@ -152,6 +154,9 @@ Configure row policies on `evaluator_package_releases` and
 `evaluator_suite_pages` for authorized readers. Publishers also need
 row-protected access to `evaluator_suite_stages`. Scope staging to the
 caller and expose committed pages only through visible releases.
+For official cases, grant `vigilo_official_suite(uuid)` to authorized readers.
+Use the attached stage ID when applying page policies. Denied local reads
+fail without a fallback to external files.
 Keep cleanup authority separate from publisher roles.
 
 `begin_upload` accepts a `PackageUploadRequest` and a detached `PublisherSignature`.

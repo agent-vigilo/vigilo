@@ -312,3 +312,13 @@ Grant authorized importers EXECUTE on `vigilo_lock_case_sources(uuid[])`
 and read access to visible evaluator releases, suite pages and applicable
 official manifests. The function owner must be able to lock evaluator rows.
 Public execution is revoked. Local-only datasets never require this grant.
+
+### Official case storage
+
+Grant `vigilo_official_suite(uuid)` to trusted collection, transfer and dataset
+roles. Resolve an authorized release before using this lookup. It returns the
+immutable stage ID and bypasses link filtering so a hidden attachment cannot
+cause an external read. Scope page policies to that stage through a visible
+release. Restrict inserts on `evaluator_official_suites` to import roles and
+require a row policy covering the visible release and owned stage. Activation
+locks the release and signer and schedules retention under the release ID.

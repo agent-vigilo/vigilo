@@ -715,10 +715,11 @@ async fn guard_sources(
     const SQL:&str="SELECT e.id FROM jsonb_to_recordset($1) p(evaluator text, publication_id text, archive_blake3 text)
     JOIN evaluators e ON e.registry_ref=p.evaluator
     JOIN evaluator_package_releases r ON r.attempt_id=e.id AND r.registry_ref=e.registry_ref
+    CROSS JOIN LATERAL (SELECT vigilo_suite_stage(e.id,r.official_manifest_digest IS NOT NULL) AS stage OFFSET 0) local
     WHERE current_setting('transaction_isolation')='read committed'
       AND e.state IN ('active','deprecated','yanked') AND e.publisher_compromised_at IS NULL
       AND r.suite IS NOT NULL AND r.publication_id=p.publication_id AND r.descriptor#>>'{archive,blake3}'=p.archive_blake3
-      AND (r.official_manifest_digest IS NOT NULL OR EXISTS(SELECT FROM evaluator_suite_pages s WHERE s.attempt_id=e.id AND s.kind='objects' AND s.page=0))
+      AND (local.stage IS NULL OR EXISTS(SELECT FROM evaluator_suite_pages s WHERE s.attempt_id=local.stage AND s.kind='objects' AND s.page=0))
     ORDER BY e.id";
     let ids: Vec<Uuid> = sqlx::query_scalar(SQL)
         .bind(&input)

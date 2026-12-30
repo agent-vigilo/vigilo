@@ -128,9 +128,9 @@ impl EvaluatorClient {
             let mut c = self.connection().await?;
             let r = self.resolve_collection_release(&mut c, id).await?;
             let mut objects = vec![];
-            if r.official.is_none() {
+            if r.external_manifest.is_none() {
                 let pages = sqlx::query_as::<_, (i32, Json<Vec<PackageObject>>)>(RECEIPTS)
-                    .bind(r.id)
+                    .bind(r.stage)
                     .fetch_all(&mut *c)
                     .await?;
                 for (i, (p, Json(items))) in pages.into_iter().enumerate() {
@@ -153,7 +153,7 @@ impl EvaluatorClient {
         if let Some(w) = r.release.warning {
             tracing::warn!("{w}");
         }
-        let content = match r.official {
+        let content = match r.external_manifest {
             Some(pin) => Content::Official(
                 self.official_cases(id, &pin, &r.release.archive_blake3)
                     .await?,

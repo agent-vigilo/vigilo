@@ -178,6 +178,8 @@ impl EvaluatorService {
 /// the host and database policies own publication and visibility authorization.
 #[derive(Clone)]
 pub struct EvaluatorClient {
+    #[cfg(test)]
+    pub(crate) test_catalog: Option<transfer::TestCatalog>,
     database: Database,
     namespace: String,
     caller: Option<UserContext>,
@@ -315,6 +317,8 @@ impl super::Client {
             database: Database::Router(self.database.clone()),
             namespace: publication_namespace.into(),
             caller: None,
+            #[cfg(test)]
+            test_catalog: None,
             runtime: runtime(options, None)?,
         })
     }
@@ -335,6 +339,8 @@ impl UserClient {
                 database: Database::Pool(self.control.clone()),
                 namespace: publication_namespace.into(),
                 caller: None,
+                #[cfg(test)]
+                test_catalog: None,
                 runtime,
             },
         })
@@ -359,6 +365,8 @@ impl EvaluatorClient {
             database: Database::Pool(pool),
             namespace: publication_namespace.into(),
             caller: None,
+            #[cfg(test)]
+            test_catalog: None,
             runtime: runtime(
                 Options {
                     package_limits,

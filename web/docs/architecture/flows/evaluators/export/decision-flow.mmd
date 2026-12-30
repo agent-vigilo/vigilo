@@ -17,12 +17,12 @@ flowchart TD
     I -->|No or cancelled| H
     I -->|Yes| M{Offline check or destination compilation succeeded?}
     M -->|No| H
-    M -->|Yes| N{Publisher import requested?}
+    M -->|Yes| N{Import requested?}
     N -->|No| J[Return verified publications]
-    N -->|Yes| O{All entries publisher signed?}
-    O -->|No| H
-    O -->|Yes| P{Each reopened package verified and committed or reused?}
+    N -->|Yes| P{Each reopened package verified and committed or reused?}
     P -->|No| Q[Report confirmed progress and preserve commits]
-    P -->|Yes| R{Entire set and local suites available?}
+    P -->|Yes| O{Official suites attached and retained?}
+    O -->|No| Q
+    O -->|Yes or none| R{Entire set and local suites available?}
     R -->|No| Q
     R -->|Yes| S[Return installed and reused counts]

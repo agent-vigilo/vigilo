@@ -22,11 +22,16 @@ WHERE (SELECT vigilo_evaluator_import_allowed(jsonb_agg(s)) FROM scope s)
           has_table_privilege('evaluator_official_manifests','INSERT')
           AND has_table_privilege('evaluator_official_proofs','INSERT')
       ELSE has_function_privilege('vigilo_lock_evaluator_publisher_key(text,text)','EXECUTE') END
-      AND (NOT suite OR (
+  ))
+  AND (NOT suite OR (
+      has_table_privilege('evaluator_suite_pages','SELECT')
+      AND (NOT official OR has_function_privilege('vigilo_official_suite(uuid)','EXECUTE'))
+      AND (vigilo_suite_stage(visible,official) IS NOT NULL OR (
           has_table_privilege('evaluator_suite_stages','SELECT')
           AND has_table_privilege('evaluator_suite_stages','INSERT')
-          AND has_table_privilege('evaluator_suite_pages','SELECT')
           AND has_table_privilege('evaluator_suite_pages','INSERT')
+          AND has_table_privilege('evaluator_package_claims','INSERT')
+          AND (NOT official OR has_table_privilege('evaluator_official_suites','INSERT'))
       ))
   ))
 ORDER BY ord

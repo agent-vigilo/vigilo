@@ -152,11 +152,13 @@ impl Databases {
                     "vigilo_lock_case_sources(uuid[])"
                         | "vigilo_lock_evaluator_publisher_key(text,text)"
                         | "vigilo_evaluator_signer_der(text)"
+                        | "vigilo_evaluator_import_allowed(jsonb)"
+                        | "vigilo_official_suite(uuid)"
                         | "vigilo_contain_signing_key(text,text)"
                 )
             });
         anyhow::ensure!(
-            restricted.len() == 4 && functions.len() == 17,
+            restricted.len() == 6 && functions.len() == 17,
             "unexpected function installation: restricted={restricted:?}, runtime={functions:?}"
         );
         for (_, signature) in restricted {

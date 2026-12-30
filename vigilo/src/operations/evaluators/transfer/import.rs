@@ -1,4 +1,4 @@
-//! Publisher imports preflight the entire selection, then admit one private
+//! Signed imports preflight the entire selection, then admit one private
 //! archive at a time through the existing publication transaction. Only
 //! acknowledged outcomes advance progress. Replaying the same digest resolves
 //! a lost acknowledgement without deleting or rewriting committed releases.
@@ -66,7 +66,7 @@ struct Attempt {
 }
 
 impl EvaluatorClient {
-    /// Import only publisher-signed releases from a trusted local parent.
+    /// Import publisher and official releases from a trusted local parent.
     /// Operators supply explicit authorized namespaces. Caller handles remain
     /// restricted to their bound namespace. No key registration or overwrite.
     pub async fn import_evaluators(
@@ -148,17 +148,9 @@ impl Attempt {
         namespaces: &[&str],
         cancel: &CancellationToken,
     ) -> Result<()> {
-        let checked = client
+        client
             .check_transfer(root, digest, namespaces, cancel)
             .await?;
-        ensure!(
-            checked.iter().all(|r| matches!(
-                r.publication_evidence,
-                PublicationEvidence::Publisher { .. }
-            )),
-            Error::InvalidInput("expected publisher-signed evaluator transfer")
-        );
-        drop(checked);
         // Reauthenticate the exact inventory before using its ordinal paths.
         let root = root.to_owned();
         let digest = digest.to_owned();
@@ -177,22 +169,24 @@ impl Attempt {
         let mut suites = Vec::new();
         for (i, entry) in entries.iter().enumerate() {
             self.ordinal = Some(i);
-            let PublicationEvidence::Publisher {
-                key_id, signature, ..
-            } = &entry.publication_evidence
-            else {
-                anyhow::bail!("expected publisher proof")
-            };
-            let proof = PublisherSignature::new(key_id, &STANDARD.decode(signature)?)?;
             let mut scoped = client.clone();
             // Only the exact names authorized by preflight can reach this point.
             scoped.namespace = EvaluatorId::parse(&entry.evaluator_ref)?.namespace;
-            let prepared = opened.prepare_publisher(&scoped, i, cancel).await?;
+            let prepared = opened.prepare_publication(&scoped, i, cancel).await?;
+            let prepared = match &entry.publication_evidence {
+                PublicationEvidence::Publisher {
+                    key_id, signature, ..
+                } => prepared.with_signature(PublisherSignature::new(
+                    key_id,
+                    &STANDARD.decode(signature)?,
+                )?),
+                PublicationEvidence::Official { .. } => prepared,
+            };
             let suite = prepared.suite.as_ref().map(|s| s.summary.clone());
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled.into());
             }
-            let outcome = scoped.publish(prepared.with_signature(proof)).await?;
+            let outcome = scoped.publish(prepared).await?;
             ensure!(
                 outcome.publication_id == entry.publication_id
                     && matches!(
@@ -226,18 +220,18 @@ impl Attempt {
 
 /// Check committed companion pages under the caller's policies independently
 /// of the transfer directory. Activation already enforces exact page spans.
-async fn check_suites(
-    client: &EvaluatorClient,
-    mut suites: Vec<(Uuid, Summary, bool)>,
-) -> Result<()> {
-    suites.sort_unstable_by_key(|s| s.0);
+async fn check_suites(client: &EvaluatorClient, suites: Vec<(Uuid, Summary, bool)>) -> Result<()> {
     let ids = suites.iter().map(|s| s.0).collect::<Vec<_>>();
     let store = client.runtime.registry_storage().await?;
     let _permit = store.stage_permit().await?;
     let rows = registry::receipts(client, &ids).await?;
+    let mut ordered = suites.into_iter().zip(&rows).collect::<Vec<_>>();
+    ordered.sort_unstable_by_key(|(_, row)| row.stage);
+    let stages = rows.iter().filter_map(|r| r.stage).collect::<Vec<_>>();
+    ensure!(stages.len() == rows.len(), "missing local case storage");
     let mut pages = registry::Pages::new(&rows);
     let mut expected = 0usize;
-    for ((id, summary, reused), row) in suites.into_iter().zip(rows) {
+    for ((id, summary, reused), row) in ordered {
         ensure!(
             row.attempt_id == id && row.binding == store.storage_hash(),
             "unexpected companion owner"
@@ -248,7 +242,7 @@ async fn check_suites(
             .map(|c| c.case_count as usize)
             .sum::<usize>();
         expected += count.div_ceil(CASE_PAGE);
-        companions::check_installed(client, &row, &summary, reused, &mut pages).await?;
+        companions::check_installed(client, row, &summary, reused, &mut pages).await?;
     }
     pages.finish(client).await?;
     bounded(async {
@@ -256,7 +250,7 @@ async fn check_suites(
         let actual: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM evaluator_suite_pages WHERE attempt_id=ANY($1) AND kind='cases'",
         )
-        .bind(&ids)
+        .bind(&stages)
         .fetch_one(&mut *conn)
         .await?;
         conn.finish().await?;

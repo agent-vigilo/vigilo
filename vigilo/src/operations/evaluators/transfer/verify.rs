@@ -253,6 +253,54 @@ impl Opened {
     }
 }
 
+fn original_catalog(
+    dir: &Directory,
+    entry: &Entry,
+    authenticate: &Authenticate<'_>,
+) -> Result<Option<OriginalCatalog>> {
+    if let PublicationEvidence::Official {
+        manifest_digest,
+        signer_id,
+        ..
+    } = &entry.publication_evidence
+    {
+        Ok(Some(authenticate(
+            SignedOfficialManifest {
+                manifest: dir.read("manifest.json", MAX_CATALOG)?,
+                signature: dir.read("manifest.jws", MAX_SIGNATURE_BYTES)?,
+            },
+            manifest_digest,
+            signer_id,
+        )?))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Both preflight and publication bind the exact package and companion
+/// presence to the original signer, independently of the active catalog.
+fn official_assets(
+    original: Option<&OriginalCatalog>,
+    entry: &Entry,
+    package: &VerifiedPackage,
+) -> Result<Option<OfficialAssets>> {
+    let Some(original) = original else {
+        return Ok(None);
+    };
+    let (_, assets) = original.verify_member(
+        &entry.evaluator_ref,
+        entry.archive_bytes,
+        &entry.archive_blake3,
+        &package.summary.artifact_blake3,
+        &package.input.abi,
+    )?;
+    ensure!(
+        assets.is_some() == entry.cases.is_some(),
+        "official suite presence mismatch"
+    );
+    Ok(assets)
+}
+
 fn verify_entry(
     dir: &Directory,
     entry: Entry,
@@ -272,35 +320,8 @@ fn verify_entry(
             && id.version() == package.input.version,
         "archive content or publication identity mismatch"
     );
-    let official = if let PublicationEvidence::Official {
-        manifest_digest,
-        signer_id,
-        ..
-    } = &entry.publication_evidence
-    {
-        let original = authenticate(
-            SignedOfficialManifest {
-                manifest: dir.read("manifest.json", MAX_CATALOG)?,
-                signature: dir.read("manifest.jws", MAX_SIGNATURE_BYTES)?,
-            },
-            manifest_digest,
-            signer_id,
-        )?;
-        let (_, assets) = original.verify_member(
-            &entry.evaluator_ref,
-            entry.archive_bytes,
-            &entry.archive_blake3,
-            &package.summary.artifact_blake3,
-            &package.input.abi,
-        )?;
-        ensure!(
-            assets.is_some() == entry.cases.is_some(),
-            "official suite presence mismatch"
-        );
-        assets
-    } else {
-        None
-    };
+    let original = original_catalog(dir, &entry, authenticate)?;
+    let official = official_assets(original.as_ref(), &entry, &package)?;
     let collection_count = match (&entry.cases, &package.summary.cases) {
         (None, None) => 0,
         (Some(pins), Some(summary)) if pins.matches(summary) => {
@@ -382,14 +403,15 @@ fn case_source(dir: &Directory) -> Result<Arc<Cases>> {
 impl Opened {
     /// Reopen the exact ordinal under the pinned directory handle. Never
     /// delegate a transfer path to the trusted local development reader.
-    pub(super) async fn prepare_publisher(
+    pub(super) async fn prepare_publication(
         self: &Arc<Self>,
         client: &super::EvaluatorClient,
         i: usize,
         cancel: &CancellationToken,
     ) -> Result<crate::operations::evaluators::PreparedPackage> {
         let opened = self.clone();
-        let (file, cases) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let authority = client.clone();
+        let (file, cases, official) = tokio::task::spawn_blocking(move || -> Result<_> {
             let entry = &opened.inventory.publications[i];
             let dir = opened.root.child(&format!("{i:03}"))?;
             let file = archive(&dir, entry)?;
@@ -398,27 +420,42 @@ impl Opened {
                 .as_ref()
                 .map(|_| case_source(&dir))
                 .transpose()?;
-            Ok((file.into_async(), cases))
+            let official = original_catalog(&dir, entry, &|proof, digest, signer| {
+                authority.original_catalog(proof, digest, signer)
+            })?;
+            Ok((file.into_async(), cases, official))
         })
         .await??;
         let entry = &self.inventory.publications[i];
         let companions = client.runtime.options.companions;
         let assets = client.runtime.options.assets;
-        let pins = entry.cases.clone();
         let expected = (entry.archive_bytes, digest(&entry.archive_blake3)?);
+        let signed = official.as_ref().map(|o| o.signed.clone());
+        let opened = self.clone();
         let prepared = client
             .prepare_receipt(file, false, Some(expected), cancel, move |package| {
-                match (cases, pins, &package.summary.cases) {
+                let entry = &opened.inventory.publications[i];
+                let signed_cases = official_assets(official.as_ref(), entry, package)?;
+                match (cases, &entry.cases, &package.summary.cases) {
                     (None, None, None) => Ok(None),
                     (Some(source), Some(pins), Some(summary)) if pins.matches(summary) => {
-                        Ok(Some(evaluator_companions::VerifiedSuite::prepare_opened(
+                        let mut suite = evaluator_companions::VerifiedSuite::prepare_opened(
                             source.clone(),
                             summary,
                             &package.files,
                             companions,
                             assets,
                             |names| source.volumes.exact(names),
-                        )?))
+                        )?;
+                        if let Some(assets) = signed_cases {
+                            assets.verify_replay(
+                                &suite.summary,
+                                &suite.members,
+                                suite.index.try_clone()?,
+                            )?;
+                            suite.index.rewind()?;
+                        }
+                        Ok(Some(suite))
                     }
                     _ => anyhow::bail!("case commitments changed during import"),
                 }
@@ -431,6 +468,9 @@ impl Opened {
                 && id.version() == prepared.version(),
             "package changed during import"
         );
-        Ok(prepared)
+        Ok(match signed {
+            Some(manifest) => prepared.with_official_manifest(manifest),
+            None => prepared,
+        })
     }
 }

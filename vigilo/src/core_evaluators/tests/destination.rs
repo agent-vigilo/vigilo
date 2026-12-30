@@ -1,6 +1,5 @@
 //! Destination contracts against a migrated registry and the local object
-//! endpoint. Publisher transfers exercise the import operation. Official
-//! fixtures probe the separate official publication path.
+//! endpoint. Official transfers use a client-scoped test authority.
 use std::{
     fs,
     path::Path,
@@ -418,7 +417,7 @@ async fn external_official_replay_requires_local_cases(pool: PgPool) -> Result<(
 
 async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
     let d = Destination::new(&pool).await?;
-    let client = d.client("vigilo").await?;
+    let mut client = d.client("vigilo").await?;
     let source = tempfile::tempdir()?;
     let bundle = source.path().join("bundle");
     let (catalog, package) = official_suite(source.path(), &bundle, d.wasm)?;
@@ -458,14 +457,11 @@ async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
     }
     let before = releases(&pool).await?;
     let token = CancellationToken::new();
+    client.test_catalog = Some(std::sync::Arc::new(move |proof, hash, key| {
+        OriginalCatalog::from_trust(&trust, proof, hash, key)
+    }));
     let preflight = client
-        .inspect_transfer(
-            &bundle,
-            &inventory_digest,
-            &["vigilo"],
-            &token,
-            move |proof, hash, key| OriginalCatalog::from_trust(&trust, proof, hash, key),
-        )
+        .preflight_transfer(&bundle, &inventory_digest, &["vigilo"], &token)
         .await?;
     assert_eq!(preflight[0].publication_id, package.publication_id);
     assert_eq!(releases(&pool).await?, before);
@@ -473,12 +469,66 @@ async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
         .fetch_one(&pool)
         .await?;
     assert_eq!(proof_count, i64::from(existing));
-    let prepared = client.prepare_local_package(&path, &token).await?;
-    assert_eq!(prepared.publication_id(), package.publication_id);
-    let installed = client
-        .publish(prepared.with_official_manifest(original.signed))
+    // Fail after activation so the same transaction must undo the claim,
+    // link and retention schedule. A previously installed archive survives.
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_link() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'fixture interrupted activation'; END $$;
+        CREATE TRIGGER z_interrupt AFTER INSERT ON evaluator_official_suites
+        FOR EACH ROW EXECUTE FUNCTION refuse_link()",
+    )
+    .execute(&pool)
+    .await?;
+    let failure = client
+        .import_evaluators(&bundle, &inventory_digest, &["vigilo"], &token)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{failure:?}").contains("fixture interrupted activation"),
+        "{failure:?}"
+    );
+    assert_eq!(failure.ordinal, Some(0));
+    assert_eq!(failure.progress, Default::default());
+    assert_eq!(before, releases(&pool).await?);
+    let counts: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT
+        (SELECT count(*) FROM evaluator_official_suites),
+        (SELECT count(*) FROM evaluator_package_claims),
+        (SELECT count(*) FROM storage_retention WHERE object_key LIKE '%/cases/%'),
+        (SELECT count(*) FROM evaluator_official_proofs)",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(counts, (0, i64::from(existing), 0, proof_count));
+    sqlx::query("DROP TRIGGER z_interrupt ON evaluator_official_suites")
+        .execute(&pool)
         .await?;
-    assert_eq!(installed.reused, existing);
+    let staged: uuid::Uuid = sqlx::query_scalar("SELECT attempt_id FROM evaluator_suite_stages")
+        .fetch_one(&pool)
+        .await?;
+    let installed = client
+        .import_evaluators(&bundle, &inventory_digest, &["vigilo"], &token)
+        .await?;
+    assert_eq!(
+        (installed.installed, installed.reused),
+        (usize::from(!existing), usize::from(existing))
+    );
+    let replay = client
+        .import_evaluators(&bundle, &inventory_digest, &["vigilo"], &token)
+        .await?;
+    assert_eq!((replay.installed, replay.reused), (0, 1));
+    let (release, stage): (uuid::Uuid, uuid::Uuid) =
+        sqlx::query_as("SELECT release_id,attempt_id FROM evaluator_official_suites")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stage, staged);
+    assert_eq!(release != stage, existing);
+    assert!(
+        sqlx::query("DELETE FROM evaluator_official_suites")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
     let after = releases(&pool).await?;
     assert_eq!(after.len(), 1);
     assert_eq!(after[0]["official_manifest_digest"], digest);
@@ -487,7 +537,7 @@ async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
         assert_eq!(before, after);
     }
     source.close()?;
-    let retained:i64=sqlx::query_scalar("SELECT count(*) FROM storage_retention WHERE source='release' AND object_key LIKE '%/cases/%'").fetch_one(&pool).await?;
+    let retained:i64=sqlx::query_scalar("SELECT count(*) FROM storage_retention WHERE source='release' AND owner_id=$1 AND object_key LIKE '%/cases/%'").bind(release).fetch_one(&pool).await?;
     assert_eq!(
         retained, 2,
         "official import returned success without retained inventory and volume"
@@ -509,6 +559,42 @@ async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
         dest.join("000/package.tar.gz.cases/inventory.jsonl")
             .is_file()
     );
+    if existing {
+        let caller =
+            crate::operations::UserContext::new(uuid::Uuid::now_v7(), uuid::Uuid::now_v7())
+                .unwrap();
+        sqlx::raw_sql("ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY reader ON evaluators FOR SELECT TO pg_read_all_data USING(true);
+            CREATE POLICY reader ON evaluator_package_releases FOR SELECT TO pg_read_all_data USING(true);
+            CREATE POLICY reader ON evaluator_suite_pages FOR SELECT TO pg_read_all_data USING(false);").execute(&pool).await?;
+        let reader = d.storage.scoped_service(&pool).await?.user(caller);
+        assert!(
+            reader
+                .list_collection_cases(&id, "sample", Default::default(), None)
+                .await
+                .is_err()
+        );
+        sqlx::query("GRANT EXECUTE ON FUNCTION vigilo_official_suite(uuid) TO pg_read_all_data")
+            .execute(&pool)
+            .await?;
+        assert!(
+            reader
+                .list_collection_cases(&id, "sample", Default::default(), None)
+                .await
+                .is_err()
+        );
+        sqlx::query("ALTER POLICY reader ON evaluator_suite_pages USING(kind='cases')")
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            reader
+                .list_collection_cases(&id, "sample", Default::default(), None)
+                .await?
+                .items
+                .len(),
+            1
+        );
+    }
     Ok(())
 }
 

@@ -111,7 +111,9 @@ against your storage service before raising the limits.
 
 ## Official case files
 
-For dataset ingestion and collection browsing, Vigilo retrieves selected official case assets by default from the GitHub
+Imported official collections always use the registry’s retained case revisions.
+This directory applies only to releases without an attached local collection.
+For those releases, dataset ingestion and browsing retrieve selected assets by default from the GitHub
 release pinned at setup. To use a local copy exclusively, set a directory
 relative to `System.toml` or supply an absolute path.
 
@@ -121,7 +123,7 @@ official_case_directory = "official-cases"
 ```
 
 The directory contains the original `cases-*` release files.
-`evaluator export` requires this directory for official case suites and always reads those files locally. Missing files
+`evaluator export` requires this directory for unattached official case suites and always reads those files locally. Missing files
 fail the request without a network fallback. Hosts can set
 `evaluators::Options.official_case_directory` for the same behavior.
 

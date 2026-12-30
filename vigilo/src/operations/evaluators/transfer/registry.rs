@@ -19,6 +19,7 @@ use super::super::{
 pub(super) struct Receipt {
     pub registry: Uuid,
     pub attempt_id: Uuid,
+    pub stage: Option<Uuid>,
     pub registry_ref: String,
     pub publication_id: String,
     pub binding: String,
@@ -73,6 +74,7 @@ pub(super) async fn receipts(
         let mut conn = client.connection().await?;
         let rows = sqlx::query_as::<_, Receipt>(
             "SELECT s.id AS registry, r.attempt_id,r.registry_ref,r.publication_id,
+                 CASE WHEN r.suite IS NOT NULL THEN vigilo_suite_stage(r.attempt_id,r.official_manifest_digest IS NOT NULL) END AS stage,
                  r.descriptor->>'storage_binding' AS binding,r.descriptor->'archive' AS archive,
                  r.descriptor->'publication_evidence' AS evidence,CASE WHEN r.suite IS NOT NULL THEN jsonb_build_object(
                      'inventory_bytes',r.suite->'inventory_bytes','inventory_blake3',r.suite->'inventory_blake3',
@@ -157,6 +159,7 @@ pub(super) async fn recheck(client: &EvaluatorClient, ids: &[Uuid]) -> anyhow::R
 #[derive(Default)]
 pub(super) struct Pages {
     ids: Vec<Uuid>,
+    releases: Vec<Uuid>,
     cursor: (Uuid, i32),
     buffered: std::collections::VecDeque<Page>,
     exhausted: bool,
@@ -169,9 +172,10 @@ const BATCH: usize = 32;
 impl Pages {
     pub(super) fn new(rows: &[Receipt]) -> Self {
         Self {
-            ids: rows
+            ids: rows.iter().filter_map(|r| r.stage).collect(),
+            releases: rows
                 .iter()
-                .filter(|r| r.cases.is_some() && r.publisher_key_id.is_some())
+                .filter(|r| r.stage.is_some())
                 .map(|r| r.attempt_id)
                 .collect(),
             cursor: (Uuid::nil(), -1),
@@ -190,7 +194,8 @@ impl Pages {
                 let mut c = client.connection().await?;
                 let rows = sqlx::query_as::<_, Page>(
                     "SELECT p.attempt_id,p.page,p.items FROM evaluator_suite_pages p
-                     JOIN evaluator_package_releases r ON r.attempt_id=p.attempt_id
+                     JOIN unnest($1::uuid[],$5::uuid[]) AS a(stage,release_id) ON a.stage=p.attempt_id
+                     JOIN evaluator_package_releases r ON r.attempt_id=a.release_id
                      JOIN evaluators e ON e.id=r.attempt_id AND e.registry_ref=r.registry_ref
                      WHERE p.kind='objects' AND p.attempt_id=ANY($1)
                        AND (p.attempt_id,p.page)>($2,$3)
@@ -201,6 +206,7 @@ impl Pages {
                 .bind(self.cursor.0)
                 .bind(self.cursor.1)
                 .bind(BATCH as i64)
+                .bind(&self.releases)
                 .fetch_all(&mut *c)
                 .await?;
                 c.finish().await?;

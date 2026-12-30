@@ -81,7 +81,9 @@ pub(super) async fn copy_object(
 fn validate_pin(row: &Receipt, i: usize, member: &Member, pin: &PackageObject) -> Result<()> {
     let key = format!(
         "evaluators/v1/{}/attempts/{}/{}/cases/{i:05}",
-        row.binding, row.registry, row.attempt_id
+        row.binding,
+        row.registry,
+        row.stage.context("missing local stage")?
     );
     let media = if i == 0 {
         "application/x-ndjson"
@@ -138,6 +140,7 @@ impl Suite {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Mode<'a> {
     Export(Option<&'a OfficialAssets>),
     Confirm { reused: bool },
@@ -184,7 +187,7 @@ async fn walk(
         "archive and release case commitments differ"
     );
     summary.validate(limits.inventory_bytes.min(limits.total_bytes))?;
-    let offline = if let Mode::Export(Some(pins)) = mode {
+    let offline = if let (Mode::Export(Some(pins)), None) = (mode, row.stage) {
         pins.check_summary(summary)?;
         Some((
             pins,
@@ -212,7 +215,13 @@ async fn walk(
                 .await?;
         } else {
             if i.is_multiple_of(OBJECT_PAGE) {
-                receipts = pages.next(client, row.attempt_id, i / OBJECT_PAGE).await?;
+                receipts = pages
+                    .next(
+                        client,
+                        row.stage.context("missing local stage")?,
+                        i / OBJECT_PAGE,
+                    )
+                    .await?;
             }
             let pin = receipts
                 .get(i % OBJECT_PAGE)

@@ -244,8 +244,8 @@ aliases for the same publication. Explicit sources add no scoring bindings.
 **Include cases only when the recipient may read every case and asset.**
 Any selected release with cases requires `--include-cases`. This exports the
 complete suite, including private expected assets, under `package.tar.gz.cases/`.
-Export never selects a subset or follows dataset references. Official suites
-require the original inventory and volume files in
+Export never selects a subset or follows dataset references. Official suites imported into registry storage use their retained revisions.
+For official suites without local storage, supply the original inventory and volume files in
 [`official_case_directory`](/docs/configuration/system-toml#official-case-files).
 Export verifies the regenerated case index against the original signed catalog
 and never downloads missing files. Restore missing or damaged files and retry.
@@ -261,7 +261,8 @@ signing keys.
 
 Export requires read access to `evaluators`,
 `evaluator_package_releases` and `evaluator_package_registry`, plus permission
-to execute `vigilo_evaluator_signer_der(text)`. Profiles require read access to
+to execute `vigilo_evaluator_signer_der(text)`. Official suites also require
+`vigilo_official_suite(uuid)`. Profiles require read access to
 `evaluator_http_policies`. Registry-backed suites require access to the full
 set of object receipts in `evaluator_suite_pages`. Official releases also require
 read access to `evaluator_official_manifests` and `evaluator_official_proofs`.
@@ -310,7 +311,7 @@ row-level write policies when an actual write occurs.
 
 The database role needs read access to the registry and execution permission
 on `vigilo_evaluator_import_allowed(jsonb)` and
-`vigilo_evaluator_signer_der(text)`. Keep the conflict check restricted to
+`vigilo_evaluator_signer_der(text)`, plus `vigilo_official_suite(uuid)` for official case storage lookup. Keep the conflict check restricted to
 trusted import roles. It can reveal that a requested batch conflicts with
 reserved identities even when the corresponding rows are hidden.
 
@@ -319,16 +320,21 @@ registry data, reserves no names and makes no guarantee of continued access
 or local case availability. Recheck the files, grants and row policies at
 publication.
 
-### Import publisher-signed evaluators
+### Import signed evaluators
 
 Rust hosts can call `EvaluatorClient::import_evaluators` or
 `EvaluatorService::import_evaluators` with the same arguments as
 `preflight_transfer`. Import checks the whole directory and destination before
-writing. Every entry must carry a publisher signature. A directory containing
-an official release fails before any publication.
+writing. Official entries require their original signed manifests and bundled
+trust roots. Publisher entries require registered publisher keys.
 
 Import reopens each archive, checks its bytes and complete suite, and publishes
-one release at a time. The original publisher keys must already be registered.
+one release at a time. Import stores official cases in the registry, including
+when setup has already installed the matching archive. In that case import
+keeps the release and its original evidence intact and reports a reuse after
+checking the local cases. The importing role needs permission to insert into
+`evaluator_official_suites` under its row policy, claim the storage attempt
+and write suite pages. Replaying an attached release requires read access.
 No operation restores a hidden release or changes an installed signature.
 The staging deadline covers the entire import. Success requires visible
 releases and complete local case receipts. Reuse also reads the recorded
@@ -526,12 +532,16 @@ Set `VIGILO_GITHUB_TOKEN` when authenticated GitHub API requests are needed to
 avoid anonymous rate limits; it is not sent to archive downloads.
 
 Setup checks the advertised case assets and installs the scorer with its
-signed catalog reference. It skips case data. Listing case IDs for an official
-release reads only signed index pages. A dataset import downloads the pinned
+signed catalog reference. It skips case data. For releases without imported
+case storage, listing case IDs reads only signed index pages. A dataset import downloads the pinned
 inventory, selected case volumes and shared media they need. It never uses
 the latest catalog to fill a missing file.
 
-For offline use, download the `cases-*` assets from the exact evaluator
+Imported official cases use registry storage for discovery, datasets and
+export. Missing permissions, damaged receipts or unavailable revisions fail
+the operation without switching to the release server or a directory.
+
+For offline use without registry case storage, download the `cases-*` assets from the exact evaluator
 release into a single directory. Set
 [`official_case_directory`](/docs/configuration/system-toml#official-case-files)
 to that directory. Vigilo verifies each required file on use. Restore a

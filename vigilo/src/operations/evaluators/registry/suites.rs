@@ -26,12 +26,17 @@ impl PackageRegistry {
         auth: &Authorization,
         request: &PackageUploadRequest,
     ) -> Result<(), Error> {
-        if !matches!(auth, Authorization::Publisher(_)) {
-            return Err(Error::InvalidInput(
-                "suite publication requires a publisher signature",
-            ));
+        match auth {
+            Authorization::Publisher(_) => self.check_authority(auth, request).await,
+            // Proof rows belong in the atomic release transaction only.
+            Authorization::Official(manifest) => manifest
+                .verify_archive(
+                    &request.evaluator.to_string(),
+                    crate::contracts::evaluator_publication::digest(&request.archive_blake3)
+                        .map_err(Error::Dependency)?,
+                )
+                .map_err(Error::Dependency),
         }
-        self.check_authority(auth, request).await
     }
 
     /// A fresh marker precedes all writes. Concurrent first attempts may
@@ -41,6 +46,7 @@ impl PackageRegistry {
         request: &PackageUploadRequest,
         origin: &Origin,
         suite: &VerifiedSuite,
+        attachment: Option<Uuid>,
     ) -> Result<(UploadAttempt, i64), Error> {
         let caller = self.client.caller;
         let tenant = caller.map(UserContext::tenant_id);
@@ -54,6 +60,7 @@ impl PackageRegistry {
                 request.evaluator.to_string(),
                 &request.archive_blake3,
                 origin,
+                attachment,
             ))
             .expect("serializable release scope"),
         )

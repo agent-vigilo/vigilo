@@ -61,6 +61,28 @@ impl PackageRegistry {
         .await
     }
 
+    pub(super) async fn claim_attempt(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        attempt: UploadAttempt,
+        publish_before: i64,
+    ) -> anyhow::Result<bool> {
+        let caller = self.client.caller;
+        let claimed = sqlx::query(
+            "INSERT INTO evaluator_package_claims (attempt_id, published, tenant_id, actor_id)
+                 SELECT $1, true, $2, $3 WHERE clock_timestamp() < to_timestamp($4::bigint)
+                 ON CONFLICT (attempt_id) DO NOTHING",
+        )
+        .bind(attempt.id)
+        .bind(caller.map(UserContext::tenant_id))
+        .bind(caller.map(UserContext::actor_id))
+        .bind(publish_before)
+        .execute(connection)
+        .await?
+        .rows_affected();
+        Ok(claimed == 1)
+    }
+
     /// Claim and manifest become visible in the same transaction. Any loss of
     /// the commit acknowledgement leaves the durable marker for reconciliation.
     pub(super) async fn commit(
@@ -70,25 +92,12 @@ impl PackageRegistry {
         release: &PackageRelease,
         authorization: &Authorization,
         suite: Option<&evaluator_package::companions::Summary>,
+        local: bool,
     ) -> Result<bool, Error> {
         bounded(async {
             let caller = self.client.caller;
             let mut tx = db::Connection::transaction(self.client.database.pool().await?, caller).await?;
-            let claimed = sqlx::query(
-                "INSERT INTO evaluator_package_claims (attempt_id, published, tenant_id, actor_id)
-                 SELECT $1, true, $2, $3 WHERE clock_timestamp() < to_timestamp($4::bigint)
-                 ON CONFLICT (attempt_id) DO NOTHING",
-            )
-            .bind(attempt.id)
-            .bind(caller.map(UserContext::tenant_id))
-            .bind(caller.map(UserContext::actor_id))
-            .bind(publish_before)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            if claimed == 0 {
-                return Ok(false);
-            }
+            if !self.claim_attempt(&mut tx,attempt,publish_before).await? {return Ok(false);}
             let verified = authorization.verify(&mut tx, &EvaluatorId::parse(&format!(
                 "{}/{}:{}", release.evaluator.namespace, release.evaluator.name, release.evaluator.version
             ))?, &release.archive.blake3).await?;
@@ -147,6 +156,10 @@ impl PackageRegistry {
                     state, state_reason, created_at, updated_at,collection_count,case_count
                    FROM jsonb_populate_record(NULL::evaluators, $1)"
             ).bind(Json(&release.evaluator)).execute(&mut *tx).await?;
+            if local && manifest.is_some() {
+                sqlx::query("INSERT INTO evaluator_official_suites(release_id,attempt_id) VALUES ($1,$1)")
+                    .bind(attempt.id).execute(&mut *tx).await?;
+            }
             tx.finish().await?;
             Ok(true)
         })

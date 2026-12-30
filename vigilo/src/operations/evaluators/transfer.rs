@@ -54,6 +54,30 @@ use crate::{
     evaluator_package,
 };
 
+// Test keys are confined to one client. Production always authenticates
+// retained proofs against the bundled trust roots.
+#[cfg(test)]
+pub(super) type TestCatalog = std::sync::Arc<
+    dyn Fn(super::SignedOfficialManifest, &str, &str) -> anyhow::Result<OriginalCatalog>
+        + Send
+        + Sync,
+>;
+
+impl EvaluatorClient {
+    fn original_catalog(
+        &self,
+        proof: super::SignedOfficialManifest,
+        digest: &str,
+        signer: &str,
+    ) -> anyhow::Result<OriginalCatalog> {
+        #[cfg(test)]
+        if let Some(authenticate) = &self.test_catalog {
+            return authenticate(proof, digest, signer);
+        }
+        OriginalCatalog::authenticate(proof, digest, signer)
+    }
+}
+
 /// Locked profile bytes and explicit companion selection. The embedding host
 /// chooses the output location independently of the request.
 pub struct ExportRequest<'a> {
@@ -254,7 +278,7 @@ impl EvaluatorClient {
                 .collect::<Vec<_>>();
             let proofs = registry::proofs(self, &representatives).await?;
             for (((digest, signer), indexes), proof) in batch.iter().zip(proofs) {
-                let original = OriginalCatalog::authenticate(proof, digest, signer)?;
+                let original = self.original_catalog(proof, digest, signer)?;
                 for &index in indexes {
                     let dep = &selected[index];
                     let archive = &rows[index].archive;
@@ -280,7 +304,7 @@ impl EvaluatorClient {
         }
         let mut pages = registry::Pages::new(&rows);
         let mut order = (0..rows.len()).collect::<Vec<_>>();
-        order.sort_unstable_by_key(|&i| rows[i].attempt_id);
+        order.sort_unstable_by_key(|&i| rows[i].stage);
         for i in order {
             let (row, dep) = (&rows[i], &selected[i]);
             let path = dir.path().join(format!("{i:03}")).join(ARCHIVE);

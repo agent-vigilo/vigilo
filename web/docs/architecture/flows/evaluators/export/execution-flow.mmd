@@ -17,10 +17,10 @@ sequenceDiagram
         Storage-->>Export: Bounded archive stream
         Export->>Filesystem: Stage archive and verify package identity
         opt Complete case suite
-            alt Publisher release
+            alt Local registry stage
                 Export->>Registry: Page scoped object receipts
                 Export->>Storage: Stream exact inventory and volume revisions
-            else Official release
+            else Unattached official release
                 Export->>Filesystem: Read offline objects by signed digest
             end
             Export->>Filesystem: Verify staged suite and replay packing
@@ -50,10 +50,14 @@ sequenceDiagram
         end
     end
     Verifier-->>Recipient: Ordered verified publications
-    opt Publisher import
-        loop Each verified publisher release
+    opt Import
+        loop Each verified release
             Recipient->>Filesystem: Reopen exact members and stage private archive
             Recipient->>Registry: Publish with original evidence or reuse exact release
+            opt Official suite without local storage
+                Registry->>Storage: Store verified inventory and volumes
+                Registry->>Registry: Claim stage, link release and schedule retention atomically
+            end
             Registry-->>Recipient: Confirmed release
         end
         Recipient->>Registry: Check local suites, access and release bindings

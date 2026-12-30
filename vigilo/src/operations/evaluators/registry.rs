@@ -4,6 +4,7 @@
 //! reclamation by attempt ID only after the storage work is verified. The same
 //! storage binding and registry identity scope publication and cleanup.
 
+mod attachments;
 mod cleanup;
 mod persistence;
 mod suites;
@@ -629,6 +630,11 @@ impl PackageRegistry {
             client.suite_permissions().await?;
         }
         if let Some(release) = registry.existing(&request, &authorization).await? {
+            if let (Some(suite), Authorization::Official(_)) = (&prepared.suite, &authorization) {
+                registry
+                    .attach_official(&request, &authorization, &release, suite)
+                    .await?;
+            }
             return Ok(Publication {
                 publication_id: release.publication_id,
                 evaluator: release.evaluator,
@@ -640,7 +646,9 @@ impl PackageRegistry {
             registry
                 .check_suite_authority(&authorization, &request)
                 .await?;
-            registry.resume_suite(&request, &origin, suite).await?
+            registry
+                .resume_suite(&request, &origin, suite, None)
+                .await?
         } else {
             let (a, m) =
                 tokio::time::timeout(PUBLISH_BUDGET, registry.record_attempt(&request, &origin))
@@ -699,13 +707,26 @@ impl PackageRegistry {
             release.evaluator.case_count = s.collections.iter().map(|c| c.case_count).sum();
         }
         let inserted = registry
-            .commit(attempt, publish_before, &release, &authorization, summary)
+            .commit(
+                attempt,
+                publish_before,
+                &release,
+                &authorization,
+                summary,
+                suite.is_some(),
+            )
             .await?;
         let evaluator = if inserted {
             registry.clear_marker(attempt).await;
             release.evaluator
         } else {
-            registry.recover(&request, &authorization).await?.evaluator
+            let winner = registry.recover(&request, &authorization).await?;
+            if let (Some(suite), Authorization::Official(_)) = (&suite, &authorization) {
+                registry
+                    .attach_official(&request, &authorization, &winner, suite)
+                    .await?;
+            }
+            winner.evaluator
         };
         Ok(Publication {
             publication_id: request.publication_id,
@@ -909,7 +930,7 @@ impl PackageRegistry {
             .prepare_release(request, attempt, marker.publish_before)
             .await?;
         if !self
-            .commit(attempt, marker.publish_before, &release, &auth, None)
+            .commit(attempt, marker.publish_before, &release, &auth, None, false)
             .await?
         {
             return self.recover(request, &auth).await;
@@ -1018,6 +1039,26 @@ impl PackageRegistry {
         .await
     }
 
+    async fn record_members(
+        &self,
+        prefix: &str,
+        files: usize,
+        companions: usize,
+    ) -> Result<(), Error> {
+        let inventory = serde_json::to_vec(&Extraction {
+            prefix: prefix.to_owned(),
+            files,
+            companions,
+        })
+        .map_err(|e| Error::Dependency(e.into()))?;
+        self.storage
+            .s3
+            .registry_put(&format!("{prefix}members.json"), inventory)
+            .await
+            .map_err(Error::Dependency)?;
+        Ok(())
+    }
+
     async fn store_release(
         &self,
         request: &PackageUploadRequest,
@@ -1033,17 +1074,8 @@ impl PackageRegistry {
         }
         let prefix = self.storage.objects(attempt);
         Self::check_publication_window(publish_before)?;
-        let inventory = serde_json::to_vec(&Extraction {
-            prefix: prefix.clone(),
-            files: files.len(),
-            companions,
-        })
-        .map_err(|e| Error::Dependency(e.into()))?;
-        self.storage
-            .s3
-            .registry_put(&format!("{prefix}members.json"), inventory)
-            .await
-            .map_err(Error::Dependency)?;
+        self.record_members(&prefix, files.len(), companions)
+            .await?;
         let (evaluator, bytes) = descriptor(attempt.id, &request.evaluator, component);
         let wasm = self
             .write_artifact(

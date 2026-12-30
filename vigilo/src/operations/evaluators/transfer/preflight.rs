@@ -71,12 +71,13 @@ impl EvaluatorClient {
         for name in namespaces {
             namespace(name)?;
         }
+        let client = self.clone();
         let work = Box::pin(self.inspect_transfer(
             root,
             expected_digest,
             namespaces,
             cancel,
-            OriginalCatalog::authenticate,
+            move |proof, digest, signer| client.original_catalog(proof, digest, signer),
         ));
         let timeout = Duration::from_secs(self.runtime.options.companions.transfer.staging_seconds);
         tokio::select! { biased;
