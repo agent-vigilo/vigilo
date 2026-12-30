@@ -2,6 +2,8 @@
 
 [Asset storage benchmarks](README.md) · [Signed evaluator fixture](evaluator-identity.md)
 
+For the registry-wide unique ID model, see [unique publication lookups](evaluator-unique.md).
+
 ## Question
 
 Can a batch of up to 256 selectors resolve to authorized local releases and

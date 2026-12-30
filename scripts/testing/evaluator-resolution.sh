@@ -9,6 +9,15 @@ test -f "$fixture/cleanup.ok"
 mkdir -p target/perf/runs
 out=$(mktemp -d "$PWD/target/perf/runs/resolution-XXXXXXXX")
 echo "$out"
+runner=scripts/testing/evaluator_resolution.py
+if [[ ${4:-} == unique ]]; then
+    runner=scripts/testing/evaluator_unique.py
+    cargo build --locked --offline -p blake3 --target-dir target
+    rustc --edition 2024 scripts/testing/evaluator_keys.rs -L dependency=target/debug/deps \
+        --extern blake3=target/debug/libblake3.rlib -o "$out/keys"
+elif [[ $# -gt 3 ]]; then
+    exit 2
+fi
 docker_local=(docker --host unix:///var/run/docker.sock)
 name="vigilo-${out##*/}"
 name=${name,,}
@@ -43,4 +52,4 @@ for i in {1..60}; do
 done
 timeout -k 10 180 "${local_env[@]}" "$binary" --config System.toml setup --skip-evaluators --migrations-dir vigilo/migrations >"$out/setup.log" 2>&1
 cp "$fixture/inputs.json" "$out/inputs.json"
-timeout -k 10 300 "${local_env[@]}" python3 -u scripts/testing/evaluator_resolution.py "$out" "${3:-60}" | tee "$out/report"
+timeout -k 10 300 "${local_env[@]}" python3 -B -u "$runner" "$out" "${3:-60}" | tee "$out/report"
