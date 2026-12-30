@@ -126,25 +126,30 @@ async fn acceptance_fences_compromised_signers_without_revoking_existing_approva
     check_compromise_race(db, true).await;
 }
 
-async fn check_compromise_race(db: PgPool, registry: bool) {
+pub(super) async fn registered(
+    db: &PgPool,
+) -> (
+    crate::contracts::evaluator_abi::ResolvedEvaluator,
+    crate::publisher_fixture::Signer,
+) {
     let abi = crate::evaluator_abi::current_identity();
     let evaluator_id: Uuid = sqlx::query_scalar(
         "INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint)
          VALUES('vigilo','sentiment-basic-en','0.2.0',$1,1,$2,$3,$4,$5,$6,'wasmtime','test','test') RETURNING id",
     )
     .bind("a".repeat(64)).bind(format!("{}/{}", abi.package, abi.interface)).bind(&abi.version)
-    .bind(&abi.world).bind(&abi.contract_hash).bind(&abi.adapter).fetch_one(&db).await.unwrap();
-    let signer = crate::publisher_fixture::Signer::register(&db, "vigilo")
+    .bind(&abi.world).bind(&abi.contract_hash).bind(&abi.adapter).fetch_one(db).await.unwrap();
+    let signer = crate::publisher_fixture::Signer::register(db, "vigilo")
         .await
         .unwrap();
     sqlx::query("INSERT INTO evaluator_package_claims(attempt_id,published) VALUES($1,true)")
         .bind(evaluator_id)
-        .execute(&db)
+        .execute(db)
         .await
         .unwrap();
     sqlx::query("INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,descriptor,publisher_key_id,publication_id)
          VALUES('vigilo','sentiment-basic-en','0.2.0',$1,$2,$3,'v1:'||repeat('b',64))")
-         .bind(evaluator_id).bind(serde_json::json!({"archive":{"blake3":"a".repeat(64)},"storage_binding":"b".repeat(64),"publication_evidence":{"kind":"publisher","key_id":signer.key_id(),"payload":"Zml4dHVyZQ==","signature":"cHJvb2Y="}})).bind(signer.key_id()).execute(&db).await.unwrap();
+         .bind(evaluator_id).bind(serde_json::json!({"archive":{"blake3":"a".repeat(64)},"storage_binding":"b".repeat(64),"publication_evidence":{"kind":"publisher","key_id":signer.key_id(),"payload":"Zml4dHVyZQ==","signature":"cHJvb2Y="}})).bind(signer.key_id()).execute(db).await.unwrap();
     let evaluator = crate::contracts::evaluator_abi::ResolvedEvaluator {
         http_rules: vec![],
         evaluator_ref: "vigilo/sentiment-basic-en:0.2.0".into(),
@@ -156,6 +161,12 @@ async fn check_compromise_race(db: PgPool, registry: bool) {
         runtime_version: "test".into(),
         runtime_fingerprint: "test".into(),
     };
+    (evaluator, signer)
+}
+
+async fn check_compromise_race(db: PgPool, registry: bool) {
+    let (evaluator, signer) = registered(&db).await;
+    let evaluator_id = evaluator.evaluator_id;
     let earlier = Fixture::with_evaluator(&db, 2, 2, 2, Some(evaluator.clone())).await;
     let waiting = Fixture::with_evaluator(&db, 2, 2, 2, Some(evaluator)).await;
     let earlier_root = earlier

@@ -4,6 +4,9 @@
 use serde_json::json;
 use sqlx::PgPool;
 
+mod registry_keys;
+mod registry_pages;
+
 use super::*;
 use crate::{
     db::workflows::run_shard_summary::test_support::record_queries,

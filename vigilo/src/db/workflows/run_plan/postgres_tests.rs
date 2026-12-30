@@ -178,6 +178,19 @@ impl Fixture {
         page_entries: usize,
         evaluator: Option<crate::contracts::evaluator_abi::ResolvedEvaluator>,
     ) -> Self {
+        Self::try_with_evaluator(db, case_count, segment_cases, page_entries, evaluator)
+            .await
+            .unwrap()
+    }
+
+    // Expose plan admission errors separately from setup failures.
+    async fn try_with_evaluator(
+        db: &PgPool,
+        case_count: usize,
+        segment_cases: usize,
+        page_entries: usize,
+        evaluator: Option<crate::contracts::evaluator_abi::ResolvedEvaluator>,
+    ) -> Result<Self> {
         let file = tempfile::NamedTempFile::new().unwrap();
         let dataset_id = Uuid::now_v7();
         let mut source = format!(
@@ -302,9 +315,8 @@ impl Fixture {
             &assignments,
             false,
         )
-        .await
-        .unwrap();
-        Self {
+        .await?;
+        Ok(Self {
             upload,
             dataset: catalog.manifest.0,
             plan,
@@ -314,7 +326,7 @@ impl Fixture {
             memory,
             store,
             cancel,
-        }
+        })
     }
     async fn prepare(&self, db: &PgPool, lease: Lease) -> Result<ObjectRef> {
         // Keep the planner frame separate from the enclosing PostgreSQL fixture.
@@ -1106,6 +1118,9 @@ mod publication;
 
 #[path = "postgres_tests/intent.rs"]
 mod intent;
+
+#[path = "postgres_tests/registry_authority.rs"]
+mod registry_authority;
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
