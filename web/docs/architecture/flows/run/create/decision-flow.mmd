@@ -12,7 +12,11 @@ flowchart TD
     Stage -->|All pinned| Prepare[Verify cases and publish immutable configuration and plan]
     Prepare --> Hold{Prepare only?}
     Hold -- Yes --> Held([Creating run with held ready plan])
-    Hold -- No --> Accept{Exact published plan accepted with no contained evaluator?}
+    Hold -- No --> Root{Accessible run and exact verified root?}
+    Root -- No --> Error
+    Root -- Yes --> Prior{Already accepted?}
+    Prior -- Yes --> Seed
+    Prior -- No --> Accept{Visible matching releases and runnable versions after locking with no compromise?}
     Accept -- Yes --> Seed[Claim system admission and seed bounded metadata pages]
     Accept -- No --> Error
     Seed --> Verify{Exact local chunk coverage?}

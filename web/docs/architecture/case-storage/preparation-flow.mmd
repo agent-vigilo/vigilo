@@ -32,7 +32,10 @@ sequenceDiagram
         Creator->>Control: Read current status, error and progress in one snapshot
         Creator-->>Caller: Creating, plan ready, execution held
     else Execution requested
-        Creator->>Control: Accept exact verified manifest under run lock
+        Creator->>Control: Request exact verified manifest under run lock
+        opt First acceptance
+            Control->>Control: Check caller access, lock evaluator versions and signers, recheck dependencies
+        end
         Creator->>Control: Claim creation authority and retain returned work identity
         Note over Creator,Local: Bind claimed identity in each database transaction, clear caller identity
         Creator->>Objects: Recovery reads roots and gate counts under its lease

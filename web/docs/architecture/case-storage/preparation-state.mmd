@@ -3,7 +3,7 @@ stateDiagram-v2
     Preparing --> Preparing: Register file group, verify bytes, checkpoint prefix
     Preparing --> Ready: Verified manifest published and lease released
     Ready --> Ready: Preparation-only run held
-    Ready --> Accepted: Exact verified manifest accepted
+    Ready --> Accepted: Exact manifest verified and evaluator access confirmed
     Accepted --> Admitting: Creation lease and work identity claimed
     Admitting --> Accepted: Deferred work or errors yield lease
     Admitting --> Admitting: Scoped bounded placement commits and fenced checkpoints

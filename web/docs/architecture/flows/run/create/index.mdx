@@ -37,8 +37,12 @@ holds a ready plan without requesting execution. Retry with the same `--run-id`
 and inputs, omitting that flag, to admit it.
 
 Every evaluator reference is frozen to an exact registry ID, artifact hash, ABI,
-host adapter, and runtime version recorded at publication. First acceptance locks the frozen evaluator
-rows and rejects any version disabled for publisher key compromise. An operator
+host adapter, and runtime version recorded at publication. First acceptance requires caller access to each
+catalog entry and its signed release. PostgreSQL checks the frozen identities
+before and after locking the versions and original signing keys. A missing
+grant, identity mismatch, disabled or removed version, or compromised key
+blocks approval. Retrying the same accepted manifest requires access to the
+run and plan and preserves the original approval. An operator
 can separately cancel work that already has durable acceptance. Workers verify
 the immutable configuration and assigned case membership before execution. See
 [Run Preparation](/docs/architecture/case-storage/run-preparation) for storage

@@ -1083,6 +1083,18 @@ pub(crate) async fn verify_bundled_import(
     prepared: &ingestion::input::Prepared,
     evaluator: Uuid,
 ) -> Result<()> {
+    // The second policy read cannot refresh a repeatable-read snapshot.
+    let mut stale = db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *stale)
+        .await?;
+    let checked = guard_sources(&mut stale, &prepared.fields.files).await;
+    stale.rollback().await?;
+    assert!(
+        checked.is_err(),
+        "authorized bundled sources under repeatable read"
+    );
+
     let cancel = CancellationToken::new();
     let memory = Memory::default();
     let store = Store::connect(

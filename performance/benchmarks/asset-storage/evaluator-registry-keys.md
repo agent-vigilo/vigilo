@@ -118,3 +118,35 @@ restricted role's row-security filter and ran 256 sequential catalog scans
 in a single statement. Materializing only the requested keys before the
 lateral lookup gave 256 exact index probes under each role. The runner
 rejects repeated sequential catalog scans on that batch.
+
+## First acceptance and committed replay
+
+A local PostgreSQL 16 Alpine probe compared migration 0066 with 0067.
+It used two databases cloned from the same 4,096-release fixture in one
+loopback container. The fixture used synthetic publication metadata, a single
+publisher key and operator access. The tests for restricted roles and
+concurrent revocation run separately. Rust compilation overlapped the probe.
+
+Each database prepared the run acceptance statement from
+`vigilo/src/db/workflows/run_plan/queries.rs`. For each plan size and
+operation, the client shuffled the order of the two databases in each pair,
+discarded ten warmups and collected 100 pairs. The client measured one
+prepared update through libpq, excluding transaction setup, verification
+and rollback. Each attempt had to approve exactly the requested manifest
+and enable execution. The client checked that rollback preserved the original
+approval state. For replay, the client first committed the approval in a
+separate transaction. The numbers below are median / p95 in milliseconds.
+
+| Evaluators | Operation | 0066 | 0067 |
+| ---: | --- | ---: | ---: |
+| 1 | First acceptance | 1.011 / 1.403 | 1.234 / 1.832 |
+| 4 | First acceptance | 0.884 / 1.395 | 1.201 / 1.959 |
+| 256 | First acceptance | 3.982 / 5.653 | 7.275 / 8.314 |
+| 1 | Replay | 0.313 / 0.395 | 0.317 / 0.493 |
+| 4 | Replay | 0.309 / 0.489 | 0.333 / 0.565 |
+| 256 | Replay | 1.656 / 2.052 | 1.679 / 2.495 |
+
+The added checks run inside PostgreSQL on first acceptance. Both paths
+kept a single client submission. The largest measured first-use median
+increase was 3.293 ms at 256 evaluators. These measurements exclude
+commit durability, policy-specific lock waits, storage and execution.

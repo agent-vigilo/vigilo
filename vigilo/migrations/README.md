@@ -48,6 +48,7 @@ placement owns.
 | 0064 | Immutable official signer proofs and release publication IDs |
 | 0065 | Registry-wide signing key containment and private incident evidence |
 | 0066 | Exact evaluator reference and owner uniqueness, deferred release identity checks and bounded catalog ordering |
+| 0067 | Caller authorization before and after evaluator locks on first run acceptance |
 
 Grant execution of `vigilo_contain_signing_key(text,text)` only to registry
 incident responders. It records the database login, timestamp and reason in
@@ -100,6 +101,30 @@ private to the schema owner. Omit generated fields and `order_group` from
 inserts. A trigger assigns the group for long references. Insert the release
 and its matching catalog entry in one transaction so the deferred UUID and
 reference checks can succeed.
+
+## First use of evaluator releases
+
+Use READ COMMITTED for first acceptance and bundled case publication. Bind
+the caller in the same transaction as the operation. Grant the accepting
+role SELECT on the permitted rows of both `evaluators` and
+`evaluator_package_releases`. Keep the role subject to row policies. Only
+trusted operators may use a role with unconditional access.
+
+For mutable permissions, the provider must lock stable access scopes in
+the caller transaction. A policy can call a volatile function that locks
+the applicable rows FOR SHARE before returning permission. Lock multiple
+scopes in a deterministic order. All revokers, including membership changes
+and new deny rules, must take conflicting locks on the same rows. Keep
+the scope rows even when the last grant disappears. An unlocked policy
+read alone leaves a race between the last check and commit. Keep external
+calls outside this transaction.
+
+The run update locks its owner first. Caller-visible catalog and release
+reads precede the protected evaluator UUID and original signer locks.
+Separate caller reads recheck the frozen identities after any wait.
+A denial rolls back approval. A retry of the same accepted manifest still
+requires access to the run and plan. It skips registry authorization.
+Recovery can claim only a plan with durable approval.
 
 ## Evaluator visibility
 

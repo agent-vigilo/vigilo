@@ -30,7 +30,14 @@ sequenceDiagram
     alt Prepare only
         CLI-->>User: Creating run with ready plan, execution held
     else Execution requested
-        CLI->>Control: Lock frozen evaluator rows and accept the exact root if clear of compromise
+        CLI->>Control: Lock run and request acceptance of the exact root
+        alt First acceptance
+            Control->>Control: Check caller access to frozen versions and releases
+            Control->>Control: Lock versions and original signers, reject compromise
+            Control->>Control: Recheck visible identities and runnable state before commit
+        else Same accepted root
+            Control->>Control: Preserve approval under current run access
+        end
         CLI->>Control: Claim accepted admission under system work identity
         loop Bounded metadata pages
             CLI->>Execution: Idempotently seed chunks, references and gate counts

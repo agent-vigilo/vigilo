@@ -172,7 +172,7 @@ async fn grants(
     Ok(())
 }
 
-async fn check_grants(pool: PgPool, revoked: Option<&str>) -> Result<()> {
+async fn check_grants(pool: PgPool, revoked: Option<&str>, stale_read: bool) -> Result<()> {
     use futures_util::FutureExt;
     let (evaluator, _) = intent::registered(&pool).await;
     let (id, root) = plan(&pool, evaluator).await?;
@@ -193,6 +193,22 @@ async fn check_grants(pool: PgPool, revoked: Option<&str>) -> Result<()> {
          CREATE POLICY catalog ON evaluators FOR SELECT TO {role} USING(fixture_grant('catalog'));
          CREATE POLICY release ON evaluator_package_releases FOR SELECT TO {role} USING(fixture_grant('release'));"
     ))).execute(&pool).await?;
+    if stale_read {
+        // The policy's first decision predates its lock wait. Only a new
+        // command after the wait can see the committed revocation.
+        sqlx::raw_sql(
+            "CREATE OR REPLACE FUNCTION fixture_grant(requested text) RETURNS boolean
+             LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+             DECLARE allowed boolean;
+             BEGIN
+                 SELECT permitted INTO STRICT allowed FROM fixture_access WHERE scope=requested;
+                 PERFORM FROM fixture_access WHERE scope=requested FOR SHARE;
+                 RETURN allowed;
+             END $$;",
+        )
+        .execute(&pool)
+        .await?;
+    }
     let checked = std::panic::AssertUnwindSafe(grants(&pool, &role, id, &root, revoked))
         .catch_unwind()
         .await;
@@ -207,19 +223,19 @@ async fn check_grants(pool: PgPool, revoked: Option<&str>) -> Result<()> {
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn catalog_revocation_before_acceptance_denies_frozen_dependency(pool: PgPool) -> Result<()> {
-    check_grants(pool, Some("catalog")).await
+    check_grants(pool, Some("catalog"), false).await
 }
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn release_revocation_before_acceptance_denies_frozen_dependency(pool: PgPool) -> Result<()> {
-    check_grants(pool, Some("release")).await
+    check_grants(pool, Some("release"), false).await
 }
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn acceptance_pins_both_grants_until_commit_and_preserves_replay(pool: PgPool) -> Result<()> {
-    check_grants(pool, None).await
+    check_grants(pool, None, false).await
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -269,4 +285,73 @@ async fn acceptance_rejects_wrong_reference_for_existing_uuid(pool: PgPool) -> R
     );
     assert!(result.is_err());
     Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn first_use_requires_the_frozen_artifact_and_a_signed_release(pool: PgPool) -> Result<()> {
+    let (evaluator, _) = intent::registered(&pool).await;
+    let mut changed = evaluator.clone();
+    changed.content_hash = "c".repeat(64);
+    let mut different_abi = evaluator.clone();
+    different_abi.abi.adapter.push_str("-other");
+    let mut unsigned = evaluator.clone();
+    unsigned.evaluator_id = Uuid::now_v7();
+    unsigned.evaluator_ref = "other/sentiment-basic-en:0.2.0".into();
+    sqlx::query(
+        "INSERT INTO evaluators(id,namespace,name,version,content_hash,wasm_size_bytes,
+             interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,
+             runtime,runtime_version,runtime_fingerprint)
+         SELECT $1,'other',name,version,content_hash,wasm_size_bytes,
+             interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,
+             runtime,runtime_version,runtime_fingerprint FROM evaluators WHERE id=$2",
+    )
+    .bind(unsigned.evaluator_id)
+    .bind(evaluator.evaluator_id)
+    .execute(&pool)
+    .await?;
+    for candidate in [changed, different_abi, unsigned] {
+        let (id, root) = plan(&pool, candidate).await?;
+        assert!(admission::accept(&pool, id, &root).await.is_err());
+        assert!(!approved(&pool, id).await?);
+        assert!(admission::claim(&pool, id).await.is_err());
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn removed_release_blocks_new_use_but_keeps_exact_approval(pool: PgPool) -> Result<()> {
+    use crate::db::workflows::run_shard_summary::test_support::record_queries;
+
+    let (evaluator, _) = intent::registered(&pool).await;
+    let (old, accepted) = plan(&pool, evaluator.clone()).await?;
+    let (new, pending) = plan(&pool, evaluator).await?;
+    let mut connection = pool.acquire().await?;
+    let (result, calls) = record_queries(admission::accept(&mut *connection, old, &accepted)).await;
+    result?;
+    assert_eq!(calls.len(), 1);
+    let mut removal = pool.begin().await?;
+    sqlx::query("SET LOCAL vigilo.visibility_reason='withdraw release'")
+        .execute(&mut *removal)
+        .await?;
+    sqlx::query("UPDATE evaluators SET state='removed',visibility_revision=visibility_revision+1")
+        .execute(&mut *removal)
+        .await?;
+    removal.commit().await?;
+    assert!(admission::accept(&pool, new, &pending).await.is_err());
+    assert!(!approved(&pool, new).await?);
+    let (retry, calls) = record_queries(admission::accept(&mut *connection, old, &accepted)).await;
+    retry?;
+    assert_eq!(calls.len(), 1);
+    assert!(admission::claim(&pool, old).await.is_ok());
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn first_use_rechecks_a_policy_snapshot_taken_before_its_lock_wait(
+    pool: PgPool,
+) -> Result<()> {
+    check_grants(pool, Some("release"), true).await
 }

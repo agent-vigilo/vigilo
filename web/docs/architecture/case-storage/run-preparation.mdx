@@ -100,6 +100,10 @@ generation, status, and wall-clock expiry. Preparation checkpoints retain the co
 lease renewal and publication enforce that same caller policy. Transaction-local
 settings end with commit, rollback or cancellation. Exact plan acceptance commits
 under caller authority before a separate system admission claim.
+Use READ COMMITTED for first acceptance. Mutable grant providers must
+hold shared locks on stable permission scopes through commit. Revocation
+must write or exclusively lock those same scopes. The registry checks
+[each frozen dependency](../flows/run/create/index.mdx) again after waiting.
 No SQL transaction spans storage I/O.
 Read-only traversal renews the lease periodically, without a SQL mutation for
 every dataset file. Each group of remote writes gets a finite admission window
