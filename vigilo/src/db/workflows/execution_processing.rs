@@ -16,10 +16,7 @@ pub(crate) mod deferred_jobs;
 pub(crate) mod response;
 
 use std::{
-    collections::{
-        BTreeMap,
-        BTreeSet,
-    },
+    collections::BTreeMap,
     time::Instant,
 };
 
@@ -308,8 +305,23 @@ impl RunEvaluatorCatalogEntry {
     }
 }
 
-/// Lookup table keyed by fully qualified evaluator ref.
-pub(crate) type RunEvaluatorCatalog = BTreeMap<String, RunEvaluatorCatalogEntry>;
+/// Entries retain the exact ordering of the verified dependency table.
+pub(crate) type RunEvaluatorCatalog = Vec<RunEvaluatorCatalogEntry>;
+
+fn dependency<'a>(
+    catalog: &'a [RunEvaluatorCatalogEntry],
+    binding: &EvaluatorBinding,
+) -> anyhow::Result<&'a RunEvaluatorCatalogEntry> {
+    binding
+        .dependency
+        .and_then(|slot| catalog.get(usize::from(slot)))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "missing frozen dependency for evaluator binding '{}'",
+                binding.id
+            )
+        })
+}
 
 fn evaluator_output_identity_error(
     output: &EvaluatorOutput,
@@ -360,12 +372,15 @@ fn evaluator_output_identity_error(
 pub(crate) fn build_pinned_evaluator_catalog(
     resolved: Vec<ResolvedEvaluator>,
 ) -> anyhow::Result<RunEvaluatorCatalog> {
-    let mut catalog = BTreeMap::new();
+    let mut catalog = Vec::with_capacity(resolved.len());
+    let mut references = std::collections::HashSet::new();
     let mut pins = std::collections::HashSet::new();
     let mut releases = std::collections::HashSet::new();
     for evaluator in resolved {
         anyhow::ensure!(
-            pins.insert(evaluator.publication_id) && releases.insert(evaluator.evaluator_id),
+            pins.insert(evaluator.publication_id)
+                && releases.insert(evaluator.evaluator_id)
+                && references.insert(evaluator.evaluator_ref.clone()),
             "run execution plan repeats a publication or local release"
         );
         crate::evaluator_abi::resolve_identity(&evaluator.abi)?;
@@ -385,15 +400,7 @@ pub(crate) fn build_pinned_evaluator_catalog(
             abi: evaluator.abi,
             staged: None,
         };
-        if catalog
-            .insert(evaluator.evaluator_ref.clone(), entry)
-            .is_some()
-        {
-            anyhow::bail!(
-                "run execution plan repeats evaluator '{}'",
-                evaluator.evaluator_ref
-            );
-        }
+        catalog.push(entry);
     }
     Ok(catalog)
 }
@@ -606,59 +613,6 @@ fn processed_terminal_failure_without_worker_lease(
     }
 }
 
-/// Bind the immutable authored selectors to the frozen signed catalog.
-/// Never consult the current namespace mapping during replay.
-pub(crate) fn bind_profile_catalog(
-    profile: &RunProfile,
-    frozen: &[ResolvedEvaluator],
-    catalog: RunEvaluatorCatalog,
-) -> anyhow::Result<RunEvaluatorCatalog> {
-    let pins = frozen
-        .iter()
-        .map(|e| (e.publication_id, e.evaluator_ref.as_str()))
-        .collect::<std::collections::HashMap<_, _>>();
-    let mut bound = BTreeMap::new();
-    let mut used = BTreeSet::new();
-    for authored in evaluator_refs_from_profile(profile)? {
-        let selector = crate::contracts::evaluator_ref::EvaluatorSelector::parse(&authored)?;
-        let signed = match selector.publication_id() {
-            None => selector.reference(),
-            Some(pin) => *pins
-                .get(&pin)
-                .ok_or_else(|| anyhow::anyhow!("missing frozen evaluator publication"))?,
-        };
-        anyhow::ensure!(
-            selector.matches(signed),
-            "profile selector disagrees with frozen evaluator"
-        );
-        let entry = catalog
-            .get(signed)
-            .ok_or_else(|| anyhow::anyhow!("missing frozen evaluator"))?;
-        used.insert(entry.evaluator_id);
-        bound.insert(authored, entry.clone());
-    }
-    anyhow::ensure!(
-        used.len() == catalog.len(),
-        "execution plan does not match profile evaluators"
-    );
-    Ok(bound)
-}
-
-/// Extracts unique evaluator refs from a run profile.
-///
-/// Database behavior: none. This is a deterministic profile scan used before
-/// catalog lookup so each evaluator identity is fetched once per run context.
-pub(crate) fn evaluator_refs_from_profile(profile: &RunProfile) -> anyhow::Result<Vec<String>> {
-    let mut unique_refs = BTreeSet::new();
-    for group in &profile.case_groups {
-        for binding in &group.evaluators {
-            unique_refs.insert(binding.evaluator_ref.clone());
-        }
-    }
-
-    Ok(unique_refs.into_iter().collect())
-}
-
 /// Loads or returns the exact component pinned by a run execution plan.
 ///
 /// Component compilation is single-flight through the registry cache, so
@@ -798,7 +752,8 @@ fn merge_aggregation_settings(
 }
 
 fn equivalent_evaluator_binding(left: &EvaluatorBinding, right: &EvaluatorBinding) -> bool {
-    left.evaluator_ref == right.evaluator_ref
+    left.dependency == right.dependency
+        && left.evaluator_ref == right.evaluator_ref
         && left.required == right.required
         && left.dimension == right.dimension
         && left.blocking == right.blocking
@@ -1059,19 +1014,11 @@ async fn evaluate_case_execution(
 
         let aggregation_bindings = evaluator_bindings
             .iter()
-            .map(|binding| {
-                if !evaluator_catalog.contains_key(&binding.evaluator_ref) {
-                    return Err(anyhow::anyhow!(
-                        "evaluator '{}' is missing from run evaluator catalog",
-                        binding.evaluator_ref
-                    ));
-                }
-                Ok(AggregationBinding {
-                    binding_id: binding.id.clone(),
-                    required: binding.required,
-                })
+            .map(|binding| AggregationBinding {
+                binding_id: binding.id.clone(),
+                required: binding.required,
             })
-            .collect::<anyhow::Result<Vec<_>>>()?;
+            .collect::<Vec<_>>();
 
         let mut ordered_records = BTreeMap::new();
         let mut ordered_rows = BTreeMap::new();
@@ -1093,15 +1040,7 @@ async fn evaluate_case_execution(
                 next_index += 1;
 
                 let binding = evaluator_bindings[index].clone();
-                let evaluator_entry = evaluator_catalog
-                    .get(&binding.evaluator_ref)
-                    .cloned()
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "evaluator '{}' is missing from run evaluator catalog",
-                            binding.evaluator_ref
-                        )
-                    })?;
+                let evaluator_entry = dependency(evaluator_catalog, &binding)?.clone();
                 let dimension_policy_blocking = aggregation
                     .dimensions
                     .get(&binding.dimension)
@@ -1121,9 +1060,12 @@ async fn evaluate_case_execution(
                 tasks.spawn(async move {
                     let policy_hash = normalization_policy_hash(&binding.normalization)?;
                     let wasm = context.wasm().await?.clone();
-                    let component =
-                        get_or_load_component(&context, &binding.evaluator_ref, &evaluator_entry)
-                            .await?;
+                    let component = get_or_load_component(
+                        &context,
+                        &evaluator_entry.evaluator_ref,
+                        &evaluator_entry,
+                    )
+                    .await?;
                     let wasm_permit = wasm.acquire_evaluation_permit().await?;
 
                     let (http_invocation, _http_cancellation) = context
@@ -1607,12 +1549,7 @@ pub(crate) async fn process_case_batch_execution(
                 && (run_profile.harness.is_inline() || allocation.deferred_output.is_some())
         })
         .flat_map(|(plan, _)| plan.evaluator_bindings.iter())
-        .map(|binding| {
-            evaluator_catalog
-                .get(&binding.evaluator_ref)
-                .map(|entry| entry.evaluator_id)
-                .ok_or_else(|| anyhow::anyhow!("evaluator missing from pinned catalog"))
-        })
+        .map(|binding| dependency(evaluator_catalog, binding).map(|e| e.evaluator_id))
         .collect::<anyhow::Result<std::collections::BTreeSet<_>>>()?
         .into_iter()
         .collect::<Vec<_>>();
@@ -1630,7 +1567,7 @@ pub(crate) async fn process_case_batch_execution(
         })
         .await?;
     let accepted_policies = evaluator_catalog
-        .values()
+        .iter()
         .map(|entry| (entry.evaluator_id, &entry.http_policy))
         .collect::<BTreeMap<_, _>>();
     let http_policies = http_policies
@@ -1794,16 +1731,15 @@ pub(crate) async fn process_case_batch_execution(
                             .publish(db, chunk, &mut [packet])
                             .await?;
                     }
-                    processed.terminal_transition.http_policy_revisions = evaluation_plan
-                        .evaluator_bindings
-                        .iter()
-                        .filter_map(|binding| evaluator_catalog.get(&binding.evaluator_ref))
-                        .filter_map(|entry| {
-                            http_policies
-                                .get(&entry.evaluator_id)
-                                .map(|p| (entry.evaluator_id, p.revision().to_owned()))
-                        })
-                        .collect();
+                    for binding in &evaluation_plan.evaluator_bindings {
+                        let id = dependency(evaluator_catalog, binding)?.evaluator_id;
+                        if let Some(policy) = http_policies.get(&id) {
+                            processed
+                                .terminal_transition
+                                .http_policy_revisions
+                                .insert(id, policy.revision().to_owned());
+                        }
+                    }
                 }
                 Ok::<_, anyhow::Error>(outcome)
             }
@@ -2182,6 +2118,7 @@ mod tests {
 
     fn evaluator_binding(evaluator_ref: &str, dimension: &str) -> EvaluatorBinding {
         EvaluatorBinding {
+            dependency: None,
             id: evaluator_ref.replace(['/', ':'], "_"),
             evaluator_ref: evaluator_ref.to_string(),
             required: true,

@@ -239,6 +239,9 @@ pub(crate) struct AppliesTo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EvaluatorBinding {
+    /// Verified execution-plan position, never supplied in the source profile.
+    #[serde(skip)]
+    pub(crate) dependency: Option<u8>,
     /// Stable identifier for this binding within the profile.
     pub(crate) id: String,
 
@@ -504,6 +507,7 @@ mod tests {
                     Value::String(format!("v1:{}", "cd".repeat(32))),
                 ),
                 ("publcation_id", Value::String(pin.clone())),
+                ("dependency", Value::from(0)),
             ] {
                 let mut profile = selector_profile(&selector);
                 profile["case_groups"][0]["evaluators"][0][field] = value;

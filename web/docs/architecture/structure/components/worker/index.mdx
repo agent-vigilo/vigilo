@@ -88,6 +88,12 @@ ownership lookup. Exceptional stale-route refresh carries the locally verified
 identity into a scoped control read; existing cold registry and policy metadata
 reads remain separate.
 
+The worker verifies the plan hash and the assignment of every group and
+binding ID to a frozen release. It uses that position for asset grants,
+policy refresh and execution. Distinct releases sharing a component keep
+their own signed identities and policy ceilings. Warmup visits each distinct
+staged component and ABI once per pass.
+
 Each worker runtime admits one cold evaluator load at a time. Warmup and
 execution use the same prepared-component cache. Requests for the same pinned
 artifact share the load, including compilation and typed linking on a blocking

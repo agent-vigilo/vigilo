@@ -395,20 +395,23 @@ impl EvaluatorLoaderService {
         evaluator_catalog: &execution_processing::RunEvaluatorCatalog,
     ) -> anyhow::Result<WarmupStats> {
         let started = Instant::now();
-        let mut stats = WarmupStats {
-            requested: evaluator_catalog.len(),
-            ..WarmupStats::default()
-        };
+        let mut stats = WarmupStats::default();
 
         let cache = self.context.reg().await?;
         let mut misses = Vec::new();
-        for (evaluator_ref, evaluator) in evaluator_catalog {
-            if cache.get(&evaluator.cache_key()?).await.is_some() {
+        let mut seen = std::collections::HashSet::new();
+        for evaluator in evaluator_catalog {
+            let key = evaluator.cache_key()?;
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            stats.requested += 1;
+            if cache.get(&key).await.is_some() {
                 stats.cache_hits += 1;
                 continue;
             }
 
-            misses.push((evaluator_ref.clone(), evaluator.clone()));
+            misses.push((evaluator.evaluator_ref.clone(), evaluator.clone()));
         }
 
         for batch in misses.chunks(WARMUP_PARALLELISM) {
@@ -505,18 +508,15 @@ impl EvaluatorLoaderService {
                     &reader.configuration.snapshot, &snapshot.execution_plan.evaluators, tenant_id, &reader.limits,
                 )?;
                 let mut evaluator_catalog = execution_processing::build_pinned_evaluator_catalog(
-                    snapshot.execution_plan.evaluators.clone(),
+                    snapshot.execution_plan.evaluators,
                 )?;
-                for entry in evaluator_catalog.values_mut() {
+                for entry in &mut evaluator_catalog {
                     entry.staged = Some(execution_processing::StagedEvaluator {
                         reference: staged.get(&entry.content_hash)
                             .ok_or_else(|| anyhow::anyhow!("missing staged evaluator"))?.clone(),
                         store: reader.store.clone(),
                     });
                 }
-                let evaluator_catalog=execution_processing::bind_profile_catalog(
-                    &snapshot.profile,&snapshot.execution_plan.evaluators,evaluator_catalog
-                )?;
                 let response_identity = execution_processing::response::Identity {
                     storage: if matches!(snapshot.profile.persistence.mode, crate::contracts::run::PersistenceMode::Full) {
                         // Reuse the verified owner, without forwarding responses to an input-only route.

@@ -166,6 +166,7 @@ pub(crate) async fn prepare(
         None => access.load(id).await?.map(FrozenPlanInputs::from),
     };
     let execution = if let Some(plan) = frozen_plan.as_ref() {
+        plan.execution.verify_bindings(&profile)?;
         plan.execution.clone()
     } else {
         let resolved = if let Some(caller) = caller {
@@ -177,7 +178,7 @@ pub(crate) async fn prepare(
         } else {
             run_profile_validation::resolve_evaluators(db, &profile).await?
         };
-        EvaluatorExecutionPlan::new(policy.clone(), resolved)
+        EvaluatorExecutionPlan::freeze(policy.clone(), resolved, &profile)?
     };
     ensure!(
         execution.aggregation_policy_hash == policy,

@@ -37,7 +37,10 @@ holds a ready plan without requesting execution. Retry with the same `--run-id`
 and inputs, omitting that flag, to admit it.
 
 Every evaluator reference is frozen to a publication ID, local registry UUID, signed reference, artifact hash, ABI,
-host adapter, and runtime version recorded at publication. First acceptance requires caller access to each
+host adapter, and runtime version recorded at publication. The plan orders dependencies by signed reference and records the position
+selected by each case group and binding ID. The execution plan hash covers
+both tables. Replay verifies the assignments without resolving selectors
+against the current registry. First acceptance requires caller access to each
 catalog entry and its signed release. PostgreSQL checks the frozen identities
 before and after locking the versions and original signing keys. A missing
 grant, identity mismatch, disabled or removed version, or compromised key

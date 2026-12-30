@@ -39,11 +39,8 @@ pub(super) async fn prepare(
     let mut union = agent.clone();
     let mut needed = BTreeMap::new();
     for evaluator in evaluators {
-        let id = &evaluator.evaluator_ref;
-        let entry = catalog
-            .get(id)
-            .ok_or_else(|| anyhow::anyhow!("missing pinned evaluator"))?;
-        let component = get_or_load_component(context, id, entry).await?;
+        let entry = super::dependency(catalog, evaluator)?;
+        let component = get_or_load_component(context, &entry.evaluator_ref, entry).await?;
         let requirements = component.asset_requirements(context.wasm().await?).await?;
         if requirements.is_empty() {
             continue;

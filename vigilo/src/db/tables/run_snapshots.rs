@@ -56,7 +56,7 @@ pub(crate) async fn select_worker_run_snapshot(
 pub(crate) fn decode_worker_snapshot(
     snapshot: serde_json::Value,
 ) -> anyhow::Result<WorkerRunSnapshot> {
-    let snapshot: WorkerRunSnapshot = serde_json::from_value(snapshot)?;
+    let mut snapshot: WorkerRunSnapshot = serde_json::from_value(snapshot)?;
     if snapshot.execution_plan.version != 1 {
         anyhow::bail!(
             "unsupported evaluator execution plan version {}",
@@ -69,6 +69,7 @@ pub(crate) fn decode_worker_snapshot(
     if snapshot.execution_plan.aggregation_policy_hash != snapshot.aggregation_policy_hash {
         anyhow::bail!("run snapshot scoring policy and evaluator execution plan disagree");
     }
+    snapshot.execution_plan.bind_worker(&mut snapshot.profile)?;
     Ok(snapshot)
 }
 
@@ -95,12 +96,12 @@ mod tests {
         let profile =
             serde_yaml::from_str::<serde_json::Value>(crate::contracts::run::PROFILE_FIXTURE)
                 .unwrap();
-        let execution_plan = EvaluatorExecutionPlan::new(
+        let execution_plan = EvaluatorExecutionPlan::freeze(
             "aggregation-hash".to_string(),
             vec![ResolvedEvaluator {
                 publication_id: format!("v1:{}", "b".repeat(64)).parse().unwrap(),
                 http_rules: vec![],
-                evaluator_ref: "vigilo/sentiment-basic-en:0.1.0".to_string(),
+                evaluator_ref: "vigilo/sentiment-basic-en:0.2.0".to_string(),
                 evaluator_id: Uuid::now_v7(),
                 content_hash: "content-hash".to_string(),
                 wasm_size_bytes: 1,
@@ -109,7 +110,9 @@ mod tests {
                 runtime_version: "44.0.0".to_string(),
                 runtime_fingerprint: "runtime-fingerprint".to_string(),
             }],
-        );
+            &serde_json::from_value(profile.clone()).unwrap(),
+        )
+        .unwrap();
         let execution_plan_hash = execution_plan.hash().unwrap();
         let config_snapshot = json!({
             "profile": profile,

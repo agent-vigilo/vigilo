@@ -11,7 +11,7 @@ sequenceDiagram
     opt Inline or file source
         CLI->>Storage: Validate and publish immutable dataset
     end
-    CLI->>Control: Freeze creating run and exact evaluator and placement identities
+    CLI->>Control: Freeze dependencies, group and binding assignments, and placements
     CLI->>Control: Pin ready Wasm versions and reserve missing generations
     opt Owned cold evaluator digests
         CLI->>Registry: Read and verify the immutable Wasm

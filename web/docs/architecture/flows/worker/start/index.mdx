@@ -33,6 +33,10 @@ for that worker.
 
 Both worker modes use the same [chunk processing and settlement rules](../index.mdx#processing-a-chunk).
 
+The worker verifies each [frozen binding assignment](/docs/architecture/structure/components/worker/)
+before warming the component cache. Each invocation retains the signed release
+identity and its own file grants.
+
 The worker [selects and encodes the request](/docs/configuration/run-profile/#request-format-support) before resolving credentials. Missing fields, unavailable [case assets](/docs/configuration/run-profile/#send-case-assets) and oversized requests prevent the call.
 The worker shares verified bytes with [evaluators](/docs/guides/evaluator-compatibility#case-assets).
 Each invocation receives handles only for its declared files. A missing

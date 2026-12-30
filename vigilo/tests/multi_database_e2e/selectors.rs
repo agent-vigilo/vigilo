@@ -321,6 +321,16 @@ async fn bindings(
     additional["ref"] = second.into();
     bindings.push(additional);
     let (id, plan) = replay(f, &serde_yaml::to_string(&profile)?).await?;
+    let slots = &plan["bindings"]["sentiment"];
+    for (binding, authored) in [("sentiment", first), ("sibling", second)] {
+        let index = slots[binding].as_u64().unwrap() as usize;
+        let dependency = &plan["evaluators"][index];
+        if let Some((_, pin)) = authored.split_once('@') {
+            assert_eq!(dependency["publication_id"], pin);
+        } else {
+            assert_eq!(dependency["evaluator_ref"], authored);
+        }
+    }
     let rows = score(f, id).await?;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["binding_id"], "sentiment");

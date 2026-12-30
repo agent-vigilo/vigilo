@@ -593,7 +593,10 @@ rejected. The evaluator owns the contents of `config`.
 
 Bindings with separate IDs keep their own configuration and scoring rules
 even when they select the same publication. The plan freezes one dependency
-per selected release. Replay uses the stored dependency and original profile.
+per selected release. The plan hash covers the assignment from each case
+group and binding ID to that dependency. Replay verifies these assignments
+against the original profile. A missing or inconsistent assignment stops
+execution before the worker calls the agent.
 
 ### `evaluators[]`
 

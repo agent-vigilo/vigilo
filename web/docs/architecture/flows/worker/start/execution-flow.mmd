@@ -60,7 +60,7 @@ sequenceDiagram
                 end
                 Vigilo->>Vigilo: Verify bytes and retain eligible files within shared cache bounds
                 Vigilo->>Vigilo: Verify complete files and exact assigned case membership
-                Vigilo->>Vigilo: Look up prepared evaluator by pinned artifact and ABI
+                Vigilo->>Vigilo: Verify frozen assignments and look up distinct staged components by ABI
                 opt Cold evaluator
                     Vigilo->>Vigilo: Join matching load or wait for the worker runtime's cold-load slot
                     Vigilo->>Objects: Admitted load reads and verifies one pinned Wasm

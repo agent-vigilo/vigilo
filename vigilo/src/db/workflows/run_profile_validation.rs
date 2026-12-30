@@ -741,6 +741,7 @@ mod tests {
 
     fn evaluator_binding(id: &str, evaluator_ref: &str) -> EvaluatorBinding {
         EvaluatorBinding {
+            dependency: None,
             id: id.to_string(),
             evaluator_ref: evaluator_ref.to_string(),
             required: true,
@@ -788,9 +789,7 @@ mod tests {
         let changed = super::resolve_evaluators(&db, &profile).await.unwrap();
         let current =
             crate::evaluator_http::Snapshot::new(id, changed[0].http_rules.clone()).unwrap();
-        let effective = current
-            .restrict_to(&catalog["test/judge:1.0.0"].http_policy)
-            .unwrap();
+        let effective = current.restrict_to(&catalog[0].http_policy).unwrap();
         assert!(
             effective
                 .authorize(id, "POST", "https://judge.example/score")
@@ -807,7 +806,7 @@ mod tests {
                 .unwrap();
         assert!(
             current
-                .restrict_to(&empty_catalog["test/judge:1.0.0"].http_policy)
+                .restrict_to(&empty_catalog[0].http_policy)
                 .unwrap()
                 .authorize(id, "POST", "https://judge.example/score")
                 .is_err()

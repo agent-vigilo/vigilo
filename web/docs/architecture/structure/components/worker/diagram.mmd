@@ -106,7 +106,7 @@ flowchart TD
 
     MessageHandler -->|"Loads verified profile and execution plan through"| RunContextCache
     RunContextCache -->|"Reads compact immutable references from <br> <small>[SQL/TCP]</small>"| Database
-    RunContextCache -->|"Warms pinned evaluator artifacts with"| EvaluatorLoader
+    RunContextCache -->|"Warms distinct staged components by ABI with"| EvaluatorLoader
     EvaluatorLoader -->|"Reads exact evaluator Wasm by pinned id and hash from <br> <small>[SQL/TCP]</small>"| Database
 
     MessageHandler -->|"Loads cases with"| CaseSegmentLoader

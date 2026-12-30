@@ -4,7 +4,7 @@ flowchart TD
     Profile -- Yes --> Source{Dataset already finalized?}
     Source -- No --> Ingest[Bounded ingestion into immutable case segments]
     Source -- Yes --> Catalog[Verify catalog and physical storage binding]
-    Ingest --> Catalog --> Freeze[Freeze profile, evaluator artifacts and initial placements]
+    Ingest --> Catalog --> Freeze[Freeze profile, binding assignments, evaluator artifacts and placements]
     Freeze --> Stage[Pin ready Wasm and stage owned digests]
     Stage -->|Other writers| Wait[Wait within the staging budget]
     Wait -->|Ready or abandoned| Stage

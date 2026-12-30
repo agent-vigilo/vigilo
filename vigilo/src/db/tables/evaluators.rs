@@ -88,10 +88,22 @@ pub(crate) async fn select_releases<'e, E: sqlx::Executor<'e, Database = sqlx::P
     .bind(pins)
     .fetch_all(db)
     .await?;
-    anyhow::ensure!(
-        releases.len() == selectors.len(),
-        "evaluator release unavailable"
-    );
+    if releases.len() != selectors.len() {
+        // The first missing ordinal identifies only caller-supplied text.
+        // Missing and inaccessible publications have the same diagnostic.
+        if let Some((_, selector)) = selectors.iter().enumerate().find(|(i, _)| {
+            releases
+                .get(*i)
+                .is_none_or(|row| row.ordinal != *i as i64 + 1)
+        }) && selector.publication_id().is_none()
+        {
+            anyhow::bail!(
+                "unpublished evaluator or unavailable release '{}'",
+                selector.reference()
+            );
+        }
+        anyhow::bail!("evaluator release unavailable");
+    }
     for (i, (selector, release)) in selectors.iter().zip(&releases).enumerate() {
         let signed = release.reference();
         anyhow::ensure!(

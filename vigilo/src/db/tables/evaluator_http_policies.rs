@@ -9,7 +9,7 @@ use vigilo::evaluator_http::{
     Rule,
 };
 
-pub(crate) const MAX_EVALUATORS: usize = 256;
+pub(crate) const MAX_EVALUATORS: usize = crate::contracts::evaluator_abi::MAX_DEPENDENCIES;
 
 /// Refresh current policy under ownership already verified by worker admission.
 /// The short transaction clears actor context and never spans external I/O.

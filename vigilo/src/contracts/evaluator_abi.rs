@@ -2,6 +2,8 @@
 //!
 //! Runtime support for individual WIT versions belongs to `crate::evaluator_abi`.
 
+#[path = "evaluator_abi/bindings.rs"]
+mod bindings;
 use std::collections::BTreeMap;
 
 use anyhow::{
@@ -21,6 +23,9 @@ use super::case_storage::{
     StorageFormat,
     validate_digest,
 };
+
+/// Each binding stores a zero-based byte index into the dependency table.
+pub(crate) const MAX_DEPENDENCIES: usize = u8::MAX as usize + 1;
 
 /// Maximum size of an evaluator Wasm object accepted for registry and cell use.
 pub(crate) const MAX_WASM_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
@@ -73,15 +78,16 @@ pub(crate) fn artifact_identities(
             (1..=MAX_WASM_ARTIFACT_BYTES as i64).contains(&evaluator.wasm_size_bytes),
             "invalid pinned Wasm size"
         );
-        if let Some((_, size)) = unique.insert(
-            evaluator.content_hash.as_str(),
-            (evaluator.evaluator_id, evaluator.wasm_size_bytes),
-        ) {
-            ensure!(
-                size == evaluator.wasm_size_bytes,
-                "pinned Wasm size disagrees for the same digest"
-            );
-        }
+        // Any authorized source has identical verified bytes. Pick one local
+        // UUID deterministically even when a caller supplies a different order.
+        let (source, size) = unique
+            .entry(evaluator.content_hash.as_str())
+            .or_insert((evaluator.evaluator_id, evaluator.wasm_size_bytes));
+        ensure!(
+            *size == evaluator.wasm_size_bytes,
+            "pinned Wasm size disagrees for the same digest"
+        );
+        *source = (*source).min(evaluator.evaluator_id);
     }
     Ok(unique)
 }
@@ -123,6 +129,7 @@ pub(crate) struct EvaluatorExecutionPlan {
     pub(crate) version: u32,
     pub(crate) aggregation_policy_hash: String,
     pub(crate) evaluators: Vec<ResolvedEvaluator>,
+    bindings: bindings::Bindings,
 }
 
 impl EvaluatorExecutionPlan {
@@ -133,6 +140,7 @@ impl EvaluatorExecutionPlan {
         evaluators.sort_by(|left, right| left.evaluator_ref.cmp(&right.evaluator_ref));
         Self {
             version: 1,
+            bindings: BTreeMap::new(),
             aggregation_policy_hash,
             evaluators,
         }
