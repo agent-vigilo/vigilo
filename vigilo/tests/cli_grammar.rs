@@ -754,3 +754,93 @@ async fn selector_cli_rejects_invalid_pins_before_configuration() {
         &format!("evaluator publisher-key KEY --namespace vigilo contain-compromise --reason issue --version {EVALUATOR}@v1:bad"),
     ]).await;
 }
+
+#[tokio::test]
+async fn transfer_operands_reach_deployment_preflight() {
+    check_preflight(
+        &[],
+        &[
+            "run lock --profile {} --output locked.yaml",
+            "run lock --profile-file input.json --output locked.json",
+            "evaluator export --profile {} --to-dir bundle",
+            "evaluator export --profile-file input.json --to-dir bundle --include-cases",
+            &format!("evaluator export --case-source {EVALUATOR}@v1:{KEY} --include-cases --to-dir bundle"),
+            &format!("evaluator export --profile-file input.json --case-source {EVALUATOR}@v1:{KEY} --include-cases --to-dir bundle"),
+            &format!("evaluator import --from-dir bundle --expected-digest {KEY}"),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn transfer_rejects_ambiguous_inputs_before_deployment() {
+    let import = "evaluator import --from-dir bundle --expected-digest";
+    check_preflight(
+        &[
+            "run lock --output lock",
+            "run lock --profile {}",
+            "run lock --profile {} --profile-file input.json --output lock",
+            "run lock --profile {} --output lock --output other",
+            "run ID lock --profile {} --output lock",
+            "evaluator export --to-dir bundle",
+            "evaluator export --profile {}",
+            "evaluator export --profile-file input.json --profile {} --to-dir bundle",
+            "evaluator E export --profile {} --to-dir bundle",
+            "evaluator export --case-source E --include-cases --to-dir bundle",
+            &format!("evaluator export --case-source {EVALUATOR}@v1:{KEY} --to-dir bundle"),
+            &format!(
+                "evaluator export --case-source {EVALUATOR}@v1:bad --include-cases --to-dir bundle"
+            ),
+            "evaluator import --from-dir bundle",
+            &format!("evaluator import --expected-digest {KEY}"),
+            &format!("{import} {}", &KEY[..63]),
+            &format!("{import} {KEY}a"),
+            &format!("{import} {}", KEY.to_uppercase()),
+            &format!("{import} v1:{KEY}"),
+            &format!("{import} {KEY} --expected-digest {KEY}"),
+            &format!("{import} {KEY} --namespace other"),
+            &format!("{import} {KEY} --trust-bundle"),
+        ],
+        &[],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn transfer_help_exposes_canonical_inputs() {
+    let fixture = Fixture::new();
+    let mut failures = Vec::new();
+    for (command, flags) in [
+        (
+            "run lock",
+            &["--profile ", "--profile-file", "--output "][..],
+        ),
+        (
+            "evaluator export",
+            &[
+                "--profile ",
+                "--profile-file",
+                "--to-dir",
+                "--include-cases",
+                "--case-source",
+            ],
+        ),
+        ("evaluator import", &["--from-dir", "--expected-digest"]),
+    ] {
+        for line in [
+            format!("{command} -h"),
+            format!("{command} --help"),
+            command.replacen(' ', " help ", 1),
+        ] {
+            let output = fixture.run(&line).await;
+            let help = String::from_utf8_lossy(&output.stdout);
+            if !output.status.success()
+                || !help.contains(&format!("Usage: vigilo {command} "))
+                || !flags.iter().all(|flag| help.contains(flag))
+            {
+                failures.push(line);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "missing help: {failures:?}");
+}

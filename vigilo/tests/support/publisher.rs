@@ -83,6 +83,13 @@ impl Signer {
     }
 
     fn sign_digest(&self, id: &EvaluatorId, digest: &[u8; 32]) -> Result<PublisherSignature> {
+        Ok(PublisherSignature::new(
+            &self.id,
+            &self.detached(id, digest)?,
+        )?)
+    }
+
+    pub fn detached(&self, id: &EvaluatorId, digest: &[u8; 32]) -> Result<Vec<u8>> {
         let mut signature = [0; 4627];
         let length = self
             .key
@@ -91,6 +98,6 @@ impl Signer {
                 &mut signature,
             )
             .map_err(|_| anyhow::anyhow!("fixture signing failed"))?;
-        Ok(PublisherSignature::new(&self.id, &signature[..length])?)
+        Ok(signature[..length].to_vec())
     }
 }
