@@ -11,9 +11,11 @@ def summarize(path):
     project = (path / 'cleanup.ok').read_text().strip()
     inputs = json.loads((path / 'inputs.json').read_text())
     rounds = inputs['rounds']
-    memory = inputs.get('mode') == 'memory'
+    memory = inputs.get('mode') in ('memory', 'offline-memory')
     samples = [json.loads(line) for line in (path / 'samples.jsonl').read_text().splitlines()]
     phases = ('publish', 'retry', 'import', 'warm', 'plan', 'plan-retry', 'execute')
+    if inputs.get('mode', '').startswith('offline'):
+        phases = ('offline', 'offline-retry')
     shapes = ('repeated', 'distinct')
     expected = Counter((i, s, p) for i in range(1, rounds + 1) for s in shapes for p in phases)
     if project != 'vigilo-' + path.name.lower() or expected != Counter(

@@ -134,7 +134,7 @@ def invoke(port, args, barrier=None, reject=False):
         if barrier:
             barrier.wait(30)
         start = time.monotonic_ns()
-        probe = MODE == 'memory' and barrier is not None
+        probe = MODE in ('memory', 'offline-memory') and barrier is not None
         prefix = [sys.executable, '-S', '-c', MEMORY_PROBE] if probe else []
         with subprocess.Popen([*prefix, BINARY, '-q', *args], env=env, stdout=log,
                               stderr=log, start_new_session=probe) as child:
@@ -162,7 +162,11 @@ def invoke(port, args, barrier=None, reject=False):
             require(len(value) == 2 and value[0] == 'rss_kib', 'missing RSS')
             peak = int(value[1])
             require(peak > 12 * 1024, 'inconclusive RSS')
-        return dict(start=start, end=end, rss_kib=peak)
+        job = dict(start=start, end=end, rss_kib=peak)
+        if args[:2] in (['evaluator', 'import'], ['evaluator', 'export']):
+            report = output.rsplit('rss_kib ', 1)[0] if probe else output
+            job['receipt'] = json.loads(report)['data']
+        return job
 
 
 def wave(port, phase, operations):
@@ -176,9 +180,14 @@ def wave(port, phase, operations):
     with LOCK:
         counts = dict(OBJECTS)
     require(all(int(k) < 300 or k in ('404', '412') for k in counts if k.isdigit()), counts)
-    if phase in ('publish', 'import'):
+    if phase in ('offline', 'offline-retry'):
+        unique = len({args[-1] for args in operations}) if phase == 'offline' else 0
+        expected = Counter({(1, 0): unique, (0, 1): CLIENTS - unique})
+        require(Counter((j['receipt']['installed'], j['receipt']['reused']) for j in jobs) == expected,
+                'wrong offline install/reuse counts')
+    if phase in ('publish', 'import', 'offline'):
         require(counts.get('PUT', 0) > 0, counts)
-    if phase in ('retry', 'warm'):
+    if phase in ('retry', 'warm', 'offline-retry'):
         require(not counts, ('unexpected storage traffic on verified replay', phase, counts))
     totals = sql(port, """SELECT json_build_object('calls',sum(calls),'rows',sum(rows),
         'registry',coalesce(sum(calls) FILTER (WHERE query ~* 'evaluator_package_releases|evaluator_publisher_keys|vigilo_lock_evaluator_publisher_key'),0),
@@ -287,11 +296,12 @@ def fresh_database(port):
         sql(port, f'DROP DATABASE {name}')
 
 
-def setup_pair(source, target):
-    def setup(db):
-        sql(db, 'CREATE EXTENSION pg_stat_statements')
-        invoke(db, ['setup', '--skip-evaluators'])
+def setup(db):
+    sql(db, 'CREATE EXTENSION pg_stat_statements')
+    invoke(db, ['setup', '--skip-evaluators'])
 
+
+def setup_pair(source, target):
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(setup, (source, target)))
 
@@ -386,9 +396,11 @@ def runtime(block, shape, indices, url, ids):
         rows = sql(SOURCE, f"""SELECT execution_plan->'evaluators' FROM run_plans
                      WHERE status='ready' AND run_id IN ({selected})""").splitlines()
         require(len(rows) == CLIENTS, 'missing run plan')
-        expected = sorted((ref('vigilo', i), ids[VERSION + str(i)], FIXTURES[i]['artifact_blake3']) for i in set(indices))
+        expected = sorted((ref('vigilo', i), ids[VERSION + str(i)], FIXTURES[i]['artifact_blake3'],
+                           FIXTURES[i]['publication_id']) for i in set(indices))
         for row in rows:
-            actual = sorted((e['evaluator_ref'], e['evaluator_id'], e['content_hash']) for e in json.loads(row))
+            actual = sorted((e['evaluator_ref'], e['evaluator_id'], e['content_hash'], e['publication_id'])
+                            for e in json.loads(row))
             require(actual == expected, ('wrong attribution', actual))
     verify_plans()
     replay = wave(SOURCE, 'plan-retry', create)
@@ -399,22 +411,69 @@ def runtime(block, shape, indices, url, ids):
     workers = wave(SOURCE, 'execute', [['worker', 'once']] * CLIENTS)
     require(AGENT_CALLS - before == CLIENTS * CASES, ('wrong agent call count', AGENT_CALLS - before))
     rows = sql(SOURCE, f"""SELECT run_id,execution_id,binding_id,evaluator_id,evaluator_ref,evaluator_version,
-                raw_ordinal,judgment,normalized_score,outcome,error_code,error_message FROM evaluator_results
+                publication_id,raw_ordinal,judgment,normalized_score,outcome,error_code,error_message FROM evaluator_results
                 WHERE run_id IN ({selected})""").splitlines()
     actual = Counter()
     for row in rows:
-        run, case, binding, eid, reference, version, label, state, score, outcome, code, message = row.split("|", 11)
+        run, case, binding, eid, reference, version, pin, label, state, score, outcome, code, message = row.split("|", 12)
         require(outcome == "completed" and score, row)
         k = int(binding.split('-')[-1])
         i = indices[k]
         require((binding, eid, reference, version, label, state, float(score)) ==
                 (f'sentiment-{k:02}', ids[VERSION + str(i)], ref('vigilo', i), VERSION + str(i), 'positive', 'passed', 1.0), row)
+        require(pin == FIXTURES[i]['publication_id'] and not code and not message, row)
         actual[run, case, k] += 1
     cases = sql(SOURCE, f"SELECT run_id,id FROM executions WHERE run_id IN ({selected}) AND status='completed'").splitlines()
     require(Counter(x.split('|')[0] for x in cases) == Counter({r: CASES for r in runs}), 'incomplete executions')
     require(actual == Counter((*x.split('|'), k) for x in cases for k in range(len(indices))), 'result set differs')
     require(sql(SOURCE, f"SELECT count(*) FROM run_chunks WHERE run_id IN ({selected}) AND status='completed'") == str(CLIENTS), 'chunks')
+    manifests = sql(SOURCE, f"""SELECT run_id,id,evaluator_manifest FROM executions
+                      WHERE run_id IN ({selected})""").splitlines()
+    expected = sorted((f'sentiment-{k:02}', ref('vigilo', i), FIXTURES[i]['publication_id'])
+                      for k, i in enumerate(indices))
+    require(len(manifests) == len(cases), 'missing execution manifest')
+    for row in manifests:
+        run, execution, data = row.split('|', 2)
+        require(f'{run}|{execution}' in cases and
+                sorted((b['id'], b['ref'], b['publication_id']) for b in json.loads(data)) == expected,
+                'execution manifest attribution differs')
     return [plans, replay, workers]
+
+
+def check_selectors(port):
+    # A bare release exists. Invalid pins must never resolve through that release.
+    pin = FIXTURES[0]['publication_id']
+    for selector, reject in [(ref('vigilo', 0) + '@' + pin, False),
+                             (ref('vigilo', 0) + '@v1:' + '0' * 64, True),
+                             (ref('vigilo', 1) + '@' + pin, True)]:
+        invoke(port, ['evaluator', selector, 'show'], reject=reject)
+
+
+def export_packages(url):
+    # One signed publication per command preserves the four-client workload.
+    commands = []
+    for i, info in enumerate(FIXTURES):
+        locked = profile([i], url)
+        binding = locked['case_groups'][0]['evaluators'][0]
+        binding['ref'] += '@' + info['publication_id']
+        path = OUT / f'export-{i}'
+        job = invoke(SOURCE, ['evaluator', 'export', '--profile', json.dumps(locked), '--to-dir', path])
+        checksum = digest((path / 'inventory.json').read_bytes())
+        require(job['receipt'] == {'digest': checksum}, 'incorrect export receipt')
+        require((path / '000/package.tar.gz').read_bytes() == (FIXTURE / f'{i}.tar.gz').read_bytes(),
+                'export changed signed archive')
+        commands.append(['evaluator', 'import', '--from-dir', path, '--expected-digest', checksum])
+    return commands
+
+
+def offline_wave(target, indices, commands):
+    register(target, 'vigilo')
+    args = [commands[i] for i in indices]
+    first = wave(target, 'offline', args)
+    ids = verify_release(target, 'vigilo', indices, FIXTURES, KEY)
+    replay = wave(target, 'offline-retry', args)
+    require(ids == verify_release(target, 'vigilo', indices, FIXTURES, KEY), 'offline retry changed IDs')
+    return [first, replay]
 
 
 def campaign(url):
@@ -430,16 +489,27 @@ def campaign(url):
     invoke(SOURCE, bad, reject=True)
     require(sql(SOURCE, 'SELECT count(*) FROM evaluator_package_releases') == '0', 'wrong signature admitted')
     _, ids = publication(SOURCE, TARGET, list(range(CLIENTS)))
+    check_selectors(SOURCE)
     print('signed setup and negative control passed')
+    transfers = export_packages(url) if MODE.startswith('offline') else None
     shapes = [('repeated', [0] * CLIENTS), ('distinct', list(range(CLIENTS)))]
     for block in range(ROUNDS + 1):
         for shape, indices in shapes:
-            with fresh_database(SOURCE) as source, fresh_database(TARGET) as target:
-                setup_pair(source, target)
-                results, _ = publication(source, target, indices)
-                if MODE == 'qualify' and shape == 'repeated':
-                    qualify_ownership(source, target)
-            results.extend(runtime(block, shape, indices, url, ids))
+            if transfers:
+                with fresh_database(TARGET) as target:
+                    setup(target)
+                    results = offline_wave(target, indices, transfers)
+            else:
+                with fresh_database(SOURCE) as source, fresh_database(TARGET) as target:
+                    setup_pair(source, target)
+                    results, _ = publication(source, target, indices)
+                    if MODE == 'qualify' and shape == 'repeated':
+                        qualify_ownership(source, target)
+                results.extend(runtime(block, shape, indices, url, ids))
+            if not block:
+                with (OUT / 'preflight.jsonl').open('a') as report:
+                    for row in results:
+                        print(json.dumps(dict(block=block, shape=shape, **row)), file=report)
             print(block, shape, [(r['phase'], r['sql']['calls'], r['objects'].get('GET', 0)) for r in results])
             if block:
                 with (OUT / 'samples.jsonl').open('a') as report:
@@ -449,7 +519,7 @@ def campaign(url):
 
 
 if __name__ == '__main__':
-    require(MODE in ('timing', 'memory', 'qualify'), 'invalid mode')
+    require(MODE in ('timing', 'memory', 'qualify', 'offline', 'offline-memory'), 'invalid mode')
     require(ROUNDS == 0 if MODE == 'qualify' else 1 <= ROUNDS <= 25,
             'expected 0 rounds for qualification or 1..25 for measurement')
     command('b3sum', '--check', 'BLAKE3SUMS', cwd=FIXTURE)

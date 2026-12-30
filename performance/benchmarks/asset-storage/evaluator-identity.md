@@ -16,8 +16,15 @@ is a second PostgreSQL registry on the same local Ceph gateway.
   Each shape uses a fresh pair of databases initialized outside the measured
   waves and dropped afterward. Runtime uses a separate stable installation.
   Storage and OS caches can be warm.
-  This measures the available transfer path. It excludes offline import,
-  hosted discovery, transport of the archive to the client and key registration.
+  The historical phase names `import` and `warm` refer to second-registry
+  publication and its retry.
+- Offline import measures a separate command. Before timing, export one
+  pinned version per directory, verify each inventory receipt and compare
+  each signed archive byte for byte. Four clients then import with the
+  expected digest into one fresh destination with trust already configured.
+  Require one install and three reuses for repeated input, four installs
+  for distinct input and four reuses on retry. Discovery, file transport
+  to the client and key registration are outside these measurements.
 - Plan creates four runs with unique IDs against a reused eight-case dataset.
   Each profile binds four evaluators, using the original executable namespace.
   Plan retry repeats each request with the same ID and inputs. The first
@@ -39,7 +46,10 @@ retries must make zero object requests. Each ready plan
 must match its registry IDs and hashes before and after replay. Each completed
 execution must have exactly one positive, passing result with score 1 for
 every expected binding, evaluator ID, version and reference. The same checks
-apply to every measured wave. Any measured failure invalidates the campaign.
+apply to every measured wave. On the current build, compare publication IDs
+in plans, execution manifests and results with the independent archive IDs.
+Before timing, require a valid pinned lookup and reject an unknown ID and
+a mismatched version even when the bare reference resolves. Any measured failure invalidates the campaign.
 
 ## Reproduction
 
@@ -84,7 +94,17 @@ python3 scripts/testing/evaluator_identity_report.py "$RUN"
 python3 scripts/testing/evaluator_identity_report.py "$MEMORY_RUN"
 ```
 
-Retain inputs.json, images, cases.json, both profiles, samples.jsonl and
+For offline import, run both passes separately and use the same report
+command on each printed directory.
+
+```bash
+VIGILO_TEST_CEPH_IMAGE="$VIGILO_TEST_CEPH_IMAGE" \
+  bash scripts/testing/evaluator-identity.sh target/release/vigilo "$FIXTURE" 25 offline
+VIGILO_TEST_CEPH_IMAGE="$VIGILO_TEST_CEPH_IMAGE" \
+  bash scripts/testing/evaluator-identity.sh target/release/vigilo "$FIXTURE" 4 offline-memory
+```
+
+Retain inputs.json, images, cases.json, profiles when present, preflight.jsonl, samples.jsonl and
 cleanup.ok under target/perf/runs. Compare the fixture manifest and service
 image IDs before comparing builds. Loopback ports and local UUIDs vary.
 
@@ -269,3 +289,128 @@ Both retry paths made zero object requests. Fresh counts depend on how many
 clients begin writing before a winner is visible. A separate preflight with
 sequential database setup observed 21 calls for repeated import. These
 correctness runs establish neither a timing comparison nor a query budget.
+
+## Matched local comparison
+
+The Linux laptop ran the archived release binary from `6d7013f` and a release
+build from `cba0b0a2`. Both used the original four signed archives, key,
+dataset, profiles (except the loopback URL) and service image IDs. Rerun the
+older binary on fresh databases for a direct comparison. The historical
+namespace measurements above use a different workload.
+
+Each binary had an isolated local Compose project. To reduce setup time,
+a local driver cloned an empty migrated database per shape from a separate
+template on each PostgreSQL server. The two servers had different registry
+UUIDs. Each clone reused its own server's UUID and started with zero releases.
+The standalone commands above run setup per database. The driver used the
+original verification contract on the older binary and checked the new
+identity fields on the current build. Runtime installations stayed warm.
+The builds took turns without overlap, reversing build and shape order
+after each block. One preflight block per build preceded 25 measured blocks.
+Peak RSS came from four additional blocks per build.
+
+Each row contains 100 invocations per build. Values run from baseline to
+current. Positive wave changes mean longer elapsed time. Intervals are the
+2.5th and 97.5th percentiles of 10,000 paired bootstrap resamples of whole
+blocks (seed 63079), using the ratio of mean wave durations. The last column
+is a sensitivity check on blocks 15–25, where both builds averaged below
+50% host CPU busy time in five-second samples. A brief CPU sampling gap
+during the earlier busy period affected no benchmark records. All 25 pairs
+remain in the primary comparison.
+
+| Operation | Versions | CLI/s | p50 ms | p95 ms | p99 ms | Wave change | 95% interval | Lower load |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| publish | repeated | 6.41 → 6.81 | 526.18 → 509.58 | 1228.99 → 1137.76 | 1363.33 → 1222.44 | -5.95% | -19.64% to +8.74% | -6.83% |
+| publish | distinct | 6.48 → 5.88 | 480.34 → 477.49 | 1210.89 → 1382.3 | 1661.21 → 1597.96 | +10.36% | -10.11% to +36.43% | -20.52% |
+| retry | repeated | 17.5 → 17.24 | 152.14 → 156.78 | 582.96 → 587.16 | 736.68 → 613.73 | +1.5% | -17.21% to +19.05% | -1.53% |
+| retry | distinct | 17.67 → 17.11 | 160.71 → 162.98 | 545.29 → 685.58 | 745.28 → 759.96 | +3.24% | -22.73% to +36.15% | -1.36% |
+| second publish | repeated | 8.95 → 8.65 | 337.26 → 360.71 | 1043.17 → 1030.8 | 1232.9 → 1135.24 | +3.48% | -12.95% to +17.3% | +4.09% |
+| second publish | distinct | 8.89 → 7.92 | 357.89 → 338.82 | 962.56 → 1223.13 | 1339.24 → 1816.53 | +12.22% | -13.99% to +41.6% | +1.23% |
+| second retry | repeated | 18.48 → 17.9 | 150.2 → 157.62 | 495.93 → 512.7 | 580.38 → 565.82 | +3.21% | -13.54% to +17.94% | +4.36% |
+| second retry | distinct | 18.57 → 17.48 | 150.61 → 153.78 | 481.63 → 645.63 | 824.61 → 751.99 | +6.22% | -24.46% to +46.74% | +0.91% |
+| plan | repeated | 5.57 → 5.81 | 577.82 → 557.15 | 1344.4 → 1395.52 | 1729.73 → 1476.66 | -4.23% | -18.07% to +7.64% | -1.56% |
+| plan | distinct | 6.03 → 5.2 | 562.27 → 564.26 | 1215.06 → 1526.04 | 1379.85 → 1618.76 | +15.98% | -1.53% to +39.29% | -0.14% |
+| plan retry | repeated | 49.2 → 54.46 | 55.35 → 51.12 | 175.24 → 185.52 | 277.8 → 194.23 | -9.65% | -31.25% to +10.71% | -14.79% |
+| plan retry | distinct | 53.57 → 48.79 | 50.35 → 53.33 | 197.33 → 203.29 | 276.23 → 215.52 | +9.79% | -18.7% to +54.51% | +8.28% |
+| execute | repeated | 1.74 → 1.79 | 1785.54 → 1793.26 | 4440.23 → 4115.62 | 6136.83 → 4482.18 | -3.12% | -17.87% to +10.49% | +0.92% |
+| execute | distinct | 1.45 → 1.41 | 2110.83 → 2253.06 | 6727.64 → 6354.63 | 7254.49 → 6809.93 | +2.57% | -11.27% to +15.94% | -3.75% |
+
+Host load approached saturation in several early blocks. Every full-sample
+interval includes zero. Distinct planning had the largest increase in mean
+duration, but its p50 moved by only 1.99 ms and the difference in wave time
+disappeared under lighter load. The subset is exploratory. Repeat on an
+idle host before assigning latency changes to the implementation.
+
+### Resource costs
+
+Counts and body bytes cover one four-client wave. A single value means
+both builds matched. Ranges follow means. Peak memory is per process.
+
+| Operation | Versions | Peak MiB | SQL | Requests | Bytes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| publish | repeated | 59.25 → 56.66 | 33 → 34 | 42 | 1885287 → 1886727 |
+| publish | distinct | 58.29 → 57.27 | 36 → 40 | 48 | 1889778 → 1891218 |
+| retry | repeated | 55.98 → 54.89 | 8 | 0 | 0 |
+| retry | distinct | 55.86 → 54.16 | 8 | 0 | 0 |
+| second publish | repeated | 58.55 → 57.02 | 33 → 34 | 42 | 1885287 → 1886727 |
+| second publish | distinct | 58.51 → 56.25 | 36 → 40 | 48 | 1889778 → 1891218 |
+| second retry | repeated | 55.04 → 54.25 | 8 | 0 | 0 |
+| second retry | distinct | 55.21 → 54.14 | 8 | 0 | 0 |
+| plan | repeated | 27.14 → 25.13 | 785.04 (784–792) → 784.72 (784–792) | 88 | 156620 → 158804 |
+| plan | distinct | 26.88 → 25.18 | 784.4 (784–792) → 784.88 (784–790) | 88 | 197804 → 203120 |
+| plan retry | repeated | 25.59 → 23.45 | 68 | 12 | 33376 → 34104 |
+| plan retry | distinct | 25.61 → 23.61 | 68 | 12 | 47104 → 48876 |
+| execute | repeated | 63.39 → 62.84 | 392.4 (391–397) → 392.24 (391–395) | 40 | 744560 → 745288 |
+| execute | distinct | 83.41 → 77.78 | 392.4 (392–395) → 392.8 (392–398) | 52 | 2728588 → 2730360 |
+
+The first measured block's statement trace attributes one extra SQL call
+per installed version to the deferred `vigilo_check_release_reference`
+trigger. It checks the evaluator UUID and reference together inside the
+database. The client sends no additional query. Replays made eight SQL
+calls and zero object requests in both registries. Setup queries for each
+connection account for variation in the sampled planning and execution
+traces. Workers issued zero measured registry lookups.
+
+Object request counts held steady. Publication transferred 1,440 additional
+body bytes per wave. Frozen bindings and publication IDs add 182 bytes per
+repeated plan and 443 per distinct plan. The four plans cross the object
+boundary three times during creation and once during retry or execution.
+The additional traffic during execution was 728 and 1,772 bytes per wave.
+
+The baseline encountered a cold staging ownership conflict in preflight
+and replayed the same run IDs. The current build staged one Wasm object
+in the repeated wave and three more in the distinct wave without a retry.
+Neither build wrote staged Wasm during measurement. All 6,400 measured
+results per build passed the corresponding attribution and score checks.
+
+### Offline import
+
+The older binary lacks this command. These are standalone measurements
+with 25 timing blocks and four separate memory blocks on the current build.
+
+| Operation | Versions | CLI/s | p50 ms | p95 ms | p99 ms | MiB | SQL | Requests | Bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| offline | repeated | 8.18 | 435.17 | 619.24 | 668.47 | 65.95 | 46 | 42 | 1886727 |
+| offline | distinct | 8.15 | 459.52 | 571.12 | 648.54 | 65.83 | 52 | 48 | 1891218 |
+| offline retry | repeated | 14.44 | 267.87 | 287.86 | 296.49 | 63.56 | 24 | 0 | 0 |
+| offline retry | distinct | 14.12 | 271.06 | 298.58 | 320.79 | 64.68 | 24 | 0 | 0 |
+
+Each offline retry verified the receipt and preserved the installed release.
+Every measured campaign passed database cleanup and removal checks for
+project containers, networks and volumes. The original timing supervisor exited while the
+two runners continued. Both completed all blocks and database checks.
+A replacement supervisor verified the sample counts, removed both projects
+and checked their resource labels before generating reports.
+
+The current release executable had BLAKE3-256 digest
+`35b9c1b7c414921432053891e8ebf5c72eaf55e5f52542d5912b3af4da546f68`.
+The sample digests below identify the locally archived JSON Lines files.
+
+| Pass | Build | BLAKE3-256 |
+| --- | --- | --- |
+| timing | baseline | `1f6e6464147f97d77ddf1ac73b2115694eed75fcc7f61528b8c41ec59f3ca248` |
+| timing | current | `98c2846125a84a04f99bf9c8c28c90ae3eb61dc670691282236c03e98a471afc` |
+| memory | baseline | `e97d148f1597df86def418f38dd34377a0d7c8f3279f9cdca7ccca66e218470c` |
+| memory | current | `cf18231539d1e078dcca9e669e8f282d5aa8164318babe3d982fc90736056180` |
+| offline | current | `6ce9713d5fd17cd76a9f9267b27cbef1f300c585f8d029feba13afe14b069d41` |
+| offline-memory | current | `2caac170fd2cc6936670592d31352b919844fa6c81595d6292155faf69a7964f` |
