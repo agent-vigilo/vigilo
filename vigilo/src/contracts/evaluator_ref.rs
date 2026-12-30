@@ -7,6 +7,69 @@
 
 use anyhow::Context as _;
 
+use super::evaluator_publication::PublicationId;
+
+/// An authored lookup. The namespace is a hint only when an exact pin is present.
+/// Signing and guest identity always use the registry's bare reference.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct EvaluatorSelector {
+    reference: String,
+    pin: Option<PublicationId>,
+}
+
+impl EvaluatorSelector {
+    pub fn parse(value: &str) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            value.len() <= MAX_REFERENCE_BYTES + 68,
+            "evaluator selector exceeds limit"
+        );
+        let (reference, pin) = match value.split_once('@') {
+            Some((reference, pin)) => (reference, Some(pin.parse()?)),
+            None => (value, None),
+        };
+        validate_reference(reference)?;
+        Ok(Self {
+            reference: reference.into(),
+            pin,
+        })
+    }
+
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+    pub fn publication_id(&self) -> Option<PublicationId> {
+        self.pin
+    }
+    pub(crate) fn matches(&self, signed: &str) -> bool {
+        self.reference == signed
+            || (self.pin.is_some()
+                && self.reference.split_once('/').map(|(_, package)| package)
+                    == signed.split_once('/').map(|(_, package)| package))
+    }
+}
+
+impl std::fmt::Display for EvaluatorSelector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reference)?;
+        if let Some(pin) = self.pin {
+            write!(f, "@{pin}")?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn authored<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = <String as serde::Deserialize>::deserialize(d)?;
+    EvaluatorSelector::parse(&text).map_err(serde::de::Error::custom)?;
+    Ok(text)
+}
+
+pub(crate) fn signed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = <String as serde::Deserialize>::deserialize(d)?;
+    validate_reference(&text).map_err(serde::de::Error::custom)?;
+    Ok(text)
+}
+
 pub(crate) const MAX_REFERENCE_BYTES: usize = 4096;
 
 pub(crate) fn valid_namespace(value: &str) -> bool {

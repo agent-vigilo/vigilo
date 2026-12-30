@@ -81,6 +81,12 @@ trusted construction; they own publisher authorization. Immutable identifiers us
 registry address; shared consumption references the same version and digest
 without copying or relabelling its bytes.
 
+`EvaluatorSelector::parse` validates a bare address or an inline publication pin.
+`resolve_selectors` returns authorized signed addresses in input order from a
+single caller-scoped batch. [Selection rules](../../../configuration/run-profile.mdx#evaluator-selectors)
+apply to both run profiles and registry item commands. Operations enforce
+access on the selected target.
+
 `inspect` returns metadata without Wasm. `search` returns a bounded page ordered
 by name ascending and version descending in ASCII byte order. Version text
 sorts lexically, so `1.0.9` precedes `1.0.10`.

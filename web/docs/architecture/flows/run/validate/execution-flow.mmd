@@ -22,7 +22,7 @@ sequenceDiagram
     alt Invalid input or uncovered gate
         Vigilo-->>User: Bounded validation error
     else Valid coverage
-        Vigilo->>ControlDB: Resolve distinct evaluator references and HTTP policies in batches
+        Vigilo->>ControlDB: Resolve visible selectors in one batch, then fetch HTTP policies by unique UUID
         ControlDB-->>Vigilo: Registry metadata and policy rules
         alt All evaluators runnable
             Vigilo-->>User: Supplied dataset ID, sources, readiness and counts

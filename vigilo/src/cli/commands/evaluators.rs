@@ -33,7 +33,11 @@ use super::{
 use crate::{
     context::Context,
     models::evaluator::EvaluatorState,
-    operations::evaluators::EvaluatorId,
+    operations::evaluators::{
+        EvaluatorClient,
+        EvaluatorId,
+        EvaluatorSelector,
+    },
 };
 
 mod cleanup;
@@ -251,10 +255,13 @@ pub(crate) enum SubCommand {
 #[async_trait]
 impl Executable for Command {
     async fn exec(self, context: Context) -> anyhow::Result<()> {
-        let selected = || {
-            self.release
-                .ok_or_else(|| anyhow::anyhow!("missing evaluator ID"))
+        let release = if let Some(selector) = self.release {
+            let client = EvaluatorClient::operator(context.clone(), DEFAULT_NAMESPACE).await?;
+            client.resolve_selectors(&[selector]).await?.pop()
+        } else {
+            None
         };
+        let selected = || release.ok_or_else(|| anyhow::anyhow!("missing evaluator ID"));
         match self.command {
             SubCommand::Local(_) => {
                 anyhow::bail!("local evaluator cannot use a deployment context")
@@ -448,8 +455,8 @@ async fn list(context: Context) -> anyhow::Result<()> {
 /// Arguments for `vigilo evaluator`.
 pub(crate) struct Command {
     /// Exact evaluator release for item operations
-    #[arg(value_name = "NAMESPACE/NAME:VERSION", value_parser=EvaluatorId::parse)]
-    pub release: Option<EvaluatorId>,
+    #[arg(value_name = "NAMESPACE/NAME:VERSION", value_parser=EvaluatorSelector::parse)]
+    pub release: Option<EvaluatorSelector>,
     #[command(subcommand)]
     pub command: SubCommand,
 }

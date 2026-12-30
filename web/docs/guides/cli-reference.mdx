@@ -31,7 +31,10 @@ as in `vigilo -q help evaluator dev`.
 ## Command tree
 
 Uppercase names stand for values you supply. `EVALUATOR_ID` is an exact
-`namespace/name:version`. Run, upload and rebalance operation IDs are UUIDs.
+`namespace/name:version`. Registry item commands and targeted publisher
+containment also accept [pinned selectors](../configuration/run-profile.mdx#evaluator-selectors).
+The selected release must be writable for mutations. Signing always uses the
+bare identifier. Run, upload and rebalance operation IDs are UUIDs.
 Use a shard number from 0 through 127. Each line below starts after `vigilo`.
 The tree shows the command paths and key operands. Some commands require
 additional flags or settings in `System.toml`.

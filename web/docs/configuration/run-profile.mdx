@@ -570,6 +570,31 @@ Selection behavior:
 - If a dataset case omits `case_group`, Vigilo evaluates `applies_to`: `task_type` must match, `tags_any` requires at least one matching tag when present, and `tags_all` requires every listed tag.
 - An unknown explicit `case_group` is an error; it does not fall back to automatic matching.
 
+### Evaluator selectors
+
+Use `<namespace>/<name>:<version>` to select the visible signed release at
+that address. To require a particular publication, append `@v1:` and the
+64 lowercase hexadecimal digits from its publication ID. For example,
+if `$publication_id` includes the `v1:` prefix, use
+`vigilo evaluator "acme/judge:1.2.3@$publication_id" show` to check the selection.
+
+A pin selects only that publication. Its name and exact SemVer, including
+build metadata, must match. A different namespace produces a warning after
+the caller can see both the release and its catalog entry. The original
+signed reference determines the expected guest identity. Missing, hidden
+or mismatched pins fail without a name lookup. A pin grants no access.
+
+The bare reference can occupy up to 4,096 bytes. Namespaces allow 1–128
+ASCII letters, digits, dots, underscores or hyphens. Names allow ASCII
+letters, digits, underscores and hyphens. Preserve case and omit whitespace.
+A profile can select up to 256 distinct selectors. Put the pin inside
+`ref`. Unknown binding fields, including a separate `publication_id`, are
+rejected. The evaluator owns the contents of `config`.
+
+Bindings with separate IDs keep their own configuration and scoring rules
+even when they select the same publication. The plan freezes one dependency
+per selected release. Replay uses the stored dependency and original profile.
+
 ### `evaluators[]`
 
 ```yaml
@@ -591,7 +616,7 @@ evaluators:
 ```
 
 - `id` (string): stable binding identifier using ASCII letters, numbers, `.`, `_`, or `-`. It is the invocation idempotency key and permits the same evaluator artifact to be bound more than once with different policy or config.
-- `ref` (string): fully qualified evaluator identifier `<namespace>/<name>:<version>`.
+- `ref` (string) selects an exact [evaluator release](#evaluator-selectors).
 - `required` (bool, default `true`): requires this binding to complete with a valid measurement. `false` declares a diagnostic-only binding and requires `blocking: false` with `weight: 0.0`.
 - `dimension` (string): profile-owned aggregation bucket.
 - `blocking` (bool): makes a host-derived failed judgment a hard blocking result.

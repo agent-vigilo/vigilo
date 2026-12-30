@@ -255,6 +255,39 @@ def run():
     summary(samples)
 
 
+def selector_plans(out):
+    """Check the production SQL on mixed requests and both row policies."""
+    source = Path('vigilo/src/db/tables/evaluators.rs').read_text()
+    sql = source.split('fn select_releases', 1)[1].split('r#"', 1)[1].split('"#', 1)[0]
+    # Read by field name as SQLx does, projecting the independent fixture's column order.
+    query(f"""PREPARE scoped_selectors AS SELECT namespace,name,version,id,state,
+        interface_name,interface_version,wit_world,content_hash,wasm_size_bytes,abi_contract_hash,
+        abi_adapter,runtime,runtime_version,runtime_fingerprint,publication_id,ordinal FROM ({sql}) t""")
+    plans = {}
+    for role in ('reader', 'limited'):
+        query('SET ROLE ' + role)
+        for shape, n, specs in cases():
+            _, args, expected, policy_args, policies = next(s for s in specs if s[0] == 'tuple_ref')
+            namespaces, names, versions, pins = [column[1:-1].split(',') for column in args]
+            references = array(f'{ns}/{name}:{v}' for ns, name, v in zip(namespaces, names, versions))
+            params = [references, array(pins)]
+            wanted = sorted(expected, key=lambda r: int(r[-1]))
+            actual = request('scoped_selectors', params)[1]
+            require(actual == wanted, (role, shape, n))
+            require([array(sorted({row[3] for row in actual}))] == policy_args, 'selected UUID set')
+            require(request('policy', policy_args)[1] == policies, 'policy snapshot')
+            plans[f'{role}-{shape}-{n}'] = explain('scoped_selectors', params)
+        if role == 'limited':
+            for i in (257, 258):
+                ns, name, version = rows[i][:3]
+                for pin in ('NULL', rows[i][-1]):
+                    require(not request('scoped_selectors', [array([f'{ns}/{name}:{version}']),
+                                                            array([pin])])[1], 'hidden release')
+        query('RESET ROLE')
+    (out / 'selectors.json').write_text(json.dumps(plans))
+    print('verified scoped selector batches', len(plans))
+
+
 def catalog_pages(out):
     """Check production seeks against full-value ordering after the timed fixture."""
     directory = Path('vigilo/src/operations/evaluators')
@@ -306,6 +339,7 @@ if __name__ == '__main__':
         query("SET statement_timeout='5s'")
         run()
         evaluator_indexes.probe(out, rounds, hashes, summary)
+        selector_plans(out)
         catalog_pages(out)
     finally:
         pq.finish(pq.db)

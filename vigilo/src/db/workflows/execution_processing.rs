@@ -361,7 +361,13 @@ pub(crate) fn build_pinned_evaluator_catalog(
     resolved: Vec<ResolvedEvaluator>,
 ) -> anyhow::Result<RunEvaluatorCatalog> {
     let mut catalog = BTreeMap::new();
+    let mut pins = std::collections::HashSet::new();
+    let mut releases = std::collections::HashSet::new();
     for evaluator in resolved {
+        anyhow::ensure!(
+            pins.insert(evaluator.publication_id) && releases.insert(evaluator.evaluator_id),
+            "run execution plan repeats a publication or local release"
+        );
         crate::evaluator_abi::resolve_identity(&evaluator.abi)?;
         let identity = parse_fully_qualified_evaluator(&evaluator.evaluator_ref)?;
         let entry = RunEvaluatorCatalogEntry {
@@ -598,6 +604,44 @@ fn processed_terminal_failure_without_worker_lease(
             response_evidence: None,
         },
     }
+}
+
+/// Bind the immutable authored selectors to the frozen signed catalog.
+/// Never consult the current namespace mapping during replay.
+pub(crate) fn bind_profile_catalog(
+    profile: &RunProfile,
+    frozen: &[ResolvedEvaluator],
+    catalog: RunEvaluatorCatalog,
+) -> anyhow::Result<RunEvaluatorCatalog> {
+    let pins = frozen
+        .iter()
+        .map(|e| (e.publication_id, e.evaluator_ref.as_str()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut bound = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    for authored in evaluator_refs_from_profile(profile)? {
+        let selector = crate::contracts::evaluator_ref::EvaluatorSelector::parse(&authored)?;
+        let signed = match selector.publication_id() {
+            None => selector.reference(),
+            Some(pin) => *pins
+                .get(&pin)
+                .ok_or_else(|| anyhow::anyhow!("missing frozen evaluator publication"))?,
+        };
+        anyhow::ensure!(
+            selector.matches(signed),
+            "profile selector disagrees with frozen evaluator"
+        );
+        let entry = catalog
+            .get(signed)
+            .ok_or_else(|| anyhow::anyhow!("missing frozen evaluator"))?;
+        used.insert(entry.evaluator_id);
+        bound.insert(authored, entry.clone());
+    }
+    anyhow::ensure!(
+        used.len() == catalog.len(),
+        "execution plan does not match profile evaluators"
+    );
+    Ok(bound)
 }
 
 /// Extracts unique evaluator refs from a run profile.
@@ -1162,7 +1206,7 @@ async fn evaluate_case_execution(
                             let serialized_output = serde_json::to_value(&evaluator_output)?;
                             if let Some(reason) = evaluator_output_identity_error(
                                 &evaluator_output,
-                                &binding.evaluator_ref,
+                                &evaluator_entry.evaluator_ref,
                                 &evaluator_entry,
                             ) {
                                 let status = EvaluationStatus::Error;

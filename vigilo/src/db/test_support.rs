@@ -104,3 +104,18 @@ async fn mutate_fixture(
     tx.commit().await?;
     Ok(outcome)
 }
+
+/// Give a catalog fixture the signed release required by caller-scoped selection.
+pub(crate) async fn seed_test_release(pool: &PgPool, id: Uuid) {
+    let signer = crate::publisher_fixture::Signer::register(pool, "test")
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO evaluator_package_claims(attempt_id,published) VALUES ($1,true)")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO evaluator_package_releases(namespace,name,version,attempt_id,descriptor,publisher_key_id,publication_id)
+        SELECT namespace,name,version,id,jsonb_build_object('archive',jsonb_build_object('blake3',repeat('a',64))),$2,'v1:'||repeat('b',64) FROM evaluators WHERE id=$1")
+        .bind(id).bind(signer.key_id()).execute(pool).await.unwrap();
+}

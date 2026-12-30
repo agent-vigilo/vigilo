@@ -5,10 +5,7 @@
 //! published evaluator state, and case-to-group matching so failures are caught
 //! before chunks are dispatched.
 
-use std::collections::{
-    HashMap,
-    HashSet,
-};
+use std::collections::HashSet;
 
 use sqlx::PgPool;
 
@@ -16,10 +13,7 @@ use crate::{
     agent_client,
     contracts::{
         evaluator_abi::ResolvedEvaluator,
-        evaluator_ref::{
-            EvaluatorIdentity,
-            parse_fully_qualified_evaluator,
-        },
+        evaluator_ref::EvaluatorSelector,
         normalization,
         run::{
             DatasetCase,
@@ -142,82 +136,39 @@ async fn resolve_profile<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
 ) -> anyhow::Result<Vec<ResolvedEvaluator>> {
     let mut seen = HashSet::new();
     let mut resolved_evaluators = Vec::new();
-    let mut parsed_refs: Vec<(&str, String, EvaluatorIdentity)> = Vec::new();
+    let mut selectors = Vec::new();
     let mut issues = Issues(collect_static_profile_config_issues(profile));
-
     for group in &profile.case_groups {
         for binding in &group.evaluators {
-            if !seen.insert(&binding.evaluator_ref) {
-                continue;
+            if seen.insert(&binding.evaluator_ref) {
+                anyhow::ensure!(
+                    seen.len() <= crate::db::tables::evaluator_http_policies::MAX_EVALUATORS,
+                    "HTTP policy batch exceeds 256 evaluators"
+                );
+                selectors.push(EvaluatorSelector::parse(&binding.evaluator_ref)?);
             }
-
-            // The policy snapshot must fit in a single 256-evaluator batch.
-            anyhow::ensure!(
-                seen.len() <= crate::db::tables::evaluator_http_policies::MAX_EVALUATORS,
-                "HTTP policy batch exceeds 256 evaluators"
-            );
-            let identity = match parse_fully_qualified_evaluator(&binding.evaluator_ref) {
-                Ok(identity) => identity,
-                Err(err) => {
-                    issues.push(format!(
-                        "case_group '{}' uses invalid evaluator ref '{}': {}",
-                        group.id, binding.evaluator_ref, err
-                    ));
-                    continue;
-                }
-            };
-
-            parsed_refs.push((&group.id, binding.evaluator_ref.clone(), identity));
         }
     }
-
-    let identities = parsed_refs
-        .iter()
-        .map(|(_, _, identity)| {
-            (
-                identity.namespace.clone(),
-                identity.name.clone(),
-                identity.version.clone(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let fetched =
-        evaluators::select_evaluator_runtime_metadata_by_identities(db, &identities).await?;
-    let fetched_by_identity = fetched
-        .into_iter()
-        .map(|row| {
-            let key = (row.namespace.clone(), row.name.clone(), row.version.clone());
-            (key, row)
-        })
-        .collect::<HashMap<_, _>>();
-
-    for (group_id, evaluator_ref, identity) in parsed_refs {
-        let key = (
-            identity.namespace.clone(),
-            identity.name.clone(),
-            identity.version.clone(),
-        );
-
-        let Some(evaluator_record) = fetched_by_identity.get(&key) else {
-            issues.push(format!(
-                "case_group '{}' references unpublished evaluator '{}'; publish it before run create/test",
-                group_id, evaluator_ref
-            ));
+    let releases = evaluators::select_releases(db, &selectors).await?;
+    let mut selected = HashSet::new();
+    for release in releases {
+        if !selected.insert(release.metadata.id) {
             continue;
-        };
-
+        }
+        let evaluator_ref = release.reference();
+        let evaluator_record = release.metadata;
         if !is_runnable_state(&evaluator_record.state) {
             issues.push(format!(
-                "case_group '{}' references evaluator '{}' in non-runnable state '{:?}'",
-                group_id, evaluator_ref, evaluator_record.state
+                "evaluator '{}' in non-runnable state '{:?}'",
+                evaluator_ref, evaluator_record.state
             ));
             continue;
         }
 
         let Some((package, interface)) = evaluator_record.interface_name.rsplit_once('/') else {
             issues.push(format!(
-                "case_group '{}' references evaluator '{}' without a valid interface name",
-                group_id, evaluator_ref,
+                "evaluator '{}' without a valid interface name",
+                evaluator_ref,
             ));
             continue;
         };
@@ -230,8 +181,8 @@ async fn resolve_profile<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
             Ok(adapter) => adapter.identity().clone(),
             Err(err) => {
                 issues.push(format!(
-                    "case_group '{}' references evaluator '{}' with unsupported ABI: {}",
-                    group_id, evaluator_ref, err,
+                    "evaluator '{}' with unsupported ABI: {}",
+                    evaluator_ref, err,
                 ));
                 continue;
             }
@@ -240,8 +191,8 @@ async fn resolve_profile<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
             || abi.adapter != evaluator_record.abi_adapter
         {
             issues.push(format!(
-                "case_group '{}' references evaluator '{}' with an unverified ABI identity",
-                group_id, evaluator_ref,
+                "evaluator '{}' with an unverified ABI identity",
+                evaluator_ref,
             ));
             continue;
         }
@@ -250,6 +201,7 @@ async fn resolve_profile<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
             http_rules: vec![],
             evaluator_ref,
             evaluator_id: evaluator_record.id,
+            publication_id: release.publication_id.parse()?,
             content_hash: evaluator_record.content_hash.clone(),
             wasm_size_bytes: evaluator_record.wasm_size_bytes,
             abi,
@@ -819,6 +771,8 @@ mod tests {
         profile.case_groups[0]
             .evaluators
             .push(evaluator_binding("judge", "test/judge:1.0.0"));
+        assert!(super::resolve_evaluators(&db, &profile).await.is_err());
+        crate::db::test_support::seed_test_release(&db, id).await;
         let empty = super::resolve_evaluators(&db, &profile).await.unwrap();
         assert!(empty[0].http_rules.is_empty());
         sqlx::query("INSERT INTO evaluator_http_policies(evaluator_id,uri,method,action) VALUES($1,'https://judge.example/score','POST','allow')")

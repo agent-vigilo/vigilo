@@ -98,6 +98,7 @@ mod tests {
         let execution_plan = EvaluatorExecutionPlan::new(
             "aggregation-hash".to_string(),
             vec![ResolvedEvaluator {
+                publication_id: format!("v1:{}", "b".repeat(64)).parse().unwrap(),
                 http_rules: vec![],
                 evaluator_ref: "vigilo/sentiment-basic-en:0.1.0".to_string(),
                 evaluator_id: Uuid::now_v7(),

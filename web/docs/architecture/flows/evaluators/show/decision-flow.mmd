@@ -9,8 +9,8 @@ config:
 flowchart TD
     Start([vigilo evaluator EVALUATOR_ID show])
 
-    Identifier{Fully qualified identifier?}
-    Lookup[Lookup evaluator by identity]
+    Identifier{Valid evaluator selector?}
+    Lookup[Resolve visible release by pin or exact address]
     Found{Evaluator exists?}
     Payload[Build detail payload]
 

@@ -78,6 +78,11 @@ cases:
       collections: [returns]
 ```
 
+Bundled sources accept [evaluator selectors](./run-profile.mdx#evaluator-selectors)
+with a 512-byte bare reference limit. Select up to 64 distinct selectors.
+A collection can appear only once per resolved publication, including when
+different selectors resolve to the same release.
+
 Omit `files` for a bundled-only dataset. Omit `collections` to take every
 collection in the author's order. Otherwise Vigilo follows your list order.
 Each collection can appear once. Empty lists, duplicate case IDs and

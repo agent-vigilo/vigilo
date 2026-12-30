@@ -84,3 +84,53 @@ fn selector_distinct_signed_origins_are_order_independent_and_share_only_wasm() 
     );
     Ok(())
 }
+
+#[test]
+fn selector_replay_binds_aliases_by_frozen_pin_and_checks_package_identity() -> Result<()> {
+    use crate::db::workflows::execution_processing::{
+        bind_profile_catalog,
+        build_pinned_evaluator_catalog,
+    };
+    let a = resolved(1, "acme", "11")?;
+    let b = resolved(2, "other", "22")?;
+    let frozen = vec![b.clone(), a.clone()];
+    let bind = |selectors: &[&str]| {
+        let mut profile: super::run::RunProfile =
+            serde_yaml::from_str(super::run::PROFILE_FIXTURE)?;
+        profile.case_groups.truncate(1);
+        let group = &mut profile.case_groups[0];
+        let binding = group.evaluators[0].clone();
+        group.evaluators = selectors
+            .iter()
+            .map(|s| {
+                let mut item = binding.clone();
+                item.evaluator_ref = s.to_string();
+                item
+            })
+            .collect();
+        bind_profile_catalog(
+            &profile,
+            &frozen,
+            build_pinned_evaluator_catalog(frozen.clone())?,
+        )
+    };
+    let first = format!("hint/judge:1.2.3@{}", a.publication_id);
+    let second = format!("hint/judge:1.2.3@{}", b.publication_id);
+    let catalog = bind(&[&a.evaluator_ref, &first, &second])?;
+    assert_eq!(
+        catalog[&a.evaluator_ref].evaluator_id,
+        catalog[&first].evaluator_id
+    );
+    assert_eq!(catalog[&first].evaluator_ref, a.evaluator_ref);
+    assert_eq!(catalog[&second].evaluator_ref, b.evaluator_ref);
+    assert!(bind(&[&first]).is_err());
+    for invalid in [
+        second.replace("judge", "wrong"),
+        second.replace("1.2.3", "1.2.4"),
+        format!("other/judge:1.2.3@v1:{}", "33".repeat(32)),
+        "hint/judge:1.2.3".into(),
+    ] {
+        assert!(bind(&[&first, &invalid]).is_err());
+    }
+    Ok(())
+}

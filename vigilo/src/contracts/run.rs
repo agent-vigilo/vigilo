@@ -237,14 +237,16 @@ pub(crate) struct AppliesTo {
 
 /// Evaluator binding configuration for one case-group entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct EvaluatorBinding {
     /// Stable identifier for this binding within the profile.
     pub(crate) id: String,
 
     /// Evaluator reference string as declared in profile payload.
-    ///
-    /// This is currently treated as an opaque identifier at parse time.
-    #[serde(rename = "ref")]
+    #[serde(
+        rename = "ref",
+        deserialize_with = "crate::contracts::evaluator_ref::authored"
+    )]
     pub(crate) evaluator_ref: String,
 
     /// Whether this evaluator must produce a valid score for aggregation.

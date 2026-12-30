@@ -187,6 +187,7 @@ fn replay_dependency_check_never_treats_identity_as_availability() {
     changed_plan
         .evaluators
         .push(crate::contracts::evaluator_abi::ResolvedEvaluator {
+            publication_id: format!("v1:{}", "b".repeat(64)).parse().unwrap(),
             http_rules: vec![],
             evaluator_ref: "vigilo/test:1.0.0".into(),
             evaluator_id: Uuid::nil(),

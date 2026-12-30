@@ -36,7 +36,7 @@ coordinator resumes requested admission after interruption. `--prepare-only`
 holds a ready plan without requesting execution. Retry with the same `--run-id`
 and inputs, omitting that flag, to admit it.
 
-Every evaluator reference is frozen to an exact registry ID, artifact hash, ABI,
+Every evaluator reference is frozen to a publication ID, local registry UUID, signed reference, artifact hash, ABI,
 host adapter, and runtime version recorded at publication. First acceptance requires caller access to each
 catalog entry and its signed release. PostgreSQL checks the frozen identities
 before and after locking the versions and original signing keys. A missing

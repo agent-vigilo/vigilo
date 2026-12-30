@@ -44,7 +44,7 @@ bash scripts/testing/evaluator-resolution.sh target/debug/vigilo "$QUALIFIED" 10
 Require a successful exit and `cleanup.ok` in the printed directory. The runner
 uses loopback, a disposable container and tmpfs. Inspect `report`, `image`,
 `inputs.json`, `samples.json`, `plans.json`, both role call logs, `sizes.json`,
-`index-plans.json`, `index-samples.json` and `catalog-pages.json`. The inline hex control is separate
+`index-plans.json`, `index-samples.json`, `selectors.json` and `catalog-pages.json`. The inline hex control is separate
 from the timed comparison. The earlier three-argument experiment requires its
 historical schema and fixture.
 
@@ -54,6 +54,21 @@ the bare metadata query. Reruns therefore measure a different baseline.
 After collecting samples and sizes, the runner adds 2,112 long catalog keys
 and checks the production page query against a full ASCII sort. These
 additional checks have no effect on the timed fixture.
+
+## Scoped selector verification
+
+The runner also prepares the metadata query from `select_releases` and
+compares every returned ordinal, publication ID and catalog field with the
+fixture. It checks the selected UUID set against the policy batch and
+requires hidden catalog entries and hidden releases to disappear for both
+lookup forms. Application-level validation of name, version and authority
+runs in the Rust tests.
+
+On the 65,536-release fixture, all 28 role and request combinations passed.
+The 256-selector mixed plan used 128 reference probes, 128 publication
+ID probes and 256 catalog probes for each role. No captured selector plan
+used a sequential scan of either registry table. This check measures query
+shape and correctness only.
 
 ## Method
 

@@ -14,7 +14,9 @@ sequenceDiagram
     User->>Vigilo: vigilo evaluator EVALUATOR_ID show
     activate Vigilo
 
-    Vigilo->>Vigilo: Parse evaluator identifier
+    Vigilo->>Vigilo: Parse evaluator selector
+    Vigilo->>DB: Resolve visible signed release by exact reference or publication ID
+    DB-->>Vigilo: Original address if authorized and name and version match
     Vigilo->>DB: Select bounded metadata by identity, no Wasm
 
     alt Evaluator found

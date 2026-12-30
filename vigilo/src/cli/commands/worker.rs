@@ -514,18 +514,9 @@ impl EvaluatorLoaderService {
                         store: reader.store.clone(),
                     });
                 }
-                let expected_refs =
-                    execution_processing::evaluator_refs_from_profile(&snapshot.profile)?;
-                if expected_refs.len() != evaluator_catalog.len()
-                    || expected_refs
-                        .iter()
-                        .any(|evaluator_ref| !evaluator_catalog.contains_key(evaluator_ref))
-                {
-                    anyhow::bail!(
-                        "run '{}' execution plan does not cover its profile evaluators",
-                        run_id
-                    );
-                }
+                let evaluator_catalog=execution_processing::bind_profile_catalog(
+                    &snapshot.profile,&snapshot.execution_plan.evaluators,evaluator_catalog
+                )?;
                 let response_identity = execution_processing::response::Identity {
                     storage: if matches!(snapshot.profile.persistence.mode, crate::contracts::run::PersistenceMode::Full) {
                         // Reuse the verified owner, without forwarding responses to an input-only route.

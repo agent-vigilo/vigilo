@@ -72,7 +72,10 @@ use crate::{
     core_evaluators::VerifiedOfficialManifest,
 };
 pub use crate::{
-    contracts::evaluator_publication::PublicationId,
+    contracts::{
+        evaluator_publication::PublicationId,
+        evaluator_ref::EvaluatorSelector,
+    },
     evaluator_companions::{
         CompanionLimits,
         LocalSignature,
@@ -106,6 +109,7 @@ struct Runtime {
     prepare: Arc<tokio::sync::Semaphore>,
     http_permits: Arc<tokio::sync::Semaphore>,
     registry_id: tokio::sync::OnceCell<Uuid>,
+    release_protected: tokio::sync::OnceCell<()>,
     registry_protected: tokio::sync::OnceCell<()>,
     suite_protected: tokio::sync::OnceCell<()>,
 }
@@ -263,6 +267,7 @@ fn runtime(options: Options, cli: Option<Context>) -> Result<Arc<Runtime>, Error
         prepare: Arc::new(tokio::sync::Semaphore::new(1)),
         http_permits: Arc::new(tokio::sync::Semaphore::new(64)),
         registry_id: Default::default(),
+        release_protected: Default::default(),
         registry_protected: Default::default(),
         suite_protected: Default::default(),
     }))
@@ -355,6 +360,25 @@ impl EvaluatorClient {
     }
     async fn connection(&self) -> anyhow::Result<db::Connection> {
         db::Connection::open(self.database.pool().await?, self.caller).await
+    }
+
+    /// Check the fixed role once. Visibility is evaluated separately on every caller transaction.
+    async fn validate_release_permissions(&self) -> Result<(), Error> {
+        if self.caller.is_some() {
+            self.runtime
+                .release_protected
+                .get_or_try_init(|| {
+                    bounded(async {
+                        db::validate_table(
+                            self.database.pool().await?,
+                            "evaluator_package_releases",
+                        )
+                        .await
+                    })
+                })
+                .await?;
+        }
+        Ok(())
     }
 
     async fn validate_registry_permissions(&self) -> Result<(), Error> {
@@ -510,6 +534,24 @@ impl EvaluatorClient {
         // Keep the SDK and scratch-file transfer states off request-task stacks.
         Box::pin(PackageRegistry::publish_local(self, prepared)).await
     }
+    /// Resolve at most 256 selectors under caller visibility, in request order.
+    /// A returned address conveys no grant. Operations check their own target.
+    pub async fn resolve_selectors(
+        &self,
+        selectors: &[EvaluatorSelector],
+    ) -> Result<Vec<EvaluatorId>, Error> {
+        self.validate_release_permissions().await?;
+        bounded(async {
+            let mut c = self.connection().await?;
+            let rows = crate::db::tables::evaluators::select_releases(&mut *c, selectors).await?;
+            c.finish().await?;
+            rows.into_iter()
+                .map(|row| Ok(EvaluatorId::parse(&row.reference())?))
+                .collect()
+        })
+        .await
+    }
+
     /// Reads at most 8 MiB of current metadata without downloading Wasm bytes.
     pub async fn inspect(&self, id: &EvaluatorId) -> Result<Descriptor, Error> {
         bounded(async {

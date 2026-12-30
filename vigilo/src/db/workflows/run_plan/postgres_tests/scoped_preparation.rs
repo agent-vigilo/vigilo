@@ -45,8 +45,8 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY; CREATE POLICY caller ON {table} TO {role} USING (tenant_id=NULLIF(current_setting('vigilo.tenant_id',true),'')::uuid AND current_setting('vigilo.actor_id',true)='{actor}' AND COALESCE(current_setting('vigilo.run_batch',true),'')=''); GRANT SELECT,INSERT,UPDATE ON {table} TO {role};")))
             .execute(&pool).await.unwrap();
     }
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "GRANT SELECT ON evaluators TO {role}"
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "GRANT SELECT ON evaluators,evaluator_package_releases TO {role}; CREATE POLICY releases ON evaluator_package_releases FOR SELECT TO {role} USING (namespace='test')"
     )))
     .execute(&pool)
     .await
@@ -54,6 +54,7 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
     let abi = crate::evaluator_abi::current_identity();
     let evaluator: Uuid = sqlx::query_scalar("INSERT INTO evaluators(namespace,name,version,content_hash,wasm_size_bytes,interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint,state) VALUES('test','judge','1.0.0','hash',0,$1,$2,$3,$4,$5,'wasmtime','test','test','active') RETURNING id")
         .bind(format!("{}/{}",abi.package,abi.interface)).bind(&abi.version).bind(&abi.world).bind(&abi.contract_hash).bind(&abi.adapter).fetch_one(&pool).await.unwrap();
+    crate::db::test_support::seed_test_release(&pool, evaluator).await;
     for (owner, uri) in [
         (tenant, "https://judge.example/own"),
         (Uuid::now_v7(), "https://judge.example/other"),
@@ -76,6 +77,10 @@ async fn preparation_preserves_caller_through_checkpoints_and_publication(pool: 
         let mut tx = crate::db::scope::begin(&restricted, caller, f.plan.run_id).await.unwrap();
         let initial = crate::db::workflows::run_profile_validation::resolve_evaluators_with(&mut tx, &profile).await.unwrap();
         assert_eq!(initial.len(),1);
+        let mut sibling=profile.case_groups[0].evaluators[0].clone();
+        sibling.id="sibling-pin".into();
+        sibling.evaluator_ref=format!("old/judge:1.0.0@{}",initial[0].publication_id);
+        profile.case_groups[0].evaluators.push(sibling);
         assert_eq!(initial[0].http_rules.len(),1);
         assert_eq!(initial[0].http_rules[0].uri,"https://judge.example/own");
         let (resolved, calls) = record_queries(crate::db::workflows::run_profile_validation::resolve_evaluators_with(&mut tx, &profile)).await;

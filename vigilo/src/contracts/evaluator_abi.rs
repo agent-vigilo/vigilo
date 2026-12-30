@@ -49,7 +49,9 @@ impl EvaluatorAbiIdentity {
 pub(crate) struct ResolvedEvaluator {
     /// Immutable outbound permission ceiling; no rules means no HTTP authority.
     pub(crate) http_rules: Vec<vigilo::evaluator_http::Rule>,
+    #[serde(deserialize_with = "crate::contracts::evaluator_ref::signed")]
     pub(crate) evaluator_ref: String,
+    pub(crate) publication_id: super::evaluator_publication::PublicationId,
     pub(crate) evaluator_id: Uuid,
     pub(crate) content_hash: String,
     pub(crate) wasm_size_bytes: i64,
@@ -161,6 +163,7 @@ mod tests {
     #[test]
     fn execution_plan_hash_is_order_independent_and_artifact_specific() {
         let evaluator = |evaluator_ref: &str, content_hash: &str| ResolvedEvaluator {
+            publication_id: format!("v1:{}", "b".repeat(64)).parse().unwrap(),
             http_rules: vec![],
             evaluator_ref: evaluator_ref.to_string(),
             evaluator_id: Uuid::nil(),

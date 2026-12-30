@@ -165,6 +165,7 @@ fn retained_provider_shapes_reproduce_mapped_inputs_and_wasm_scores() {
     let plan = EvaluatorExecutionPlan::new(
         hash(b"frozen scoring policy"),
         vec![ResolvedEvaluator {
+            publication_id: format!("v1:{}", "b".repeat(64)).parse().unwrap(),
             http_rules: vec![],
             evaluator_ref: "vigilo/sentiment-basic-en:0.2.0".into(),
             evaluator_id: Uuid::nil(),

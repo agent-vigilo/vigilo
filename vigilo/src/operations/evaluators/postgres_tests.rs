@@ -1128,3 +1128,61 @@ async fn registry_compromise_serializes_grants_and_publication(pool: PgPool) -> 
     }
     Ok(())
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn selector_requires_independent_release_protection_and_rechecks_visibility(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    let key = publisher_fixture::Signer::register(&pool, "alpha").await?;
+    let id = signed_release(&pool, "alpha", "1.0.0", key.key_id(), 1).await;
+    let pin: String = sqlx::query_scalar("SELECT publication_id FROM evaluator_package_releases")
+        .fetch_one(&pool)
+        .await?;
+    let selectors = [
+        EvaluatorSelector::parse(&format!("hint/score:1.0.0@{pin}"))?,
+        EvaluatorSelector::parse(&id.to_string())?,
+    ];
+    sqlx::raw_sql(
+        "ALTER TABLE evaluators ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY readable ON evaluators FOR SELECT TO pg_read_all_data USING (true);
+        ALTER TABLE evaluator_package_releases DISABLE ROW LEVEL SECURITY;",
+    )
+    .execute(&pool)
+    .await?;
+    let limited = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE pg_read_all_data")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await?;
+    let root = UserClient::from_fixed_pools(limited, "primary".into(), Default::default());
+    let service = root.evaluators("alpha", Options::default()).await?;
+    let caller = UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap();
+    let client = service.user(caller);
+    assert!(client.resolve_selectors(&selectors).await.is_err());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "ALTER TABLE evaluator_package_releases ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY visible_release ON evaluator_package_releases FOR SELECT TO pg_read_all_data
+         USING (current_setting('vigilo.actor_id',true)='{}')",
+        caller.actor_id()
+    )))
+    .execute(&pool)
+    .await?;
+    assert_eq!(
+        client.resolve_selectors(&selectors).await?,
+        [id.clone(), id]
+    );
+    let other = service.user(UserContext::new(caller.tenant_id(), Uuid::now_v7()).unwrap());
+    assert!(other.resolve_selectors(&selectors).await.is_err());
+    let (result, queries) = record_queries(client.resolve_selectors(&selectors)).await;
+    assert_eq!(result?.len(), 2);
+    assert_eq!(queries.len(), 2, "context plus one scoped batch");
+    Ok(())
+}

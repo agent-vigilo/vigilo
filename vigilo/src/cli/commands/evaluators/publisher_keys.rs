@@ -6,7 +6,6 @@ use tokio::io::AsyncReadExt;
 use super::*;
 use crate::operations::evaluators::{
     CompromiseScope,
-    EvaluatorId,
     PublisherTrust,
     publisher_trust::MAX_PUBLIC_KEY_PEM_BYTES,
 };
@@ -77,8 +76,8 @@ pub(crate) enum Command {
         )]
         all_versions: bool,
         /// Select up to 64 distinct evaluator IDs in the publisher namespace (repeat per version)
-        #[arg(long = "version", value_name = "EVALUATOR_ID",value_parser=EvaluatorId::parse)]
-        versions: Vec<EvaluatorId>,
+        #[arg(long = "version", value_name = "EVALUATOR_ID",value_parser=EvaluatorSelector::parse)]
+        versions: Vec<EvaluatorSelector>,
     },
 }
 
@@ -106,7 +105,22 @@ impl Command {
             ..
         } = self
         {
-            crate::operations::evaluators::publisher_trust::distinct_versions(namespace, versions)?;
+            anyhow::ensure!(
+                (1..=64).contains(&versions.len()),
+                "select between 1 and 64 evaluator versions"
+            );
+            let mut unique = std::collections::HashSet::new();
+            for version in versions {
+                anyhow::ensure!(
+                    unique.insert(version)
+                        && (version.publication_id().is_some()
+                            || version
+                                .reference()
+                                .split_once('/')
+                                .is_some_and(|(ns, _)| ns == namespace)),
+                    "select distinct evaluator versions in the publisher namespace"
+                );
+            }
         }
         Ok(())
     }
@@ -144,6 +158,14 @@ impl Command {
                 all_versions,
                 versions,
             } => {
+                let versions = if all_versions {
+                    Vec::new()
+                } else {
+                    EvaluatorClient::operator(context.clone(), namespace)
+                        .await?
+                        .resolve_selectors(&versions)
+                        .await?
+                };
                 let scope = if all_versions {
                     CompromiseScope::AllVersions
                 } else {

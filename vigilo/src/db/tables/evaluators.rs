@@ -34,6 +34,77 @@ pub(crate) struct EvaluatorRuntimeMetadata {
     pub(crate) runtime_fingerprint: String,
 }
 
+/// A signed release visible through both the release and catalog policies.
+#[derive(sqlx::FromRow)]
+pub(crate) struct SelectedRelease {
+    #[sqlx(flatten)]
+    pub metadata: EvaluatorRuntimeMetadata,
+    pub publication_id: String,
+    ordinal: i64,
+}
+
+impl SelectedRelease {
+    pub fn reference(&self) -> String {
+        let m = &self.metadata;
+        format!("{}/{}:{}", m.namespace, m.name, m.version)
+    }
+}
+
+/// One ordered lookup in the supplied caller scope. Disjoint probes prevent
+/// missing or invisible pins from falling back to a writable handle.
+pub(crate) async fn select_releases<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
+    db: E,
+    selectors: &[crate::contracts::evaluator_ref::EvaluatorSelector],
+) -> anyhow::Result<Vec<SelectedRelease>> {
+    anyhow::ensure!(
+        selectors.len() <= super::evaluator_http_policies::MAX_EVALUATORS,
+        "too many evaluator selectors"
+    );
+    if selectors.is_empty() {
+        return Ok(Vec::new());
+    }
+    let references: Vec<_> = selectors.iter().map(|s| s.reference()).collect();
+    let pins: Vec<_> = selectors
+        .iter()
+        .map(|s| s.publication_id().map(|p| p.to_string()))
+        .collect();
+    let releases = sqlx::query_as::<_, SelectedRelease>(
+        r#"SELECT r.ordinal, m.publication_id, e.namespace,e.name,e.version,e.id,e.state,
+           e.interface_version,e.interface_name,e.wit_world,e.content_hash,e.wasm_size_bytes,
+           e.abi_contract_hash,e.abi_adapter,e.runtime,e.runtime_version,e.runtime_fingerprint
+        FROM unnest($1::text[],$2::text[]) WITH ORDINALITY AS r(reference,pin,ordinal)
+        CROSS JOIN LATERAL (
+            SELECT attempt_id,registry_ref,publication_id FROM evaluator_package_releases
+            WHERE r.pin IS NULL AND registry_ref=r.reference
+            UNION ALL
+            SELECT attempt_id,registry_ref,publication_id FROM evaluator_package_releases
+            WHERE r.pin IS NOT NULL AND publication_id=r.pin
+            LIMIT 1
+        ) m
+        JOIN evaluators e ON e.id=m.attempt_id AND e.registry_ref=m.registry_ref
+        ORDER BY r.ordinal"#,
+    )
+    .bind(references)
+    .bind(pins)
+    .fetch_all(db)
+    .await?;
+    anyhow::ensure!(
+        releases.len() == selectors.len(),
+        "evaluator release unavailable"
+    );
+    for (i, (selector, release)) in selectors.iter().zip(&releases).enumerate() {
+        let signed = release.reference();
+        anyhow::ensure!(
+            release.ordinal == i as i64 + 1 && selector.matches(&signed),
+            "evaluator release unavailable"
+        );
+        if selector.reference() != signed {
+            tracing::warn!(requested=selector.reference(),resolved=%signed,"evaluator publication resolved to a different namespace");
+        }
+    }
+    Ok(releases)
+}
+
 /// Loads runtime metadata for a batch of fully qualified evaluator identities.
 ///
 /// Identities are passed as `(namespace, name, version)` tuples and resolved in

@@ -344,10 +344,12 @@ async fn bare_and_pinned_bindings_share_one_dependency_and_score_separately() ->
     let deps = plan["evaluators"].as_array().unwrap();
     assert_eq!(deps.len(), 1);
     assert_eq!(deps[0]["publication_id"], id);
-    for row in rows {
-        assert_eq!(row["publication_id"], id);
+    for row in &rows {
         assert_eq!(row["evaluator_ref"], SENTIMENT_EVALUATOR_REF);
         assert!(row["error_code"].is_null());
+    }
+    for row in rows {
+        assert_eq!(row["publication_id"], id);
     }
     Ok(())
 }
@@ -369,17 +371,18 @@ async fn distinct_pins_with_one_authored_label_preserve_each_signed_reference() 
     let deps = plan["evaluators"].as_array().unwrap();
     assert_eq!(deps.len(), 2);
     for (row, reference, expected) in [
-        (&rows[0], SENTIMENT_EVALUATOR_REF, id),
-        (&rows[1], OTHER, other),
+        (&rows[0], SENTIMENT_EVALUATOR_REF, id.as_str()),
+        (&rows[1], OTHER, other.as_str()),
     ] {
         assert!(
             deps.iter()
                 .any(|dep| dep["evaluator_ref"] == reference && dep["publication_id"] == expected)
         );
         assert_eq!(row["evaluator_ref"], reference);
-        assert_eq!(row["publication_id"], expected);
     }
     assert!(rows[0]["error_code"].is_null());
     assert_eq!(rows[1]["error_code"], "identity_mismatch");
+    assert_eq!(rows[0]["publication_id"], id);
+    assert_eq!(rows[1]["publication_id"], other);
     Ok(())
 }

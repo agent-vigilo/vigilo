@@ -310,7 +310,18 @@ async fn first_use_requires_the_frozen_artifact_and_a_signed_release(pool: PgPoo
     .bind(evaluator.evaluator_id)
     .execute(&pool)
     .await?;
-    for candidate in [changed, different_abi, unsigned] {
+    let mut wrong_pin = evaluator.clone();
+    wrong_pin.publication_id = format!("v1:{}", "d".repeat(64)).parse()?;
+    for candidate in [unsigned, wrong_pin] {
+        let Err(error) = Fixture::try_with_evaluator(&pool, 2, 2, 2, Some(candidate)).await else {
+            anyhow::bail!("prepared an unavailable or mismatched publication");
+        };
+        assert!(
+            format!("{error:#}").contains("run preparation evaluator is no longer available"),
+            "{error:#}"
+        );
+    }
+    for candidate in [changed, different_abi] {
         let (id, root) = plan(&pool, candidate).await?;
         assert!(admission::accept(&pool, id, &root).await.is_err());
         assert!(!approved(&pool, id).await?);

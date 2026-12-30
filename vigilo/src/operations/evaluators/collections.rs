@@ -160,15 +160,13 @@ impl Resolution {
 impl EvaluatorClient {
     pub(super) async fn suite_permissions(&self) -> Result<(), Error> {
         if self.caller.is_some() {
+            self.validate_release_permissions().await?;
             self.runtime
                 .suite_protected
                 .get_or_try_init(|| {
                     bounded(async {
                         let pool = self.database.pool().await?;
-                        for table in ["evaluator_package_releases", "evaluator_suite_pages"] {
-                            db::validate_table(pool, table).await?;
-                        }
-                        Ok(())
+                        db::validate_table(pool, "evaluator_suite_pages").await
                     })
                 })
                 .await?;

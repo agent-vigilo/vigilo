@@ -36,6 +36,7 @@ use crate::{
         selection,
     },
     operations::evaluators::{
+        EvaluatorSelector,
         PackageObject,
         PublicationId,
     },
@@ -55,16 +56,12 @@ fn requests(value: serde_json::Value) -> Result<Request> {
         let mut obj = e.as_object().context("expected bundled selection")?.clone();
         let raw = obj.remove("evaluator").context("missing evaluator")?;
         let raw = raw.as_str().context("invalid evaluator")?;
-        let parsed = EvaluatorId::parse(raw)?;
-        let id = parsed.to_string();
+        let parsed = EvaluatorSelector::parse(raw)?;
         ensure!(
-            id == raw
-                && id.len() <= 512
-                && !parsed.namespace().contains(['/', ':'])
-                && !parsed.name().contains(':')
-                && cargo_metadata::semver::Version::parse(parsed.version()).is_ok(),
+            parsed.reference().len() <= 512,
             "expected exact bundled evaluator version"
         );
+        let id = parsed.to_string();
         let names = obj
             .remove("collections")
             .map(serde_json::from_value::<Vec<String>>)
@@ -264,11 +261,26 @@ impl EvaluatorClient {
         for (position, (id, names)) in requests.into_iter().enumerate() {
             grouped.entry(id).or_default().push((position, names));
         }
+        let selectors = grouped
+            .keys()
+            .map(|s| EvaluatorSelector::parse(s))
+            .collect::<Result<Vec<_>>>()?;
+        let ids = handle.block_on(async {
+            tokio::select! {
+                biased;
+                _=cancel.cancelled()=>anyhow::bail!("dataset preparation cancelled"),
+                result=self.resolve_selectors(&selectors)=>Ok::<_,anyhow::Error>(result?),
+            }
+        })?;
+        let mut by_release = BTreeMap::<String, Vec<_>>::new();
+        for (id, groups) in ids.into_iter().zip(grouped.into_values()) {
+            by_release.entry(id.to_string()).or_default().extend(groups);
+        }
         let limits = self.runtime.options.companions;
         let mut budget = selection::Budget::default();
         let mut ordered = BTreeMap::new();
         let mut count = 0;
-        for (id, groups) in grouped {
+        for (id, groups) in by_release {
             let key = EvaluatorId::parse(&id)?;
             let plan = handle.block_on(async {
                 tokio::select! {
@@ -294,6 +306,10 @@ impl EvaluatorClient {
                     names.push(name);
                 }
             }
+            ensure!(
+                names.iter().collect::<BTreeSet<_>>().len() == names.len(),
+                "duplicate resolved collection"
+            );
             let mut selected=selection::read(
                 &plan.summary,&names,limits,assets,&mut budget,
                 |i,bytes,digest|{

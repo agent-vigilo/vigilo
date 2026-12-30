@@ -49,6 +49,7 @@ placement owns.
 | 0065 | Registry-wide signing key containment and private incident evidence |
 | 0066 | Exact evaluator reference and owner uniqueness, deferred release identity checks and bounded catalog ordering |
 | 0067 | Caller authorization before and after evaluator locks on first run acceptance |
+| 0068 | Bind each preparation pin to the immutable publication ID and signed reference |
 
 Grant execution of `vigilo_contain_signing_key(text,text)` only to registry
 incident responders. It records the database login, timestamp and reason in
