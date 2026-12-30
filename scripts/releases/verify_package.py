@@ -17,9 +17,10 @@ import tempfile
 import tomllib
 
 from checksums import write_blake3sums
+from package_identity import qualify
 
 
-def verify(root, allow_dirty=False, binary_output=None):
+def verify(root, allow_dirty=False, binary_output=None, *, identity_only=False):
     """Use the package itself as the boundary; always remove extracted sources."""
     target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
     if not target.is_absolute():
@@ -38,22 +39,26 @@ def verify(root, allow_dirty=False, binary_output=None):
             archive.extractall(temporary, filter="data")
         source = Path(temporary) / identity
         arguments = ["cargo", "test", "--locked", "--offline", "--target-dir", str(target)]
-        subprocess.run([*arguments, "--lib", "--bins"], cwd=source, check=True)
-        subprocess.run([*arguments, "--doc", "operations"], cwd=source, check=True)
+        subprocess.run([*arguments, "--test", "evaluator_publication_id"], cwd=source, check=True)
+        subprocess.run([*arguments, "--lib", "publication_id_"], cwd=source, check=True)
+        result = subprocess.run(
+            ["cargo", "build", "--locked", "--offline", "--target-dir", str(target),
+             "--bin", "vigilo", "--message-format=json-render-diagnostics"],
+            cwd=source, check=True, text=True, stdout=subprocess.PIPE,
+        )
+        executables = [
+            message["executable"]
+            for message in map(json.loads, result.stdout.splitlines())
+            if message["reason"] == "compiler-artifact" and message.get("executable")
+            and message["target"]["name"] == "vigilo" and message["target"]["kind"] == ["bin"]
+        ]
+        if len(executables) != 1:
+            raise ValueError("expected one executable built from the packaged crate")
+        qualify(root, source, target, Path(executables[0]))
+        if not identity_only:
+            subprocess.run([*arguments, "--lib", "--bins"], cwd=source, check=True)
+            subprocess.run([*arguments, "--doc", "operations"], cwd=source, check=True)
         if binary_output is not None:
-            result = subprocess.run(
-                ["cargo", "build", "--locked", "--offline", "--target-dir", str(target),
-                 "--bin", "vigilo", "--message-format=json-render-diagnostics"],
-                cwd=source, check=True, text=True, stdout=subprocess.PIPE,
-            )
-            executables = [
-                message["executable"]
-                for message in map(json.loads, result.stdout.splitlines())
-                if message["reason"] == "compiler-artifact" and message.get("executable")
-                and message["target"]["name"] == "vigilo" and message["target"]["kind"] == ["bin"]
-            ]
-            if len(executables) != 1:
-                raise ValueError("expected one executable built from the packaged crate")
             shutil.copy2(executables[0], binary_output)
     return artifact
 
@@ -68,9 +73,14 @@ def main():
                         help="write a BLAKE3SUMS entry for the verified crate")
     parser.add_argument("--binary-output", type=Path,
                         help="copy the CLI built from the packaged crate to this path")
+    parser.add_argument("--identity-only", action="store_true",
+                        help="run only packaged publication identity checks without release outputs")
     arguments = parser.parse_args()
+    if arguments.identity_only and (arguments.binary_output or arguments.checksum_output
+                                    or arguments.blake3_sums_output):
+        parser.error("--identity-only cannot produce release outputs")
     artifact = verify(Path(__file__).resolve().parents[2], arguments.allow_dirty,
-                      arguments.binary_output)
+                      arguments.binary_output, identity_only=arguments.identity_only)
     if arguments.checksum_output:
         with artifact.open("rb") as package:
             checksum = hashlib.file_digest(package, "sha256").hexdigest()

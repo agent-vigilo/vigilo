@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from crate import validate_tag
+from package_identity import qualify, standalone_archives
 from verify_package import main as verify_package, verify
 
 
@@ -79,7 +80,10 @@ class CrateReleaseTests(unittest.TestCase):
                 package.add(manifest, arcname="vigilo-1.0.0/Cargo.toml")
             output = root / "copied-vigilo"
 
+            commands = []
+
             def cargo(command, cwd, **_):
+                commands.append(command)
                 if command[1] == "build":
                     self.assertNotEqual(cwd, manifest.parent)
                     self.assertEqual((cwd / "Cargo.toml").read_text(), manifest.read_text())
@@ -90,12 +94,78 @@ class CrateReleaseTests(unittest.TestCase):
                          "target": {"name": "vigilo", "kind": ["bin"]}}
                     ))
 
-            with patch("verify_package.subprocess.run", side_effect=cargo), patch.dict(
+            with patch("verify_package.qualify") as check, patch(
+                "verify_package.subprocess.run", side_effect=cargo
+            ), patch.dict(
                 "verify_package.os.environ", {"CARGO_TARGET_DIR": str(root / "target")}
             ):
                 verified = verify(root, binary_output=output)
                 self.assertTrue(verified.samefile(archive), f"{verified} differs from {archive}")
+            check.assert_called_once()
+            self.assertEqual(check.call_args.args[3].name, "vigilo")
             self.assertEqual(output.read_bytes(), b"packaged executable")
+            self.assertTrue(any("evaluator_publication_id" in cmd for cmd in commands))
+            self.assertTrue(any("--bins" in cmd for cmd in commands))
+            self.assertTrue(any("--doc" in cmd for cmd in commands))
+
+    def test_focused_identity_checks_cannot_emit_release_artifacts(self):
+        for flag in ["--binary-output", "--checksum-output", "--blake3-sums-output"]:
+            with self.subTest(flag=flag), patch("verify_package.verify") as run, patch(
+                "sys.argv", ["verify_package.py", "--identity-only", flag, "output"]
+            ), patch("sys.stderr"), self.assertRaises(SystemExit) as error:
+                verify_package()
+            self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
+
+    def test_identity_archives_have_no_host_timestamp_or_filename(self):
+        source = Path(__file__).resolve().parents[2] / "vigilo"
+        with TemporaryDirectory() as tmp:
+            for row, path in standalone_archives(source, Path(tmp)):
+                header = path.read_bytes()[:10]
+                self.assertEqual(header[3:8], bytes(5), row["case"])
+
+    def test_packaged_comparison_requires_frozen_ids_and_complete_consumer_output(self):
+        root = Path(__file__).resolve().parents[2]
+        vectors = Path("fixtures/examples/evaluator-publication-id/vectors.json")
+        data = (root / "vigilo" / vectors).read_bytes()
+        self.assertNotIn(b"\r", data)
+        self.assertNotIn(b"\r", (root / "vigilo/wit/evaluator/v1.0.0/evaluator.wit").read_bytes())
+        pins = [row["publication_id"] for row in json.loads(data)["valid"] if row["case"] != "companion"]
+        digest = "a" * 64
+        for fault in ("none", "missing", "extra", "both", "cli", "consumer", "archive"):
+            with self.subTest(fault=fault), TemporaryDirectory() as tmp:
+                source = Path(tmp) / "extracted"
+                (source / vectors).parent.mkdir(parents=True)
+                (source / vectors).write_bytes(data)
+                (source / "Cargo.lock").touch()
+                cli = pins.copy()
+                consumer = pins.copy()
+                if fault in ("both", "cli"):
+                    cli[0] = pins[-1]
+                if fault in ("both", "consumer"):
+                    consumer[0] = pins[-1]
+                if fault == "missing":
+                    consumer.pop()
+                if fault == "extra":
+                    consumer.append(pins[0])
+
+                def invoke(command, cwd, **_):
+                    if command[0] == "cargo":
+                        self.assertTrue((cwd / "../../..").samefile(source))
+                        self.assertIn("--offline", command)
+                        return SimpleNamespace(stdout="".join(f"{pin} {digest}\n" for pin in consumer))
+                    self.assertEqual(command[:4], ["packaged", "-q", "evaluator", "verify"])
+                    payload = dict(publication_id=cli.pop(0), signature_verified=False,
+                                   archive_blake3="b" * 64 if fault == "archive" else digest)
+                    return SimpleNamespace(stdout=json.dumps({"data": payload}))
+
+                with patch("package_identity.subprocess.run", side_effect=invoke):
+                    if fault == "none":
+                        qualify(root, source, Path(tmp), Path("packaged"))
+                        self.assertFalse(cli)
+                    else:
+                        with self.assertRaises(ValueError):
+                            qualify(root, source, Path(tmp), Path("packaged"))
 
 
 if __name__ == "__main__":

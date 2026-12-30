@@ -80,14 +80,35 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            arch: X64
             coverage: true
           - os: windows-latest
+            arch: X64
             coverage: false
           - os: macos-latest
+            arch: ARM64
             coverage: false
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check native publication identity platform and toolchain
+        shell: python3 {0}
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          import os
+          import subprocess
+
+          expected = os.environ["EXPECTED_ARCH"]
+          host = {"X64": "x86_64", "ARM64": "aarch64"}[expected]
+          compiler = subprocess.check_output(["rustc", "-vV"], text=True)
+          print(os.environ["RUNNER_OS"], os.environ["RUNNER_ARCH"], compiler, flush=True)
+          subprocess.run(["cargo", "-V"], check=True)
+          if os.environ["RUNNER_ARCH"] != expected or f"host: {host}-" not in compiler:
+              raise SystemExit(f"expected native {host} runner and compiler")
       - name: Install LLVM coverage tools
         if: matrix.coverage
         run: rustup component add llvm-tools-preview
@@ -96,6 +117,16 @@ jobs:
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Test release policies
         run: python3 -m unittest discover -s scripts/releases -p 'test_*.py'
+      - name: Check publication IDs with coverage
+        if: matrix.coverage
+        run: cargo llvm-cov --no-report -p vigilo --locked --test evaluator_publication_id
+      - name: Check publication IDs
+        if: ${{ !matrix.coverage }}
+        run: cargo test -p vigilo --locked --test evaluator_publication_id
+      - name: Fetch locked dependencies for offline crate verification
+        run: cargo fetch --locked
+      - name: Qualify packaged CLI and independent publication ID consumer
+        run: python3 scripts/releases/verify_package.py --identity-only
       - name: Run service-free tests
         if: ${{ !matrix.coverage }}
         shell: python3 {0}

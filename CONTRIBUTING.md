@@ -37,8 +37,32 @@ specify the expected byte frames. Library tests compare the encoder with these
 frames and a deterministic 4,096-case corpus. The service-free
 `evaluator_publication_id` target checks the public library, local CLI,
 signature validation and package mutations. Use the same commands and
-unchanged fixtures on each platform. Registry admission and recovery use
-the separate evaluator registry tier below.
+unchanged fixtures on each platform. Keep the WIT contract and vector files
+byte-exact. A changed WIT digest changes the package commitment.
+
+The native jobs check Linux and Windows on x86_64 and macOS on arm64.
+Each records its runner architecture, Rust host and Cargo version. Linux
+collects coverage for the dedicated integration target. To run the focused
+checks on a native host with Python 3.12 or later, use
+
+```bash
+rustc -vV
+cargo -V
+cargo test -p vigilo --locked --lib publication_id_
+cargo test -p vigilo --locked --test evaluator_publication_id
+cargo fetch --locked
+python3 scripts/releases/verify_package.py --identity-only --allow-dirty
+```
+
+Omit `--allow-dirty` on a clean checkout. After dependency preparation the
+verifier runs offline. It extracts the crate outside the workspace, checks
+all 28 frozen frames and IDs, and runs the dedicated integration target
+against the extracted code. A separate Rust consumer links to the extracted
+library. It and the packaged CLI verify the same 27 standalone archives
+against the frozen IDs. The companion example needs external objects, so
+its frame is checked by the library. The database and storage tiers cover
+live publication, companion recovery, uniqueness and restricted access.
+The focused command cannot produce release artifacts.
 
 The repository-local performance harness is a separate opt-in workflow. Its
 static check remains service-free and validates that performance tooling stays
@@ -262,6 +286,7 @@ environment variables required by each tier:
 
 ```bash
 cargo llvm-cov clean --workspace
+cargo llvm-cov --no-report -p vigilo --locked --test evaluator_publication_id
 cargo llvm-cov --no-report --workspace --locked --lib --bins
 cargo llvm-cov --no-report -p vigilo --locked --test cli_grammar
 cargo llvm-cov run --no-report -p xtask --locked -- perf check

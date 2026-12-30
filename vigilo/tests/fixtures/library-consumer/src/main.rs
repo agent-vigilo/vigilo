@@ -61,6 +61,27 @@ async fn completion() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("publication-ids")) {
+        use vigilo::operations::evaluators::{
+            PublicationId,
+            verify_local_package,
+        };
+
+        for path in std::env::args_os().skip(2) {
+            let summary = verify_local_package(
+                std::path::Path::new(&path),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                None,
+            )
+            .unwrap();
+            let pin: PublicationId =
+                serde_json::from_value(summary["publication_id"].clone()).unwrap();
+            println!("{pin} {}", summary["archive_blake3"].as_str().unwrap());
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("completion") {
         tokio::runtime::Runtime::new()
             .unwrap()
