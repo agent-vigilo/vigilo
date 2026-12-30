@@ -312,6 +312,7 @@ async fn completion_and_release_are_durable_and_scoring_reuses_the_attempt(pool:
                 &chunk,
                 &replacement,
                 &profile,
+                &fixture_catalog(),
                 std::slice::from_ref(&case),
                 std::slice::from_ref(&plan),
             )
@@ -526,6 +527,7 @@ async fn two_invocations_share_one_ready_chunk_event(pool: PgPool) {
         &seed.chunk,
         &lease,
         &profile,
+        &fixture_catalog(),
         &[case],
         &[plan],
     )

@@ -21,6 +21,8 @@ pub(crate) struct EvaluatorResult {
     pub(crate) binding_id: String,
     pub(crate) evaluator_id: Uuid,
     pub(crate) evaluator_ref: String,
+    #[sqlx(try_from = "String")]
+    pub(crate) publication_id: crate::contracts::evaluator_publication::PublicationId,
     pub(crate) evaluator_version: String,
     pub(crate) evaluator_profile_id: String,
     pub(crate) evaluator_profile_version: String,

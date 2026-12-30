@@ -195,8 +195,16 @@ let page = client.list_evaluator_results(
 ).await?;
 ```
 
-The worker records `evaluator_ref` from the pinned run plan. Reader roles
-need access to `evaluator_results.evaluator_ref`. Filtering happens on the
+Each result carries the signed `evaluator_ref` and the content-derived
+`publication_id` selected by the frozen run plan. These identify the assigned
+release even if a guest reports an identity mismatch. The local
+`evaluator_id` identifies the registry row. JSON and JSONL exports include
+the publication ID, as do result metadata, sensitive result content and
+blocking failures in aggregate evidence.
+
+Reader roles need access to `evaluator_results.evaluator_ref` and
+`evaluator_results.publication_id`. The evaluator filter takes the bare signed
+reference. Filtering happens on the
 execution database before pagination, without a registry lookup. A malformed
 identifier returns `InvalidInput`. A valid identifier with no visible matches
 returns an empty page.

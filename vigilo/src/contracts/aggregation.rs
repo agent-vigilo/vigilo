@@ -32,6 +32,7 @@ pub(crate) struct AggregationBinding {
 pub(crate) struct AggregationResult {
     pub(crate) binding_id: String,
     pub(crate) evaluator_id: Uuid,
+    pub(crate) publication_id: super::evaluator_publication::PublicationId,
     pub(crate) binding_dimension: String,
     pub(crate) status: EvaluationStatus,
     pub(crate) normalized_score: Option<f64>,
@@ -306,6 +307,7 @@ pub(crate) fn aggregate_results(
                 "result_index": index,
                 "binding_id": finding.binding_id,
                 "evaluator_id": finding.evaluator_id,
+                "publication_id": finding.publication_id,
                 "dimension": finding.binding_dimension.clone(),
                 "status": evaluation_status_key(&finding.status),
                 "failure_category": finding.failure_category.clone(),
@@ -418,6 +420,7 @@ mod tests {
         AggregationResult {
             binding_id: evaluator_id.to_string(),
             evaluator_id,
+            publication_id: format!("v1:{}", "ab".repeat(32)).parse().unwrap(),
             binding_dimension: dimension.to_string(),
             status,
             normalized_score: score,
@@ -654,6 +657,10 @@ mod tests {
 
         assert_eq!(outcome.overall_status, "passed");
         assert_eq!(outcome.blocking_failures.as_array().unwrap().len(), 1);
+        assert_eq!(
+            outcome.blocking_failures[0]["publication_id"],
+            format!("v1:{}", "ab".repeat(32))
+        );
     }
 
     #[test]

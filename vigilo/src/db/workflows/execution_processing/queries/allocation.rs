@@ -26,6 +26,7 @@ pub(in crate::db::workflows::execution_processing) async fn allocate_execution_a
     chunk: &RunChunk,
     lease: &AttemptLeaseContext,
     run_profile: &RunProfile,
+    catalog: &[RunEvaluatorCatalogEntry],
     cases: &[chunk_processing::WorkerCaseBatchItem],
     evaluation_plans_by_case: &[CaseEvaluationPlan],
 ) -> anyhow::Result<Vec<AttemptAllocation>> {
@@ -65,6 +66,7 @@ pub(in crate::db::workflows::execution_processing) async fn allocate_execution_a
                 evaluator_manifest: persisted_evaluator_manifest(
                     run_profile,
                     &plan.evaluator_bindings,
+                    catalog,
                 )?,
                 expected_evaluator_count: i32::try_from(plan.evaluator_bindings.len())?,
                 tags: persisted_case_tags(run_profile, &case.tags),

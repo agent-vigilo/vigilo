@@ -130,7 +130,14 @@ async fn mixed_sources_route_retry_and_replay() -> anyhow::Result<()> {
     let local = case("local", "classification");
     let original = case("original", "review");
     let first = publish(&f, &signer, "1.0.0", std::slice::from_ref(&original), &[]).await?;
-    let upload_id = upload(&f, &first, &local)?;
+    let source_pin: String = sqlx::query_scalar(
+        "SELECT publication_id FROM evaluator_package_releases WHERE registry_ref=$1",
+    )
+    .bind(&first)
+    .fetch_one(&f.primary)
+    .await?;
+    let pinned_source = format!("hint/sentiment-basic-en:1.0.0@{source_pin}");
+    let upload_id = upload(&f, &pinned_source, &local)?;
     let dir = tempfile::tempdir()?;
     let profile = dir.path().join("profile.yaml");
     let mut config: Value = serde_yaml::from_str(&profile_yaml(

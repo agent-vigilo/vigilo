@@ -99,7 +99,7 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
             &restricted,
             &seed.chunk,
             &lease,
-            &profile,
+            &profile, &fixture_catalog(),
             &[case],
             &[plan],
         ))
@@ -142,6 +142,7 @@ async fn worker_batches_preserve_verified_owner_and_atomic_results(pool: PgPool)
             binding_id: "quality_score".to_string(),
             evaluator_id: Uuid::now_v7(),
             evaluator_ref: "test/score:1.0.0".to_string(),
+            publication_id: format!("v1:{}", "ab".repeat(32)).parse().unwrap(),
         evaluator_version: "1.0.0".to_string(),
             evaluator_profile_id: "profile".to_string(),
             evaluator_profile_version: "1.0.0".to_string(),
@@ -325,10 +326,17 @@ async fn add_running_case(pool: &PgPool, chunk: RunChunk, worker_id: Uuid) -> Se
         broker_message_id: None,
         lease_seconds: LEASE_SECONDS,
     };
-    let allocated =
-        allocate_execution_attempts_for_cases(pool, &chunk, &lease, &profile, &[case], &[plan])
-            .await
-            .unwrap();
+    let allocated = allocate_execution_attempts_for_cases(
+        pool,
+        &chunk,
+        &lease,
+        &profile,
+        &fixture_catalog(),
+        &[case],
+        &[plan],
+    )
+    .await
+    .unwrap();
     assert_eq!(allocated[0].attempt_no, 1);
     SeededAttempt {
         storage: crate::response_storage::Storage::new(

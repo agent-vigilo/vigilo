@@ -1217,6 +1217,7 @@ mod tests {
             binding_id: "quality_score".to_string(),
             evaluator_id: Uuid::now_v7(),
             evaluator_ref: "test/score:1.0.0".to_string(),
+            publication_id: format!("v1:{}", "ab".repeat(32)).parse().unwrap(),
             evaluator_version: "1.0.0".to_string(),
             evaluator_profile_id: "profile".to_string(),
             evaluator_profile_version: "v1".to_string(),

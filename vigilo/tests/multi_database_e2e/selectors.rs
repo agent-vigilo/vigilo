@@ -205,6 +205,22 @@ async fn score(f: &E2eFixture, id: Uuid) -> anyhow::Result<Vec<Value>> {
     .bind(id)
     .fetch_all(&f.primary)
     .await?;
+    let manifest: Value =
+        sqlx::query_scalar("SELECT evaluator_manifest FROM executions WHERE run_id=$1")
+            .bind(id)
+            .fetch_one(&f.primary)
+            .await?;
+    let bindings = manifest.as_array().unwrap();
+    assert_eq!(bindings.len(), rows.len());
+    for row in &rows {
+        let binding = bindings
+            .iter()
+            .find(|b| b["id"] == row["binding_id"])
+            .unwrap();
+        assert_eq!(binding["ref"], row["evaluator_ref"]);
+        assert_eq!(binding["publication_id"], row["publication_id"]);
+        assert!(binding["publication_id"].is_string());
+    }
     Ok(rows)
 }
 
@@ -226,8 +242,17 @@ async fn wasm_reporting_another_namespace_fails_exact_output_identity() -> anyho
         return Ok(());
     };
     distinct_release(&f).await?;
-    let (_, _, row) = execute(&f, OTHER, OTHER).await?;
+    let (run, plan, row) = execute(&f, OTHER, OTHER).await?;
     assert_eq!(row["error_code"], "identity_mismatch");
+    let failures: Value =
+        sqlx::query_scalar("SELECT blocking_failures FROM execution_aggregates WHERE run_id=$1")
+            .bind(run)
+            .fetch_one(&f.primary)
+            .await?;
+    assert_eq!(
+        failures[0]["publication_id"],
+        plan["evaluators"][0]["publication_id"]
+    );
     Ok(())
 }
 
@@ -241,6 +266,22 @@ async fn bare_authoring_freezes_pin_in_plan_result_and_export() -> anyhow::Resul
     assert!(row["error_code"].is_null());
     let dep = &plan["evaluators"][0];
     assert_eq!(dep["evaluator_ref"], SENTIMENT_EVALUATOR_REF);
+    let json = run_vigilo_ok(
+        &f.config,
+        PRIMARY_ALIAS,
+        "single-default",
+        ["run", &id.to_string(), "export", "--format", "json"],
+    )?;
+    let export: Value = serde_json::from_slice(&json.stdout)?;
+    let execution = &export["data"]["executions"][0];
+    assert_eq!(
+        execution["execution"]["evaluator_manifest"][0]["publication_id"],
+        expected
+    );
+    assert_eq!(
+        execution["attempts"][0]["evaluator_results"][0]["publication_id"],
+        expected
+    );
     let output = run_vigilo_ok(
         &f.config,
         PRIMARY_ALIAS,
@@ -394,5 +435,31 @@ async fn distinct_pins_with_one_authored_label_preserve_each_signed_reference() 
     assert_eq!(rows[1]["error_code"], "identity_mismatch");
     assert_eq!(rows[0]["publication_id"], id);
     assert_eq!(rows[1]["publication_id"], other);
+    Ok(())
+}
+
+#[tokio::test]
+async fn summary_retains_signed_identity_without_binding_configuration() -> anyhow::Result<()> {
+    let Some(f) = E2eFixture::setup().await? else {
+        return Ok(());
+    };
+    let expected = pin(&f, "vigilo").await?;
+    let selector = format!("hint/sentiment-basic-en:0.2.0@{expected}");
+    let mut profile: Value =
+        serde_yaml::from_str(&profile_yaml("selector", &f.agent.url, &selector))?;
+    profile["persistence"] =
+        json!({"mode":"summary","persist_raw_outputs":"none","persist_evaluator_evidence":false});
+    let (id, _) = replay(&f, &serde_yaml::to_string(&profile)?).await?;
+    let rows = score(&f, id).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["publication_id"], expected);
+    assert_eq!(rows[0]["evaluator_ref"], SENTIMENT_EVALUATOR_REF);
+    assert!(rows[0]["error_code"].is_null());
+    let manifest: Value =
+        sqlx::query_scalar("SELECT evaluator_manifest FROM executions WHERE run_id=$1")
+            .bind(id)
+            .fetch_one(&f.primary)
+            .await?;
+    assert_eq!(manifest[0]["config"]["redacted"], true);
     Ok(())
 }

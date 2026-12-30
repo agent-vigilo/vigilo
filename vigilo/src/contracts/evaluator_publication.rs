@@ -50,6 +50,13 @@ impl FromStr for PublicationId {
     }
 }
 
+impl TryFrom<String> for PublicationId {
+    type Error = anyhow::Error;
+    fn try_from(value: String) -> Result<Self> {
+        value.parse()
+    }
+}
+
 impl Serialize for PublicationId {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)

@@ -732,9 +732,12 @@ Resolution order:
 5. When `tags_any` is present, at least one listed tag must appear on the case.
 6. When `tags_all` is present, every listed tag must appear on the case.
 7. All automatically matching groups contribute evaluator bindings and aggregation settings.
-8. Duplicate evaluator refs and duplicate dimension policies across matching groups must be identical; conflicting policies are rejected.
+8. Matching groups can share a binding ID only when the selector and binding settings agree. Repeated dimension policies must also agree.
 
-The resolved plan is snapshotted on the execution through `evaluator_manifest`, `expected_evaluator_count`, and `profile_group_id`. The manifest retains each binding's `required` policy even in summary persistence mode. Dataset `case_group` is also retained in evaluator input so evaluators can inspect the original routing label.
+The execution stores `evaluator_manifest`, `expected_evaluator_count`, and `profile_group_id`.
+Each manifest entry records the binding ID, original signed `ref`, and separate
+`publication_id` from the frozen plan. Summary mode retains those fields and
+the binding's `required` policy while redacting `config`. Dataset `case_group` is also retained in evaluator input so evaluators can inspect the original routing label.
 
 ## Explicit Response Contracts
 

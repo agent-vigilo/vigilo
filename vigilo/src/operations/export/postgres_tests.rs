@@ -449,7 +449,7 @@ async fn bounded_pages_preserve_records_and_reject_oversized_content(pool: PgPoo
     sqlx::query("INSERT INTO execution_attempts(tenant_id,id,run_id,run_shard,execution_id,attempt_no,status,outcome_summary) VALUES($1,$2,$3,0,$4,1,'completed',$5)").bind(tenant).bind(attempt).bind(run).bind(execution).bind(serde_json::json!({"private":"PRIVATE-CANARY"})).execute(&pool).await.unwrap();
     crate::db::test_support::rewrite_fixture(&pool,"executions",sqlx::query("UPDATE executions SET current_attempt_id=$2,current_attempt_no=1,status='completed' WHERE id=$1 AND run_id=$3").bind(execution).bind(attempt).bind(run)).await.unwrap();
     sqlx::query("INSERT INTO execution_aggregates(tenant_id,run_id,run_shard,execution_id,attempt_id,overall_status,aggregate_score,evaluator_result_count) VALUES($1,$2,0,$3,$4,'passed',1,1)").bind(tenant).bind(run).bind(execution).bind(attempt).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO evaluator_results(tenant_id,id,run_id,run_shard,execution_id,attempt_id,binding_id,evaluator_id,evaluator_ref,evaluator_version,evaluator_profile_id,evaluator_profile_version,dimension,outcome,judgment,measurement_kind,raw_boolean,normalized_score,normalization_policy_hash,pass_threshold,raw_evaluator_output) VALUES($1,$2,$3,0,$4,$5,'test',$6,'test/score:1','1','profile','1','quality','completed','passed','binary',true,1,'hash',0.5,$7)").bind(tenant).bind(result).bind(run).bind(execution).bind(attempt).bind(Uuid::now_v7()).bind(serde_json::json!({"private":"PRIVATE-CANARY"})).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO evaluator_results(tenant_id,id,run_id,run_shard,execution_id,attempt_id,binding_id,evaluator_id,evaluator_ref,publication_id,evaluator_version,evaluator_profile_id,evaluator_profile_version,dimension,outcome,judgment,measurement_kind,raw_boolean,normalized_score,normalization_policy_hash,pass_threshold,raw_evaluator_output) VALUES($1,$2,$3,0,$4,$5,'test',$6,'test/score:1','v1:'||repeat('ab',32),'1','profile','1','quality','completed','passed','binary',true,1,'hash',0.5,$7)").bind(tenant).bind(result).bind(run).bind(execution).bind(attempt).bind(Uuid::now_v7()).bind(serde_json::json!({"private":"PRIVATE-CANARY"})).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO evaluator_diagnostics(tenant_id,run_id,run_shard,evaluator_result_id,diagnostic_index,severity,category,evidence) VALUES($1,$2,0,$3,0,'low','test',$4)").bind(tenant).bind(run).bind(result).bind(serde_json::json!({"private":"PRIVATE-CANARY"})).execute(&pool).await.unwrap();
     for collection in [
         ExportCollection::Attempts,
@@ -465,6 +465,12 @@ async fn bounded_pages_preserve_records_and_reject_oversized_content(pool: PgPoo
             .await
             .unwrap();
         assert_eq!(page.records.len(), 1);
+        if let ExportRecord::EvaluatorResultContent(content) = &page.records[0] {
+            assert_eq!(
+                content.publication_id.to_string(),
+                format!("v1:{}", "ab".repeat(32))
+            );
+        }
     }
     crate::db::test_support::rewrite_fixture(&pool,"executions",sqlx::query("UPDATE executions SET status='completed',current_attempt_id=$2,current_attempt_no=1 WHERE id=$1").bind(execution).bind(attempt)).await.unwrap();
     let page = client
@@ -512,7 +518,7 @@ async fn bounded_pages_preserve_records_and_reject_oversized_content(pool: PgPoo
         .await
         .unwrap();
     assert!(
-        matches!(&page.records[0],ExportRecord::EvaluatorResultMetadata(row) if row.evidence_state=="partial")
+        matches!(&page.records[0],ExportRecord::EvaluatorResultMetadata(row) if row.evidence_state=="partial" && row.publication_id.to_string()==format!("v1:{}", "ab".repeat(32)))
     );
     // The private CLI pager preserves every operator field while bounding child
     // fan-out across the batch. Compare it to the existing materialized oracle.
@@ -1254,10 +1260,10 @@ async fn seed_result(
 ) {
     sqlx::query(
         "INSERT INTO evaluator_results(tenant_id,id,run_id,run_shard,execution_id,attempt_id,
-             binding_id,evaluator_id,evaluator_ref,evaluator_version,evaluator_profile_id,evaluator_profile_version,
+             binding_id,evaluator_id,evaluator_ref,publication_id,evaluator_version,evaluator_profile_id,evaluator_profile_version,
              dimension,outcome,judgment,measurement_kind,raw_boolean,normalized_score,
              normalization_policy_hash,pass_threshold,raw_evaluator_output)
-         VALUES($1,$2,$3,$4,$5,$6,$7,gen_random_uuid(),$9,split_part($9,':',2),'profile','1',
+         VALUES($1,$2,$3,$4,$5,$6,$7,gen_random_uuid(),$9,'v1:'||repeat('cd',32),split_part($9,':',2),'profile','1',
                 'quality','completed','passed','binary',true,0.75,'hash',0.5,$8)",
     )
     .bind(tenant)
@@ -1393,6 +1399,7 @@ async fn evaluator_result_pages_enforce_attempt_scope_and_budgets(pool: PgPool) 
         assert_eq!(filtered.items.len(), 1);
         assert_eq!(filtered.items[0].id, Uuid::from_u128(2));
         assert_eq!(filtered.items[0].evaluator_ref, "test/score:2");
+        assert_eq!(filtered.items[0].publication_id.to_string(),format!("v1:{}", "cd".repeat(32)));
         let token = EvaluatorResultCursor::parse(filtered.next.unwrap().as_str()).unwrap();
         let final_page = client.list_evaluator_results(caller, reference, retry, filter, one, Some(&token)).await.unwrap();
         assert_eq!(final_page.items.len(), 1);

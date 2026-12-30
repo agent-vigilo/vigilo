@@ -30,7 +30,7 @@ sequenceDiagram
             ExecutionDB-->>Vigilo: Batch data
             Vigilo->>Vigilo: Accumulate export data
         end
-        Vigilo->>Vigilo: Build export payload with evidence authority labels
+        Vigilo->>Vigilo: Build export with result publication IDs and evidence authority labels
         Vigilo-->>User: Success response
     else JSONL export
         Vigilo-->>User: Run line
@@ -39,7 +39,7 @@ sequenceDiagram
             Vigilo->>ExecutionDB: Read bounded execution and child buffers per database
             ExecutionDB-->>Vigilo: Bounded records in execution/attempt order
             Vigilo->>Vigilo: Merge at most four readers in shard/execution order
-            Vigilo-->>User: Execution, aggregate, attempt, result, and diagnostic lines with authority labels
+            Vigilo-->>User: Execution, aggregate, attempt, result and diagnostic lines with authority labels and result publication IDs
         end
         Vigilo-->>User: Success response
     else Validation or lookup fails

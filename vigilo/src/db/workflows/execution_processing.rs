@@ -101,19 +101,6 @@ fn jsonb_text(value: &serde_json::Value) -> String {
     serde_json::to_string(value).expect("serializing serde_json::Value should not fail")
 }
 
-#[derive(Debug)]
-struct EvaluatorExecutionRecord {
-    binding_id: String,
-    evaluator_id: Uuid,
-    status: EvaluationStatus,
-    binding_dimension: String,
-    normalized_score: Option<f64>,
-    blocking: bool,
-    binding_weight: f64,
-    failure_category: Option<String>,
-    reason: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct CaseEvaluationPlan {
     pub(super) profile_group_id: String,
@@ -239,31 +226,35 @@ fn persisted_case_tags(profile: &RunProfile, tags: &serde_json::Value) -> serde_
     }
 }
 
+/// Persist the signed identity, including when no guest result is produced.
+/// Summary mode never serializes the evaluator's private configuration.
 fn persisted_evaluator_manifest(
     profile: &RunProfile,
     evaluator_bindings: &[EvaluatorBinding],
+    catalog: &[RunEvaluatorCatalogEntry],
 ) -> anyhow::Result<serde_json::Value> {
-    match &profile.persistence.mode {
-        PersistenceMode::Full => Ok(serde_json::to_value(evaluator_bindings)?),
-        PersistenceMode::Summary => Ok(serde_json::Value::Array(
-            evaluator_bindings
-                .iter()
-                .map(|binding| {
-                    json!({
-                        "id": binding.id.clone(),
-                        "ref": binding.evaluator_ref.clone(),
-                        "required": binding.required,
-                        "dimension": binding.dimension.clone(),
-                        "blocking": binding.blocking,
-                        "weight": binding.weight,
-                        "normalization": binding.normalization.clone(),
-                        "pass_threshold": binding.pass_threshold,
-                        "config": redacted_payload("persistence.mode=summary"),
-                    })
-                })
-                .collect(),
-        )),
+    let mut entries = Vec::with_capacity(evaluator_bindings.len());
+    for binding in evaluator_bindings {
+        let release = dependency(catalog, binding)?;
+        let config = match profile.persistence.mode {
+            PersistenceMode::Full => binding.config.clone(),
+            PersistenceMode::Summary => redacted_payload("persistence.mode=summary"),
+        };
+        let mut entry = json!({
+            "id": binding.id,
+            "ref": release.evaluator_ref,
+            "publication_id": release.publication_id,
+            "required": binding.required,
+            "dimension": binding.dimension,
+            "blocking": binding.blocking,
+            "weight": binding.weight,
+            "normalization": binding.normalization,
+            "pass_threshold": binding.pass_threshold,
+        });
+        entry["config"] = config;
+        entries.push(entry);
     }
+    Ok(serde_json::Value::Array(entries))
 }
 
 /// Runtime metadata needed to execute one evaluator binding for a run.
@@ -272,6 +263,7 @@ pub(crate) struct RunEvaluatorCatalogEntry {
     pub(crate) http_policy: vigilo::evaluator_http::Snapshot,
     pub(crate) evaluator_id: Uuid,
     pub(crate) evaluator_ref: String,
+    pub(crate) publication_id: crate::contracts::evaluator_publication::PublicationId,
     pub(crate) evaluator_version: String,
     pub(crate) content_hash: String,
     pub(crate) abi: EvaluatorAbiIdentity,
@@ -391,6 +383,7 @@ pub(crate) fn build_pinned_evaluator_catalog(
                 evaluator.http_rules,
             )?,
             evaluator_id: evaluator.evaluator_id,
+            publication_id: evaluator.publication_id,
             evaluator_ref: format!(
                 "{}/{}:{}",
                 identity.namespace, identity.name, identity.version
@@ -948,7 +941,7 @@ async fn evaluate_case_execution(
 
     let evaluation_result: anyhow::Result<(
         Vec<AggregationBinding>,
-        Vec<EvaluatorExecutionRecord>,
+        Vec<AggregationResult>,
         Vec<evaluator_results::EvaluatorResultInsertRow>,
     )> = async {
         response_evidence = Some(
@@ -1029,7 +1022,7 @@ async fn evaluate_case_execution(
         let mut tasks = JoinSet::<
             anyhow::Result<(
                 usize,
-                Vec<EvaluatorExecutionRecord>,
+                Vec<AggregationResult>,
                 Vec<evaluator_results::EvaluatorResultInsertRow>,
             )>,
         >::new();
@@ -1113,6 +1106,7 @@ async fn evaluate_case_execution(
                             binding_id: binding.id.clone(),
                             evaluator_id: evaluator_entry.evaluator_id,
                             evaluator_ref: evaluator_entry.evaluator_ref.clone(),
+                            publication_id: evaluator_entry.publication_id,
                             evaluator_version: evaluator_entry.evaluator_version.clone(),
                             evaluator_profile_id: profile_id.clone(),
                             evaluator_profile_version: profile_version.clone(),
@@ -1161,9 +1155,10 @@ async fn evaluate_case_execution(
                                     serialized_output,
                                 );
                                 (
-                                    EvaluatorExecutionRecord {
+                                    AggregationResult {
                                         binding_id: binding.id.clone(),
-                                        evaluator_id: evaluator_entry.evaluator_id,
+                                        evaluator_id: row.evaluator_id,
+                                        publication_id: row.publication_id,
                                         status,
                                         binding_dimension: binding.dimension.clone(),
                                         normalized_score: None,
@@ -1218,9 +1213,10 @@ async fn evaluate_case_execution(
                                                     );
                                                 row.diagnostics = diagnostics;
                                                 (
-                                                    EvaluatorExecutionRecord {
+                                                    AggregationResult {
                                                         binding_id: binding.id.clone(),
-                                                        evaluator_id: evaluator_entry.evaluator_id,
+                                                        evaluator_id: row.evaluator_id,
+                                                        publication_id: row.publication_id,
                                                         status,
                                                         binding_dimension: binding
                                                             .dimension
@@ -1250,9 +1246,10 @@ async fn evaluate_case_execution(
                                                     );
                                                 row.diagnostics = diagnostics;
                                                 (
-                                                    EvaluatorExecutionRecord {
+                                                    AggregationResult {
                                                         binding_id: binding.id.clone(),
-                                                        evaluator_id: evaluator_entry.evaluator_id,
+                                                        evaluator_id: row.evaluator_id,
+                                                        publication_id: row.publication_id,
                                                         status,
                                                         binding_dimension: binding
                                                             .dimension
@@ -1283,9 +1280,10 @@ async fn evaluate_case_execution(
                                         );
                                         row.diagnostics = diagnostics;
                                         (
-                                            EvaluatorExecutionRecord {
+                                            AggregationResult {
                                                 binding_id: binding.id.clone(),
-                                                evaluator_id: evaluator_entry.evaluator_id,
+                                                evaluator_id: row.evaluator_id,
+                                                publication_id: row.publication_id,
                                                 status,
                                                 binding_dimension: binding.dimension.clone(),
                                                 normalized_score: None,
@@ -1323,9 +1321,10 @@ async fn evaluate_case_execution(
                                 json!({ "code": error_code, "error": reason }),
                             );
                             (
-                                EvaluatorExecutionRecord {
+                                AggregationResult {
                                     binding_id: binding.id.clone(),
-                                    evaluator_id: evaluator_entry.evaluator_id,
+                                    evaluator_id: row.evaluator_id,
+                                    publication_id: row.publication_id,
                                     status,
                                     binding_dimension: binding.dimension.clone(),
                                     normalized_score: None,
@@ -1364,26 +1363,12 @@ async fn evaluate_case_execution(
     match evaluation_result {
         Ok((aggregation_bindings, records, result_rows)) => {
             let runtime_ms = runtime_started.elapsed().as_millis() as u64;
-            let aggregation_results = records
-                .iter()
-                .map(|record| AggregationResult {
-                    binding_id: record.binding_id.clone(),
-                    evaluator_id: record.evaluator_id,
-                    binding_dimension: record.binding_dimension.clone(),
-                    status: record.status.clone(),
-                    normalized_score: record.normalized_score,
-                    blocking: record.blocking,
-                    binding_weight: record.binding_weight,
-                    failure_category: record.failure_category.clone(),
-                    reason: record.reason.clone(),
-                })
-                .collect::<Vec<_>>();
             let aggregate = aggregate_results(
                 &run_profile.defaults,
                 aggregation,
                 attempt_id,
                 &aggregation_bindings,
-                &aggregation_results,
+                &records,
             );
 
             let evaluator_result_count = match i32::try_from(records.len()) {
@@ -1535,6 +1520,7 @@ pub(crate) async fn process_case_batch_execution(
                 chunk,
                 lease,
                 run_profile,
+                evaluator_catalog,
                 cases,
                 &evaluation_plans_by_case,
             ),
@@ -2051,11 +2037,12 @@ mod tests {
         }
     }
 
-    fn evaluator_catalog_entry() -> RunEvaluatorCatalogEntry {
+    pub(super) fn evaluator_catalog_entry() -> RunEvaluatorCatalogEntry {
         RunEvaluatorCatalogEntry {
             http_policy: vigilo::evaluator_http::Snapshot::new(Uuid::nil(), vec![]).unwrap(),
             evaluator_id: Uuid::nil(),
             evaluator_ref: "test/score:1.0.0".to_string(),
+            publication_id: format!("v1:{}", "ab".repeat(32)).parse().unwrap(),
             evaluator_version: "1.0.0".to_string(),
             content_hash: "artifact-hash".to_string(),
             abi: crate::evaluator_abi::current_identity(),
@@ -2118,7 +2105,7 @@ mod tests {
 
     fn evaluator_binding(evaluator_ref: &str, dimension: &str) -> EvaluatorBinding {
         EvaluatorBinding {
-            dependency: None,
+            dependency: Some(0),
             id: evaluator_ref.replace(['/', ':'], "_"),
             evaluator_ref: evaluator_ref.to_string(),
             required: true,
@@ -2446,12 +2433,43 @@ mod tests {
     }
 
     #[test]
+    fn evaluator_manifest_retains_signed_publication_in_both_modes() {
+        let mut profile = routing_profile();
+        let mut plan = evaluation_plan_for_case(&profile, &worker_case(None)).unwrap();
+        let binding = &mut plan.evaluator_bindings[0];
+        binding.dependency = Some(0);
+        let expected = format!("v1:{}", "ab".repeat(32));
+        binding.evaluator_ref = format!("hint/score:1.0.0@{expected}");
+        for mode in [PersistenceMode::Full, PersistenceMode::Summary] {
+            profile.persistence.mode = mode;
+            let manifest = persisted_evaluator_manifest(
+                &profile,
+                &plan.evaluator_bindings,
+                &[evaluator_catalog_entry()],
+            )
+            .unwrap();
+            assert_eq!(manifest[0]["publication_id"], expected);
+            assert_eq!(manifest[0]["ref"], "test/score:1.0.0");
+            assert_eq!(
+                manifest[0]["config"],
+                match profile.persistence.mode {
+                    PersistenceMode::Full => json!({"threshold":0.8}),
+                    PersistenceMode::Summary => super::redacted_payload("persistence.mode=summary"),
+                }
+            );
+        }
+    }
+
+    #[test]
     fn summary_mode_redacts_evaluator_binding_config_from_manifest() {
         let mut profile = routing_profile();
         profile.persistence.mode = PersistenceMode::Summary;
         let plan = evaluation_plan_for_case(&profile, &worker_case(None)).unwrap();
 
-        let manifest = persisted_evaluator_manifest(&profile, &plan.evaluator_bindings).unwrap();
+        let mut release = evaluator_catalog_entry();
+        release.evaluator_ref = "vigilo/sentiment-basic-en:0.2.0".into();
+        let manifest =
+            persisted_evaluator_manifest(&profile, &plan.evaluator_bindings, &[release]).unwrap();
 
         assert_eq!(manifest[0]["ref"], json!("vigilo/sentiment-basic-en:0.2.0"));
         assert_eq!(manifest[0]["id"], json!("vigilo_sentiment-basic-en_0.2.0"));

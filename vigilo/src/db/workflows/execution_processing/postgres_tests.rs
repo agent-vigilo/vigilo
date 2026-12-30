@@ -39,6 +39,12 @@ use crate::{
     },
 };
 
+fn fixture_catalog() -> [super::RunEvaluatorCatalogEntry; 1] {
+    let mut entry = super::tests::evaluator_catalog_entry();
+    entry.evaluator_ref = "test/evaluator:1.0.0".into();
+    [entry]
+}
+
 struct SeededAttempt {
     storage: crate::response_storage::Storage,
     run_id: Uuid,
@@ -71,6 +77,7 @@ async fn evaluator_invocation_and_diagnostics_persist_as_separate_rows(pool: PgP
         binding_id: "quality_score".to_string(),
         evaluator_id: Uuid::now_v7(),
         evaluator_ref: "test/score:1.0.0".to_string(),
+        publication_id: format!("v1:{}", "ab".repeat(32)).parse().unwrap(),
         evaluator_version: "1.0.0".to_string(),
         evaluator_profile_id: "profile".to_string(),
         evaluator_profile_version: "1.0.0".to_string(),
@@ -145,9 +152,45 @@ async fn evaluator_invocation_and_diagnostics_persist_as_separate_rows(pool: PgP
             "DELETE FROM evaluator_diagnostics",
             "UPDATE evaluator_diagnostics SET category='tampered'",
             "UPDATE evaluator_results SET binding_id='tampered'",
+            "UPDATE evaluator_results SET publication_id='v1:'||repeat('cd',32)",
         ],
     )
     .await;
+
+    for invalid in [
+        None,
+        Some("v1:bad".into()),
+        Some(format!("v2:{}", "ab".repeat(32))),
+        Some(format!("v1:{}", "AB".repeat(32))),
+    ] {
+        let error=sqlx::query("INSERT INTO evaluator_results SELECT (jsonb_populate_record(NULL::evaluator_results,to_jsonb(r)||jsonb_build_object('id',gen_random_uuid(),'binding_id','invalid','publication_id',$1::text))).* FROM evaluator_results r WHERE run_id=$2 LIMIT 1")
+            .bind(&invalid).bind(seed.run_id).execute(&pool).await.unwrap_err();
+        let db_error = error.as_database_error().unwrap();
+        assert_eq!(
+            db_error.code().as_deref(),
+            Some(if invalid.is_some() { "23514" } else { "23502" })
+        );
+    }
+    let mut conflicting = rows[0].clone();
+    conflicting.publication_id = format!("v1:{}", "cd".repeat(32)).parse().unwrap();
+    conflicting.diagnostics[0].diagnostic_index = 99;
+    let mut tx = pool.begin().await.unwrap();
+    let replay = evaluator_results::insert_evaluator_results_batch(&mut tx, &[conflicting]).await;
+    assert!(
+        replay
+            .unwrap_err()
+            .to_string()
+            .contains("disagrees with frozen release")
+    );
+    let stray: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM evaluator_diagnostics WHERE run_id=$1 AND diagnostic_index=99",
+    )
+    .bind(seed.run_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(stray, 0);
+    tx.rollback().await.unwrap();
 
     let persisted: (
         String,
@@ -165,7 +208,7 @@ async fn evaluator_invocation_and_diagnostics_persist_as_separate_rows(pool: PgP
         LEFT JOIN evaluator_diagnostics ed
           ON ed.run_id = er.run_id AND ed.run_shard = er.run_shard
          AND ed.evaluator_result_id = er.id
-        WHERE er.run_id = $1::uuid AND er.run_shard = $2 AND er.binding_id = $3 AND er.evaluator_ref='test/score:1.0.0'
+        WHERE er.run_id = $1::uuid AND er.run_shard = $2 AND er.binding_id = $3 AND er.evaluator_ref='test/score:1.0.0' AND er.publication_id='v1:'||repeat('ab',32)
         GROUP BY er.outcome, er.judgment, er.raw_numeric, er.normalized_score, er.raw_unit
         "#,
     )
@@ -830,6 +873,7 @@ async fn incomplete_required_evaluator_persists_error_without_score(pool: PgPool
         AggregationResult {
             binding_id: "scored".to_string(),
             evaluator_id: scored_evaluator_id,
+            publication_id: format!("v1:{}", "ab".repeat(32)).parse().unwrap(),
             binding_dimension: "quality".to_string(),
             status: EvaluationStatus::Passed,
             normalized_score: Some(1.0),
@@ -841,6 +885,7 @@ async fn incomplete_required_evaluator_persists_error_without_score(pool: PgPool
         AggregationResult {
             binding_id: "errored".to_string(),
             evaluator_id: errored_evaluator_id,
+            publication_id: format!("v1:{}", "ab".repeat(32)).parse().unwrap(),
             binding_dimension: "quality".to_string(),
             status: EvaluationStatus::Error,
             normalized_score: None,
@@ -945,6 +990,7 @@ async fn recovered_chunk_token_cannot_allocate_a_new_attempt(pool: PgPool) {
         &seed.chunk,
         &lease,
         &profile,
+        &fixture_catalog(),
         &[case],
         &[plan],
     )

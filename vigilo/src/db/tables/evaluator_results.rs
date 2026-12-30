@@ -29,6 +29,7 @@ pub(crate) struct EvaluatorResultInsertRow {
     pub(crate) binding_id: String,
     pub(crate) evaluator_id: Uuid,
     pub(crate) evaluator_ref: String,
+    pub(crate) publication_id: crate::contracts::evaluator_publication::PublicationId,
     pub(crate) evaluator_version: String,
     pub(crate) evaluator_profile_id: String,
     pub(crate) evaluator_profile_version: String,
@@ -64,7 +65,7 @@ pub(crate) async fn insert_evaluator_results_batch(
     let mut inserted = 0;
     for chunk in rows.chunks(BATCH_CHUNK_SIZE) {
         let mut query = QueryBuilder::<Postgres>::new(
-            "INSERT INTO evaluator_results (run_id, run_shard, execution_id, attempt_id, binding_id, evaluator_id, evaluator_ref, evaluator_version, evaluator_profile_id, evaluator_profile_version, evaluator_interface_version, evaluator_runtime_version, dimension, outcome, judgment, blocking, measurement_kind, raw_boolean, raw_numeric, raw_ordinal, raw_unit, normalized_score, normalization_policy_hash, pass_threshold, weight, error_code, error_message, abstention_category, abstention_reason, raw_evaluator_output) ",
+            "INSERT INTO evaluator_results (run_id, run_shard, execution_id, attempt_id, binding_id, evaluator_id, evaluator_ref, publication_id, evaluator_version, evaluator_profile_id, evaluator_profile_version, evaluator_interface_version, evaluator_runtime_version, dimension, outcome, judgment, blocking, measurement_kind, raw_boolean, raw_numeric, raw_ordinal, raw_unit, normalized_score, normalization_policy_hash, pass_threshold, weight, error_code, error_message, abstention_category, abstention_reason, raw_evaluator_output) ",
         );
         query.push_values(chunk, |mut b, row| {
             b.push_bind(row.run_id)
@@ -74,6 +75,7 @@ pub(crate) async fn insert_evaluator_results_batch(
                 .push_bind(&row.binding_id)
                 .push_bind(row.evaluator_id)
                 .push_bind(&row.evaluator_ref)
+                .push_bind(row.publication_id.to_string())
                 .push_bind(&row.evaluator_version)
                 .push_bind(&row.evaluator_profile_id)
                 .push_bind(&row.evaluator_profile_version)
@@ -101,7 +103,11 @@ pub(crate) async fn insert_evaluator_results_batch(
                 .push_bind(&row.raw_evaluator_output);
         });
         query.push(" ON CONFLICT (run_id, run_shard, attempt_id, binding_id) DO NOTHING");
-        inserted += query.build().execute(&mut **tx).await?.rows_affected();
+        let written = query.build().execute(&mut **tx).await?.rows_affected();
+        if written != chunk.len() as u64 {
+            verify_replayed_identities(tx, chunk).await?;
+        }
+        inserted += written;
     }
 
     let diagnostics = rows
@@ -135,4 +141,38 @@ pub(crate) async fn insert_evaluator_results_batch(
     }
 
     Ok(inserted)
+}
+
+/// A retry can reuse a binding key only for the same frozen release. Check the
+/// whole bounded batch in a fresh statement snapshot after conflict resolution,
+/// before any new diagnostic can be attached to an existing result.
+async fn verify_replayed_identities(
+    tx: &mut Transaction<'_, Postgres>,
+    rows: &[EvaluatorResultInsertRow],
+) -> anyhow::Result<()> {
+    let mut query =
+        QueryBuilder::<Postgres>::new("SELECT count(*) FROM evaluator_results r JOIN (");
+    query.push_values(rows, |mut b, row| {
+        b.push_bind(row.run_id)
+            .push_bind(row.run_shard)
+            .push_bind(row.attempt_id)
+            .push_bind(&row.binding_id)
+            .push_bind(row.execution_id)
+            .push_bind(row.evaluator_id)
+            .push_bind(&row.evaluator_ref)
+            .push_bind(row.publication_id.to_string());
+    });
+    query.push(
+        ") AS i(run_id, run_shard, attempt_id, binding_id, execution_id, evaluator_id, evaluator_ref, publication_id)
+        USING (run_id, run_shard, attempt_id, binding_id, execution_id, evaluator_id, evaluator_ref, publication_id)"
+    );
+    let matched = query
+        .build_query_scalar::<i64>()
+        .fetch_one(&mut **tx)
+        .await?;
+    anyhow::ensure!(
+        matched == rows.len() as i64,
+        "evaluator result retry disagrees with frozen release"
+    );
+    Ok(())
 }

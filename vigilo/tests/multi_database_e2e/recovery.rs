@@ -618,6 +618,11 @@ async fn shard_move_replays_committed_target_page_and_fences_old_route() -> anyh
             assert_eq!(consumed, vec![original.0]);
         }
         assert_eq!(execution_count(&fixture.shard, run).await?, 1);
+        let expected:String=sqlx::query_scalar("SELECT execution_plan#>>'{evaluators,0,publication_id}' FROM run_plans WHERE run_id=$1")
+            .bind(run).fetch_one(&fixture.primary).await?;
+        let pins:(String,String)=sqlx::query_as("SELECT r.publication_id,e.evaluator_manifest#>>'{0,publication_id}' FROM evaluator_results r JOIN executions e ON (e.run_id,e.run_shard,e.id)=(r.run_id,r.run_shard,r.execution_id) WHERE r.run_id=$1")
+            .bind(run).fetch_one(&fixture.shard).await?;
+        assert_eq!(pins, (expected.clone(), expected));
         let terminal = drive_run_to_status(
             &fixture,
             profile,

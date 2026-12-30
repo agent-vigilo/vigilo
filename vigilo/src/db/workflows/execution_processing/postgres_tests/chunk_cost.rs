@@ -263,10 +263,17 @@ async fn process(
         lease_seconds: LEASE,
     };
     let start = Instant::now();
-    let allocations =
-        allocate_execution_attempts_for_cases(db, &chunk, &lease, &profile, &cases, &plans)
-            .await
-            .unwrap();
+    let allocations = allocate_execution_attempts_for_cases(
+        db,
+        &chunk,
+        &lease,
+        &profile,
+        &fixture_catalog(),
+        &cases,
+        &plans,
+    )
+    .await
+    .unwrap();
     sample.allocation_us += elapsed(start);
     assert_eq!(allocations.len(), cases.len());
     let start = Instant::now();

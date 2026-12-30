@@ -135,6 +135,8 @@ pub struct EvaluatorResultMetadata {
     pub evaluator_id: Uuid,
     /// Exact evaluator identifier from the immutable run plan.
     pub evaluator_ref: String,
+    /// Content identity selected by the frozen execution plan.
+    pub publication_id: crate::contracts::evaluator_publication::PublicationId,
     pub evaluator_version: String,
     pub evaluator_profile_id: String,
     pub evaluator_profile_version: String,
@@ -205,6 +207,8 @@ pub struct EvaluatorResultContent {
     pub run_shard: i16,
     pub execution_id: Uuid,
     pub attempt_id: Uuid,
+    /// Content identity selected by the frozen execution plan.
+    pub publication_id: crate::contracts::evaluator_publication::PublicationId,
     pub raw_ordinal: Option<String>,
     pub raw_unit: Option<String>,
     pub error_code: Option<String>,
@@ -238,7 +242,7 @@ pub enum ExportRecord {
     ExecutionMetadata(ExecutionMetadata),
     AttemptMetadata(AttemptMetadata),
     AggregateMetadata(AggregateMetadata),
-    EvaluatorResultMetadata(EvaluatorResultMetadata),
+    EvaluatorResultMetadata(Box<EvaluatorResultMetadata>),
     ExecutionContent(ExecutionContent),
     AttemptContent(AttemptContent),
     AggregateContent(AggregateContent),
