@@ -1,6 +1,6 @@
 flowchart TD
-    A{All pins visible and archive-only?} -->|No| F[Reject export]
-    A -->|Yes| B{Original proof and exact archive verified for every pin?}
+    A{All pins visible with consent for any suites?} -->|No| F[Reject export]
+    A -->|Yes| B{Proof, archive and any complete suite verified?}
     B -->|No| X[Discard staging]
     B -->|Yes| C{Still authorized and within deadline?}
     C -->|No| X

@@ -11,6 +11,10 @@ struct Suite {
 
 impl Suite {
     async fn publish(f: &E2eFixture) -> anyhow::Result<Self> {
+        Self::with_collections(f, 1).await
+    }
+
+    async fn with_collections(f: &E2eFixture, count: usize) -> anyhow::Result<Self> {
         let signer = publisher_fixture::Signer::register(&f.primary, "fixture").await?;
         let source = tempfile::tempdir()?;
         let case = json!({
@@ -18,11 +22,20 @@ impl Suite {
             "input":{"user_message":"hello"}, "expected":{"label":"positive"},
             "assets":{"expected":{"answer":{"path":"private.bin","media_type":"application/octet-stream"}}}
         });
+        let rows = (0..count)
+            .map(|i| {
+                let mut row = case.clone();
+                row["id"] = Uuid::now_v7().to_string().into();
+                row["input"]["user_message"] = format!("hello {i}").into();
+                row
+            })
+            .collect::<Vec<_>>();
+        let collections = rows.chunks(1).collect::<Vec<_>>();
         let reference = bundled::publish_in(
             f,
             &signer,
             "1.0.0",
-            &[case],
+            &collections,
             &[("private.bin", "private expected bytes".into())],
             source.path(),
         )
@@ -194,7 +207,18 @@ async fn standalone_source_needs_visible_receipts_and_can_retry_after_access_is_
     let Some(f) = E2eFixture::setup().await? else {
         return Ok(());
     };
-    let suite = Suite::publish(&f).await?;
+    // Hide only the final page. A prefix is insufficient even though
+    // the archive, inventory and first volumes are all readable.
+    let suite = Suite::with_collections(&f, 17).await?;
+    assert!(
+        suite
+            .source
+            .path()
+            .join("fixture.tar.gz.cases/volumes")
+            .read_dir()?
+            .count()
+            >= 16
+    );
     let role = format!("transfer_{}", Uuid::now_v7().simple());
     let mut url = url::Url::parse(&f.config.primary_url)?;
     url.set_username(&role).unwrap();
@@ -224,7 +248,7 @@ async fn standalone_source_needs_visible_receipts_and_can_retry_after_access_is_
          GRANT EXECUTE ON FUNCTION vigilo_evaluator_signer_der(text) TO {role};
          CREATE POLICY transfer_read ON evaluators FOR SELECT TO {role} USING(true);
          CREATE POLICY transfer_release ON evaluator_package_releases FOR SELECT TO {role} USING(true);
-         CREATE POLICY transfer_suite ON evaluator_suite_pages FOR SELECT TO {role} USING(kind='cases');"
+         CREATE POLICY transfer_suite ON evaluator_suite_pages FOR SELECT TO {role} USING(kind='cases' OR page=0);"
     ))).execute(&f.primary).await?;
     // Always remove the cluster-level test role before asserting the command outcomes.
     let result = async {
@@ -319,5 +343,64 @@ async fn combined_selector_budget_precedes_deduplication_by_publication() -> any
     assert_eq!(dir.path().read_dir()?.count(), 2);
     *args.last_mut().unwrap() = &source;
     suite.check(&path, &run(&f, &args)?, 1)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_receipt_read_discards_private_staging_and_allows_retry() -> anyhow::Result<()> {
+    use tokio_util::sync::CancellationToken;
+    use vigilo::operations::{
+        Error,
+        evaluators::{
+            EvaluatorSelector,
+            ExportRequest,
+        },
+    };
+    let Some(f) = E2eFixture::setup().await? else {
+        return Ok(());
+    };
+    let suite = Suite::publish(&f).await?;
+    let operator = fixture_publisher(&f.config.primary_url, "fixture")?;
+    let sources = [EvaluatorSelector::parse(&suite.selector())?];
+    let request = || ExportRequest {
+        profile: None,
+        case_sources: &sources,
+        include_cases: true,
+    };
+    let output = tempfile::tempdir()?;
+    let dst = output.path().join("retry");
+    let mut lock = f.primary.begin().await?;
+    sqlx::query("LOCK TABLE evaluator_suite_pages IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await?;
+    let cancel = CancellationToken::new();
+    let mut export = Box::pin(operator.export_evaluators(request(), &dst, &cancel));
+    let blocked = async {
+        loop {
+            let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))")
+                .bind(pid).fetch_one(&f.primary).await?;
+            if waiting {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        result=&mut export=>anyhow::bail!("export ended before receipt barrier: {result:?}"),
+        ready=tokio::time::timeout(std::time::Duration::from_secs(20),blocked)=>ready??,
+    }
+    assert!(!dst.exists());
+    assert_eq!(output.path().read_dir()?.count(), 1);
+    cancel.cancel();
+    assert!(matches!(export.await, Err(Error::Cancelled)));
+    assert_eq!(output.path().read_dir()?.count(), 0);
+    lock.rollback().await?;
+    let report = operator
+        .export_evaluators(request(), &dst, &CancellationToken::new())
+        .await?;
+    suite.check(&dst, &serde_json::to_value(report)?, 1)?;
     Ok(())
 }

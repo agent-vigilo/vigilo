@@ -37,7 +37,7 @@ use crate::{
 const ROWS: usize = 65536;
 const WIDTH: usize = 17;
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Pin {
     blake3: String,
@@ -48,9 +48,9 @@ impl Pin {
         format!("cases-{}", self.blake3)
     }
 }
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Assets {
+pub(crate) struct Assets {
     objects: Vec<Pin>,
     index: Vec<Pin>,
 }
@@ -79,7 +79,7 @@ impl Assets {
         }
         Ok(())
     }
-    pub(super) fn check_summary(&self, s: &Summary) -> Result<()> {
+    pub(crate) fn check_summary(&self, s: &Summary) -> Result<()> {
         self.validate()?;
         let first = &self.objects[0];
         ensure!(
@@ -154,30 +154,13 @@ impl Companions {
         out: &mut (impl tokio::io::AsyncWrite + Unpin),
         limits: TransferLimits,
     ) -> Result<()> {
-        use tokio::io::AsyncReadExt;
         let mut hash = blake3::Hasher::new();
         let mut n = 0u64;
         let name = p.name();
         let idle = Duration::from_secs(limits.idle_seconds);
         let work = async {
             if let Some(dir) = &self.directory {
-                let path = dir.join(&name);
-                ensure!(
-                    tokio::fs::symlink_metadata(&path).await?.is_file(),
-                    "expected regular offline companion"
-                );
-                let mut input = tokio::fs::File::open(path).await?;
-                let mut buf = vec![0; limits.buffer_bytes];
-                loop {
-                    let count = input.read(&mut buf).await?;
-                    if count == 0 {
-                        break;
-                    }
-                    n += count as u64;
-                    ensure!(n <= p.bytes, "oversized offline companion");
-                    hash.update(&buf[..count]);
-                    out.write_all(&buf[..count]).await?;
-                }
+                return p.copy_local(dir, out, limits).await;
             } else {
                 let mut response =
                     http::response(&self.client, asset_url(&self.collection, &name)?, None).await?;
@@ -260,5 +243,98 @@ impl Companions {
             });
         }
         Ok(rows)
+    }
+}
+
+impl Pin {
+    async fn copy_local(
+        &self,
+        dir: &std::path::Path,
+        out: &mut (impl tokio::io::AsyncWrite + Unpin),
+        limits: TransferLimits,
+    ) -> Result<()> {
+        use tokio::io::AsyncReadExt;
+        let path = dir.join(self.name());
+        let meta = tokio::fs::symlink_metadata(&path).await?;
+        ensure!(
+            meta.is_file() && meta.len() == self.bytes,
+            "expected regular offline companion of signed size"
+        );
+        let mut input = tokio::fs::File::open(path).await?;
+        let mut buf = vec![0; limits.buffer_bytes];
+        let mut hash = blake3::Hasher::new();
+        let mut n = 0;
+        loop {
+            let count = input.read(&mut buf).await?;
+            if count == 0 {
+                break;
+            }
+            n += count as u64;
+            ensure!(n <= self.bytes, "oversized offline companion");
+            hash.update(&buf[..count]);
+            out.write_all(&buf[..count]).await?;
+        }
+        out.flush().await?;
+        ensure!(
+            n == self.bytes && hash.finalize().to_hex().as_str() == self.blake3,
+            "official companion identity mismatch"
+        );
+        Ok(())
+    }
+}
+
+impl Assets {
+    /// Export cannot construct an HTTP client or fall back to discovery.
+    pub(crate) async fn export_member(
+        &self,
+        dir: &std::path::Path,
+        i: usize,
+        member: &crate::evaluator_companions::Member,
+        out: &mut tokio::fs::File,
+        limits: TransferLimits,
+    ) -> Result<()> {
+        let pin = self.objects.get(i).context("missing official member")?;
+        ensure!(
+            pin.bytes == member.bytes && pin.blake3 == member.digest.to_hex().as_str(),
+            "official object differs from inventory"
+        );
+        tokio::time::timeout(
+            Duration::from_secs(limits.request_seconds),
+            pin.copy_local(dir, out, limits),
+        )
+        .await?
+    }
+
+    /// Derive discovery pages from verified cases instead of trusting an
+    /// unrelated index file. Only the current page hash is retained.
+    pub(crate) fn verify_index(
+        &self,
+        suite: crate::evaluator_companions::VerifiedSuite,
+    ) -> Result<()> {
+        self.check_summary(&suite.summary)?;
+        ensure!(
+            suite.members.len() == self.objects.len(),
+            "official object count differs"
+        );
+        let mut pins = self.index.iter();
+        let mut hash = blake3::Hasher::new();
+        let mut n = 0;
+        crate::evaluator_companions::encode_index(suite.index, &suite.summary, |row| {
+            hash.update(row);
+            n += row.len() as u64;
+            let pin = pins.as_slice().first().context("unexpected index row")?;
+            if n == pin.bytes {
+                ensure!(
+                    hash.finalize().to_hex().as_str() == pin.blake3,
+                    "official case index differs"
+                );
+                pins.next();
+                hash.reset();
+                n = 0;
+            }
+            Ok(())
+        })?;
+        ensure!(n == 0 && pins.len() == 0, "incomplete official case index");
+        Ok(())
     }
 }

@@ -23,10 +23,10 @@ pub(crate) struct Args {
     /// Path to a locked profile in YAML or JSON
     #[arg(long,value_name="FILE",value_parser=parse_filepath,conflicts_with="profile",required_unless_present_any=["profile","case_source"])]
     profile_file: Option<PathBuf>,
-    /// Pinned case source. Companion transfer is unavailable.
+    /// Pinned case source to export in full (repeat up to 64 times)
     #[arg(long,value_name="PINNED_SELECTOR",value_parser=pinned,requires="include_cases")]
     case_source: Vec<EvaluatorSelector>,
-    /// Explicit consent for case data. Case-bearing exports currently fail closed.
+    /// Include all bundled cases and assets for selected releases
     #[arg(long)]
     include_cases: bool,
     /// New directory for the complete export

@@ -203,25 +203,7 @@ impl EvaluatorClient {
                     binding == store.storage_hash() && pin.bytes == bytes && pin.blake3 == digest,
                     "companion binding or identity mismatch"
                 );
-                let transport = store.transport().await?;
-                let (hash, _) = tokio::time::timeout(
-                    Duration::from_secs(transfer.request_seconds),
-                    transport.registry_copy_with(
-                        &pin.key,
-                        bytes,
-                        Some(&pin.revision),
-                        &mut file,
-                        Some((
-                            transfer.buffer_bytes,
-                            Duration::from_secs(transfer.idle_seconds),
-                        )),
-                    ),
-                )
-                .await??;
-                ensure!(
-                    hash.to_hex().as_str() == digest,
-                    "companion digest mismatch"
-                );
+                store.copy_pinned(pin, &mut file, transfer).await?;
             }
             Content::Official(source) => {
                 source.fetch(i, bytes, digest, &mut file, transfer).await?

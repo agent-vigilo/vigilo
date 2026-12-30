@@ -38,7 +38,10 @@ use crate::{
 };
 
 mod companions;
-pub(crate) use companions::Companions;
+pub(crate) use companions::{
+    Assets as OfficialAssets,
+    Companions,
+};
 mod history;
 mod http;
 mod signing;
@@ -214,17 +217,17 @@ impl OriginalCatalog {
         archive: &str,
         wasm: &str,
         abi: &crate::contracts::evaluator_abi::EvaluatorAbiIdentity,
-    ) -> anyhow::Result<&SignedOfficialManifest> {
+    ) -> anyhow::Result<(&SignedOfficialManifest, Option<OfficialAssets>)> {
         let entry = self
             .entries
             .get(reference)
             .context("missing signed official release")?;
         ensure!(
-            entry.cases.is_none() && entry.size_bytes == bytes && entry.archive_blake3 == archive,
+            entry.size_bytes == bytes && entry.archive_blake3 == archive,
             "official archive or companion commitments differ"
         );
         verify_artifact(wasm, abi, entry)?;
-        Ok(self.signed.proof().1)
+        Ok((self.signed.proof().1, entry.cases.clone()))
     }
 }
 

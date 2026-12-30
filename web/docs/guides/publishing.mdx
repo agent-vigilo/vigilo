@@ -229,23 +229,41 @@ vigilo run lock --profile-file example/profile.yaml --output locked.yaml
 vigilo evaluator export --profile-file locked.yaml --to-dir bundle
 ```
 
-Use either `--profile-file` or inline `--profile`. Every evaluator binding must
-pin a publication ID. Export resolves up to 256 distinct dependencies under
-the caller’s access policy. It rejects case sources and packages with bundled
-cases, even with `--include-cases`.
+Supply a locked profile with `--profile-file` or inline `--profile`, explicit
+`--case-source` selectors, or both. Every selector must pin a publication ID.
+To export a separate case source, set `SOURCE` to its pinned selector and run
+
+```bash
+vigilo evaluator export --case-source "$SOURCE" --include-cases --to-dir suite
+```
+
+Repeat `--case-source` up to 64 times. Each explicit source must contain cases.
+Export validates up to 256 distinct selectors across both inputs before combining
+aliases for the same publication. Explicit sources add no scoring bindings.
+
+**Include cases only when the recipient may read every case and asset.**
+Any selected release with cases requires `--include-cases`. This exports the
+complete suite, including private expected assets, under `package.tar.gz.cases/`.
+Export never selects a subset or follows dataset references. Official suites
+require the original inventory and volume files in
+[`official_case_directory`](/docs/configuration/system-toml#official-case-files).
+Export verifies the regenerated case index against the original signed catalog
+and never downloads missing files. Restore missing or damaged files and retry.
 
 The destination must be new. Each numbered directory contains the exact
 `package.tar.gz` from the pinned registry revision. Official releases also
 include their original `manifest.json` and `manifest.jws`. The sorted
 `inventory.json` (up to 8 MiB) records publication IDs, archive sizes, BLAKE3-256
-digests and signing evidence. The profile and registry credentials stay outside
+digests, signing evidence and companion inventory and root commitments. The profile and registry credentials stay outside
 the bundle. Send the returned `data.digest` (BLAKE3-256 of the inventory bytes)
 through an independent trusted channel. Recipients still need their own trusted
 signing keys.
 
-Export requires read access to `evaluator_http_policies`, `evaluators`,
+Export requires read access to `evaluators`,
 `evaluator_package_releases` and `evaluator_package_registry`, plus permission
-to execute `vigilo_evaluator_signer_der(text)`. Official releases also require
+to execute `vigilo_evaluator_signer_der(text)`. Profiles require read access to
+`evaluator_http_policies`. Registry-backed suites require access to the full
+set of object receipts in `evaluator_suite_pages`. Official releases also require
 read access to `evaluator_official_manifests` and `evaluator_official_proofs`.
 Scoped database roles require row-level policies on tenant tables, including
 `evaluator_http_policies`. The configured storage binding must allow reads of the recorded revisions.

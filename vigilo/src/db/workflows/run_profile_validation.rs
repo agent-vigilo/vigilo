@@ -134,22 +134,83 @@ async fn resolve_profile<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
     db: E,
     profile: &RunProfile,
 ) -> anyhow::Result<Vec<ResolvedEvaluator>> {
+    let selectors = profile_selectors(profile)?;
+    resolve_dependencies(db, Some(profile), &selectors).await
+}
+
+fn profile_selectors(profile: &RunProfile) -> anyhow::Result<Vec<EvaluatorSelector>> {
     let mut seen = HashSet::new();
-    let mut resolved_evaluators = Vec::new();
     let mut selectors = Vec::new();
-    let mut issues = Issues(collect_static_profile_config_issues(profile));
-    for group in &profile.case_groups {
-        for binding in &group.evaluators {
-            if seen.insert(&binding.evaluator_ref) {
-                anyhow::ensure!(
-                    seen.len() <= crate::db::tables::evaluator_http_policies::MAX_EVALUATORS,
-                    "HTTP policy batch exceeds 256 evaluators"
-                );
-                selectors.push(EvaluatorSelector::parse(&binding.evaluator_ref)?);
-            }
+    for binding in profile.case_groups.iter().flat_map(|g| &g.evaluators) {
+        if seen.insert(binding.evaluator_ref.as_str()) {
+            anyhow::ensure!(
+                seen.len() <= crate::db::tables::evaluator_http_policies::MAX_EVALUATORS,
+                "HTTP policy batch exceeds 256 evaluators"
+            );
+            selectors.push(EvaluatorSelector::parse(&binding.evaluator_ref)?);
         }
     }
-    let releases = evaluators::select_releases(db, &selectors).await?;
+    Ok(selectors)
+}
+
+/// Resolve every hint before collapsing aliases. Source-only dependencies
+/// need a visible runnable release but do not acquire HTTP execution rules.
+pub(crate) async fn resolve_export_with(
+    db: &mut sqlx::PgConnection,
+    profile: Option<&RunProfile>,
+    sources: &[EvaluatorSelector],
+) -> anyhow::Result<Vec<ResolvedEvaluator>> {
+    let mut selectors = profile
+        .map(profile_selectors)
+        .transpose()?
+        .unwrap_or_default();
+    let pins = selectors
+        .iter()
+        .map(|s| {
+            s.publication_id()
+                .ok_or_else(|| anyhow::anyhow!("export requires a fully locked profile"))
+        })
+        .collect::<anyhow::Result<HashSet<_>>>()?;
+    anyhow::ensure!(
+        profile.is_none() || !pins.is_empty(),
+        "profile requires evaluator bindings"
+    );
+    for source in sources {
+        if !selectors.contains(source) {
+            anyhow::ensure!(
+                selectors.len() < crate::db::tables::evaluator_http_policies::MAX_EVALUATORS,
+                "export exceeds 256 distinct selectors"
+            );
+            selectors.push(source.clone());
+        }
+    }
+    let resolved = resolve_dependencies(&mut *db, profile, &selectors).await?;
+    if profile.is_none() {
+        return Ok(resolved);
+    }
+    let ids = resolved
+        .iter()
+        .filter(|e| pins.contains(&e.publication_id))
+        .map(|e| e.evaluator_id)
+        .collect::<Vec<_>>();
+    freeze_http_ceiling(
+        resolved,
+        crate::db::tables::evaluator_http_policies::load(db, &ids).await?,
+    )
+}
+
+async fn resolve_dependencies<'e, E: sqlx::Executor<'e, Database = sqlx::Postgres>>(
+    db: E,
+    profile: Option<&RunProfile>,
+    selectors: &[EvaluatorSelector],
+) -> anyhow::Result<Vec<ResolvedEvaluator>> {
+    let mut resolved_evaluators = Vec::new();
+    let mut issues = Issues(
+        profile
+            .map(collect_static_profile_config_issues)
+            .unwrap_or_default(),
+    );
+    let releases = evaluators::select_releases(db, selectors).await?;
     let mut selected = HashSet::new();
     for release in releases {
         if !selected.insert(release.metadata.id) {

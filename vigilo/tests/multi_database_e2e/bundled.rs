@@ -32,7 +32,7 @@ pub(super) async fn publish(
     files: &[(&str, String)],
 ) -> anyhow::Result<String> {
     let dir = tempfile::tempdir()?;
-    publish_in(f, signer, version, rows, files, dir.path()).await
+    publish_in(f, signer, version, &[rows], files, dir.path()).await
 }
 
 /// Let transfer tests retain the original package as an independent byte oracle.
@@ -40,7 +40,7 @@ pub(super) async fn publish_in(
     f: &E2eFixture,
     signer: &publisher_fixture::Signer,
     version: &str,
-    rows: &[Value],
+    collections: &[&[Value]],
     files: &[(&str, String)],
     root: &Path,
 ) -> anyhow::Result<String> {
@@ -61,19 +61,30 @@ edition = "2024"
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     fs::create_dir_all(root.join(wit).parent().unwrap())?;
     fs::copy(repo.join(wit), root.join(wit))?;
-    let manifest = fs::read_to_string(repo.join("evaluators/sentiment-basic-en/Vigilo.toml"))?;
-    fs::write(
-        src.join("Vigilo.toml"),
-        format!("{manifest}\n[[cases.collections]]\nname='baseline'\nfiles=['suite.jsonl']\n"),
-    )?;
+    let mut manifest = fs::read_to_string(repo.join("evaluators/sentiment-basic-en/Vigilo.toml"))?;
     for (path, contents) in files {
         fs::write(src.join(path), contents)?;
     }
-    let mut file = fs::File::create(src.join("suite.jsonl"))?;
-    for row in rows {
-        writeln!(file, "{row}")?;
+    for (i, rows) in collections.iter().enumerate() {
+        let name = if i == 0 {
+            "baseline".to_string()
+        } else {
+            format!("group{i}")
+        };
+        let path = if i == 0 {
+            "suite.jsonl".to_string()
+        } else {
+            format!("suite{i}.jsonl")
+        };
+        manifest.push_str(&format!(
+            "\n[[cases.collections]]\nname='{name}'\nfiles=['{path}']\n"
+        ));
+        let mut file = fs::File::create(src.join(path))?;
+        for row in *rows {
+            writeln!(file, "{row}")?;
+        }
     }
-    drop(file);
+    fs::write(src.join("Vigilo.toml"), manifest)?;
     let wasm = root.join("target").join(SENTIMENT_WASM_TARGET_PATH);
     fs::create_dir_all(wasm.parent().unwrap())?;
     fs::copy(sentiment_wasm_path()?, wasm)?;

@@ -7,7 +7,6 @@
 mod cleanup;
 mod persistence;
 mod suites;
-
 use std::{
     collections::BTreeMap,
     str::FromStr,
@@ -25,6 +24,7 @@ use serde::{
     Serialize,
 };
 use sqlx::types::Json;
+pub(super) use suites::OBJECT_PAGE;
 
 use super::{
     publication_signatures::{
@@ -109,6 +109,35 @@ impl RegistryBinding {
             staging: tokio::sync::Semaphore::new(4),
             endpoint,
         })))
+    }
+
+    /// One bounded read of the recorded revision, never the latest object.
+    pub(super) async fn copy_pinned(
+        &self,
+        pin: &PackageObject,
+        file: &mut tokio::fs::File,
+        transfer: crate::evaluator_companions::TransferLimits,
+    ) -> anyhow::Result<()> {
+        let transport = self.transport().await?;
+        let (hash, _) = tokio::time::timeout(
+            Duration::from_secs(transfer.request_seconds),
+            transport.registry_copy_with(
+                &pin.key,
+                pin.bytes,
+                Some(&pin.revision),
+                file,
+                Some((
+                    transfer.buffer_bytes,
+                    Duration::from_secs(transfer.idle_seconds),
+                )),
+            ),
+        )
+        .await??;
+        anyhow::ensure!(
+            hash.to_hex().as_str() == pin.blake3,
+            "registry object digest mismatch"
+        );
+        Ok(())
     }
 
     pub(crate) async fn stage_permit(&self) -> anyhow::Result<tokio::sync::SemaphorePermit<'_>> {

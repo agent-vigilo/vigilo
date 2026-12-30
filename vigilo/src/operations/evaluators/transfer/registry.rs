@@ -24,7 +24,7 @@ pub(super) struct Receipt {
     pub binding: String,
     pub archive: Json<PackageObject>,
     pub evidence: Json<PublicationEvidence>,
-    pub has_cases: bool,
+    pub cases: Option<Json<super::Commitments>>,
     publisher_key_id: Option<String>,
     signer: Option<Vec<u8>>,
     official_manifest_digest: Option<String>,
@@ -74,7 +74,9 @@ pub(super) async fn receipts(
         let rows = sqlx::query_as::<_, Receipt>(
             "SELECT s.id AS registry, r.attempt_id,r.registry_ref,r.publication_id,
                  r.descriptor->>'storage_binding' AS binding,r.descriptor->'archive' AS archive,
-                 r.descriptor->'publication_evidence' AS evidence,r.suite IS NOT NULL AS has_cases,
+                 r.descriptor->'publication_evidence' AS evidence,CASE WHEN r.suite IS NOT NULL THEN jsonb_build_object(
+                     'inventory_bytes',r.suite->'inventory_bytes','inventory_blake3',r.suite->'inventory_blake3',
+                     'root_bytes',r.suite->'root_bytes','root_blake3',r.suite->'root_blake3') END AS cases,
                  r.publisher_key_id,vigilo_evaluator_signer_der(r.publisher_key_id) AS signer,
                  r.official_manifest_digest,r.official_signer_id
              FROM unnest($1::uuid[]) WITH ORDINALITY AS requested(id,ord)
@@ -148,4 +150,105 @@ pub(super) async fn recheck(client: &EvaluatorClient, ids: &[Uuid]) -> anyhow::R
     })
     .await?;
     Ok(())
+}
+
+/// Page across the whole export so many small suites share a query. The
+/// caller consumes suites in UUID order, independent of output ordinals.
+#[derive(Default)]
+pub(super) struct Pages {
+    ids: Vec<Uuid>,
+    cursor: (Uuid, i32),
+    buffered: std::collections::VecDeque<Page>,
+    exhausted: bool,
+    consumed: i64,
+}
+
+type Page = (Uuid, i32, Json<Vec<PackageObject>>);
+const BATCH: usize = 32;
+
+impl Pages {
+    pub(super) fn new(rows: &[Receipt]) -> Self {
+        Self {
+            ids: rows
+                .iter()
+                .filter(|r| r.cases.is_some() && r.publisher_key_id.is_some())
+                .map(|r| r.attempt_id)
+                .collect(),
+            cursor: (Uuid::nil(), -1),
+            ..Default::default()
+        }
+    }
+
+    pub(super) async fn next(
+        &mut self,
+        client: &EvaluatorClient,
+        id: Uuid,
+        page: usize,
+    ) -> anyhow::Result<Vec<PackageObject>> {
+        if self.buffered.is_empty() && !self.exhausted {
+            let batch = bounded(async {
+                let mut c = client.connection().await?;
+                let rows = sqlx::query_as::<_, Page>(
+                    "SELECT p.attempt_id,p.page,p.items FROM evaluator_suite_pages p
+                     JOIN evaluator_package_releases r ON r.attempt_id=p.attempt_id
+                     JOIN evaluators e ON e.id=r.attempt_id AND e.registry_ref=r.registry_ref
+                     WHERE p.kind='objects' AND p.attempt_id=ANY($1)
+                       AND (p.attempt_id,p.page)>($2,$3)
+                       AND e.state IN ('active','deprecated','yanked') AND e.publisher_compromised_at IS NULL
+                     ORDER BY p.attempt_id,p.page LIMIT $4",
+                )
+                .bind(&self.ids)
+                .bind(self.cursor.0)
+                .bind(self.cursor.1)
+                .bind(BATCH as i64)
+                .fetch_all(&mut *c)
+                .await?;
+                c.finish().await?;
+                Ok(rows)
+            })
+            .await?;
+            self.exhausted = batch.len() < BATCH;
+            if let Some((id, n, _)) = batch.last() {
+                self.cursor = (*id, *n);
+            }
+            self.buffered = batch.into();
+        }
+        let (attempt, n, Json(items)) = self
+            .buffered
+            .pop_front()
+            .context("missing companion receipt page")?;
+        ensure!(
+            attempt == id && n == page as i32,
+            "misordered companion receipt page"
+        );
+        self.consumed += 1;
+        Ok(items)
+    }
+
+    pub(super) async fn finish(self, client: &EvaluatorClient) -> anyhow::Result<()> {
+        if self.ids.is_empty() {
+            return Ok(());
+        }
+        ensure!(self.buffered.is_empty(), "surplus companion receipts");
+        // Committed pages are immutable. A complete walk must still see
+        // exactly this many pages, including when the last batch was full.
+        bounded(async {
+            let mut c = client.connection().await?;
+            let n: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM evaluator_suite_pages
+                 WHERE kind='objects' AND attempt_id=ANY($1)",
+            )
+            .bind(&self.ids)
+            .fetch_one(&mut *c)
+            .await?;
+            c.finish().await?;
+            ensure!(
+                n == self.consumed,
+                "companion access or receipt count changed"
+            );
+            Ok(())
+        })
+        .await?;
+        Ok(())
+    }
 }

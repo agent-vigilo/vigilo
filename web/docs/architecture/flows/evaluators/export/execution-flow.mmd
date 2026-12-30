@@ -4,7 +4,7 @@ sequenceDiagram
     participant Registry
     participant Storage
     participant Filesystem
-    CLI->>Export: Locked profile and destination
+    CLI->>Export: Pinned selections, case consent and destination
     Export->>Registry: Resolve pins and load scoped receipts
     Export->>Export: Check bindings and publisher statements
     Export->>Filesystem: Create private staging directory
@@ -12,10 +12,20 @@ sequenceDiagram
         Export->>Registry: Load original proofs in batches
         Export->>Filesystem: Write authenticated manifests and signatures
     end
-    loop Each distinct publication in reference order
+    loop Each distinct publication in receipt order
         Export->>Storage: Read recorded revision
         Storage-->>Export: Bounded archive stream
         Export->>Filesystem: Stage archive and verify package identity
+        opt Complete case suite
+            alt Publisher release
+                Export->>Registry: Page scoped object receipts
+                Export->>Storage: Stream exact inventory and volume revisions
+            else Official release
+                Export->>Filesystem: Read offline objects by signed digest
+            end
+            Export->>Filesystem: Verify staged suite and replay packing
+            Export->>Export: Check original index pins for official cases
+        end
     end
     Export->>Filesystem: Write canonical inventory
     Export->>Registry: Recheck visibility and state

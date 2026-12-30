@@ -1220,7 +1220,8 @@ fn transfer_authenticates_the_retained_catalog_and_exact_entry() -> anyhow::Resu
     let reference = "vigilo/sentiment-basic-en:0.2.0";
     let archive = "a".repeat(64);
     let wasm = "b".repeat(64);
-    let signed = original.verify_member(reference, 123, &archive, &wasm, &abi)?;
+    let (signed, cases) = original.verify_member(reference, 123, &archive, &wasm, &abi)?;
+    assert!(cases.is_none());
     assert_eq!(signed.manifest, manifest);
     assert_eq!(signed.signature, signature);
     assert!(
@@ -1243,5 +1244,117 @@ fn transfer_authenticates_the_retained_catalog_and_exact_entry() -> anyhow::Resu
             .verify_member("other/sentiment-basic-en:0.2.0", 123, &archive, &wasm, &abi)
             .is_err()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn offline_export_rechecks_signed_objects_and_rebuilt_discovery_index() -> anyhow::Result<()>
+{
+    use crate::evaluator_companions::{
+        self,
+        VerifiedSuite,
+    };
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    std::fs::write(
+        root.join("sample.jsonl"),
+        b"{\"task_type\":\"sentiment\",\"input\":\"great\"}\n",
+    )?;
+    let path = root.join("package.tar.gz");
+    let (stage, summary) = evaluator_companions::stage(
+        root,
+        &path,
+        toml::from_str("[[collections]]\nname='sample'\nfiles=['sample.jsonl']")?,
+        &Default::default(),
+        Default::default(),
+        Default::default(),
+    )?;
+    let prepare = || {
+        VerifiedSuite::prepare(
+            stage.path(),
+            &summary,
+            &Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+    };
+    let original = prepare()?;
+    let mut index = Vec::new();
+    evaluator_companions::encode_index(original.index, &summary, |row| {
+        index.extend_from_slice(row);
+        Ok(())
+    })?;
+    let objects = original
+        .members
+        .iter()
+        .map(|m| serde_json::json!({"bytes":m.bytes,"blake3":m.digest.to_string()}))
+        .collect::<Vec<_>>();
+    let (trust, sign) = signing::fixture();
+    let signed = |digest: blake3::Hash| -> anyhow::Result<OfficialAssets> {
+        let mut catalog = catalog();
+        catalog.evaluators[0].cases = Some(serde_json::from_value(serde_json::json!({
+            "objects":objects,"index":[{"bytes":index.len(),"blake3":digest.to_string()}]
+        }))?);
+        let manifest = serde_json::to_vec(&catalog)?;
+        let signature = sign(&manifest);
+        let signer = trust.verify(&manifest, &signature)?.to_string();
+        let digest = blake3::hash(&manifest).to_string();
+        let verified = OriginalCatalog::from_trust(
+            &trust,
+            SignedOfficialManifest {
+                manifest,
+                signature,
+            },
+            &digest,
+            &signer,
+        )?;
+        let (_, pins) = verified.verify_member(
+            "vigilo/sentiment-basic-en:0.2.0",
+            123,
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &crate::evaluator_abi::current_identity(),
+        )?;
+        Ok(pins.unwrap())
+    };
+    let pins = signed(blake3::hash(&index))?;
+    assert!(
+        signed(blake3::hash(b"another index"))?
+            .verify_index(prepare()?)
+            .is_err()
+    );
+    pins.verify_index(prepare()?)?;
+    for (i, member) in original.members.iter().enumerate() {
+        let source = root.join(format!("cases-{}", member.digest));
+        let expected = std::fs::read(stage.path().join(&member.name))?;
+        for bad in [
+            None,
+            Some(vec![0; expected.len()]),
+            Some(expected[..expected.len() - 1].to_vec()),
+        ] {
+            if let Some(bytes) = bad {
+                std::fs::write(&source, bytes)?;
+            }
+            let mut out = tokio::fs::File::from_std(tempfile::tempfile()?);
+            assert!(
+                pins.export_member(root, i, member, &mut out, Default::default())
+                    .await
+                    .is_err()
+            );
+        }
+        std::fs::write(&source, &expected)?;
+        let mut out = tokio::fs::File::from_std(tempfile::tempfile()?);
+        pins.export_member(root, i, member, &mut out, Default::default())
+            .await?;
+        use std::io::{
+            Read,
+            Seek,
+        };
+        let mut file = out.into_std().await;
+        file.rewind()?;
+        let mut actual = Vec::new();
+        file.read_to_end(&mut actual)?;
+        assert_eq!(actual, expected);
+    }
     Ok(())
 }

@@ -1,11 +1,15 @@
 //! Export authorized frozen evaluator dependencies to a private directory.
 //! Selection and proof reads are batched. No database connection spans file
 //! transfer. Only a complete, rechecked bundle can become visible.
+mod companions;
 mod directory;
 mod registry;
 
 use std::{
-    collections::BTreeMap,
+    collections::{
+        BTreeMap,
+        HashSet,
+    },
     path::Path,
     time::Duration,
 };
@@ -64,13 +68,21 @@ struct Entry<'a> {
     archive_bytes: u64,
     archive_blake3: &'a str,
     publication_evidence: &'a PublicationEvidence,
-    cases: (),
+    cases: Option<&'a Commitments>,
+}
+
+#[derive(Serialize, serde::Deserialize, PartialEq)]
+struct Commitments {
+    inventory_bytes: u64,
+    inventory_blake3: String,
+    root_bytes: u64,
+    root_blake3: String,
 }
 
 impl EvaluatorClient {
-    /// Write an authenticated archive-only export to a new directory under
-    /// a trusted host-owned parent. Reject unpinned profiles and any release
-    /// with case material. Cancellation before publication discards staging.
+    /// Write authenticated packages under a trusted host-owned parent.
+    /// Require explicit consent for every complete case suite.
+    /// Cancellation before publication discards staging.
     pub async fn export_evaluators(
         &self,
         request: ExportRequest<'_>,
@@ -99,23 +111,40 @@ impl EvaluatorClient {
         request: ExportRequest<'_>,
         destination: &Path,
     ) -> anyhow::Result<(tempfile::TempDir, String)> {
-        if !request.case_sources.is_empty() {
-            return Err(Error::InvalidInput("case source export is unavailable").into());
+        let sources = request.case_sources;
+        if sources.len() > 64 || (!sources.is_empty() && !request.include_cases) {
+            return Err(Error::InvalidInput(
+                "expected at most 64 case sources with --include-cases",
+            )
+            .into());
         }
-        let (_, profile) = self.parse_profile(
-            request
-                .profile
-                .ok_or(Error::InvalidInput("expected a locked profile"))?,
-        )?;
-        for binding in profile.case_groups.iter().flat_map(|g| &g.evaluators) {
-            if EvaluatorSelector::parse(&binding.evaluator_ref)?
-                .publication_id()
-                .is_none()
-            {
-                return Err(Error::InvalidInput("export requires a fully locked profile").into());
-            }
+        let pins = sources
+            .iter()
+            .map(|s| {
+                s.publication_id()
+                    .ok_or(Error::InvalidInput("expected pinned case source"))
+            })
+            .collect::<Result<HashSet<_>, _>>()?;
+        let profile = request
+            .profile
+            .map(|bytes| self.parse_profile(bytes).map(|(_, p)| p))
+            .transpose()?;
+        if profile.is_none() && pins.is_empty() {
+            return Err(Error::InvalidInput("expected a locked profile or case sources").into());
         }
-        let mut selected = self.resolve_profile(&profile).await?;
+        self.validate_release_permissions().await?;
+        let mut selected = super::bounded(async {
+            let mut connection = self.connection().await?;
+            let resolved = crate::db::workflows::run_profile_validation::resolve_export_with(
+                &mut connection,
+                profile.as_ref(),
+                sources,
+            )
+            .await?;
+            connection.finish().await?;
+            Ok(resolved)
+        })
+        .await?;
         selected.sort_by(|a, b| a.evaluator_ref.cmp(&b.evaluator_ref));
         let ids = selected.iter().map(|d| d.evaluator_id).collect::<Vec<_>>();
         let store = self.runtime.registry_storage().await?;
@@ -132,13 +161,13 @@ impl EvaluatorClient {
                     && r.publication_id.parse::<PublicationId>()? == dep.publication_id,
                 "registry release differs from selected publication"
             );
-            if r.has_cases {
-                return Err(Error::InvalidInput(if request.include_cases {
-                    "case-bearing export is unavailable"
-                } else {
-                    "case-bearing release requires --include-cases"
-                })
-                .into());
+            if r.cases.is_some() && !request.include_cases {
+                return Err(
+                    Error::InvalidInput("case-bearing release requires --include-cases").into(),
+                );
+            }
+            if pins.contains(&dep.publication_id) && r.cases.is_none() {
+                return Err(Error::InvalidInput("case source has no bundled cases").into());
             }
             store.validate_member(
                 r.registry,
@@ -166,7 +195,7 @@ impl EvaluatorClient {
                 archive_bytes: r.archive.bytes,
                 archive_blake3: &r.archive.blake3,
                 publication_evidence: &r.evidence,
-                cases: (),
+                cases: r.cases.as_ref().map(|c| &c.0),
             });
         }
         let inventory = Inventory {
@@ -178,6 +207,10 @@ impl EvaluatorClient {
             bytes.len() <= 8 * 1024 * 1024,
             "export inventory exceeds 8 MiB"
         );
+        if rows.iter().any(|r| r.cases.is_some()) {
+            self.suite_permissions().await?;
+        }
+        let mut official = BTreeMap::new();
         let dir = directory::stage(destination)?;
         for i in 0..rows.len() {
             std::fs::create_dir(dir.path().join(format!("{i:03}")))?;
@@ -194,23 +227,37 @@ impl EvaluatorClient {
                 for &index in indexes {
                     let dep = &selected[index];
                     let archive = &rows[index].archive;
-                    let proof = original.verify_member(
+                    let (proof, assets) = original.verify_member(
                         &dep.evaluator_ref,
                         archive.bytes,
                         &archive.blake3,
                         &dep.content_hash,
                         &dep.abi,
                     )?;
+                    ensure!(
+                        assets.is_some() == rows[index].cases.is_some(),
+                        "official companion attribution differs"
+                    );
+                    if let Some(assets) = assets {
+                        official.insert(index, assets);
+                    }
                     let root = dir.path().join(format!("{index:03}"));
                     tokio::fs::write(root.join("manifest.json"), &proof.manifest).await?;
                     tokio::fs::write(root.join("manifest.jws"), &proof.signature).await?;
                 }
             }
         }
-        for (i, (row, dep)) in rows.iter().zip(&selected).enumerate() {
+        let mut pages = registry::Pages::new(&rows);
+        let mut order = (0..rows.len()).collect::<Vec<_>>();
+        order.sort_unstable_by_key(|&i| rows[i].attempt_id);
+        for i in order {
+            let (row, dep) = (&rows[i], &selected[i]);
             let path = dir.path().join(format!("{i:03}")).join(ARCHIVE);
-            Box::pin(self.export_archive(store, row, dep, &path)).await?;
+            if let Some(suite) = Box::pin(self.export_archive(store, row, dep, &path)).await? {
+                Box::pin(suite.export(self, row, &path, official.remove(&i), &mut pages)).await?;
+            }
         }
+        pages.finish(self).await?;
         let digest = blake3::hash(&bytes).to_string();
         tokio::fs::write(dir.path().join("inventory.json"), bytes).await?;
         registry::recheck(self, &ids).await?;
@@ -223,54 +270,19 @@ impl EvaluatorClient {
         row: &Receipt,
         dep: &ResolvedEvaluator,
         path: &Path,
-    ) -> anyhow::Result<()> {
-        let transport = store.transport().await?;
-        let object = &row.archive;
-        let transfer = self.runtime.options.companions.transfer;
-        let mut file = tokio::fs::File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .await?;
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            let copy = transport.registry_copy_with(
-                &object.key,
-                object.bytes,
-                Some(&object.revision),
-                &mut file,
-                Some((
-                    transfer.buffer_bytes,
-                    Duration::from_secs(transfer.idle_seconds),
-                )),
-            );
-            let result = tokio::time::timeout(Duration::from_secs(transfer.request_seconds), copy)
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|v| v);
-            match result {
-                Ok((digest, _)) => {
-                    ensure!(
-                        digest.to_hex().as_str() == object.blake3,
-                        "archive digest differs"
-                    );
-                    break;
-                }
-                Err(error) if attempt < transfer.attempts && super::registry::transient(&error) => {
-                    use tokio::io::AsyncSeekExt;
-                    file.set_len(0).await?;
-                    file.rewind().await?;
-                    tokio::time::sleep(Duration::from_millis(100 << (attempt - 1))).await;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        let mut file = file.into_std().await;
+    ) -> anyhow::Result<Option<companions::Suite>> {
+        let mut file = companions::copy_object(
+            store,
+            &row.archive,
+            path,
+            self.runtime.options.companions.transfer,
+        )
+        .await?
+        .into_std()
+        .await;
         let permit = self.runtime.prepare.clone().acquire_owned().await?;
         let limits = self.runtime.options.package_limits;
-        let (name, version, abi, summary) =
+        let (name, version, abi, summary, files) =
             tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
                 use std::io::Seek;
                 let _permit = permit;
@@ -281,6 +293,7 @@ impl EvaluatorClient {
                     package.input.version,
                     package.input.abi,
                     package.summary,
+                    package.files,
                 ))
             })
             .await
@@ -292,9 +305,11 @@ impl EvaluatorClient {
                 && abi == dep.abi
                 && summary.publication_id == dep.publication_id
                 && summary.artifact_blake3 == dep.content_hash
-                && summary.cases.is_none(),
+                && summary.cases.is_some() == row.cases.is_some(),
             "archive does not match the selected evaluator"
         );
-        Ok(())
+        Ok(summary
+            .cases
+            .map(|summary| companions::Suite { summary, files }))
     }
 }

@@ -48,7 +48,7 @@ evaluator dev DIRECTORY (--collection NAME | --all-collections) [--list-cases]
 evaluator search [QUERY]
 evaluator package DIRECTORY --output ARCHIVE
 evaluator verify ARCHIVE
-evaluator export --profile-file LOCKED_PROFILE --to-dir DIRECTORY
+evaluator export [--profile YAML_OR_JSON | --profile-file FILE] [--case-source PINNED_SELECTOR]... [--include-cases] --to-dir DIRECTORY
 evaluator publish PATH --publisher-key KEY_ID --signature FILE
 evaluator EVALUATOR_ID show
 evaluator EVALUATOR_ID test (--input JSON | --input-file FILE)

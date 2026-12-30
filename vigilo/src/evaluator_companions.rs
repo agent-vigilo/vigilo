@@ -313,22 +313,13 @@ pub(crate) fn verify_with_index(
     let dir = sidecar(path)?;
     if let Some(summary) = &package.summary.cases {
         if let Some(output) = index {
-            use std::io::BufRead;
             let verified =
                 VerifiedSuite::prepare(&dir, summary, &package.files, companions, assets)?;
             let tmp = tempfile::NamedTempFile::new_in(
                 output.parent().context("missing index directory")?,
             )?;
             let mut out = std::io::BufWriter::new(tmp.as_file());
-            for row in BufReader::new(verified.index).lines() {
-                let (id, task): (uuid::Uuid, String) = serde_json::from_str(&row?)?;
-                let i = summary
-                    .task_types
-                    .binary_search(&task)
-                    .map_err(|_| anyhow::anyhow!("unknown case task"))?;
-                out.write_all(id.as_bytes())?;
-                out.write_all(&[u8::try_from(i)?])?;
-            }
+            encode_index(verified.index, summary, |row| Ok(out.write_all(row)?))?;
             out.flush()?;
             drop(out);
             tmp.persist_noclobber(output)?;
@@ -388,4 +379,60 @@ impl VerifiedSuite {
             root: std::sync::Mutex::new(root),
         })
     }
+}
+
+/// Feed the same compact ordinal rows to CLI output and official proof checks.
+pub(crate) fn encode_index(
+    index: File,
+    summary: &Summary,
+    mut emit: impl FnMut(&[u8; 17]) -> Result<()>,
+) -> Result<()> {
+    use std::io::BufRead;
+    for row in BufReader::new(index).lines() {
+        let (id, task): (uuid::Uuid, String) = serde_json::from_str(&row?)?;
+        let i = summary
+            .task_types
+            .binary_search(&task)
+            .map_err(|_| anyhow::anyhow!("unknown case task"))?;
+        let mut encoded = [0; 17];
+        encoded[..16].copy_from_slice(id.as_bytes());
+        encoded[16] = u8::try_from(i)?;
+        emit(&encoded)?;
+    }
+    Ok(())
+}
+
+/// Derive the only permitted volume paths from the authenticated inventory.
+/// Reject the entire transfer budget before fetching any volume.
+pub(crate) fn volume_members(
+    dir: &Path,
+    summary: &Summary,
+    limits: CompanionLimits,
+    assets: AssetLimits,
+) -> Result<Vec<Member>> {
+    let (tables, limits) = inventory::read(
+        File::open(dir.join("inventory.jsonl"))?,
+        summary,
+        limits,
+        assets,
+    )?;
+    let mut total = summary.inventory_bytes;
+    tables
+        .volumes
+        .iter()
+        .map(|v| {
+            total = total
+                .checked_add(v.bytes)
+                .context("volume bytes overflow")?;
+            ensure!(
+                total <= limits.total_bytes && (1..=limits.volume_bytes).contains(&v.bytes),
+                "invalid companion volume budget"
+            );
+            Ok(Member {
+                name: format!("volumes/{}", v.name()?),
+                bytes: v.bytes,
+                digest: blake3::Hash::from_hex(&v.blake3)?,
+            })
+        })
+        .collect()
 }

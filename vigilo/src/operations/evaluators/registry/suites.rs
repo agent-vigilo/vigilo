@@ -17,7 +17,7 @@ use tokio::io::AsyncBufReadExt;
 use super::*;
 use crate::evaluator_companions::VerifiedSuite;
 
-const OBJECT_PAGE: usize = 16;
+pub(in crate::operations::evaluators) const OBJECT_PAGE: usize = 16;
 const INDEX_BATCH: usize = 16;
 
 impl PackageRegistry {

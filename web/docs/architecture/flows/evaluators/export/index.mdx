@@ -10,11 +10,15 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 # Export
 
-The caller supplies a locked profile and a new destination under a trusted
+The caller supplies a locked profile, pinned case sources or both, and a new destination under a trusted
 parent. The evaluator operation resolves bindings in batches, groups official
 proof reads by original manifest and signer, and releases database connections
 before streaming archive bytes. It stages one archive at a time beside the
-destination. A final scoped read checks visibility before publication.
+destination. The inventory is sorted by signed reference. Registry reads use
+attempt ID and page order to batch object receipts across suites. Each page
+pins up to 16 members. Only the authenticated inventory supplies volume names.
+Official suites use local files and signed object pins. Both paths replay
+the complete packing recipe before publication. A final scoped read checks visibility before publication.
 
 ## Execution Flow
 
