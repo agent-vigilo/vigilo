@@ -3,6 +3,7 @@
 use super::*;
 
 struct Suite {
+    trusted_pem: Vec<u8>,
     source: tempfile::TempDir,
     reference: String,
     pin: String,
@@ -43,6 +44,7 @@ impl Suite {
         let row = release(f, &reference).await?;
         let pin = row["publication_id"].as_str().unwrap().to_owned();
         Ok(Self {
+            trusted_pem: signer.public_pem().to_vec(),
             source,
             reference,
             pin,
@@ -57,6 +59,23 @@ impl Suite {
     fn check(&self, bundle: &Path, report: &Value, count: usize) -> anyhow::Result<Vec<u8>> {
         let body = fs::read(bundle.join("inventory.json"))?;
         assert_eq!(report, &json!({"digest":blake3::hash(&body).to_string()}));
+        if count == 1 {
+            use vigilo::operations::evaluators::{
+                TransferVerification,
+                verify_transfer,
+            };
+            let facts = verify_transfer(
+                bundle,
+                report["digest"].as_str().unwrap(),
+                &TransferVerification {
+                    publisher_keys: &[("fixture", &self.trusted_pem)],
+                    ..Default::default()
+                },
+                &Default::default(),
+            )?;
+            assert_eq!(facts.len(), 1);
+            assert_eq!(facts[0].publication_id.to_string(), self.pin);
+        }
         let manifest: Value = serde_json::from_slice(&body)?;
         let entries = manifest["publications"].as_array().unwrap();
         assert_eq!(entries.len(), count);

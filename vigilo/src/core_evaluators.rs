@@ -46,15 +46,15 @@ mod history;
 mod http;
 mod signing;
 use http::response;
+pub(crate) use signing::MAX_SIGNATURE_BYTES;
 use signing::{
     MANIFEST_NAME,
-    MAX_SIGNATURE_BYTES,
     SIGNATURE_NAME,
     Trust,
 };
 
 const API: &str = "https://api.github.com/repos/agent-vigilo/vigilo";
-const MAX_CATALOG: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_CATALOG: u64 = 4 * 1024 * 1024;
 const MAX_RELEASES: u32 = 10;
 const FORMAT: &str = "vigilo/core-evaluators/v3";
 

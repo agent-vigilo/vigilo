@@ -1,10 +1,11 @@
-//! Export authorized frozen evaluator dependencies to a private directory.
+//! Portable transfer of authenticated frozen evaluator dependencies.
 //! Selection and proof reads are batched. No database connection spans file
 //! transfer. Only a complete, rechecked bundle can become visible.
 mod companions;
 mod directory;
+mod preflight;
 mod registry;
-
+mod verify;
 use std::{
     collections::{
         BTreeMap,
@@ -21,6 +22,13 @@ use anyhow::{
 use registry::Receipt;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
+#[cfg(test)]
+pub(crate) use verify::verify_with;
+pub use verify::{
+    TransferVerification,
+    VerifiedTransferEntry,
+    verify_transfer,
+};
 
 use super::{
     Error,
@@ -55,28 +63,46 @@ pub struct ExportReceipt {
     pub digest: String,
 }
 
-#[derive(Serialize)]
-struct Inventory<'a> {
-    format: &'static str,
-    publications: Vec<Entry<'a>>,
+const FORMAT: &str = "vigilo/evaluator-transfer/v1";
+const INVENTORY_LIMIT: usize = 8 * 1024 * 1024;
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Inventory {
+    format: String,
+    #[serde(deserialize_with = "verify::entries")]
+    publications: Vec<Entry>,
 }
 
-#[derive(Serialize)]
-struct Entry<'a> {
-    evaluator_ref: &'a str,
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    evaluator_ref: String,
     publication_id: PublicationId,
     archive_bytes: u64,
-    archive_blake3: &'a str,
-    publication_evidence: &'a PublicationEvidence,
-    cases: Option<&'a Commitments>,
+    archive_blake3: String,
+    #[serde(deserialize_with = "verify::evidence")]
+    publication_evidence: PublicationEvidence,
+    #[serde(deserialize_with = "verify::commitments")]
+    cases: Option<Commitments>,
 }
 
-#[derive(Serialize, serde::Deserialize, PartialEq)]
+#[derive(Clone, Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 struct Commitments {
     inventory_bytes: u64,
     inventory_blake3: String,
     root_bytes: u64,
     root_blake3: String,
+}
+
+impl Commitments {
+    fn matches(&self, summary: &evaluator_package::companions::Summary) -> bool {
+        self.inventory_bytes == summary.inventory_bytes
+            && self.inventory_blake3 == summary.inventory_blake3
+            && self.root_bytes == summary.root_bytes
+            && self.root_blake3 == summary.root_blake3
+    }
 }
 
 impl EvaluatorClient {
@@ -190,21 +216,21 @@ impl EvaluatorClient {
                     .push(index);
             }
             publications.push(Entry {
-                evaluator_ref: &dep.evaluator_ref,
+                evaluator_ref: dep.evaluator_ref.clone(),
                 publication_id: dep.publication_id,
                 archive_bytes: r.archive.bytes,
-                archive_blake3: &r.archive.blake3,
-                publication_evidence: &r.evidence,
-                cases: r.cases.as_ref().map(|c| &c.0),
+                archive_blake3: r.archive.blake3.clone(),
+                publication_evidence: r.evidence.0.clone(),
+                cases: r.cases.as_ref().map(|c| c.0.clone()),
             });
         }
         let inventory = Inventory {
-            format: "vigilo/evaluator-transfer/v1",
+            format: FORMAT.into(),
             publications,
         };
         let bytes = serde_json::to_vec(&canonical_json(&serde_json::to_value(inventory)?))?;
         ensure!(
-            bytes.len() <= 8 * 1024 * 1024,
+            bytes.len() <= INVENTORY_LIMIT,
             "export inventory exceeds 8 MiB"
         );
         if rows.iter().any(|r| r.cases.is_some()) {

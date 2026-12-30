@@ -31,3 +31,22 @@ sequenceDiagram
     Export->>Registry: Recheck visibility and state
     Export->>Filesystem: Rename without replacement
     Export-->>CLI: Inventory digest
+    participant Recipient
+    participant Verifier
+    Recipient->>Verifier: Directory, independent digest and trusted keys
+    Verifier->>Filesystem: Read bounded inventory
+    Verifier->>Verifier: Match digest and validate complete selection
+    opt Destination preflight
+        Recipient->>Verifier: Authorized namespaces and caller
+        Verifier->>Registry: Check visible bindings and global conflicts in one snapshot
+        Registry-->>Verifier: Decision and destination publisher keys
+        Verifier->>Registry: Read any visible existing receipts in a batch
+    end
+    loop Each ordinal
+        Verifier->>Filesystem: Open exact members without following links
+        Verifier->>Verifier: Check original authority, package and suite
+        opt Destination preflight
+            Verifier->>Verifier: Compile with destination runtime
+        end
+    end
+    Verifier-->>Recipient: Ordered verified publications

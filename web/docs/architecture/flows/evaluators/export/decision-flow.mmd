@@ -8,3 +8,13 @@ flowchart TD
     D -->|No| X
     D -->|Yes| E[Return inventory digest]
     X --> F
+    G{Recipient has matching independent digest and valid inventory?} -->|No| H[Reject entire transfer]
+    G -->|Yes| K{Destination preflight?}
+    K -->|Yes| L{Authorized names, grants and compatible bindings?}
+    L -->|No| H
+    K -->|No| I
+    L -->|Yes| I{Exact layout, trusted proofs and all bytes verified within limits?}
+    I -->|No or cancelled| H
+    I -->|Yes| M{Offline check or destination compilation succeeded?}
+    M -->|No| H
+    M -->|Yes| J[Return verified publications]

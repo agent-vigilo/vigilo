@@ -117,12 +117,12 @@ jobs:
         uses: taiki-e/install-action@cargo-llvm-cov
       - name: Test release policies
         run: python3 -m unittest discover -s scripts/releases -p 'test_*.py'
-      - name: Check publication IDs with coverage
+      - name: Check publication IDs and offline transfers with coverage
         if: matrix.coverage
-        run: cargo llvm-cov --no-report -p vigilo --locked --test evaluator_publication_id
-      - name: Check publication IDs
+        run: cargo llvm-cov --no-report -p vigilo --locked --test evaluator_publication_id --test evaluator_transfer
+      - name: Check publication IDs and offline transfers
         if: ${{ !matrix.coverage }}
-        run: cargo test -p vigilo --locked --test evaluator_publication_id
+        run: cargo test -p vigilo --locked --test evaluator_publication_id --test evaluator_transfer
       - name: Fetch locked dependencies for offline crate verification
         run: cargo fetch --locked
       - name: Qualify packaged CLI and independent publication ID consumer

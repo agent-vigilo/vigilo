@@ -255,16 +255,7 @@ pub(crate) async fn check_discovery_access(
         CREATE POLICY reader ON evaluator_suite_pages FOR SELECT TO pg_read_all_data USING(kind='cases');", a.tenant_id())))
         .execute(pool)
         .await?;
-    let login = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .after_connect(|c, _| {
-            Box::pin(async move {
-                sqlx::query("SET ROLE pg_read_all_data").execute(c).await?;
-                Ok(())
-            })
-        })
-        .connect_with(pool.connect_options().as_ref().clone())
-        .await?;
+    let login = reader_pool(pool).await?;
     let root = UserClient::from_fixed_pools(login.clone(), "primary".into(), Default::default());
     let service = root.evaluators("vigilo", Default::default()).await?;
     let limits = PageLimits::new(1, 4096)?;
@@ -306,4 +297,40 @@ pub(crate) async fn check_discovery_access(
     login.close().await;
     assets::check_private_members(pool, id).await?;
     Ok(())
+}
+
+async fn reader_pool(pool: &sqlx::PgPool) -> Result<sqlx::PgPool> {
+    let login = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|c, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE pg_read_all_data").execute(c).await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await?;
+    Ok(login)
+}
+
+impl Storage {
+    pub(crate) async fn scoped_service(
+        &self,
+        pool: &sqlx::PgPool,
+    ) -> Result<super::EvaluatorService> {
+        let root = super::UserClient::from_fixed_pools(
+            reader_pool(pool).await?,
+            "primary".into(),
+            Default::default(),
+        );
+        Ok(root
+            .evaluators(
+                "alpha",
+                super::Options {
+                    registry_storage: Some(self.binding.clone()),
+                    ..Default::default()
+                },
+            )
+            .await?)
+    }
 }

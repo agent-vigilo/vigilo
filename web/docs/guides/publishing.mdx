@@ -270,6 +270,55 @@ Scoped database roles require row-level policies on tenant tables, including
 Missing or inaccessible releases, invalid evidence, mismatched bytes and
 unsupported atomic directory operations fail without replacing a destination.
 
+### Verify an exported directory offline
+
+Rust callers can run `vigilo::operations::evaluators::verify_transfer` on a
+blocking thread. Supply a named directory under a trusted parent, the independent
+lowercase inventory digest, `TransferVerification` options and a cancellation
+token. For publisher releases, supply up to 256 trusted namespace and ML-DSA-87
+public key PEM pairs. During rotation, include each original key you still
+trust. A shared key needs a separate entry for each namespace. Official releases
+require the original signed manifest and a bundled trusted signer.
+
+Verification reads one archive at a time and may use temporary disk to replay
+complete case suites. Package, companion and asset limits apply to each release.
+Missing, linked, extra or altered files, an untrusted signer, cancellation or
+expiry of the staging deadline fail the entire check. Success returns ordered
+publication details for the bytes read. It grants no registry permissions.
+Verify again before using files that could have changed.
+
+### Check a destination registry
+
+Rust hosts can call `EvaluatorClient::preflight_transfer` with the directory,
+independent digest, authorized namespaces and a cancellation token. Supply
+1 to 256 namespace names from trusted configuration. A caller-bound client
+accepts only its own namespace. For multiple namespaces, use
+`EvaluatorService::preflight_transfer` with one authenticated caller and the
+namespaces the host has authorized for that caller.
+
+Preflight reads the destination registry, verifies the complete directory
+against destination trust and compiles each evaluator with the configured
+runtime. A new publisher release requires an active grant. A retired key may
+verify the exact installed release. Disabled, removed, inaccessible or
+compromised releases fail the check. Deprecated and yanked releases retain
+their state. An existing reference must match the publication ID, original
+authority, compressed archive and case commitments.
+
+Fresh installations also require the destination role’s normal publication
+privileges, including suite writes for releases with cases. PostgreSQL checks
+row-level write policies when an actual write occurs.
+
+The database role needs read access to the registry and execution permission
+on `vigilo_evaluator_import_allowed(jsonb)` and
+`vigilo_evaluator_signer_der(text)`. Keep the conflict check restricted to
+trusted import roles. It can reveal that a requested batch conflicts with
+reserved identities even when the corresponding rows are hidden.
+
+Success describes the verified files at check time. Preflight writes no
+registry data, reserves no names and makes no guarantee of continued access
+or local case availability. Recheck the files, grants and row policies at
+publication.
+
 ## Source Packages
 
 Each evaluator crate declares its name and version in `Cargo.toml`. Its

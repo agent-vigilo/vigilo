@@ -29,14 +29,15 @@ Run the service-free tier with:
 ```bash
 cargo test --workspace --locked --lib --bins
 cargo test -p vigilo --locked --test cli_grammar
-cargo test -p vigilo --locked --test evaluator_publication_id
+cargo test -p vigilo --locked --test evaluator_publication_id --test evaluator_transfer
 ```
 
 The [publication ID vectors](vigilo/fixtures/examples/evaluator-publication-id/README.md)
 specify the expected byte frames. Library tests compare the encoder with these
 frames and a deterministic 4,096-case corpus. The service-free
 `evaluator_publication_id` target checks the public library, local CLI,
-signature validation and package mutations. Use the same commands and
+signature validation and package mutations. The `evaluator_transfer` target
+checks complete offline bundles, external trust and filesystem boundaries. Use the same commands and
 unchanged fixtures on each platform. Keep the WIT contract and vector files
 byte-exact. A changed WIT digest changes the package commitment.
 
@@ -49,7 +50,7 @@ checks on a native host with Python 3.12 or later, use
 rustc -vV
 cargo -V
 cargo test -p vigilo --locked --lib publication_id_
-cargo test -p vigilo --locked --test evaluator_publication_id
+cargo test -p vigilo --locked --test evaluator_publication_id --test evaluator_transfer
 cargo fetch --locked
 python3 scripts/releases/verify_package.py --identity-only --allow-dirty
 ```
@@ -286,7 +287,7 @@ environment variables required by each tier:
 
 ```bash
 cargo llvm-cov clean --workspace
-cargo llvm-cov --no-report -p vigilo --locked --test evaluator_publication_id
+cargo llvm-cov --no-report -p vigilo --locked --test evaluator_publication_id --test evaluator_transfer
 cargo llvm-cov --no-report --workspace --locked --lib --bins
 cargo llvm-cov --no-report -p vigilo --locked --test cli_grammar
 cargo llvm-cov run --no-report -p xtask --locked -- perf check

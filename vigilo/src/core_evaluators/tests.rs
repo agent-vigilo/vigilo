@@ -1358,3 +1358,157 @@ async fn offline_export_rechecks_signed_objects_and_rebuilt_discovery_index() ->
     }
     Ok(())
 }
+
+#[cfg(feature = "evaluator-abi-fixtures")]
+mod destination;
+
+/// The service-free verifier uses a minimal component. Registry tests pass
+/// the real portable evaluator through the same signed suite fixture.
+fn official_suite(
+    scratch: &std::path::Path,
+    root: &std::path::Path,
+    wasm: Vec<u8>,
+) -> anyhow::Result<(Catalog, crate::evaluator_package::PackageSummary)> {
+    use std::fs;
+
+    use serde_json::json;
+
+    use crate::{
+        evaluator_companions,
+        evaluator_package::{
+            PackageInput,
+            write_package,
+        },
+    };
+    let dir = root.join("000");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("package.tar.gz");
+    fs::write(
+        scratch.join("sample.jsonl"),
+        b"{\"task_type\":\"sentiment\",\"input\":\"great\"}\n",
+    )?;
+    let stage = evaluator_companions::stage(
+        scratch,
+        &path,
+        toml::from_str("[[collections]]\nname='sample'\nfiles=['sample.jsonl']")?,
+        &Default::default(),
+        Default::default(),
+        Default::default(),
+    )?;
+    let mut catalog = catalog();
+    let item = &mut catalog.evaluators[0];
+    let package = write_package(
+        &path,
+        PackageInput {
+            name: item.name.clone(),
+            version: item.version.clone(),
+            description: None,
+            tags: json!([]),
+            metadata: json!({}),
+            abi: crate::evaluator_abi::current_identity(),
+            wasm,
+        },
+        Default::default(),
+        Default::default(),
+        Some(stage),
+    )?;
+    let index = scratch.join("index");
+    let facts = evaluator_companions::verify_with_index(
+        &path,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        None,
+        Some(&index),
+    )?;
+    let index = fs::read(index)?;
+    let objects = facts["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| json!({"bytes":m["bytes"],"blake3":m["blake3"]}))
+        .collect::<Vec<_>>();
+    item.size_bytes = fs::metadata(&path)?.len();
+    item.artifact_blake3 = package.artifact_blake3.clone();
+    item.archive_blake3 = blake3::hash(&fs::read(&path)?).to_string();
+    item.cases = Some(serde_json::from_value(
+        json!({"objects":objects,"index":[{"bytes":index.len(),"blake3":blake3::hash(&index).to_string()}]}),
+    )?);
+    Ok((catalog, package))
+}
+
+fn write_official_transfer(
+    root: &std::path::Path,
+    catalog: &Catalog,
+    package: &crate::evaluator_package::PackageSummary,
+    manifest: &[u8],
+    signature: &[u8],
+    signer: &str,
+) -> anyhow::Result<String> {
+    use std::fs;
+
+    use serde_json::json;
+    let dir = root.join("000");
+    let cases = package.cases.as_ref().unwrap();
+    let inventory = serde_json::to_vec(
+        &json!({"format":"vigilo/evaluator-transfer/v1","publications":[{
+            "evaluator_ref":"vigilo/sentiment-basic-en:0.2.0","publication_id":package.publication_id,
+            "archive_bytes":catalog.evaluators[0].size_bytes, "archive_blake3":catalog.evaluators[0].archive_blake3,
+            "publication_evidence":{"kind":"official","signer_id":signer,"manifest_digest":blake3::hash(manifest).to_string(),"archive_blake3":catalog.evaluators[0].archive_blake3},
+            "cases":{"inventory_bytes":cases.inventory_bytes,"inventory_blake3":cases.inventory_blake3,"root_bytes":cases.root_bytes,"root_blake3":cases.root_blake3}
+        }]}),
+    )?;
+    let digest = blake3::hash(&inventory).to_string();
+    fs::write(root.join("inventory.json"), inventory)?;
+    fs::write(dir.join("manifest.json"), manifest)?;
+    let jws = dir.join("manifest.jws");
+    fs::write(&jws, signature)?;
+    Ok(digest)
+}
+
+#[test]
+fn offline_transfer_pins_the_original_authority_and_replays_the_signed_suite() -> anyhow::Result<()>
+{
+    use std::fs;
+
+    use tokio_util::sync::CancellationToken;
+
+    use crate::operations::evaluators::{
+        verify_transfer,
+        verify_with,
+    };
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("bundle");
+    let dir = root.join("000");
+    let (catalog, package) = official_suite(temp.path(), &root, b"\0asm\x0d\0\x01\0".to_vec())?;
+    let (old, sign) = signing::fixture();
+    let (new, replacement) = signing::fixture();
+    let trust = new.with_rotation(&old);
+    let manifest = serde_json::to_vec(&catalog)?;
+    let signature = sign(&manifest);
+    let signer = trust.verify(&manifest, &signature)?.to_string();
+    let digest =
+        write_official_transfer(&root, &catalog, &package, &manifest, &signature, &signer)?;
+    let jws = dir.join("manifest.jws");
+    let token = CancellationToken::new();
+    let options = Default::default();
+    assert!(verify_transfer(&root, &digest, &options, &token).is_err());
+    let check = |cancel: bool| {
+        let child = token.child_token();
+        verify_with(&root, &digest, &options, &child, |proof, hash, key| {
+            let original = OriginalCatalog::from_trust(&trust, proof, hash, key)?;
+            if cancel {
+                child.cancel();
+            }
+            Ok(original)
+        })
+    };
+    fs::write(&jws, replacement(&manifest))?;
+    assert!(check(false).is_err());
+    fs::write(&jws, &signature)?;
+    assert!(format!("{:#}", check(true).unwrap_err()).contains("cancelled"));
+    let result = check(false)?;
+    assert_eq!(result[0].publication_id, package.publication_id);
+    assert_eq!(result[0].collection_count, 1);
+    Ok(())
+}

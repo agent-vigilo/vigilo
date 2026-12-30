@@ -311,15 +311,28 @@ impl Assets {
         &self,
         suite: crate::evaluator_companions::VerifiedSuite,
     ) -> Result<()> {
-        self.check_summary(&suite.summary)?;
+        self.verify_replay(&suite.summary, &suite.members, suite.index)
+    }
+
+    pub(crate) fn verify_replay(
+        &self,
+        summary: &Summary,
+        members: &[crate::evaluator_companions::Member],
+        index: std::fs::File,
+    ) -> Result<()> {
+        self.check_summary(summary)?;
         ensure!(
-            suite.members.len() == self.objects.len(),
-            "official object count differs"
+            members.len() == self.objects.len()
+                && members
+                    .iter()
+                    .zip(&self.objects)
+                    .all(|(m, p)| m.bytes == p.bytes && m.digest.to_hex().as_str() == p.blake3),
+            "official companion object sequence differs"
         );
         let mut pins = self.index.iter();
         let mut hash = blake3::Hasher::new();
         let mut n = 0;
-        crate::evaluator_companions::encode_index(suite.index, &suite.summary, |row| {
+        crate::evaluator_companions::encode_index(index, summary, |row| {
             hash.update(row);
             n += row.len() as u64;
             let pin = pins.as_slice().first().context("unexpected index row")?;

@@ -7,6 +7,7 @@ mod limits;
 mod pack;
 pub(crate) mod selection;
 mod verify;
+pub(crate) use verify::check_opened;
 mod volume;
 
 use std::{
@@ -88,12 +89,12 @@ use crate::{
 const FORMAT: &str = "vigilo/evaluator-cases/v1";
 
 /// Hash the exact bytes consumed by the archive decoder or tar writer.
-struct DigestReader<R> {
+pub(crate) struct DigestReader<R> {
     source: R,
-    digest: blake3::Hasher,
+    pub(crate) digest: blake3::Hasher,
 }
 impl<R: Read> DigestReader<R> {
-    fn new(source: R) -> Self {
+    pub(crate) fn new(source: R) -> Self {
         Self {
             source,
             digest: blake3::Hasher::new(),

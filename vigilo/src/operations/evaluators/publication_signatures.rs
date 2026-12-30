@@ -84,8 +84,8 @@ pub(super) enum Authorization {
 }
 
 /// Durable proof recorded with the evaluator version.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PublicationEvidence {
     Publisher {
         key_id: String,

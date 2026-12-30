@@ -116,10 +116,7 @@ impl Suite {
         let commitments = &row.cases.as_ref().context("missing suite commitments")?.0;
         let summary = &self.summary;
         ensure!(
-            commitments.inventory_bytes == summary.inventory_bytes
-                && commitments.inventory_blake3 == summary.inventory_blake3
-                && commitments.root_bytes == summary.root_bytes
-                && commitments.root_blake3 == summary.root_blake3,
+            commitments.matches(summary),
             "archive and release case commitments differ"
         );
         summary.validate(limits.inventory_bytes.min(limits.total_bytes))?;

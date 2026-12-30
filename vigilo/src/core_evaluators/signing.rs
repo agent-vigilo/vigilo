@@ -22,7 +22,7 @@ use rustls::pki_types::{
 };
 use serde::Deserialize;
 
-pub(super) const MAX_SIGNATURE_BYTES: u64 = 8 * 1024;
+pub(crate) const MAX_SIGNATURE_BYTES: u64 = 8 * 1024;
 pub(super) const SIGNATURE_NAME: &str = "catalog.v3.jws";
 pub(super) const MANIFEST_NAME: &str = "catalog.v3.json";
 pub(super) const CONTENT_TYPE: &str = "vigilo-evaluator-catalog-v3+json";

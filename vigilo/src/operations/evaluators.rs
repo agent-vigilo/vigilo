@@ -23,9 +23,14 @@ pub use signing_keys::{
 #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
 pub(crate) mod test_storage;
 mod transfer;
+#[cfg(test)]
+pub(crate) use transfer::verify_with;
 pub use transfer::{
     ExportReceipt,
     ExportRequest,
+    TransferVerification,
+    VerifiedTransferEntry,
+    verify_transfer,
 };
 mod types;
 mod visibility;

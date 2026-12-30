@@ -20,6 +20,20 @@ pins up to 16 members. Only the authenticated inventory supplies volume names.
 Official suites use local files and signed object pins. Both paths replay
 the complete packing recipe before publication. A final scoped read checks visibility before publication.
 
+A recipient can independently verify the directory without a deployment client.
+The verifier authenticates the inventory before decoding it, checks ordering
+and uniqueness, then reads each ordinal through directory handles. It validates
+the original signatures, recomputes publication IDs and replays complete suites
+using the same package and companion checks as export. Only a complete set
+returns results. Verification never writes to a registry.
+
+Destination preflight uses the same verifier with a host-supplied namespace
+allowlist and the registry’s publisher keys. A caller-scoped lookup and a
+registry-wide conflict check share one database snapshot. The latter returns
+one decision for the batch. A second batch reads visible existing receipts
+when needed. Preflight releases the connection before replaying suites and
+compiling Wasm. Each package is discarded before opening the next.
+
 ## Execution Flow
 
 <Mermaid value={executionFlowDiagram} />

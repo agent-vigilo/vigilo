@@ -26,7 +26,7 @@ impl CaseFiles for Staged {
     }
 }
 
-fn exact_layout(dir: &Path, t: &Tables) -> Result<()> {
+fn exact_layout(dir: &Path, mut names: BTreeSet<String>) -> Result<()> {
     ensure!(
         fs::symlink_metadata(dir)?.is_dir() && fs::symlink_metadata(dir.join("volumes"))?.is_dir(),
         "expected a companion directory and regular volumes directory"
@@ -38,11 +38,6 @@ fn exact_layout(dir: &Path, t: &Tables) -> Result<()> {
             "unexpected companion entry"
         );
     }
-    let mut names = t
-        .volumes
-        .iter()
-        .map(Volume::name)
-        .collect::<Result<BTreeSet<_>>>()?;
     for entry in fs::read_dir(dir.join("volumes"))? {
         let entry = entry?;
         ensure!(
@@ -160,12 +155,28 @@ pub(super) fn check(
     assets: AssetLimits,
     index: Option<&mut BufWriter<File>>,
 ) -> Result<Vec<Member>> {
-    limits.validate(assets)?;
     ensure!(
         fs::symlink_metadata(dir)?.is_dir(),
         "missing companion or symlink"
     );
-    let mut opener = Opener::new(Root::Manifest, &dir.join("inventory.jsonl"))?;
+    let opener = Opener::new(Root::Manifest, &dir.join("inventory.jsonl"))?;
+    check_opened(opener, summary, docs, limits, assets, index, |names| {
+        exact_layout(dir, names)
+    })
+}
+
+/// The caller supplies one confined source and checks its exact layout
+/// against names derived exclusively from the authenticated inventory.
+pub(crate) fn check_opened(
+    mut opener: Opener,
+    summary: &Summary,
+    docs: &evaluator_package::Files,
+    limits: CompanionLimits,
+    assets: AssetLimits,
+    index: Option<&mut BufWriter<File>>,
+    layout: impl FnOnce(BTreeSet<String>) -> Result<()>,
+) -> Result<Vec<Member>> {
+    limits.validate(assets)?;
     let (tables, limits) =
         inventory::read(opener.open("inventory.jsonl")?, summary, limits, assets)?;
     let mut total = summary.inventory_bytes;
@@ -175,19 +186,23 @@ pub(super) fn check(
             .context("volume bytes overflow")?;
         ensure!(total <= limits.total_bytes, "companion exceeds total_bytes");
     }
-    exact_layout(dir, &tables)?;
+
     let mut members = vec![Member {
         name: "inventory.jsonl".into(),
         bytes: summary.inventory_bytes,
         digest: blake3::Hash::from_hex(&summary.inventory_blake3)?,
     }];
+    let mut names = BTreeSet::new();
     for v in &tables.volumes {
+        let name = v.name()?;
         members.push(Member {
-            name: format!("volumes/{}", v.name()?),
+            name: format!("volumes/{name}"),
             bytes: v.bytes,
             digest: blake3::Hash::from_hex(&v.blake3)?,
         });
+        names.insert(name);
     }
+    layout(names)?;
     let mut decl = Declarations {
         collections: summary
             .collections
