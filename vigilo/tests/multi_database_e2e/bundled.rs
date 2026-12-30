@@ -32,7 +32,18 @@ pub(super) async fn publish(
     files: &[(&str, String)],
 ) -> anyhow::Result<String> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path();
+    publish_in(f, signer, version, rows, files, dir.path()).await
+}
+
+/// Let transfer tests retain the original package as an independent byte oracle.
+pub(super) async fn publish_in(
+    f: &E2eFixture,
+    signer: &publisher_fixture::Signer,
+    version: &str,
+    rows: &[Value],
+    files: &[(&str, String)],
+    root: &Path,
+) -> anyhow::Result<String> {
     let src = root.join("evaluators/sentiment-basic-en");
     fs::create_dir_all(src.join("src"))?;
     fs::write(src.join("src/lib.rs"), "")?;

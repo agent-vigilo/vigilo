@@ -8,6 +8,9 @@ use vigilo::operations::evaluators::{
 
 use super::*;
 
+#[path = "transfer/companions.rs"]
+mod companions;
+
 const POLICY: &str = "single-default";
 const FORMAT: &str = "vigilo/evaluator-transfer/v1";
 

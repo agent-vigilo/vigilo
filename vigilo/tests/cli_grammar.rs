@@ -872,3 +872,13 @@ async fn transfer_help(commands: &[(&str, &[&str])]) {
     }
     assert!(failures.is_empty(), "missing help: {failures:?}");
 }
+
+#[tokio::test]
+async fn transfer_export_bounds_explicit_source_count_before_deployment() {
+    let source = format!(" --case-source {EVALUATOR}@v1:{KEY}");
+    let command = format!(
+        "evaluator export --include-cases --to-dir bundle{}",
+        source.repeat(64)
+    );
+    check_preflight(&[&format!("{command}{source}")], &[&command]).await;
+}
