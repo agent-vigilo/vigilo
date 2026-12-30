@@ -13,7 +13,8 @@ schema without performing real publication or signature verification.
 
 The benchmark compares three paths.
 
-- **Baseline** uses the current bare tuple query on evaluators. It returns no
+- **Baseline** uses the bare metadata query from the checked-out source.
+  The reported run used a tuple join. It returns no
   publication ID and has no release visibility check.
 - **Tuple** resolves bare selectors through the release tuple index and pins
   through the unique publication ID index.
@@ -43,9 +44,16 @@ bash scripts/testing/evaluator-resolution.sh target/debug/vigilo "$QUALIFIED" 10
 Require a successful exit and `cleanup.ok` in the printed directory. The runner
 uses loopback, a disposable container and tmpfs. Inspect `report`, `image`,
 `inputs.json`, `samples.json`, `plans.json`, both role call logs, `sizes.json`,
-`index-plans.json` and `index-samples.json`. The inline hex control is separate
+`index-plans.json`, `index-samples.json` and `catalog-pages.json`. The inline hex control is separate
 from the timed comparison. The earlier three-argument experiment requires its
 historical schema and fixture.
+
+The runner recreates the two short tuple indexes for comparison on the
+disposable fixture. The migrated catalog uses an exact reference probe for
+the bare metadata query. Reruns therefore measure a different baseline.
+After collecting samples and sizes, the runner adds 2,112 long catalog keys
+and checks the production page query against a full ASCII sort. These
+additional checks have no effect on the timed fixture.
 
 ## Method
 

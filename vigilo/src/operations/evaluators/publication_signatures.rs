@@ -305,8 +305,8 @@ impl EvaluatorClient {
             let mut connection = self.connection().await?;
             let evidence: Option<sqlx::types::Json<PublicationEvidence>> = sqlx::query_scalar(
                 "SELECT r.descriptor->'publication_evidence'
-                   FROM evaluator_package_releases r JOIN evaluators e ON e.id=r.attempt_id
-                  WHERE r.namespace=$1 AND r.name=$2 AND r.version=$3 AND e.state <> 'removed'",
+                   FROM evaluator_package_releases r JOIN evaluators e ON e.id=r.attempt_id AND e.registry_ref=r.registry_ref
+                  WHERE r.registry_ref=vigilo_evaluator_reference($1,$2,$3) AND e.state <> 'removed'",
             )
             .bind(id.namespace())
             .bind(id.name())
@@ -329,11 +329,11 @@ impl EvaluatorClient {
             let mut connection = self.connection().await?;
             let manifest: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
                 "SELECT m.manifest,p.signature FROM evaluator_package_releases r
-                 JOIN evaluators e ON e.id=r.attempt_id
+                 JOIN evaluators e ON e.id=r.attempt_id AND e.registry_ref=r.registry_ref
                  JOIN evaluator_official_manifests m ON m.digest=r.official_manifest_digest
                  JOIN evaluator_official_proofs p ON (p.manifest_digest,p.signer_id) =
                      (r.official_manifest_digest,r.official_signer_id)
-                 WHERE r.namespace=$1 AND r.name=$2 AND r.version=$3 AND e.state <> 'removed'",
+                 WHERE r.registry_ref=vigilo_evaluator_reference($1,$2,$3) AND e.state <> 'removed'",
             )
             .bind(id.namespace())
             .bind(id.name())

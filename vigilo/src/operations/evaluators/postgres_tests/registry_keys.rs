@@ -298,3 +298,65 @@ async fn concurrent_reference_and_owner_claims_follow_commit_or_rollback(
     );
     Ok(())
 }
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn concurrent_long_references_share_only_committed_groups(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    for (ns, commit) in [("alpha", true), ("beta", false)] {
+        let name = mixed(2048);
+        let mut first = pool.begin().await?;
+        catalog(&mut first, Uuid::now_v7(), ns, &name, "1.0.0").await?;
+        let mut second = pool.begin().await?;
+        let attempt = async {
+            catalog(&mut second, Uuid::now_v7(), ns, &name, "1.0.1").await?;
+            second.commit().await
+        };
+        let settle = async {
+            wait_for_blocked_transaction(&pool, &mut first).await;
+            if commit {
+                first.commit().await
+            } else {
+                first.rollback().await
+            }
+        };
+        let (result, done) = tokio::join!(attempt, settle);
+        done?;
+        result?;
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*),count(DISTINCT e.order_group),
+                    (SELECT count(*) FROM evaluator_order_groups WHERE namespace=$1)
+             FROM evaluators e JOIN evaluator_order_groups g
+               ON e.order_group=g.id AND e.order_head=g.head AND e.namespace=g.namespace
+             WHERE e.namespace=$1",
+        )
+        .bind(ns)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(counts, (if commit { 2 } else { 1 }, 1, 1));
+    }
+    for (statement, code) in [
+        (
+            "UPDATE evaluators SET order_group=(SELECT id FROM evaluator_order_groups WHERE namespace='beta')
+         WHERE namespace='alpha'",
+            "42501",
+        ),
+        (
+            "INSERT INTO evaluators(id,namespace,name,version,content_hash,wasm_size_bytes,
+         interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint,order_group)
+         SELECT gen_random_uuid(),'gamma',name,version,content_hash,wasm_size_bytes,
+         interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,runtime,runtime_version,runtime_fingerprint,order_group
+         FROM evaluators WHERE namespace='beta'",
+            "23514",
+        ),
+    ] {
+        let err = sqlx::query(statement).execute(&pool).await.unwrap_err();
+        assert_eq!(
+            err.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some(code),
+            "{err}"
+        );
+    }
+    Ok(())
+}

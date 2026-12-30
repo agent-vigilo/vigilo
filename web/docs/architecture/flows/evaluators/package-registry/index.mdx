@@ -48,6 +48,9 @@ the first verified publication ID, key and archive digest in the release
 transaction. The registry enforces a unique publication ID across publisher
 and official releases, including hidden, disabled, removed and compromised
 versions. Each registry assigns its own local release UUID.
+PostgreSQL enforces exact reference uniqueness in both the release and
+catalog tables. The publisher can insert the release first. At commit,
+the catalog entry must match both the UUID and the complete reference.
 
 A conflicting insert rolls back the attempted release and claim. Recovery
 reads only the original reference under the caller's permissions. An exact

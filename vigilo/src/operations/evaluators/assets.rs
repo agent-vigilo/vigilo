@@ -404,9 +404,9 @@ async fn lookup(
                      WHEN $4 = 'evaluator.wasm' THEN r.descriptor->'wasm'
                      ELSE r.descriptor->'files'->$4 END
          FROM evaluators e
-         JOIN evaluator_package_releases r ON r.attempt_id = e.id
+         JOIN evaluator_package_releases r ON r.attempt_id = e.id AND e.registry_ref=r.registry_ref
          CROSS JOIN evaluator_package_registry s
-         WHERE s.singleton AND e.namespace = $1 AND e.name = $2 AND e.version = $3
+         WHERE s.singleton AND e.registry_ref=vigilo_evaluator_reference($1,$2,$3)
            AND e.state <> 'removed'",
     )
     .bind(path.id.namespace())

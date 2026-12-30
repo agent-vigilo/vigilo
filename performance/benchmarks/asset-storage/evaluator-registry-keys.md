@@ -96,3 +96,25 @@ admission first, revocation waited until admission committed. A hidden
 release remained inaccessible. These tests used a synthetic grant and
 request table. They do not qualify arbitrary deployment policies, production
 run acceptance or the full publication workflow.
+
+## Migrated catalog checks
+
+The [unique release runner](evaluator-unique.md#reproduction) uses the
+production page statement and descriptor projection after its timed checks.
+A local PostgreSQL 16.16 verification run used five rounds, 65,536 initial
+releases and another 2,112 catalog entries split between a 2,048-row group
+and 64 single-row groups. This was a plan and correctness check. No latency
+comparison was made.
+
+Both reader roles returned the same name, version and UUID sequence as an
+independent full-value sort at six positions each. All twelve plans loaded
+21 descriptors by UUID for 20 rows plus lookahead. Short pages used 70–75
+shared buffer hits, including at position 32,000. Long pages used 197–204
+hits and at most 22 group seeks. These counts describe unfiltered pages
+on this fixture. Sparse visibility and search predicates can increase work.
+
+The first batched metadata plan inlined reference concatenation into the
+restricted role's row-security filter and ran 256 sequential catalog scans
+in a single statement. Materializing only the requested keys before the
+lateral lookup gave 256 exact index probes under each role. The runner
+rejects repeated sequential catalog scans on that batch.

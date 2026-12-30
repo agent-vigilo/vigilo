@@ -85,7 +85,7 @@ impl EvaluatorClient {
             let changed = sqlx::query(
                 "UPDATE evaluators SET visibility_revision=visibility_revision+1,
                      state='removed',updated_at=clock_timestamp()
-                 WHERE namespace=$1 AND name=$2 AND version=$3 AND (state='removed')=$4",
+                 WHERE registry_ref=vigilo_evaluator_reference($1,$2,$3) AND (state='removed')=$4",
             )
             .bind(id.namespace())
             .bind(id.name())
@@ -152,7 +152,7 @@ impl EvaluatorClient {
             let rows: Vec<Json<VisibilityEvent>> = sqlx::query_scalar(
                 "SELECT to_jsonb(v) FROM evaluators e
                  JOIN evaluator_visibility_events v ON v.evaluator_id=e.id
-                 WHERE e.namespace=$1 AND e.name=$2 AND e.version=$3
+                 WHERE e.registry_ref=vigilo_evaluator_reference($1,$2,$3)
                    AND v.revision <= COALESCE($4::bigint-1,9223372036854775807)
                  ORDER BY v.revision DESC LIMIT $5",
             )

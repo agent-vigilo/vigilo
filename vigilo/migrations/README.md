@@ -47,6 +47,7 @@ placement owns.
 | 0063 | Restricted public key lookup for evaluator publication replay |
 | 0064 | Immutable official signer proofs and release publication IDs |
 | 0065 | Registry-wide signing key containment and private incident evidence |
+| 0066 | Exact evaluator reference and owner uniqueness, deferred release identity checks and bounded catalog ordering |
 
 Grant execution of `vigilo_contain_signing_key(text,text)` only to registry
 incident responders. It records the database login, timestamp and reason in
@@ -89,6 +90,16 @@ replica rows. The check requires a prepared local admission with a matching
 transaction claim for the same tenant, run and shard. The schema owner and
 superusers can change these protections. Database guards do not protect
 objects in external storage.
+
+## Evaluator reference keys
+
+PostgreSQL derives the full reference and byte-order keys from the submitted
+components. Grant readers access to the generated keys and `order_group` on
+the rows their policies expose. Keep `evaluator_order_groups` and its sequence
+private to the schema owner. Omit generated fields and `order_group` from
+inserts. A trigger assigns the group for long references. Insert the release
+and its matching catalog entry in one transaction so the deferred UUID and
+reference checks can succeed.
 
 ## Evaluator visibility
 

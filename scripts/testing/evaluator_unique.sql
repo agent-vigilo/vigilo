@@ -56,8 +56,9 @@ VACUUM ANALYZE owner_probe;
 VACUUM ANALYZE raw_page;
 VACUUM ANALYZE prefix_page;
 -- Compare bulk-built indexes at equal fill settings, independent of insertion order.
-REINDEX INDEX evaluator_package_releases_pkey;
-REINDEX INDEX evaluator_publisher_versions_pkey;
+-- Recreate the historical tuple controls only on this short-key fixture.
+CREATE UNIQUE INDEX tuple_ref ON evaluator_package_releases(namespace,name,version);
+CREATE UNIQUE INDEX tuple_owner ON evaluator_publisher_versions(owner_id,name,version);
 CREATE ROLE masked;
 GRANT SELECT ON evaluators,evaluator_package_releases TO masked;
 CREATE POLICY mask_catalog ON evaluators FOR SELECT TO masked USING(true);

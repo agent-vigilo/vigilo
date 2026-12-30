@@ -25,8 +25,8 @@ impl PackageRegistry {
                            THEN r.descriptor || jsonb_build_object('evaluator', {}, 'publication_id', r.publication_id) END AS release,
                            r.publisher_key_id, r.official_manifest_digest, r.official_signer_id,
                            vigilo_evaluator_signer_der(r.publisher_key_id) AS signer_der
-                           FROM evaluator_package_releases r JOIN evaluators e ON e.id = r.attempt_id
-                          WHERE r.namespace = $1 AND r.name = $2 AND r.version = $3", db::DESCRIPTOR)
+                           FROM evaluator_package_releases r JOIN evaluators e ON e.id = r.attempt_id AND e.registry_ref=r.registry_ref
+                          WHERE r.registry_ref=vigilo_evaluator_reference($1,$2,$3)", db::DESCRIPTOR)
             });
             let found: Option<Lookup> = sqlx::query_as(QUERY.as_str())
             .bind(&request.evaluator.namespace)

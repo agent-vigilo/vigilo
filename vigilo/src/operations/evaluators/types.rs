@@ -227,9 +227,12 @@ impl<'de> Deserialize<'de> for Cursor {
 }
 pub(super) fn filter_hash(namespace: &str, query: Option<&str>) -> String {
     let query = query.map(str::trim).filter(|s| !s.is_empty());
-    blake3::hash(&serde_json::to_vec(&(namespace, query)).expect("strings serialize"))
-        .to_hex()
-        .to_string()
+    blake3::hash(
+        &serde_json::to_vec(&("ascii-name-asc-version-desc-v1", namespace, query))
+            .expect("strings serialize"),
+    )
+    .to_hex()
+    .to_string()
 }
 /// Limits apply independently to rows and encoded descriptor bytes.
 #[derive(Clone, Copy, Debug)]

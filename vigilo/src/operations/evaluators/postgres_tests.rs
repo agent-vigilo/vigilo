@@ -1047,7 +1047,18 @@ async fn registry_compromise_blocks_shared_grants(pool: PgPool) -> anyhow::Resul
         denied.as_database_error().unwrap().code().as_deref(),
         Some("VGP02")
     );
-    let denied=sqlx::query("INSERT INTO evaluator_package_releases SELECT * FROM evaluator_package_releases WHERE attempt_id=$1 ON CONFLICT DO NOTHING").bind(old).execute(&pool).await.unwrap_err();
+    let denied = sqlx::query(
+        "INSERT INTO evaluator_package_releases
+               (namespace,name,version,attempt_id,tenant_id,publication_id,descriptor,
+                publisher_key_id,official_manifest_digest,suite,official_signer_id)
+         SELECT namespace,name,version,attempt_id,tenant_id,publication_id,descriptor,
+                publisher_key_id,official_manifest_digest,suite,official_signer_id
+           FROM evaluator_package_releases WHERE attempt_id=$1 ON CONFLICT DO NOTHING",
+    )
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap_err();
     assert_eq!(
         denied.as_database_error().unwrap().code().as_deref(),
         Some("VGP02")

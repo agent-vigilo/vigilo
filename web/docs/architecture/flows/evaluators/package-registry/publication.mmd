@@ -29,7 +29,9 @@ sequenceDiagram
             Publisher->>Storage: Record inventory, write and verify extracted objects
             Publisher->>Registry: Lock active namespace grant and signing fingerprint
             Publisher->>Publisher: Verify signature over reference and exact archive digest
-            Publisher->>Registry: Reserve unique publication ID and commit owner version, claim and evidence atomically
+            Publisher->>Registry: Reserve unique reference and publication ID, insert catalog entry
+            Registry->>Registry: Require matching UUID and full reference at commit
+            Publisher->>Registry: Commit owner version, claim and evidence atomically
             alt Own commit confirmed
                 Publisher->>Storage: Remove marker
                 Publisher-->>Host: Committed release

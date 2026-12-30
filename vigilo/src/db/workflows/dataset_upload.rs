@@ -711,8 +711,8 @@ async fn guard_sources(
     let expected = pins.len();
     let input = Json(pins.into_values().collect::<Vec<_>>());
     const SQL:&str="SELECT e.id FROM jsonb_to_recordset($1) p(evaluator text, publication_id text, archive_blake3 text)
-    JOIN evaluators e ON (e.namespace,e.name,e.version)=(split_part(p.evaluator,'/',1),split_part(split_part(p.evaluator,'/',2),':',1),split_part(p.evaluator,':',2))
-    JOIN evaluator_package_releases r ON r.attempt_id=e.id
+    JOIN evaluators e ON e.registry_ref=p.evaluator
+    JOIN evaluator_package_releases r ON r.attempt_id=e.id AND r.registry_ref=e.registry_ref
     WHERE e.state IN ('active','deprecated','yanked') AND e.publisher_compromised_at IS NULL
       AND r.suite IS NOT NULL AND r.publication_id=p.publication_id AND r.descriptor#>>'{archive,blake3}'=p.archive_blake3
       AND (r.official_manifest_digest IS NOT NULL OR EXISTS(SELECT FROM evaluator_suite_pages s WHERE s.attempt_id=e.id AND s.kind='objects' AND s.page=0))

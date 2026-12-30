@@ -29,8 +29,9 @@ flowchart TD
     Query -- Yes --> FilteredSearch
     Query -- No --> NamespaceSearch
 
-    FilteredSearch --> Budget{Descriptor fits an empty page?}
-    NamespaceSearch --> Budget
+    FilteredSearch --> Merge[Merge visible keys in byte order]
+    NamespaceSearch --> Merge
+    Merge --> Budget{Descriptor fits an empty page?}
     Budget -- No --> SearchFail
     Budget -- Yes --> More{More pages needed for CLI limit?}
     More -- Yes --> Continue[Continue logical position under current access]

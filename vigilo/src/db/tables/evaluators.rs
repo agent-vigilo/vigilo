@@ -55,8 +55,10 @@ pub(crate) async fn select_evaluator_runtime_metadata_by_identities<
 
     let rows = sqlx::query_as::<_, EvaluatorRuntimeMetadata>(
         r#"
-        WITH requested AS (
-            SELECT *
+        -- Keep concatenation out of the row-security predicate. Inlining it
+        -- can turn every indexed equality probe into a fresh catalog scan.
+        WITH requested AS MATERIALIZED (
+            SELECT r.*, vigilo_evaluator_reference(r.namespace,r.name,r.version) AS registry_ref
             FROM unnest($1::text[], $2::text[], $3::text[]) AS r(namespace, name, version)
         )
         SELECT
@@ -76,10 +78,12 @@ pub(crate) async fn select_evaluator_runtime_metadata_by_identities<
             e.runtime_version,
             e.runtime_fingerprint
         FROM requested r
-        JOIN evaluators e
-          ON e.namespace = r.namespace
-         AND e.name = r.name
-         AND e.version = r.version
+        CROSS JOIN LATERAL (
+            SELECT * FROM evaluators
+            WHERE evaluators.registry_ref = r.registry_ref
+            LIMIT 1
+        ) e
+        WHERE (e.namespace,e.name,e.version) = (r.namespace,r.name,r.version)
         "#,
     )
     .bind(namespaces)
@@ -184,7 +188,7 @@ pub(crate) async fn select_evaluator<'e, E: sqlx::Executor<'e, Database = sqlx::
             runtime, runtime_version, runtime_fingerprint,
             description, tags, metadata, state, state_reason, created_at, updated_at
         FROM evaluators
-        WHERE namespace = $1 AND name = $2 AND version = $3
+        WHERE registry_ref=vigilo_evaluator_reference($1,$2,$3)
         LIMIT 1
         "#,
     )
@@ -242,7 +246,7 @@ pub(crate) async fn update_evaluator_state<'e, E: sqlx::Executor<'e, Database = 
         SET state = $3,
             state_reason = CASE WHEN publisher_compromised_at IS NULL THEN $4 ELSE state_reason END,
             updated_at = now()
-        WHERE namespace = $1 AND name = $2 AND version = $5
+        WHERE registry_ref=vigilo_evaluator_reference($1,$2,$5)
           AND state <> 'removed'::evaluator_state
           AND (publisher_compromised_at IS NULL OR $3 IN ('disabled', 'removed'))
         "#,

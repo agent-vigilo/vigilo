@@ -193,8 +193,8 @@ impl EvaluatorClient {
                     Uuid,Option<String>,String,
                 ),
             >("SELECT e.id,to_jsonb(e.state),r.publication_id,r.descriptor#>>'{archive,blake3}',r.suite,r.cursor_secret,r.official_manifest_digest,r.descriptor->>'storage_binding'
-             FROM evaluators e JOIN evaluator_package_releases r ON r.attempt_id=e.id
-             WHERE (e.namespace,e.name,e.version)=($1,$2,$3) AND e.state IN ('active','deprecated','yanked')
+             FROM evaluators e JOIN evaluator_package_releases r ON r.attempt_id=e.id AND e.registry_ref=r.registry_ref
+             WHERE e.registry_ref=vigilo_evaluator_reference($1,$2,$3) AND e.state IN ('active','deprecated','yanked')
              AND (r.publisher_key_id IS NOT NULL OR r.official_manifest_digest IS NOT NULL)")
             .bind(id.namespace())
             .bind(id.name())
@@ -296,7 +296,7 @@ impl EvaluatorClient {
                 return r.page(Some(name),start,count,limits,rows)
             }
             let pages = sqlx::query_as::<_, (i32, Json<Vec<(Uuid, String)>>)>("SELECT p.page,p.items FROM evaluator_suite_pages p JOIN evaluators e ON e.id=p.attempt_id
-                 JOIN evaluator_package_releases r ON r.attempt_id=e.id
+                 JOIN evaluator_package_releases r ON r.attempt_id=e.id AND e.registry_ref=r.registry_ref
                  WHERE p.attempt_id=$1 AND p.kind='cases' AND p.page BETWEEN $2 AND $3
                  AND e.state IN ('active','deprecated','yanked') ORDER BY p.page")
                 .bind(r.id)

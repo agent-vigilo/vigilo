@@ -187,6 +187,19 @@ def summary(samples):
         print(*key, round(median(times), 1), round(times[math.ceil(.95*len(times))-1], 1))
 
 
+def check_catalog_lookup(plans):
+    """Reject repeated full scans under either policy on the large fixture."""
+    def nodes(plan):
+        yield plan
+        for child in plan.get('Plans', []):
+            yield from nodes(child)
+    for role in ('reader', 'limited'):
+        plan = plans[f'{role}-bare-256-baseline']['Plan']
+        for node in nodes(plan):
+            if node.get('Relation Name') == 'evaluators' and node['Node Type'] == 'Seq Scan':
+                require(node['Actual Loops'] <= 1, (role, 'repeated catalog scans', node['Actual Loops']))
+
+
 def run():
     prepare()
     race()
@@ -236,9 +249,50 @@ def run():
             plans[f'{role}-{shape}-{n}-policy'] = explain('policy', policies)
         query('RESET ROLE')
     (out / 'plans.json').write_text(json.dumps(plans))
+    check_catalog_lookup(plans)
     (out / 'samples.json').write_text(json.dumps(samples))
     print('role shape count method median_us p95_us')
     summary(samples)
+
+
+def catalog_pages(out):
+    """Check production seeks against full-value ordering after the timed fixture."""
+    directory = Path('vigilo/src/operations/evaluators')
+    descriptor = (directory / 'db.rs').read_text().split('const DESCRIPTOR: &str = r#"', 1)[1].split('"#', 1)[0]
+    page = (directory / 'page.sql').read_text().replace('{descriptor}', descriptor)
+    # Mix one large group with many adjacent groups. Only the independent
+    # oracle uses OFFSET. These synthetic catalog rows have no release.
+    query("""INSERT INTO evaluators(id,namespace,name,version,content_hash,wasm_size_bytes,
+             interface_name,interface_version,wit_world,abi_contract_hash,abi_adapter,
+             runtime,runtime_version,runtime_fingerprint)
+        SELECT lpad(to_hex(65536+i),32,'0')::uuid,'wide',
+               CASE WHEN i<=2048 THEN repeat('n',2048) || lpad(i::text,4,'0')
+                    ELSE 'z' || lpad(i::text,4,'0') || repeat('x',2048) END,
+               '1.0.0',lpad(to_hex(65536+i),64,'0'),1,'fixture','1','world','hash',
+               'adapter','wasmtime','fixture','fixture'
+        FROM generate_series(1,2112) i""")
+    query('ANALYZE evaluators')
+    query('PREPARE catalog_page(text,text,text,text,bigint,bigint) AS ' + page)
+    plans = {}
+    for role in ('reader', 'limited'):
+        query('SET ROLE ' + role)
+        for ns, offset in [('shared', 0), ('shared', 32000), ('varied', 32000),
+                           ('wide', 0), ('wide', 2047), ('wide', 2070)]:
+            oracle = query(f"""SELECT name,version,id FROM evaluators
+                WHERE namespace='{ns}' AND state <> 'removed'
+                ORDER BY name COLLATE "C",version COLLATE "C" DESC
+                OFFSET {max(0, offset-1)} LIMIT {21 + int(offset>0)}""")
+            cursor = oracle.pop(0)[:2] if offset else None
+            position = ','.join("'" + s + "'" for s in cursor) if cursor else 'NULL,NULL'
+            call = f"EXECUTE catalog_page('{ns}',NULL,{position},21,8388608)"
+            rows = query(call)
+            require(len(oracle) == 21 and
+                    [(n, v, json.loads(d)['id']) for n, v, d in rows] == oracle, (role, ns, offset))
+            plan = query('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON,TIMING OFF) ' + call)
+            plans[f'{role}-{ns}-{offset}'] = json.loads(plan[0][0])[0]
+        query('RESET ROLE')
+    (out / 'catalog-pages.json').write_text(json.dumps(plans))
+    print('verified catalog pages', len(plans))
 
 
 if __name__ == '__main__':
@@ -252,5 +306,6 @@ if __name__ == '__main__':
         query("SET statement_timeout='5s'")
         run()
         evaluator_indexes.probe(out, rounds, hashes, summary)
+        catalog_pages(out)
     finally:
         pq.finish(pq.db)

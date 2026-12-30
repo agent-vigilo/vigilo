@@ -82,7 +82,8 @@ registry address; shared consumption references the same version and digest
 without copying or relabelling its bytes.
 
 `inspect` returns metadata without Wasm. `search` returns a bounded page ordered
-by name ascending and version descending, using the registry’s text ordering.
+by name ascending and version descending in ASCII byte order. Version text
+sorts lexically, so `1.0.9` precedes `1.0.10`.
 `PageLimits` defaults to 10 rows and 8 MiB; rows are capped at 20. A cursor contains
 only a filter-bound logical position. It conveys no access grant and each page
 uses current caller authority. A descriptor too large for an empty page fails

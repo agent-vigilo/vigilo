@@ -19,7 +19,11 @@ import decisionFlowDiagram from './decision-flow.mmd';
 
 How `vigilo evaluator search` queries evaluator summaries and returns a structured result payload.
 
-Search reads metadata-only pages under independent row and byte limits. The CLI
+Search reads metadata-only pages under independent row and byte limits.
+The registry seeks short keys and groups of long keys under the caller’s
+current visibility and search filters. It merges the matches in byte order
+before loading descriptors for the page and one lookahead row. Sparse
+filters can require scanning more entries than the page holds. The CLI
 retains its summary fields and requested limit; it follows logical continuation
 positions when the byte budget requires another page. See the
 [library operations](../#library-operations) for limits and cursor semantics.
