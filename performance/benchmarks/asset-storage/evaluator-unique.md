@@ -1,6 +1,6 @@
 # Resolving unique evaluator publications
 
-[Asset storage](README.md) · [Earlier installation models](evaluator-resolution.md)
+[Asset storage](README.md) · [Exact keys and cursor probes](evaluator-registry-keys.md) · [Earlier installation models](evaluator-resolution.md)
 
 ## Scope
 
