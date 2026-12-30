@@ -35,6 +35,7 @@ use super::{
     PublicationEvidence,
     TransferVerification,
     companions,
+    preflight::Scope,
     registry,
     verify,
 };
@@ -83,7 +84,19 @@ impl EvaluatorClient {
                 source: Error::InvalidInput("transfer outside publication scope"),
             });
         }
-        self.import_scoped(root, expected_digest, namespaces, cancel)
+        self.import_scoped(root, expected_digest, Scope::Authorized(namespaces), cancel)
+            .await
+    }
+
+    /// The CLI uses deployment credentials. Destination grants, ownership and
+    /// signer checks still apply to every release at preflight and publication.
+    pub(crate) async fn import_as_operator(
+        &self,
+        root: &Path,
+        digest: &str,
+        cancel: &CancellationToken,
+    ) -> Result<ImportProgress, ImportFailure> {
+        self.import_scoped(root, digest, Scope::RegistryOperator, cancel)
             .await
     }
 
@@ -91,7 +104,7 @@ impl EvaluatorClient {
         &self,
         root: &Path,
         digest: &str,
-        namespaces: &[&str],
+        scope: Scope<'_>,
         cancel: &CancellationToken,
     ) -> Result<ImportProgress, ImportFailure> {
         let mut attempt = Attempt::default();
@@ -99,7 +112,7 @@ impl EvaluatorClient {
         let _guard = token.clone().drop_guard();
         let timeout = Duration::from_secs(self.runtime.options.companions.transfer.staging_seconds);
         let result = {
-            let work = Box::pin(attempt.run(self, root, digest, namespaces, &token));
+            let work = Box::pin(attempt.run(self, root, digest, scope, &token));
             tokio::select! {
                 biased;
                 _ = token.cancelled() => Err(Error::Cancelled),
@@ -134,7 +147,7 @@ impl EvaluatorService {
         cancel: &CancellationToken,
     ) -> Result<ImportProgress, ImportFailure> {
         self.user(caller)
-            .import_scoped(root, digest, namespaces, cancel)
+            .import_scoped(root, digest, Scope::Authorized(namespaces), cancel)
             .await
     }
 }
@@ -145,12 +158,10 @@ impl Attempt {
         client: &EvaluatorClient,
         root: &Path,
         digest: &str,
-        namespaces: &[&str],
+        scope: Scope<'_>,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        client
-            .check_transfer(root, digest, namespaces, cancel)
-            .await?;
+        client.check_transfer(root, digest, scope, cancel).await?;
         // Reauthenticate the exact inventory before using its ordinal paths.
         let root = root.to_owned();
         let digest = digest.to_owned();
@@ -206,7 +217,7 @@ impl Attempt {
         if !suites.is_empty() {
             check_suites(client, suites).await?;
         }
-        let (_, rows) = client.destination_keys(entries, namespaces).await?;
+        let (_, rows) = client.destination_keys(entries, scope).await?;
         ensure!(
             rows.len() == entries.len(),
             Error::Conflict("incomplete evaluator import")

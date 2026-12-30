@@ -42,7 +42,7 @@ use crate::{
 
 mod cleanup;
 mod collection;
-pub(in crate::cli) mod dev;
+mod dev;
 mod export;
 mod publish;
 mod publisher_keys;
@@ -50,6 +50,29 @@ mod search;
 mod set_state;
 mod show;
 mod test;
+mod transfer;
+
+/// Shared by the evaluator menu and the isolated parser. These operations
+/// take only presentation settings and never construct a deployment context.
+#[derive(Debug, Subcommand)]
+pub(crate) enum Local {
+    /// Inspect and test an evaluator from local source without a deployment
+    Dev(dev::Command),
+    /// Verify a complete evaluator transfer offline without installing it
+    VerifyTransfer(transfer::Verify),
+}
+
+impl Local {
+    pub(in crate::cli) async fn run(
+        self,
+        format: crate::context::output::OutputFormat,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Dev(command) => command.run(format).await,
+            Self::VerifyTransfer(command) => command.run(format).await,
+        }
+    }
+}
 
 pub(super) const DEFAULT_NAMESPACE: &str = "vigilo";
 const DEFAULT_SEARCH_LIMIT: i64 = 10;
@@ -74,6 +97,9 @@ pub(crate) enum SubCommand {
 
     /// Export immutable archives and signing evidence from a locked profile
     Export(export::Args),
+
+    /// Import a complete transfer using existing destination trust and permissions
+    Import(transfer::Source),
 
     /// Publish evaluator version
     Publish {
@@ -222,7 +248,7 @@ pub(crate) enum SubCommand {
         input_file: Option<PathBuf>,
     },
     #[command(flatten)]
-    Local(dev::Local),
+    Local(Local),
     /// Restore a hidden evaluator version without changing its publication
     #[command(
         override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> restore [OPTIONS] --reason <REASON>"
@@ -271,6 +297,7 @@ impl Executable for Command {
                 anyhow::bail!("local evaluator cannot use a deployment context")
             }
             SubCommand::Export(args) => args.exec(context).await,
+            SubCommand::Import(args) => args.import(context).await,
             SubCommand::List => list(context).await,
             SubCommand::Cleanup { command } => command.exec(context).await,
             SubCommand::SigningKey { key_id, command } => command.exec(context, &key_id).await,
@@ -497,9 +524,9 @@ impl Command {
                 );
                 Ok(())
             }
-            // The standalone route has already handled every legal dev invocation.
+            // The standalone route has already handled every legal local invocation.
             SubCommand::Local(_) => {
-                anyhow::bail!("deployment options are invalid for evaluator dev")
+                anyhow::bail!("deployment options are invalid for standalone evaluator commands")
             }
             SubCommand::Collection(cmd) => cmd.validate(),
             SubCommand::PublisherKey {

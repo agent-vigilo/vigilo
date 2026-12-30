@@ -427,6 +427,7 @@ mod tests {
             [
                 "list",
                 "export",
+                "import",
                 "publish",
                 "verify",
                 "package",
@@ -439,6 +440,7 @@ mod tests {
                 "search",
                 "test",
                 "dev",
+                "verify-transfer",
                 "restore",
                 "visibility-history",
                 "set-state"

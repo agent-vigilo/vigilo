@@ -33,11 +33,13 @@ sequenceDiagram
     Export-->>CLI: Inventory digest
     participant Recipient
     participant Verifier
-    Recipient->>Verifier: Directory, independent digest and trusted keys
+    Recipient->>Verifier: Directory and independent digest
     Verifier->>Filesystem: Read bounded inventory
     Verifier->>Verifier: Match digest and validate complete selection
-    opt Destination preflight
-        Recipient->>Verifier: Authorized namespaces and caller
+    alt Offline verification
+        Recipient->>Verifier: Explicit publisher keys, no deployment access
+    else Destination preflight
+        Recipient->>Verifier: Deployment operator or scoped caller
         Verifier->>Registry: Check visible bindings and global conflicts in one snapshot
         Registry-->>Verifier: Decision and destination publisher keys
         Verifier->>Registry: Read any visible existing receipts in a batch

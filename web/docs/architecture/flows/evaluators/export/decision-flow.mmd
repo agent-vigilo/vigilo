@@ -12,7 +12,8 @@ flowchart TD
     G -->|Yes| K{Destination preflight?}
     K -->|Yes| L{Authorized names, grants and compatible bindings?}
     L -->|No| H
-    K -->|No| I
+    K -->|Offline verification| T[Use explicit publisher keys and bundled official authority]
+    T --> I
     L -->|Yes| I{Exact layout, trusted proofs and all bytes verified within limits?}
     I -->|No or cancelled| H
     I -->|Yes| M{Offline check or destination compilation succeeded?}

@@ -1,4 +1,5 @@
-//! Read-only destination checks. The host supplies the authorized namespaces.
+//! Read-only destination checks. Hosts supply authorized namespaces. The deployment
+//! operator can address the registry under its configured database policy.
 //! A caller-visible lookup and a registry-wide collision check share one SQL
 //! snapshot. No lock or connection spans decoding, suite replay or compilation.
 //! A successful report conveys no right to publish or reuse a release.
@@ -38,6 +39,12 @@ use super::{
 };
 use crate::contracts::evaluator_abi::MAX_DEPENDENCIES;
 
+#[derive(Clone, Copy)]
+pub(super) enum Scope<'a> {
+    Authorized(&'a [&'a str]),
+    RegistryOperator,
+}
+
 impl EvaluatorClient {
     /// Check a local transfer without writing registry data. Operators supply
     /// explicit host-approved namespaces. A user handle can only check its
@@ -52,7 +59,7 @@ impl EvaluatorClient {
         if self.caller.is_some() && namespaces != [self.namespace.as_str()] {
             return Err(Error::InvalidInput("transfer outside publication scope"));
         }
-        self.check_transfer(root, expected_digest, namespaces, cancel)
+        self.check_transfer(root, expected_digest, Scope::Authorized(namespaces), cancel)
             .await
     }
 
@@ -60,22 +67,24 @@ impl EvaluatorClient {
         &self,
         root: &Path,
         expected_digest: &str,
-        namespaces: &[&str],
+        scope: Scope<'_>,
         cancel: &CancellationToken,
     ) -> Result<Vec<VerifiedTransferEntry>, Error> {
-        if !(1..=MAX_DEPENDENCIES).contains(&namespaces.len()) {
-            return Err(Error::InvalidInput(
-                "expected 1 to 256 authorized namespaces",
-            ));
-        }
-        for name in namespaces {
-            namespace(name)?;
+        if let Scope::Authorized(namespaces) = scope {
+            if !(1..=MAX_DEPENDENCIES).contains(&namespaces.len()) {
+                return Err(Error::InvalidInput(
+                    "expected 1 to 256 authorized namespaces",
+                ));
+            }
+            for name in namespaces {
+                namespace(name)?;
+            }
         }
         let client = self.clone();
         let work = Box::pin(self.inspect_transfer(
             root,
             expected_digest,
-            namespaces,
+            scope,
             cancel,
             move |proof, digest, signer| client.original_catalog(proof, digest, signer),
         ));
@@ -93,11 +102,11 @@ impl EvaluatorClient {
 
     /// Keep original catalog authentication injectable only inside the crate.
     /// Public entry points always use the bundled authority.
-    pub(crate) async fn inspect_transfer(
+    async fn inspect_transfer(
         &self,
         root: &Path,
         expected_digest: &str,
-        namespaces: &[&str],
+        scope: Scope<'_>,
         cancel: &CancellationToken,
         authenticate: impl Fn(SignedOfficialManifest, &str, &str) -> Result<OriginalCatalog>
         + Send
@@ -120,7 +129,7 @@ impl EvaluatorClient {
         })
         .await??;
         let (keys, _) = self
-            .destination_keys(&opened.inventory.publications, namespaces)
+            .destination_keys(&opened.inventory.publications, scope)
             .await?;
         let wasm = self.runtime.wasm().await?;
         tokio::task::spawn_blocking(move || {
@@ -135,13 +144,22 @@ impl EvaluatorClient {
     pub(super) async fn destination_keys(
         &self,
         entries: &[Entry],
-        namespaces: &[&str],
+        scope: Scope<'_>,
     ) -> Result<(verify::Keys, Vec<registry::Receipt>)> {
-        let scope = namespaces.iter().copied().collect::<HashSet<_>>();
+        let allowed = match scope {
+            Scope::Authorized(names) => Some(names.iter().copied().collect::<HashSet<_>>()),
+            Scope::RegistryOperator if self.caller.is_none() => None,
+            Scope::RegistryOperator => {
+                return Err(Error::InvalidInput("transfer outside publication scope").into());
+            }
+        };
         let mut requests = Vec::with_capacity(entries.len());
         for (ord, entry) in entries.iter().enumerate() {
             let id = EvaluatorId::parse(&entry.evaluator_ref)?;
-            if !scope.contains(id.namespace()) {
+            if allowed
+                .as_ref()
+                .is_some_and(|names| !names.contains(id.namespace()))
+            {
                 return Err(Error::InvalidInput("transfer outside publication scope").into());
             }
             let (signer, official) = match &entry.publication_evidence {
@@ -227,7 +245,7 @@ impl EvaluatorService {
         cancel: &CancellationToken,
     ) -> Result<Vec<VerifiedTransferEntry>, Error> {
         self.user(caller)
-            .check_transfer(root, expected_digest, namespaces, cancel)
+            .check_transfer(root, expected_digest, Scope::Authorized(namespaces), cancel)
             .await
     }
 }

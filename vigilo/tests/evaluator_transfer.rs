@@ -467,3 +467,58 @@ fn positional_arrays_and_invalid_utf8_are_never_transfer_objects() -> Result<()>
     assert!(b.verify(&b.write_bytes(b"{\"format\":\"\xff\"}")?).is_err());
     Ok(())
 }
+
+#[test]
+fn offline_cli_requires_independent_trust_and_reports_only_verified_facts() -> Result<()> {
+    let b = Bundle::new()?;
+    let digest = b.write(&b.inventory)?;
+    let local = tempfile::tempdir()?;
+    fs::write(local.path().join("key.pem"), b.signer.public_pem())?;
+    fs::write(local.path().join("System.toml"), "invalid = [")?;
+    let run = |expected: &str, args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_vigilo"))
+            .current_dir(local.path())
+            .env_clear()
+            .env("VIGILO_SYSTEM_CONFIG", "System.toml")
+            .env("TOKIO_WORKER_THREADS", "1")
+            .args(["evaluator", "verify-transfer", "--from-dir"])
+            .arg(b.root.path())
+            .args(["--expected-digest", expected])
+            .args(args)
+            .output()
+    };
+    let key = ["--publisher-key", "fixture=key.pem"];
+    let output = run(&digest, &key)?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let entries: Vec<_> = b
+        .entries()
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            json!({
+                "evaluator_ref": e["evaluator_ref"], "publication_id":e["publication_id"],
+                "archive_blake3":e["archive_blake3"], "collection_count":i*2
+            })
+        })
+        .collect();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout)?,
+        json!({"data":{"verified":2,"publications":entries}})
+    );
+    let toon = run(&digest, &[key[0], key[1], "-q", "-f", "toon"])?;
+    assert!(toon.status.success());
+    assert!(String::from_utf8(toon.stdout)?.contains("verified: 2"));
+    for output in [
+        run(&digest, &[])?,
+        run(&digest, &[key[0], "other=key.pem"])?,
+        run(&"0".repeat(64), &key)?,
+    ] {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+    }
+    Ok(())
+}

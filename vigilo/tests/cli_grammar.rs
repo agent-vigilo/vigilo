@@ -882,3 +882,47 @@ async fn transfer_export_bounds_explicit_source_count_before_deployment() {
     );
     check_preflight(&[&format!("{command}{source}")], &[&command]).await;
 }
+
+#[tokio::test]
+async fn transfer_verification_and_import_use_canonical_help() {
+    let fixture = Fixture::new();
+    for command in ["import", "verify-transfer"] {
+        for line in [
+            format!("evaluator {command} -h"),
+            format!("evaluator {command} --help"),
+            format!("help evaluator {command}"),
+            format!("evaluator help {command}"),
+        ] {
+            let output = fixture.run(&line).await;
+            assert!(output.status.success(), "{line}");
+            let help = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                help.contains(&format!(
+                    "vigilo evaluator {command} --from-dir <DIR> --expected-digest <HEX>"
+                )) || help.contains(&format!(
+                    "vigilo evaluator {command} [OPTIONS] --from-dir <DIR> --expected-digest <HEX>"
+                )),
+                "{help}"
+            );
+            assert_eq!(
+                help.contains("--publisher-key"),
+                command == "verify-transfer"
+            );
+            assert_eq!(help.contains("--config"), command == "import");
+        }
+    }
+    for line in [
+        format!(
+            "evaluator verify-transfer --from-dir bundle --expected-digest {KEY} --publisher-key bad"
+        ),
+        format!(
+            "--config System.toml evaluator verify-transfer --from-dir bundle --expected-digest {KEY}"
+        ),
+        format!("evaluator E import --from-dir bundle --expected-digest {KEY}"),
+        format!(
+            "evaluator import --from-dir bundle --expected-digest {KEY} --publisher-key fixture=key.pem"
+        ),
+    ] {
+        assert_eq!(fixture.run(&line).await.status.code(), Some(2), "{line}");
+    }
+}

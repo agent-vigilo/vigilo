@@ -273,6 +273,21 @@ unsupported atomic directory operations fail without replacing a destination.
 
 ### Verify an exported directory offline
 
+Obtain the BLAKE3-256 digest of `inventory.json` through an independent
+channel. Set `DIGEST` to its 64 lowercase hex digits. For a transfer signed
+by an `acme` publisher, use a public key you already trust.
+
+```bash
+vigilo evaluator verify-transfer --from-dir bundle --expected-digest "$DIGEST" \
+  --publisher-key acme=publisher-public.pem
+```
+
+Repeat `--publisher-key NAMESPACE=PEM_FILE` for each trusted pair. Omit it
+for an official-only transfer. The command uses default limits, reads no
+deployment configuration and makes no registry connections. The report
+lists each verified reference, publication ID, archive digest and collection
+count in inventory order. Use `evaluator verify` for a single archive.
+
 Rust callers can run `vigilo::operations::evaluators::verify_transfer` on a
 blocking thread. Supply a named directory under a trusted parent, the independent
 lowercase inventory digest, `TransferVerification` options and a cancellation
@@ -321,6 +336,19 @@ or local case availability. Recheck the files, grants and row policies at
 publication.
 
 ### Import signed evaluators
+
+Run the import with the destination deployment settings and the independently
+obtained inventory digest.
+
+```bash
+vigilo evaluator import --from-dir bundle --expected-digest "$DIGEST"
+```
+
+The operator imports the entire selection under the destination's existing
+permissions and namespace grants. Register trusted publisher keys separately.
+The command verifies the directory again even after a successful offline
+check. It reports `installed` and `reused` counts. If interrupted, retry with
+the same directory and digest. Keep any confirmed commits in place.
 
 Rust hosts can call `EvaluatorClient::import_evaluators` or
 `EvaluatorService::import_evaluators` with the same arguments as

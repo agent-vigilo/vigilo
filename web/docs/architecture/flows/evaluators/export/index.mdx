@@ -1,14 +1,14 @@
 ---
-title: Export
+title: Evaluator transfers
 sidebar_position: 7
-description: How Vigilo verifies and exports pinned evaluator archives.
+description: How Vigilo exports, verifies and imports pinned evaluator archives.
 ---
 
 import Mermaid from '@theme/Mermaid';
 import executionFlowDiagram from './execution-flow.mmd';
 import decisionFlowDiagram from './decision-flow.mmd';
 
-# Export
+# Evaluator transfers
 
 The caller supplies a locked profile, pinned case sources or both, and a new destination under a trusted
 parent. The evaluator operation resolves bindings in batches, groups official
@@ -22,15 +22,18 @@ export reads the configured local files. Both sources must match the original
 signed object and index pins. Both paths replay
 the complete packing recipe before publication. A final scoped read checks visibility before publication.
 
-A recipient can independently verify the directory without a deployment client.
+The CLI routes `evaluator verify-transfer` before loading deployment settings.
+The recipient supplies the independent inventory digest and trusted publisher
+keys. Official proofs use the bundled authority.
 The verifier authenticates the inventory before decoding it, checks ordering
 and uniqueness, then reads each ordinal through directory handles. It validates
 the original signatures, recomputes publication IDs and replays complete suites
 using the same package and companion checks as export. Only a complete set
 returns results. Verification never writes to a registry.
 
-Destination preflight uses the same verifier with a host-supplied namespace
-allowlist and the registry’s publisher keys. A caller-scoped lookup and a
+The `evaluator import` command runs destination preflight with the operator's
+database permissions and the registry's publisher keys. Embedded callers
+also supply a namespace allowlist. Both paths use the same verifier. A caller-scoped lookup and a
 registry-wide conflict check share one database snapshot. The latter returns
 one decision for the batch. A second batch reads visible existing receipts
 when needed. Preflight releases the connection before replaying suites and

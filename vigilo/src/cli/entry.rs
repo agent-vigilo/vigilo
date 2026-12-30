@@ -36,7 +36,7 @@ use super::{
     Presentation,
     commands::{
         Command,
-        evaluators::dev,
+        evaluators::Local,
     },
     system_config::SystemConfig,
 };
@@ -121,15 +121,15 @@ fn read_system_config(args: &[OsString]) -> anyhow::Result<Option<SystemConfig>>
 
 /// Let clap consume global option values before identifying the operation.
 /// A word like "dev" in an option value or resource operand never selects a route.
-fn parse_local(args: &[OsString]) -> Option<clap::error::Result<(Presentation, dev::Command)>> {
-    let is_local = |word: &OsString| word.to_str().is_some_and(dev::Local::has_subcommand);
+fn parse_local(args: &[OsString]) -> Option<clap::error::Result<(Presentation, Local)>> {
+    let is_local = |word: &OsString| word.to_str().is_some_and(Local::has_subcommand);
     if !args.iter().skip(2).any(is_local) {
         return None;
     }
 
     let root = || Presentation::augment_args(clap::Command::new("vigilo"));
     let evaluator = || {
-        dev::Local::augment_subcommands(clap::Command::new("evaluator"))
+        Local::augment_subcommands(clap::Command::new("evaluator"))
             .mut_subcommands(|cmd| cmd.mut_args(|arg| arg.env(None::<&str>)))
     };
     let selects_local = |command: clap::Command| {
@@ -142,7 +142,7 @@ fn parse_local(args: &[OsString]) -> Option<clap::error::Result<(Presentation, d
             && parsed
                 .subcommand_matches("evaluator")
                 .and_then(clap::ArgMatches::subcommand_name)
-                .is_some_and(dev::Local::has_subcommand)
+                .is_some_and(Local::has_subcommand)
         {
             return true;
         }
@@ -168,7 +168,7 @@ fn parse_local(args: &[OsString]) -> Option<clap::error::Result<(Presentation, d
         let group = parsed
             .subcommand_matches("evaluator")
             .ok_or_else(|| clap::Error::new(ErrorKind::MissingSubcommand))?;
-        let dev::Local::Dev(command) = dev::Local::from_arg_matches(group)?;
+        let command = Local::from_arg_matches(group)?;
         Ok((Presentation::from_arg_matches(&parsed)?, command))
     }))
 }
