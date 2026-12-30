@@ -67,3 +67,19 @@ Apply each rejection independently. For proof inputs use the bare reference
 `fixture/sample:1.0.0` and two 32-byte zero digests as syntactic controls.
 For ID checks use the minimal package. The last override is a well-formed ID
 for the companion package and must fail equality with the minimal package.
+
+## Registry conformance
+
+The [registry service tests](../../../tests/evaluator_registry_services/identity.rs)
+use the 27 standalone manifests with a compiled evaluator component.
+They replace the Wasm digest in both the manifest and the frozen frame.
+Hashing that adjusted frame gives an independent expected ID for the
+actual component bytes. The artifact variation adds an empty custom section.
+The tests compare the library and CLI with direct publication, presigned
+upload, persisted releases and authenticated retries. Equivalent frames
+under another namespace must conflict.
+
+The [companion publication test](../../../src/evaluators/postgres_tests.rs)
+uses a runnable evaluator and generated collections to check that the
+package ID survives an interrupted publication and retrieval. The linked
+companion example above fixes the exact companion encoding separately.

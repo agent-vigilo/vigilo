@@ -29,6 +29,43 @@ pub fn archive_version(
     path: &std::path::Path,
     files: &[(&str, &[u8])],
 ) -> Result<Vec<u8>> {
+    let wasm = component(name, release, path)?;
+    let version = if files.is_empty() { 1 } else { 2 };
+    let mut manifest = format!(
+        "format='vigilo/evaluator-package/v{version}'\n[package]\nname='{name}'\nversion='{release}'\n[artifact]\npath='evaluator.wasm'\nblake3='{}'\n[wit]\npackage='vigilo:evaluator'\nworld='evaluator-world'\ninterface='evaluator'\nversion='1.0.0'\ncontract_hash='{}'\n",
+        blake3::hash(&wasm).to_hex(),
+        blake3::hash(include_bytes!("../../wit/evaluator/v1.0.0/evaluator.wit")).to_hex()
+    );
+    if !files.is_empty() {
+        use std::fmt::Write;
+        manifest.push_str("[files]\n");
+        for (path, bytes) in files {
+            writeln!(manifest, "'{path}'='{}'", blake3::hash(bytes).to_hex())?;
+        }
+    }
+    pack(&manifest, &wasm, files)
+}
+
+pub fn pack(manifest: &str, wasm: &[u8], files: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut archive = tar::Builder::new(encoder);
+    for (name, bytes) in [
+        ("Vigilo.toml", manifest.as_bytes()),
+        ("evaluator.wasm", wasm),
+    ]
+    .into_iter()
+    .chain(files.iter().copied())
+    {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        archive.append_data(&mut header, name, bytes)?;
+    }
+    Ok(archive.into_inner()?.finish()?)
+}
+
+pub fn component(name: &str, release: &str, path: &std::path::Path) -> Result<Vec<u8>> {
     let mut wasm = std::fs::read(path)?;
     fn leb(mut n: usize) -> Vec<u8> {
         let mut b = Vec::new();
@@ -55,33 +92,5 @@ pub fn archive_version(
     wasm.push(0);
     wasm.extend(leb(custom.len()));
     wasm.extend(custom);
-    let version = if files.is_empty() { 1 } else { 2 };
-    let mut manifest = format!(
-        "format='vigilo/evaluator-package/v{version}'\n[package]\nname='{name}'\nversion='{release}'\n[artifact]\npath='evaluator.wasm'\nblake3='{}'\n[wit]\npackage='vigilo:evaluator'\nworld='evaluator-world'\ninterface='evaluator'\nversion='1.0.0'\ncontract_hash='{}'\n",
-        blake3::hash(&wasm).to_hex(),
-        blake3::hash(include_bytes!("../../wit/evaluator/v1.0.0/evaluator.wit")).to_hex()
-    );
-    if !files.is_empty() {
-        use std::fmt::Write;
-        manifest.push_str("[files]\n");
-        for (path, bytes) in files {
-            writeln!(manifest, "'{path}'='{}'", blake3::hash(bytes).to_hex())?;
-        }
-    }
-    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    let mut archive = tar::Builder::new(encoder);
-    for (name, bytes) in [
-        ("Vigilo.toml", manifest.as_bytes()),
-        ("evaluator.wasm", wasm.as_slice()),
-    ]
-    .into_iter()
-    .chain(files.iter().copied())
-    {
-        let mut header = tar::Header::new_ustar();
-        header.set_size(bytes.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        archive.append_data(&mut header, name, bytes)?;
-    }
-    Ok(archive.into_inner()?.finish()?)
+    Ok(wasm)
 }

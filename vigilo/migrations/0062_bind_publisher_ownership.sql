@@ -23,8 +23,7 @@ WHEN ((OLD.namespace,OLD.key_id,OLD.owner_id,OLD.registered_at)
 EXECUTE FUNCTION vigilo_reject_record_change();
 
 ALTER TABLE evaluator_package_releases
-    ADD COLUMN publication_id text CHECK (publication_id ~ '^v1:[0-9a-f]{64}$'),
-    ADD CHECK ((publisher_key_id IS NULL) = (publication_id IS NULL));
+    ADD COLUMN publication_id text NOT NULL UNIQUE CHECK (publication_id ~ '^v1:[0-9a-f]{64}$');
 
 CREATE TABLE evaluator_publisher_versions (
     owner_id uuid NOT NULL,
@@ -65,7 +64,7 @@ AS $function$
 $function$;
 
 -- Only a successfully inserted release can claim a version. A concurrent
--- alias waits on that version alone, then checks the committed winner.
+-- alias cannot bind different content to the same owner and version.
 CREATE FUNCTION %1$I.vigilo_bind_publisher_version() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -82,12 +81,7 @@ BEGIN
         (owner_id,name,version,publication_id,key_id,archive_blake3,first_attempt_id)
     VALUES (publisher,NEW.name,NEW.version,NEW.publication_id,NEW.publisher_key_id,archive_digest,NEW.attempt_id)
     ON CONFLICT (owner_id,name,version) DO NOTHING;
-    IF NOT FOUND AND NOT EXISTS (
-        SELECT FROM %1$I.evaluator_publisher_versions
-         WHERE owner_id = publisher AND name = NEW.name AND version = NEW.version
-           AND publication_id = NEW.publication_id AND key_id = NEW.publisher_key_id
-           AND archive_blake3 = archive_digest
-    ) THEN
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'publisher version already bound to another publication' USING ERRCODE = 'VGP01';
     END IF;
     RETURN NULL;

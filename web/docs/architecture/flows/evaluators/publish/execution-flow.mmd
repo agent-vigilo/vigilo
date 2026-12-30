@@ -35,12 +35,12 @@ sequenceDiagram
         end
         Vigilo->>DB: Lock the active namespace key
         Vigilo->>Vigilo: Verify signature over reference and exact archive digest
-        Vigilo->>DB: Bind owner version and commit release and evidence atomically
+        Vigilo->>DB: Reserve unique publication ID and commit owner version, release and evidence atomically
         break Conflicting owner version
             Vigilo-->>User: Publication conflict
         end
-        opt Concurrent version publication
-            Vigilo->>DB: Read visible winner and retained signer
+        opt Reference or publication ID conflict
+            Vigilo->>DB: Recover only the visible original reference and retained signer
             Vigilo->>Vigilo: Verify the submitted proof and compare the winning publication
         end
         Vigilo->>Objects: Clear marker after confirmed own commit

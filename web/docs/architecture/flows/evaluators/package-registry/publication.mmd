@@ -29,12 +29,12 @@ sequenceDiagram
             Publisher->>Storage: Record inventory, write and verify extracted objects
             Publisher->>Registry: Lock active namespace grant and signing fingerprint
             Publisher->>Publisher: Verify signature over reference and exact archive digest
-            Publisher->>Registry: Bind owner version and commit claim and evidence atomically
+            Publisher->>Registry: Reserve unique publication ID and commit owner version, claim and evidence atomically
             alt Own commit confirmed
                 Publisher->>Storage: Remove marker
                 Publisher-->>Host: Committed release
             else Concurrent winner
-                Publisher->>Registry: Read visible winner and retained signer
+                Publisher->>Registry: Read only the visible original reference and retained signer
                 Publisher->>Publisher: Verify proof and match exact archive and origin
                 Publisher-->>Host: Matching release or rejection
             end

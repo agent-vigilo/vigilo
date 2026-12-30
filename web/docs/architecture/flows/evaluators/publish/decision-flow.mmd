@@ -18,9 +18,11 @@ flowchart TD
     Ready -- No --> Pending([Return error and retain attempt marker])
     Ready -- Yes --> Signed{Active key and signature verified at commit?}
     Signed -- No --> Pending
-    Signed -- Yes --> Owner{Owner version free or bound to this publication?}
+    Signed -- Yes --> Owner{Owner version free for a new release?}
     Owner -- No --> Conflict
     Owner -- Yes --> Commit{Binding, release and signature evidence committed?}
     Commit -- Yes --> Clear[Clear marker] --> Success
-    Commit -- Version raced --> Match
+    Commit -- Reference or ID already claimed --> Visible{Original reference visible?}
+    Visible -- Yes --> Match
+    Visible -- No --> Conflict
     Commit -- Uncertain --> Pending

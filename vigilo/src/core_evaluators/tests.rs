@@ -674,6 +674,21 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         .await
         .unwrap();
     let replay = publisher.publish(ordinary.attach(package).unwrap()).await;
+    let rival = crate::operations::evaluators::EvaluatorClient::operator(context.clone(), "other")
+        .await
+        .unwrap();
+    let key = crate::publisher_fixture::Signer::register(&pool, "other")
+        .await
+        .unwrap();
+    let candidate = rival
+        .prepare_package(newer_archive.as_slice(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(candidate.publication_id(), newer_package.publication_id);
+    assert!(matches!(
+        rival.publish(key.attach(candidate).unwrap()).await,
+        Err(crate::operations::Error::Conflict(_))
+    ));
     let retained = publisher
         .official_publication_manifest(&newer_id)
         .await

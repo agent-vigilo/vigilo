@@ -208,7 +208,7 @@ async fn companion_publication_is_atomic_resumable_and_indexed(pool: PgPool) -> 
         Default::default(),
         Default::default(),
     )?;
-    evaluator_package::write_package(
+    let package = evaluator_package::write_package(
         &path,
         PackageInput {
             name: component.name,
@@ -268,6 +268,9 @@ async fn companion_publication_is_atomic_resumable_and_indexed(pool: PgPool) -> 
         .await?;
     let published = publish().await?;
     assert_eq!(published.evaluator.id, attempt);
+    assert_eq!(published.publication_id, package.publication_id);
+    let recovered = client.list_collections(&id, limits, None).await?;
+    assert_eq!(recovered.release.publication_id, package.publication_id);
     assert_eq!(published.evaluator.case_count, 261);
     assert!(publish().await?.reused);
 

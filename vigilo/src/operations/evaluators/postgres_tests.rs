@@ -97,7 +97,7 @@ async fn publisher_compromise_scope_preserves_evidence_and_blocks_reactivation(p
     let affected = signed_release(&pool, "alpha", "2.0.0", key.key_id(), 2).await;
     let removed = signed_release(&pool, "alpha", "3.0.0", key.key_id(), 3).await;
     let trusted = signed_release(&pool, "alpha", "4.0.0", replacement.key_id(), 4).await;
-    let other = signed_release(&pool, "other", "1.0.0", key.key_id(), 1).await;
+    let other = signed_release(&pool, "other", "5.0.0", key.key_id(), 5).await;
     let root = crate::operations::Client::new(crate::operations::Config::new(
         sqlx::ConnectOptions::to_url_lossy(pool.connect_options().as_ref()).to_string(),
     ))

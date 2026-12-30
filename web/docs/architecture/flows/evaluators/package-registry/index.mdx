@@ -45,10 +45,14 @@ permanently. Historical signer records preserve ownership after retirement.
 
 A fresh publisher release binds its owner's package name and version to
 the first verified publication ID, key and archive digest in the release
-transaction. Competing aliases serialize on that specific version. A conflict
-rolls back the release and claim. Each matching alias retains its namespace,
-name, version, original signed payload and signature under its own registry ID.
-Official manifest verification uses a separate trust authority.
+transaction. The registry enforces a unique publication ID across publisher
+and official releases, including hidden, disabled, removed and compromised
+versions. Each registry assigns its own local release UUID.
+
+A conflicting insert rolls back the attempted release and claim. Recovery
+reads only the original reference under the caller's permissions. An exact
+verified retry returns the original release. Other conflicts disclose no
+information about the winning owner or namespace.
 
 ## Publisher Key Compromise
 

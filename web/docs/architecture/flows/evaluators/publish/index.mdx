@@ -25,8 +25,8 @@ ML-DSA-87 signature over the evaluator identity and exact archive digest, checks
 that the publisher key is active in that namespace, and records the evidence.
 Package verification computes the [publication ID](../package-registry/index.mdx#publication-identity)
 from the validated manifest and content commitments. The transaction
-binds the owner's name and version to that ID. A different signing key or
-archive for the same owner and version conflicts across namespaces. For a visible version,
+reserves the ID across the registry and binds the owner's name and version
+to that ID across namespaces. For a visible version,
 the registry compares the publication ID, archive length and digest and verifies
 the submitted proof against the original signer.
 A concurrent writer repeats this check against the committed winner. Reuse

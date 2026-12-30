@@ -6,6 +6,8 @@ mod assets;
 mod evaluator_package;
 #[path = "evaluator_registry_services/evidence.rs"]
 mod evidence;
+#[path = "evaluator_registry_services/identity.rs"]
+mod identity;
 
 #[path = "support/publisher.rs"]
 mod publisher_fixture;
@@ -772,7 +774,7 @@ async fn hosted_isolation(pool: &PgPool, storage: &Storage) -> Result<()> {
          GRANT SELECT ON evaluator_package_registry TO {role};
          GRANT EXECUTE ON FUNCTION vigilo_lock_evaluator_publisher_key(text,text),
              vigilo_evaluator_signer_der(text) TO {role};
-         CREATE POLICY fixture_registry ON evaluators TO {role} USING (namespace = 'caller');
+         CREATE POLICY fixture_registry ON evaluators TO {role} USING (namespace IN ('caller','rival'));
          GRANT SELECT, INSERT ON evaluator_package_claims, evaluator_package_releases TO {role};
          CREATE POLICY fixture_claims ON evaluator_package_claims TO {role} USING
            (tenant_id = current_setting('vigilo.tenant_id', true)::uuid
@@ -837,7 +839,7 @@ async fn hosted_publish(
     let publisher = service.user(actor);
     let ticket = upload(publisher.begin_upload(&request, &signature).await?);
     let http = storage.upload_client(true)?;
-    assert_eq!(send(&http, &ticket, archive).await?, 200);
+    assert_eq!(send(&http, &ticket, archive.clone()).await?, 200);
     assert!(matches!(
         service
             .user(other)
@@ -869,5 +871,30 @@ async fn hosted_publish(
             .await,
         Err(Error::Conflict(_))
     ));
+    // Another tenant has a valid grant but cannot see the winning release.
+    let rival_service = service.for_namespace("rival")?;
+    let rival = rival_service.user(UserContext::new(Uuid::now_v7(), Uuid::now_v7()).unwrap());
+    let key = publisher_fixture::Signer::register(pool, "rival").await?;
+    let rival_request = PackageUploadRequest {
+        evaluator: EvaluatorId::parse("rival/hosted-fixture:0.1.0")?,
+        ..request.clone()
+    };
+    let proof = key.sign(&rival_request.evaluator, &archive)?;
+    let losing = upload(rival.begin_upload(&rival_request, &proof).await?);
+    assert_eq!(send(&http, &losing, archive).await?, 200);
+    for _ in 0..2 {
+        assert!(matches!(
+            rival
+                .finish_upload(&rival_request, losing.attempt, &proof, &cancel)
+                .await,
+            Err(Error::Conflict(
+                "evaluator upload expired, was reclaimed, or is unavailable"
+            ))
+        ));
+    }
+    let retry = publisher
+        .finish_upload(&request, ticket.attempt, &signature, &cancel)
+        .await?;
+    assert_eq!(retry.evaluator.id, release.evaluator.id);
     Ok(())
 }

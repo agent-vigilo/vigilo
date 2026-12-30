@@ -49,10 +49,10 @@ active key in another namespace.
 vigilo evaluator publisher-key --namespace acme-labs register publisher-public.pem --owner-id "$OWNER_ID"
 ```
 
-Sign the exact reference separately for each namespace. For a given owner,
-the first publication fixes the signing key and exact archive for that name
-and version across namespaces. An alias keeps its own signature and registry
-record. Use a new version when either the signing key or archive changes.
+Sign the exact reference you intend to publish. Each registry accepts a
+publication ID once, across all namespaces and signing authorities. Additional
+namespace grants let the owner publish new versions. They cannot duplicate an
+existing release or bind different content to the same name and version.
 
 ## Portable Packages
 
@@ -243,6 +243,9 @@ archive and a valid signature from the original signing key. The registry accept
 a new signature over the same statement and retains the first proof. An exact
 retry can recover a publication after key retirement. It leaves the key grant
 and version state unchanged.
+
+Disabling or removing a release or containing its signing key keeps its
+publication ID reserved.
 
 Changing only the tar or gzip framing preserves the publication ID
 but changes the archive digest. This conflicts even if you sign the changed

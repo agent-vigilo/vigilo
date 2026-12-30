@@ -67,7 +67,8 @@ grants in `evaluator_publisher_keys`. Keep both signer material and
 `evaluator_publisher_versions` private. Publishers need execution of
 `vigilo_lock_evaluator_publisher_key(text,text)` to verify a namespace grant
 and `vigilo_evaluator_signer_der(text)` to authenticate historical retries.
-The release insert trigger binds the version under the schema owner's authority.
+The unique publication ID on `evaluator_package_releases` covers all authorities
+and visibility states. The release insert trigger binds the version under the schema owner's authority.
 Withhold direct writes to the binding table from runtime roles.
 
 ## Record protection

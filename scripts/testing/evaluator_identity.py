@@ -8,6 +8,7 @@ and checks registry-local containment without producing timing samples.
 import base64
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -118,7 +119,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def database(port):
-    return (f'postgresql://postgres:password@{HOST}:{int(port)}/agent_vigilo'
+    port, name = port if isinstance(port, tuple) else (port, 'agent_vigilo')
+    return (f'postgresql://postgres:password@{HOST}:{int(port)}/{name}'
             '?options=-c%20vigilo.tenant_id%3D00000000-0000-0000-0000-000000000000')
 
 
@@ -228,14 +230,12 @@ def verify_release(port, ns, indices, fixtures, key):
         'archive',r.descriptor#>>'{{archive,blake3}}','proof',r.descriptor->'publication_evidence',
         'key',r.publisher_key_id,'pin',r.publication_id,
         'owner',k.owner_id,'root_owner',root.owner_id,'binding',v.publication_id,
-        'origin',v.first_attempt_id,'original_id',original.attempt_id)
+        'origin',v.first_attempt_id)
         FROM evaluators e JOIN evaluator_package_releases r ON r.attempt_id=e.id
         JOIN evaluator_publisher_keys k ON k.namespace=r.namespace AND k.key_id=r.publisher_key_id
         JOIN evaluator_publisher_keys root ON root.namespace='vigilo' AND root.key_id=k.key_id
         JOIN evaluator_publisher_versions v ON v.owner_id=k.owner_id AND v.key_id=k.key_id
             AND (v.name,v.version)=(r.name,r.version) AND v.archive_blake3=r.descriptor#>>'{{archive,blake3}}'
-        JOIN evaluator_package_releases original ON original.namespace='vigilo'
-            AND (original.name,original.version)=(r.name,r.version) AND original.publisher_key_id=k.key_id
         WHERE e.namespace='{ns}' AND e.name='{NAME}' ORDER BY e.version""")
     records = [json.loads(line) for line in rows.splitlines()]
     require(len(records) == len(set(indices)), 'wrong release count')
@@ -255,7 +255,7 @@ def verify_release(port, ns, indices, fixtures, key):
             command('openssl', 'pkeyutl', '-verify', '-rawin', '-pubin', '-inkey', FIXTURE / 'public.pem',
                     '-sigfile', signature, '-in', msg.name)
         require(record['pin'] == record['binding'] == info['publication_id'], 'wrong portable pin or owner binding')
-        require(record['owner'] == record['root_owner'] and record['origin'] == record['original_id'],
+        require(record['owner'] == record['root_owner'] and record['origin'] == record['id'],
                 'wrong alias owner or original release')
     return {r['version']: r['id'] for r in records}
 
@@ -274,49 +274,75 @@ def publish(ns, i):
             '--publisher-key', KEY, '--signature', FIXTURE / f'{ns}-{i}.sig']
 
 
-def publication(ns, indices):
-    for port in [SOURCE, TARGET]:
+@contextmanager
+def fresh_database(port):
+    # A new namespace cannot make an already published package fresh.
+    # Run setup outside the wave so even the registry UUID is independent.
+    name = 'identity_' + uuid.uuid4().hex
+    db = (port, name)
+    sql(port, f'CREATE DATABASE {name} TEMPLATE template0')
+    try:
+        yield db
+    finally:
+        sql(port, f'DROP DATABASE {name}')
+
+
+def setup_pair(source, target):
+    def setup(db):
+        sql(db, 'CREATE EXTENSION pg_stat_statements')
+        invoke(db, ['setup', '--skip-evaluators'])
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(setup, (source, target)))
+
+
+def publication(source, target, indices):
+    ns = 'vigilo'
+    for port in [source, target]:
         register(port, ns)
     args = [publish(ns, i) for i in indices]
-    fresh = wave(SOURCE, 'publish', args)
-    ids = verify_release(SOURCE, ns, indices, FIXTURES, KEY)
-    retry = wave(SOURCE, 'retry', args)
-    require(ids == verify_release(SOURCE, ns, indices, FIXTURES, KEY), 'replay changed IDs')
-    imported = wave(TARGET, 'import', args)
-    other = verify_release(TARGET, ns, indices, FIXTURES, KEY)
+    fresh = wave(source, 'publish', args)
+    ids = verify_release(source, ns, indices, FIXTURES, KEY)
+    retry = wave(source, 'retry', args)
+    require(ids == verify_release(source, ns, indices, FIXTURES, KEY), 'replay changed IDs')
+    imported = wave(target, 'import', args)
+    other = verify_release(target, ns, indices, FIXTURES, KEY)
     require(set(ids.values()).isdisjoint(other.values()), 'expected independent registry IDs')
-    warm = wave(TARGET, 'warm', args)
-    require(other == verify_release(TARGET, ns, indices, FIXTURES, KEY), 'import replay changed IDs')
+    warm = wave(target, 'warm', args)
+    require(other == verify_release(target, ns, indices, FIXTURES, KEY), 'import replay changed IDs')
     return [fresh, retry, imported, warm], ids
 
 
-def qualify_ownership():
-    # The fixture signs 52 aliases. The two preflight shapes already used
-    # trial00 and trial01. Grant all remaining aliases under each local owner.
+def qualify_ownership(source, target):
+    # Only version zero exists after the repeated shape. Use new versions
+    # for positive controls so a duplicate cannot mask failed containment.
     aliases = [f'trial{i:02}' for i in range(52)]
     owners = set()
-    for port in (SOURCE, TARGET):
+    for port in (source, target):
         owner = sql(port, f"SELECT owner_id FROM evaluator_publisher_keys WHERE namespace='vigilo' AND key_id='{KEY}'")
         owners.add(uuid.UUID(owner))
         with ThreadPoolExecutor(CLIENTS) as pool:
-            list(pool.map(lambda ns: register(port, ns, owner), aliases[2:]))
+            list(pool.map(lambda ns: register(port, ns, owner), aliases))
         grants = sql(port, f"""SELECT namespace FROM evaluator_publisher_keys
             WHERE key_id='{KEY}' AND owner_id='{owner}' AND revoked_at IS NULL""")
         require(sorted(grants.splitlines()) == aliases + ['vigilo'], 'incorrect authorized aliases')
     require(len(owners) == 2, 'registries must assign independent owners')
 
-    original = verify_release(SOURCE, 'vigilo', range(CLIENTS), FIXTURES, KEY)
-    invoke(SOURCE, ['evaluator', 'publisher-key', KEY, '--namespace', 'vigilo', 'revoke'])
-    invoke(SOURCE, publish('trial02', 0))
-    verify_release(SOURCE, 'trial02', [0], FIXTURES, KEY)
-    invoke(SOURCE, ['evaluator', 'signing-key', KEY, 'contain-compromise', '--reason', 'local fixture'])
-    invoke(SOURCE, publish('trial03', 0), reject=True)
-    require(sql(SOURCE, "SELECT count(*) FROM evaluator_package_releases WHERE namespace='trial03'") == '0',
+    original = verify_release(source, 'vigilo', [0], FIXTURES, KEY)
+    invoke(source, ['evaluator', 'publisher-key', KEY, '--namespace', 'vigilo', 'revoke'])
+    invoke(source, publish('trial02', 0), reject=True)
+    require(sql(source, 'SELECT count(*) FROM evaluator_package_releases') == '1',
+            'a second grant duplicated an existing publication')
+    invoke(source, publish('trial02', 1))
+    verify_release(source, 'trial02', [1], FIXTURES, KEY)
+    invoke(source, ['evaluator', 'signing-key', KEY, 'contain-compromise', '--reason', 'local fixture'])
+    invoke(source, publish('trial03', 2), reject=True)
+    require(sql(source, "SELECT count(*) FROM evaluator_package_releases WHERE namespace='trial03'") == '0',
             'contained key admitted a new release')
-    invoke(TARGET, publish('trial03', 0))
-    verify_release(TARGET, 'trial03', [0], FIXTURES, KEY)
-    wave(SOURCE, 'retry', [publish('vigilo', i) for i in range(CLIENTS)])
-    require(original == verify_release(SOURCE, 'vigilo', range(CLIENTS), FIXTURES, KEY),
+    invoke(target, publish('trial03', 2))
+    verify_release(target, 'trial03', [2], FIXTURES, KEY)
+    wave(source, 'retry', [publish('vigilo', 0)] * CLIENTS)
+    require(original == verify_release(source, 'vigilo', [0], FIXTURES, KEY),
             'containment changed historical releases')
     print('verified 52 aliases per registry, independent containment and historical replay')
 
@@ -392,9 +418,7 @@ def runtime(block, shape, indices, url, ids):
 
 
 def campaign(url):
-    for port in [SOURCE, TARGET]:
-        sql(port, 'CREATE EXTENSION pg_stat_statements')
-        invoke(port, ['setup', '--skip-evaluators'])
+    setup_pair(SOURCE, TARGET)
     dataset = dict(dataset_id=stable('dataset'), dataset_version='1.0.0',
                    cases=[dict(id=stable(f'case-{j}'), task_type='classification', tags=['performance'],
                                input=dict(user_message=f'case {j}: good reliable input', payload='x' * 1024),
@@ -405,13 +429,16 @@ def campaign(url):
     bad[-1] = FIXTURE / 'vigilo-1.sig'
     invoke(SOURCE, bad, reject=True)
     require(sql(SOURCE, 'SELECT count(*) FROM evaluator_package_releases') == '0', 'wrong signature admitted')
-    _, ids = publication('vigilo', list(range(CLIENTS)))
+    _, ids = publication(SOURCE, TARGET, list(range(CLIENTS)))
     print('signed setup and negative control passed')
     shapes = [('repeated', [0] * CLIENTS), ('distinct', list(range(CLIENTS)))]
     for block in range(ROUNDS + 1):
         for shape, indices in shapes:
-            ns = f"trial{2 * block + (shape == 'distinct'):02}"
-            results, _ = publication(ns, indices)
+            with fresh_database(SOURCE) as source, fresh_database(TARGET) as target:
+                setup_pair(source, target)
+                results, _ = publication(source, target, indices)
+                if MODE == 'qualify' and shape == 'repeated':
+                    qualify_ownership(source, target)
             results.extend(runtime(block, shape, indices, url, ids))
             print(block, shape, [(r['phase'], r['sql']['calls'], r['objects'].get('GET', 0)) for r in results])
             if block:
@@ -419,8 +446,6 @@ def campaign(url):
                     for row in results:
                         print(json.dumps(dict(block=block, shape=shape, **row)), file=report)
         shapes.reverse()
-    if MODE == 'qualify':
-        qualify_ownership()
 
 
 if __name__ == '__main__':
@@ -442,7 +467,7 @@ if __name__ == '__main__':
         FIXTURES.append(dict(name=NAME, version=info['version'], artifact_blake3=info['artifact_blake3'],
                              archive=checksum, archive_size=len(archive), publication_id=pin))
     require(len({r['publication_id'] for r in FIXTURES}) == CLIENTS, 'wrong pin cardinality')
-    (OUT / 'inputs.json').write_text(json.dumps(dict(rounds=ROUNDS, mode=MODE, fixture=FIXTURE.name, key=KEY, packages=FIXTURES,
+    (OUT / 'inputs.json').write_text(json.dumps(dict(rounds=ROUNDS, mode=MODE, workload="fresh-registries", fixture=FIXTURE.name, key=KEY, packages=FIXTURES,
             binary=command('b3sum', '--no-names', BINARY).decode().strip(), fixture_digest=digest((FIXTURE / 'BLAKE3SUMS').read_bytes())), indent=2))
     ThreadingHTTPServer.request_queue_size = 128
     with ThreadingHTTPServer((HOST, 0), Handler) as server:

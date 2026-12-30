@@ -88,6 +88,7 @@ async fn exercise_assets(
     let cancel = CancellationToken::new();
     let archive_v1 = package("0.1.0", b"one")?;
     let archive_v2 = package("0.2.0+revision", b"two")?;
+    let private_archive = package("0.1.0", b"private")?;
     let official_signer = publisher_fixture::Signer::register(db, "vigilo").await?;
     let archive = publisher
         .prepare_package(archive_v1.as_slice(), &cancel)
@@ -104,7 +105,7 @@ async fn exercise_assets(
     let private_signer = publisher_fixture::Signer::register(db, "private").await?;
     for (publisher, signer, archive) in [
         (&publisher, &rotated_signer, &archive_v2),
-        (&private_publisher, &private_signer, &archive_v1),
+        (&private_publisher, &private_signer, &private_archive),
     ] {
         let prepared = publisher
             .prepare_package(archive.as_slice(), &cancel)
@@ -197,7 +198,7 @@ async fn exercise_assets(
     let url = assets.url(&private, Some(file), false)?;
     let response = assets.respond(path(&url), Some(owner), &cancel).await?;
     assert_eq!(response.headers()["cache-control"], "private, no-store");
-    assert_eq!(body(response).await?, b"one");
+    assert_eq!(body(response).await?, b"private");
     let missing = assets.url(&v1, Some("missing.txt"), true)?;
     assert!(matches!(
         assets.respond(path(&missing), None, &cancel).await,

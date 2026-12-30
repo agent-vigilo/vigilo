@@ -97,11 +97,13 @@ impl PackageRegistry {
                 PublicationEvidence::Publisher { key_id, .. } => (Some(key_id), None, None),
                 PublicationEvidence::Official { manifest_digest, signer_id, .. } => (None, Some(manifest_digest), Some(signer_id)),
             };
+            // Either the reference or the publication ID can lose the race.
+            // Roll back this claim and recover only by the caller-visible reference.
             let inserted = sqlx::query(
                 "INSERT INTO evaluator_package_releases
                    (namespace, name, version, attempt_id, tenant_id, publication_id, descriptor, publisher_key_id, official_manifest_digest,suite,official_signer_id)
                  SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9,$11,$12 WHERE clock_timestamp() < to_timestamp($10::bigint)
-                 ON CONFLICT (namespace, name, version) DO NOTHING",
+                 ON CONFLICT DO NOTHING",
             )
             .bind(&release.evaluator.namespace)
             .bind(&release.evaluator.name)

@@ -318,41 +318,12 @@ async fn race(pool: &PgPool, storage: &Storage) -> Result<()> {
     assert_eq!(send(&http, &a, bytes.clone()).await?, 200);
     assert_eq!(send(&http, &b, altered.clone()).await?, 200);
 
-    // Allow reads, then release both contenders only after observing both blocked writes.
-    let mut gate = pool.begin().await?;
-    sqlx::query("LOCK TABLE evaluator_package_releases IN SHARE MODE")
-        .execute(&mut *gate)
-        .await?;
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *gate)
-        .await?;
-    let both_waiting = async {
-        loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
-            )
-            .bind(pid)
-            .fetch_one(pool)
-            .await?;
-            if waiting == 2 {
-                return anyhow::Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    let open = async {
-        tokio::time::timeout(Duration::from_secs(10), both_waiting)
-            .await
-            .context("both writers must reach the publication barrier")??;
-        gate.rollback().await?;
-        anyhow::Ok(())
-    };
-    let (left, right, observed) = tokio::join!(
+    let (left, right) = race_commits(
+        pool,
         registry.finish_upload(&request, a.attempt, &first, &cancel),
         peer.finish_upload(&competing, b.attempt, &second, &cancel),
-        open
-    );
-    observed?;
+    )
+    .await?;
     let (winner, key, digest) = retained(pool).await?;
     assert_eq!(key, signer.key_id());
     assert!(matches!(
@@ -448,6 +419,19 @@ async fn publisher_versions(pool: &PgPool, storage: &Storage) -> Result<()> {
         publish("alias", bytes, &replacement).await,
         Err(Error::Conflict(_))
     ));
+    // A changed package clears the ID check but still collides with the
+    // owner's version, even after rotating both the namespace and signer.
+    let edited = evaluator_package::package(
+        "verified-origin",
+        "response_resource_fixture.wasm",
+        &[("README.md", b"changed")],
+    )?;
+    assert!(matches!(
+        publish("alias", &edited, &replacement).await,
+        Err(Error::Conflict(
+            "publisher version already bound to another publication"
+        ))
+    ));
     let rows: Vec<(String, Uuid, String, serde_json::Value)> = sqlx::query_as(
         "SELECT namespace,attempt_id,publication_id,descriptor->'publication_evidence'
          FROM evaluator_package_releases ORDER BY namespace=$1 DESC",
@@ -495,7 +479,7 @@ async fn competing_owners(pool: &PgPool, storage: &Storage) -> Result<()> {
     };
     let a = Signer::register(pool, "one").await?;
     let b = Signer::register(pool, "two").await?;
-    let (left, right) = tokio::join!(submit("one", &a), submit("two", &b));
+    let (left, right) = race_commits(pool, submit("one", &a), submit("two", &b)).await?;
     let (winner, key, loser, other, release) = match (left, right) {
         (Ok(r), Err(Error::Conflict(_))) => ("one", &a, "two", &b, r),
         (Err(Error::Conflict(_)), Ok(r)) => ("two", &b, "one", &a, r),
@@ -506,6 +490,15 @@ async fn competing_owners(pool: &PgPool, storage: &Storage) -> Result<()> {
     let original = retained(pool).await?;
     assert_eq!(original.0, release.evaluator.id);
     assert_eq!(original.1, key.key_id());
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+        (SELECT count(*) FROM evaluator_package_claims WHERE published),
+        (SELECT count(*) FROM evaluator_package_releases),
+        (SELECT count(*) FROM evaluator_publisher_versions)",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(counts, (1, 1, 1));
     let retry = submit(winner, key).await?;
     assert!(retry.reused);
     assert_eq!(retry.evaluator.id, release.evaluator.id);
@@ -513,6 +506,52 @@ async fn competing_owners(pool: &PgPool, storage: &Storage) -> Result<()> {
         submit(loser, other).await,
         Err(Error::Conflict(_))
     ));
+    // Expire only the two losing attempts (race and retry). The sweep must
+    // preserve the winner's exact inventory and all committed evidence.
+    let keys = storage.keys().await?;
+    let expiry = chrono::Utc::now().timestamp() - 1;
+    let mut losers = Vec::new();
+    for marker in keys.iter().filter(|key| key.contains("/pending/")) {
+        let (root, token) = marker.split_once("/pending/").unwrap();
+        let (_, attempt) = token.split_once('/').unwrap();
+        let loser_id = Uuid::parse_str(attempt.split_once('/').unwrap().1)?;
+        assert_ne!(loser_id, release.evaluator.id);
+        losers.push(loser_id);
+        let expired = format!("{root}/pending/{expiry:012}/{attempt}");
+        let mut data: serde_json::Value = serde_json::from_slice(&storage.read(marker).await?)?;
+        data["key"] = expired
+            .strip_prefix(&format!("{}/", storage.prefix))
+            .unwrap()
+            .into();
+        data["publish_before"] = (expiry - 180).into();
+        storage.put(&expired, serde_json::to_vec(&data)?).await?;
+        storage
+            .s3
+            .delete_object()
+            .bucket(&storage.bucket)
+            .key(marker)
+            .send()
+            .await?;
+    }
+    assert_eq!(losers.len(), 2);
+    // Expiring the marker cannot shorten governance retention. Cleanup
+    // fences both losers and retains their inventories for another pass.
+    let held = storage.keys().await?;
+    let cleanup = client.evaluator_registry_cleanup(&storage.toml).await?;
+    for _ in 0..2 {
+        let swept = cleanup
+            .sweep(CleanupLimits::default(), None, &cancel)
+            .await?;
+        assert_eq!((swept.reclaimed_attempts, swept.failed_attempts), (0, 2));
+        assert_eq!(storage.keys().await?, held);
+    }
+    let fenced: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT attempt_id FROM evaluator_package_claims WHERE NOT published ORDER BY attempt_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    losers.sort_unstable();
+    assert_eq!(fenced, losers);
     assert_eq!(retained(pool).await?, original);
     Ok(())
 }
@@ -530,13 +569,6 @@ async fn removed(pool: &PgPool, storage: &Storage) -> Result<()> {
     let prepared = client.prepare_package(&bytes[..], &cancel).await?;
     client.publish(signer.attach(prepared)?).await?;
     let before = retained(pool).await?;
-    client
-        .set_state(
-            &id,
-            vigilo::operations::evaluators::State::Removed,
-            Some("withdraw".into()),
-        )
-        .await?;
     let other = Client::new(Config::new(
         pool.connect_options().to_url_lossy().to_string(),
     ))?
@@ -544,14 +576,30 @@ async fn removed(pool: &PgPool, storage: &Storage) -> Result<()> {
     .evaluators("other", Options::default())?;
     let key = Signer::register(pool, "other").await?;
     let changed = reframed(&bytes);
-    let prepared = other.prepare_package(&changed[..], &cancel).await?;
-    ensure!(
-        matches!(
-            other.publish(key.attach(prepared)?).await,
+    use vigilo::operations::evaluators::{
+        RegistrySigningKeys,
+        State,
+    };
+    for state in [State::Disabled, State::Removed] {
+        client
+            .set_state(&id, state, Some("withdraw".into()))
+            .await?;
+        let duplicate = other.prepare_package(&changed[..], &cancel).await?;
+        assert!(matches!(
+            other.publish(key.attach(duplicate)?).await,
             Err(Error::Conflict(_))
-        ),
-        "a second publisher reclaimed removed content by changing gzip framing"
-    );
+        ));
+        if state == State::Disabled {
+            RegistrySigningKeys::new(pool.clone())
+                .contain_compromise(signer.key_id(), "fixture")
+                .await?;
+            let duplicate = other.prepare_package(&bytes[..], &cancel).await?;
+            assert!(matches!(
+                other.publish(key.attach(duplicate)?).await,
+                Err(Error::Conflict(_))
+            ));
+        }
+    }
     assert_eq!(retained(pool).await?, before);
     Ok(())
 }
@@ -604,4 +652,43 @@ async fn forged(pool: &PgPool, storage: &Storage) -> Result<()> {
     ));
     assert_eq!(retained(pool).await?.0, committed.evaluator.id);
     Ok(())
+}
+
+async fn race_commits<A: Future, B: Future>(
+    pool: &PgPool,
+    left: A,
+    right: B,
+) -> Result<(A::Output, B::Output)> {
+    // Allow reads, then release both contenders only after observing both blocked writes.
+    let mut gate = pool.begin().await?;
+    sqlx::query("LOCK TABLE evaluator_package_releases IN SHARE MODE")
+        .execute(&mut *gate)
+        .await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await?;
+    let both_waiting = async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(pid)
+            .fetch_one(pool)
+            .await?;
+            if waiting == 2 {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let open = async {
+        tokio::time::timeout(Duration::from_secs(10), both_waiting)
+            .await
+            .context("both writers must reach the publication barrier")??;
+        gate.rollback().await?;
+        anyhow::Ok(())
+    };
+    let (left, right, observed) = tokio::join!(left, right, open);
+    observed?;
+    Ok((left, right))
 }

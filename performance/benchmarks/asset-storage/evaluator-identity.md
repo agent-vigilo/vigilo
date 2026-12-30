@@ -10,10 +10,12 @@ sentiment evaluator. Each archive contains real Wasm. The four archives span
 66,564–66,568 bytes. All use one disposable ML-DSA-87 signing key. The target
 is a second PostgreSQL registry on the same local Ceph gateway.
 
-- Publish races four clients in a fresh namespace. Retry submits identical
+- Publish races four clients in a fresh registry. Retry submits identical
   signed packages after success. Import uses the same publication command and
   signed files in the second registry, followed by an exact retry there.
-  Cold means a new registry reference. Storage and OS caches can be warm.
+  Each shape uses a fresh pair of databases initialized outside the measured
+  waves and dropped afterward. Runtime uses a separate stable installation.
+  Storage and OS caches can be warm.
   This measures the available transfer path. It excludes offline import,
   hosted discovery, transport of the archive to the client and key registration.
 - Plan creates four runs with unique IDs against a reused eight-case dataset.
@@ -31,8 +33,8 @@ archive and Wasm hashes, stable release IDs on replay
 and independent UUIDs across registries. Outside the timer it derives
 [publication IDs](../../../vigilo/fixtures/examples/evaluator-publication-id/README.md)
 from the typed manifests in the frozen archives. Each must match local CLI
-verification, the stored release and the owner version binding. Every alias must belong to the original local owner and
-retain the first release as its origin. Verified publication and import
+verification, the stored release and the owner version binding. The owner binding must point to the
+only release for that ID in its registry. Verified publication and import
 retries must make zero object requests. Each ready plan
 must match its registry IDs and hashes before and after replay. Each completed
 execution must have exactly one positive, passing result with score 1 for
@@ -57,7 +59,8 @@ VIGILO_TEST_CEPH_IMAGE to the cached local image ID.
 
 For a correctness-only pass, run the following command. It runs both preflight
 shapes and authorizes all 52 fixture aliases in each disposable registry.
-It verifies that revoking one grant leaves another usable, then contains the
+It rejects duplicate content under another grant after revocation, verifies
+that a fresh version still succeeds under that grant, then contains the
 key in the source registry. The same fresh reference must fail there and
 succeed in the target. Exact historical replay must preserve the original
 releases. Require a successful exit and `cleanup.ok` in the printed directory.
@@ -86,6 +89,11 @@ cleanup.ok under target/perf/runs. Compare the fixture manifest and service
 image IDs before comparing builds. Loopback ports and local UUIDs vary.
 
 ## Local baseline
+
+The historical measurements below used fresh namespaces on the same
+registries. The current workload creates fresh registries for each shape
+because identical content cannot be published under multiple namespaces.
+Compare timings only within the same workload.
 
 Linux on an Intel Core i9-11900H with 62.5 GiB RAM. Release binary built
 offline at `6d7013f`. Two Tokio worker threads per process. Cached PostgreSQL,
@@ -239,3 +247,25 @@ After source containment, a new alias publication failed in the source and
 succeeded in the target. Historical source replay preserved all four original
 releases without storage traffic. Teardown verified that no project containers,
 volumes or networks remained. These are preflight observations only.
+
+## Unique publication ID qualification
+
+The Linux x86_64 debug build passed both preflight shapes with the
+`fresh-registries` workload and the frozen fixture manifest
+`aa3ef7355368b2460a44a96dff9006d8398d83f2adaf097a97f64b7d87e78d1c`.
+A revoked grant left the original ID reserved. Another authorized grant
+could publish a new version. Containment blocked the next fresh version
+only in the affected registry. The independent registry accepted it.
+All 256 Wasm results matched and project teardown passed.
+
+| Four-client wave | Repeated SQL calls | Distinct SQL calls |
+| --- | ---: | ---: |
+| Publish | 33 | 36 |
+| Retry | 8 | 8 |
+| Import | 15 | 36 |
+| Import retry | 8 | 8 |
+
+Both retry paths made zero object requests. Fresh counts depend on how many
+clients begin writing before a winner is visible. A separate preflight with
+sequential database setup observed 21 calls for repeated import. These
+correctness runs establish neither a timing comparison nor a query budget.
