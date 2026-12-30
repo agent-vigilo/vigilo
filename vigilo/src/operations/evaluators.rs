@@ -28,6 +28,8 @@ pub(crate) use transfer::verify_with;
 pub use transfer::{
     ExportReceipt,
     ExportRequest,
+    ImportFailure,
+    ImportProgress,
     TransferVerification,
     VerifiedTransferEntry,
     verify_transfer,
@@ -456,6 +458,48 @@ impl EvaluatorClient {
         external: bool,
         cancel: &CancellationToken,
     ) -> Result<PreparedPackage, Error> {
+        let companions = self.runtime.options.companions;
+        let assets = self.runtime.options.assets;
+        self.prepare_receipt(reader, external, None, cancel, move |verified| {
+            Ok(match (&verified.summary.cases, dir) {
+                (Some(summary), Some(dir)) => {
+                    Some(crate::evaluator_companions::VerifiedSuite::prepare(
+                        &dir,
+                        summary,
+                        &verified.files,
+                        companions,
+                        assets,
+                    )?)
+                }
+                (Some(_), None) if external => None,
+                (Some(_), None) => {
+                    anyhow::bail!("archive-only publication cannot retain bundled cases")
+                }
+                (None, Some(dir)) => {
+                    crate::evaluator_companions::require_absent(&dir)?;
+                    None
+                }
+                (None, None) => None,
+            })
+        })
+        .await
+    }
+
+    /// Own a bounded private archive before decoding or compiling. Each source
+    /// controls how adjacent cases are opened, never the resulting identity.
+    async fn prepare_receipt<R: tokio::io::AsyncRead + Unpin + Send>(
+        &self,
+        reader: R,
+        external: bool,
+        expected: Option<(u64, blake3::Hash)>,
+        cancel: &CancellationToken,
+        prepare_suite: impl FnOnce(
+            &crate::evaluator_package::VerifiedPackage,
+        )
+            -> anyhow::Result<Option<crate::evaluator_companions::VerifiedSuite>>
+        + Send
+        + 'static,
+    ) -> Result<PreparedPackage, Error> {
         use tokio::io::{
             AsyncReadExt,
             AsyncWriteExt,
@@ -465,7 +509,10 @@ impl EvaluatorClient {
         let mut out =
             tokio::fs::File::from_std(file.reopen().map_err(|e| Error::Dependency(e.into()))?);
         let limits = self.runtime.options.package_limits;
-        let mut reader = reader.take(limits.archive_bytes + 1);
+        let maximum = expected.map_or(limits.archive_bytes, |(len, _)| {
+            len.min(limits.archive_bytes)
+        });
+        let mut reader = reader.take(maximum + 1);
         let receipt = async {
             let mut archive_blake3 = blake3::Hasher::new();
             let mut buffer = vec![0; 32 * 1024];
@@ -491,33 +538,15 @@ impl EvaluatorClient {
                 "evaluator package exceeds compressed archive limit",
             ));
         }
+        if expected.is_some_and(|pin| pin != (length, archive_blake3)) {
+            return Err(Error::InvalidInput("archive changed during import"));
+        }
         out.flush().await.map_err(|e| Error::Dependency(e.into()))?;
         drop(out);
         let wasm = self.runtime.wasm().await.map_err(Error::Dependency)?;
-        let companions = self.runtime.options.companions;
-        let assets = self.runtime.options.assets;
         let work = tokio::task::spawn_blocking(move || {
             let mut verified = crate::evaluator_package::decode(file.reopen()?, limits)?;
-            let suite = match (&verified.summary.cases, dir) {
-                (Some(summary), Some(dir)) => {
-                    Some(crate::evaluator_companions::VerifiedSuite::prepare(
-                        &dir,
-                        summary,
-                        &verified.files,
-                        companions,
-                        assets,
-                    )?)
-                }
-                (Some(_), None) if external => None,
-                (Some(_), None) => {
-                    anyhow::bail!("archive-only publication cannot retain bundled cases")
-                }
-                (None, Some(dir)) => {
-                    crate::evaluator_companions::require_absent(&dir)?;
-                    None
-                }
-                (None, None) => None,
-            };
+            let suite = prepare_suite(&verified)?;
             let files = verified.take_served_files();
             let component = wasm.prepare_portable(verified.input)?;
             Ok::<_, anyhow::Error>(PreparedPackage {

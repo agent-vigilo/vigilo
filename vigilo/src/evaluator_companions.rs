@@ -29,6 +29,7 @@ use std::{
         Path,
         PathBuf,
     },
+    sync::Arc,
 };
 
 use anyhow::{
@@ -371,8 +372,39 @@ impl VerifiedSuite {
     ) -> Result<Self> {
         let mut index = std::io::BufWriter::new(tempfile::tempfile()?);
         let members = verify::check(dir, summary, docs, limits, assets, Some(&mut index))?;
-        index.rewind()?;
         let root = Opener::new(Root::Manifest, &dir.join("inventory.jsonl"))?;
+        Self::from_checked(summary, members, index, root)
+    }
+
+    /// Retain the same confined source for digest-checked publication reads.
+    pub(crate) fn prepare_opened(
+        source: Arc<dyn crate::dataset_ingestion::sources::CaseFiles>,
+        summary: &Summary,
+        docs: &evaluator_package::Files,
+        limits: CompanionLimits,
+        assets: AssetLimits,
+        layout: impl FnOnce(BTreeSet<String>) -> Result<()>,
+    ) -> Result<Self> {
+        let mut index = std::io::BufWriter::new(tempfile::tempfile()?);
+        let members = verify::check_opened(
+            Opener::Host(source.clone()),
+            summary,
+            docs,
+            limits,
+            assets,
+            Some(&mut index),
+            layout,
+        )?;
+        Self::from_checked(summary, members, index, Opener::Host(source))
+    }
+
+    fn from_checked(
+        summary: &Summary,
+        members: Vec<Member>,
+        mut index: std::io::BufWriter<File>,
+        root: Opener,
+    ) -> Result<Self> {
+        index.rewind()?;
         Ok(Self {
             summary: summary.clone(),
             members,

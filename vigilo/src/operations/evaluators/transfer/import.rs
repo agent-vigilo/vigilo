@@ -1,0 +1,268 @@
+//! Publisher imports preflight the entire selection, then admit one private
+//! archive at a time through the existing publication transaction. Only
+//! acknowledged outcomes advance progress. Replaying the same digest resolves
+//! a lost acknowledgement without deleting or rewriting committed releases.
+use std::{
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{
+    Result,
+    ensure,
+};
+use base64::{
+    Engine as _,
+    engine::general_purpose::STANDARD,
+};
+use serde::Serialize;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::{
+    super::{
+        EvaluatorService,
+        PublisherSignature,
+        State,
+        UserContext,
+        bounded,
+        collections::CASE_PAGE,
+    },
+    Error,
+    EvaluatorClient,
+    EvaluatorId,
+    PublicationEvidence,
+    TransferVerification,
+    companions,
+    registry,
+    verify,
+};
+use crate::evaluator_package::companions::Summary;
+
+/// Confirmed new commits and fully validated reuses. Reuse stays at zero
+/// until the final batch check. A lost acknowledgement can hide a commit.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ImportProgress {
+    pub installed: usize,
+    pub reused: usize,
+}
+
+/// Retry the original directory and digest. The zero-based ordinal is absent
+/// for whole-set validation or final confirmation failures.
+#[derive(Debug, thiserror::Error)]
+#[error("evaluator import incomplete after {} installed and {} reused: {source}", .progress.installed, .progress.reused)]
+pub struct ImportFailure {
+    pub progress: ImportProgress,
+    pub ordinal: Option<usize>,
+    #[source]
+    pub source: Error,
+}
+
+#[derive(Default)]
+struct Attempt {
+    progress: ImportProgress,
+    ordinal: Option<usize>,
+}
+
+impl EvaluatorClient {
+    /// Import only publisher-signed releases from a trusted local parent.
+    /// Operators supply explicit authorized namespaces. Caller handles remain
+    /// restricted to their bound namespace. No key registration or overwrite.
+    pub async fn import_evaluators(
+        &self,
+        root: &Path,
+        expected_digest: &str,
+        namespaces: &[&str],
+        cancel: &CancellationToken,
+    ) -> Result<ImportProgress, ImportFailure> {
+        if self.caller.is_some() && namespaces != [self.namespace.as_str()] {
+            return Err(ImportFailure {
+                progress: Default::default(),
+                ordinal: None,
+                source: Error::InvalidInput("transfer outside publication scope"),
+            });
+        }
+        self.import_scoped(root, expected_digest, namespaces, cancel)
+            .await
+    }
+
+    async fn import_scoped(
+        &self,
+        root: &Path,
+        digest: &str,
+        namespaces: &[&str],
+        cancel: &CancellationToken,
+    ) -> Result<ImportProgress, ImportFailure> {
+        let mut attempt = Attempt::default();
+        let token = cancel.child_token();
+        let _guard = token.clone().drop_guard();
+        let timeout = Duration::from_secs(self.runtime.options.companions.transfer.staging_seconds);
+        let result = {
+            let work = Box::pin(attempt.run(self, root, digest, namespaces, &token));
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => Err(Error::Cancelled),
+                result = tokio::time::timeout(timeout, work) => match result {
+                    Err(e) => Err(Error::Dependency(e.into())),
+                    Ok(outcome) => outcome.map_err(|e| match e.downcast::<Error>() {
+                        Ok(e) => e,
+                        Err(e) => Error::Dependency(e),
+                    }),
+                }
+            }
+        };
+        result
+            .map(|()| attempt.progress)
+            .map_err(|source| ImportFailure {
+                progress: attempt.progress,
+                ordinal: attempt.ordinal,
+                source,
+            })
+    }
+}
+
+impl EvaluatorService {
+    /// Import on behalf of an authenticated caller. The host must authorize
+    /// every namespace independently before passing it to this operation.
+    pub async fn import_evaluators(
+        &self,
+        caller: UserContext,
+        root: &Path,
+        digest: &str,
+        namespaces: &[&str],
+        cancel: &CancellationToken,
+    ) -> Result<ImportProgress, ImportFailure> {
+        self.user(caller)
+            .import_scoped(root, digest, namespaces, cancel)
+            .await
+    }
+}
+
+impl Attempt {
+    async fn run(
+        &mut self,
+        client: &EvaluatorClient,
+        root: &Path,
+        digest: &str,
+        namespaces: &[&str],
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let checked = client
+            .check_transfer(root, digest, namespaces, cancel)
+            .await?;
+        ensure!(
+            checked.iter().all(|r| matches!(
+                r.publication_evidence,
+                PublicationEvidence::Publisher { .. }
+            )),
+            Error::InvalidInput("expected publisher-signed evaluator transfer")
+        );
+        drop(checked);
+        // Reauthenticate the exact inventory before using its ordinal paths.
+        let root = root.to_owned();
+        let digest = digest.to_owned();
+        let token = cancel.clone();
+        let options = TransferVerification {
+            package_limits: client.runtime.options.package_limits,
+            assets: client.runtime.options.assets,
+            companions: client.runtime.options.companions,
+            ..Default::default()
+        };
+        let opened = Arc::new(
+            tokio::task::spawn_blocking(move || verify::open(&root, &digest, &options, &token))
+                .await??,
+        );
+        let entries = &opened.inventory.publications;
+        let mut suites = Vec::new();
+        for (i, entry) in entries.iter().enumerate() {
+            self.ordinal = Some(i);
+            let PublicationEvidence::Publisher {
+                key_id, signature, ..
+            } = &entry.publication_evidence
+            else {
+                anyhow::bail!("expected publisher proof")
+            };
+            let proof = PublisherSignature::new(key_id, &STANDARD.decode(signature)?)?;
+            let mut scoped = client.clone();
+            // Only the exact names authorized by preflight can reach this point.
+            scoped.namespace = EvaluatorId::parse(&entry.evaluator_ref)?.namespace;
+            let prepared = opened.prepare_publisher(&scoped, i, cancel).await?;
+            let suite = prepared.suite.as_ref().map(|s| s.summary.clone());
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled.into());
+            }
+            let outcome = scoped.publish(prepared.with_signature(proof)).await?;
+            ensure!(
+                outcome.publication_id == entry.publication_id
+                    && matches!(
+                        outcome.evaluator.state,
+                        State::Active | State::Deprecated | State::Yanked
+                    ),
+                Error::Conflict("evaluator no longer available")
+            );
+            if !outcome.reused {
+                self.progress.installed += 1;
+            }
+            if let Some(summary) = suite {
+                suites.push((outcome.evaluator.id, summary, outcome.reused));
+            }
+        }
+        self.ordinal = None;
+        if !suites.is_empty() {
+            check_suites(client, suites).await?;
+        }
+        let (_, rows) = client.destination_keys(entries, namespaces).await?;
+        ensure!(
+            rows.len() == entries.len(),
+            Error::Conflict("incomplete evaluator import")
+        );
+        // Existing publication proofs alone cannot establish current authority.
+        // Count reuse only after the batch and its retained cases are confirmed.
+        self.progress.reused = entries.len() - self.progress.installed;
+        Ok(())
+    }
+}
+
+/// Check committed companion pages under the caller's policies independently
+/// of the transfer directory. Activation already enforces exact page spans.
+async fn check_suites(
+    client: &EvaluatorClient,
+    mut suites: Vec<(Uuid, Summary, bool)>,
+) -> Result<()> {
+    suites.sort_unstable_by_key(|s| s.0);
+    let ids = suites.iter().map(|s| s.0).collect::<Vec<_>>();
+    let store = client.runtime.registry_storage().await?;
+    let _permit = store.stage_permit().await?;
+    let rows = registry::receipts(client, &ids).await?;
+    let mut pages = registry::Pages::new(&rows);
+    let mut expected = 0usize;
+    for ((id, summary, reused), row) in suites.into_iter().zip(rows) {
+        ensure!(
+            row.attempt_id == id && row.binding == store.storage_hash(),
+            "unexpected companion owner"
+        );
+        let count = summary
+            .collections
+            .iter()
+            .map(|c| c.case_count as usize)
+            .sum::<usize>();
+        expected += count.div_ceil(CASE_PAGE);
+        companions::check_installed(client, &row, &summary, reused, &mut pages).await?;
+    }
+    pages.finish(client).await?;
+    bounded(async {
+        let mut conn = client.connection().await?;
+        let actual: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM evaluator_suite_pages WHERE attempt_id=ANY($1) AND kind='cases'",
+        )
+        .bind(&ids)
+        .fetch_one(&mut *conn)
+        .await?;
+        conn.finish().await?;
+        ensure!(actual == expected as i64, "incomplete evaluator case index");
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}

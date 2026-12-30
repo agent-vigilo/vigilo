@@ -50,3 +50,12 @@ sequenceDiagram
         end
     end
     Verifier-->>Recipient: Ordered verified publications
+    opt Publisher import
+        loop Each verified publisher release
+            Recipient->>Filesystem: Reopen exact members and stage private archive
+            Recipient->>Registry: Publish with original evidence or reuse exact release
+            Registry-->>Recipient: Confirmed release
+        end
+        Recipient->>Registry: Check local suites, access and release bindings
+        Registry-->>Recipient: Complete set or error with confirmed progress
+    end

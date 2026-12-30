@@ -141,6 +141,11 @@ pub(super) struct CheckedFile {
     pub len: u64,
     budget: Budget,
 }
+impl CheckedFile {
+    pub(super) fn into_async(self) -> tokio::fs::File {
+        tokio::fs::File::from_std(self.file.into_std())
+    }
+}
 impl Read for CheckedFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.budget.check()?;

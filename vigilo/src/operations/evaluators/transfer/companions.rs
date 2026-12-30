@@ -112,72 +112,18 @@ impl Suite {
         let options = &client.runtime.options;
         let limits = options.companions;
         let assets = options.assets;
-        let store = client.runtime.registry_storage().await?;
-        let commitments = &row.cases.as_ref().context("missing suite commitments")?.0;
-        let summary = &self.summary;
-        ensure!(
-            commitments.matches(summary),
-            "archive and release case commitments differ"
-        );
-        summary.validate(limits.inventory_bytes.min(limits.total_bytes))?;
-        let offline = if let Some(pins) = &official {
-            pins.check_summary(summary)?;
-            Some((
-                pins,
-                options
-                    .official_case_directory
-                    .as_deref()
-                    .context("official export requires an offline case directory")?,
-            ))
-        } else {
-            None
-        };
         let dir = evaluator_companions::sidecar(path)?;
         tokio::fs::create_dir(&dir).await?;
         tokio::fs::create_dir(dir.join("volumes")).await?;
-        let mut members = vec![Member {
-            name: "inventory.jsonl".into(),
-            bytes: summary.inventory_bytes,
-            digest: blake3::Hash::from_hex(&summary.inventory_blake3)?,
-        }];
-        let mut receipts = Vec::new();
-        let mut i = 0;
-        while i < members.len() {
-            let member = &members[i];
-            let dest = dir.join(&member.name);
-            if let Some((pins, source)) = offline {
-                let mut file = create(&dest).await?;
-                pins.export_member(source, i, member, &mut file, limits.transfer)
-                    .await?;
-            } else {
-                if i.is_multiple_of(OBJECT_PAGE) {
-                    receipts = pages.next(client, row.attempt_id, i / OBJECT_PAGE).await?;
-                }
-                let pin = receipts
-                    .get(i % OBJECT_PAGE)
-                    .context("missing companion receipt")?;
-                validate_pin(row, i, member, pin)?;
-                copy_object(store, pin, &dest, limits.transfer).await?;
-            }
-            if i == 0 {
-                let summary = summary.clone();
-                let root = dir.clone();
-                let permit = client.runtime.prepare.clone().acquire_owned().await?;
-                let volumes = tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    evaluator_companions::volume_members(&root, &summary, limits, assets)
-                })
-                .await??;
-                members.extend(volumes);
-            }
-            if offline.is_none() && i.is_multiple_of(OBJECT_PAGE) {
-                ensure!(
-                    receipts.len() == (members.len() - i).min(OBJECT_PAGE),
-                    "incomplete or surplus companion receipt page"
-                );
-            }
-            i += 1;
-        }
+        walk(
+            client,
+            row,
+            &self.summary,
+            &dir,
+            Mode::Export(official.as_ref()),
+            pages,
+        )
+        .await?;
         let permit = client.runtime.prepare.clone().acquire_owned().await?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -190,4 +136,114 @@ impl Suite {
         })
         .await?
     }
+}
+
+enum Mode<'a> {
+    Export(Option<&'a OfficialAssets>),
+    Confirm { reused: bool },
+}
+
+/// For a fresh installation the registry just verified the uploaded volumes.
+/// Replay also reads their pinned revisions. Keep only one volume on disk.
+pub(super) async fn check_installed(
+    client: &EvaluatorClient,
+    row: &Receipt,
+    summary: &Summary,
+    reused: bool,
+    pages: &mut Pages,
+) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    tokio::fs::create_dir(dir.path().join("volumes")).await?;
+    walk(
+        client,
+        row,
+        summary,
+        dir.path(),
+        Mode::Confirm { reused },
+        pages,
+    )
+    .await
+}
+
+async fn walk(
+    client: &EvaluatorClient,
+    row: &Receipt,
+    summary: &Summary,
+    dir: &Path,
+    mode: Mode<'_>,
+    pages: &mut Pages,
+) -> Result<()> {
+    let options = &client.runtime.options;
+    let limits = options.companions;
+    let assets = options.assets;
+    let store = client.runtime.registry_storage().await?;
+    let commitments = &row.cases.as_ref().context("missing suite commitments")?.0;
+
+    ensure!(
+        commitments.matches(summary),
+        "archive and release case commitments differ"
+    );
+    summary.validate(limits.inventory_bytes.min(limits.total_bytes))?;
+    let offline = if let Mode::Export(Some(pins)) = mode {
+        pins.check_summary(summary)?;
+        Some((
+            pins,
+            options
+                .official_case_directory
+                .as_deref()
+                .context("official export requires an offline case directory")?,
+        ))
+    } else {
+        None
+    };
+    let mut members = vec![Member {
+        name: "inventory.jsonl".into(),
+        bytes: summary.inventory_bytes,
+        digest: blake3::Hash::from_hex(&summary.inventory_blake3)?,
+    }];
+    let mut receipts = Vec::new();
+    let mut i = 0;
+    while i < members.len() {
+        let member = &members[i];
+        let dest = dir.join(&member.name);
+        if let Some((pins, source)) = offline {
+            let mut file = create(&dest).await?;
+            pins.export_member(source, i, member, &mut file, limits.transfer)
+                .await?;
+        } else {
+            if i.is_multiple_of(OBJECT_PAGE) {
+                receipts = pages.next(client, row.attempt_id, i / OBJECT_PAGE).await?;
+            }
+            let pin = receipts
+                .get(i % OBJECT_PAGE)
+                .context("missing companion receipt")?;
+            validate_pin(row, i, member, pin)?;
+            pin.revision.validate()?;
+            if i == 0 || !matches!(mode, Mode::Confirm { reused: false }) {
+                copy_object(store, pin, &dest, limits.transfer).await?;
+                if matches!(mode, Mode::Confirm { .. }) && i != 0 {
+                    tokio::fs::remove_file(&dest).await?;
+                }
+            }
+        }
+        if i == 0 {
+            let summary = summary.clone();
+            let root = dir.to_owned();
+            let permit = client.runtime.prepare.clone().acquire_owned().await?;
+            let volumes = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                evaluator_companions::volume_members(&root, &summary, limits, assets)
+            })
+            .await??;
+            members.extend(volumes);
+        }
+        if offline.is_none() && i.is_multiple_of(OBJECT_PAGE) {
+            ensure!(
+                receipts.len() == (members.len() - i).min(OBJECT_PAGE),
+                "incomplete or surplus companion receipt page"
+            );
+        }
+        i += 1;
+    }
+    Ok(())
 }

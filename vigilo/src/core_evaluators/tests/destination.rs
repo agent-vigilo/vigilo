@@ -1,16 +1,13 @@
 //! Destination contracts against a migrated registry and the local object
-//! endpoint. The baseline composes offline verification with current publication
-//! operations. Replace that adapter when the multi-release operation is available.
+//! endpoint. Publisher transfers exercise the import operation. Official
+//! fixtures probe the separate official publication path.
 use std::{
     fs,
     path::Path,
     time::Duration,
 };
 
-use anyhow::{
-    Result,
-    ensure,
-};
+use anyhow::Result;
 use serde_json::{
     Value,
     json,
@@ -41,7 +38,6 @@ use crate::{
     operations::evaluators::{
         EvaluatorClient,
         EvaluatorId,
-        PublisherSignature,
         PublisherTrust,
         RegistrySigningKeys,
         State,
@@ -160,53 +156,22 @@ impl<'a> Bundle<'a> {
         )
     }
     async fn apply(&self, d: &Destination) -> Result<(usize, usize)> {
-        use base64::{
-            Engine as _,
-            engine::general_purpose::STANDARD,
-        };
-
-        use crate::operations::evaluators::PublicationEvidence;
         let scopes = self
             .scopes
             .iter()
             .map(|(name, _)| *name)
             .collect::<Vec<_>>();
-        let entries = d
+        let report = d
             .client(scopes[0])
             .await?
-            .preflight_transfer(
+            .import_evaluators(
                 self.root.path(),
                 &self.digest,
                 &scopes,
                 &CancellationToken::new(),
             )
             .await?;
-        let mut counts = (0, 0);
-        for (i, entry) in entries.into_iter().enumerate() {
-            let PublicationEvidence::Publisher {
-                key_id, signature, ..
-            } = entry.publication_evidence
-            else {
-                anyhow::bail!("expected publisher")
-            };
-            let client = d.client(self.scopes[i].0).await?;
-            let file = self.root.path().join(format!("{i:03}/package.tar.gz"));
-            let prepared = client
-                .prepare_local_package(&file, &CancellationToken::new())
-                .await?;
-            ensure!(prepared.publication_id() == entry.publication_id);
-            let signed = prepared.with_signature(PublisherSignature::new(
-                &key_id,
-                &STANDARD.decode(signature)?,
-            )?);
-            let result = client.publish(signed).await?;
-            if result.reused {
-                counts.1 += 1;
-            } else {
-                counts.0 += 1;
-            }
-        }
-        Ok(counts)
+        Ok((report.installed, report.reused))
     }
 }
 
@@ -364,6 +329,14 @@ async fn interrupted_second_commit_retries_without_replacing_the_first(pool: PgP
         format!("{failure:#}").contains("fixture interruption"),
         "{failure:#}"
     );
+    let partial = failure
+        .downcast_ref::<crate::operations::evaluators::ImportFailure>()
+        .unwrap();
+    assert_eq!(partial.ordinal, Some(1));
+    assert_eq!(
+        (partial.progress.installed, partial.progress.reused),
+        (1, 0)
+    );
     let first = releases(&pool).await?;
     assert_eq!(first.len(), 1);
     assert_eq!(first[0]["namespace"], "alpha");
@@ -444,10 +417,6 @@ async fn external_official_replay_requires_local_cases(pool: PgPool) -> Result<(
 }
 
 async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
-    use crate::operations::evaluators::{
-        EvaluatorSelector,
-        ExportRequest,
-    };
     let d = Destination::new(&pool).await?;
     let client = d.client("vigilo").await?;
     let source = tempfile::tempdir()?;
@@ -523,35 +492,15 @@ async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
         retained, 2,
         "official import returned success without retained inventory and volume"
     );
-    let page = client
-        .list_collection_cases(&id, "sample", Default::default(), None)
-        .await?;
-    assert_eq!(page.items.len(), 1);
-    let selector = format!("{reference}@{}", package.publication_id);
-    let selection = json!([{"evaluator":selector,"collections":["sample"]}]);
-    let reader = client.clone();
-    let input = tokio::task::spawn_blocking(move || -> Result<_> {
-        let files =
-            reader.bundled_files(selection, Default::default(), &CancellationToken::new())?;
-        assert_eq!(files.len(), 1);
-        let (path, _, provider) = &files[0];
-        Ok(std::io::read_to_string(provider.open(path)?)?)
-    })
-    .await??;
-    assert_eq!(serde_json::from_str::<Value>(&input)?["input"], "great");
     let output = tempfile::tempdir()?;
     let dest = output.path().join("again");
-    client
-        .export_evaluators(
-            ExportRequest {
-                profile: None,
-                case_sources: &[EvaluatorSelector::parse(&selector)?],
-                include_cases: true,
-            },
-            &dest,
-            &token,
-        )
-        .await?;
+    read_and_export(
+        &client,
+        &id,
+        &format!("{reference}@{}", package.publication_id),
+        &dest,
+    )
+    .await?;
     assert_eq!(
         blake3::hash(&fs::read(dest.join("000/manifest.json"))?).to_string(),
         digest
@@ -697,6 +646,16 @@ async fn preflight_cannot_treat_an_invisible_release_as_available(pool: PgPool) 
             .len(),
         1
     );
+    let replay = service
+        .import_evaluators(caller, root, digest, &["alpha"], &token)
+        .await?;
+    assert_eq!((replay.installed, replay.reused), (0, 1));
+    let denied = service
+        .import_evaluators(denied, root, digest, &["alpha"], &token)
+        .await
+        .unwrap_err();
+    assert!(matches!(denied.source, Error::Conflict(_)));
+    assert_eq!(denied.progress, Default::default());
     let b = Signer::register(&pool, "beta").await?;
     let fresh = Bundle::new(&d.wasm, &[("beta", &b, "second")])?;
     assert!(
@@ -708,4 +667,290 @@ async fn preflight_cannot_treat_an_invisible_release_as_available(pool: PgPool) 
     );
     assert_eq!(before, releases(&pool).await?);
     Ok(())
+}
+
+/// Mutate only after PostgreSQL confirms the chosen commit is waiting on
+/// its grant lock. The entire transfer has already passed preflight.
+async fn after_preflight(
+    pool: &PgPool,
+    change: impl AsyncFnOnce() -> Result<()>,
+    unlock: sqlx::Transaction<'_, sqlx::Postgres>,
+    pid: i32,
+) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(60),async{
+        loop{
+            let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))").bind(pid).fetch_one(pool).await?;
+            if waiting {break;}
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<(),sqlx::Error>(())
+    }).await??;
+    change().await?;
+    unlock.commit().await?;
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn linked_archive_after_preflight_stops_at_second_ordinal(pool: PgPool) -> Result<()> {
+    let d = Destination::new(&pool).await?;
+    let a = Signer::register(&pool, "alpha").await?;
+    let b = Signer::register(&pool, "beta").await?;
+    let bundle = Bundle::new(&d.wasm, &[("alpha", &a, "first"), ("beta", &b, "second")])?;
+    let mut lock = pool.begin().await?;
+    let pid = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM evaluator_publisher_keys WHERE namespace='alpha' FOR UPDATE",
+    )
+    .fetch_one(&mut *lock)
+    .await?;
+    let other = tempfile::tempdir_in(bundle.root.path().parent().unwrap())?;
+    let alias = other.path().join("outside");
+    let change = async || {
+        fs::hard_link(bundle.root.path().join("001/package.tar.gz"), &alias)?;
+        Ok(())
+    };
+    let (result, changed) = tokio::join!(
+        Box::pin(bundle.apply(&d)),
+        after_preflight(&pool, change, lock, pid)
+    );
+    changed?;
+    assert!(
+        result.is_err(),
+        "publication accepted a hard link created after preflight"
+    );
+    assert_eq!(releases(&pool).await?.len(), 1);
+    fs::remove_file(alias)?;
+    assert_eq!(bundle.apply(&d).await?, (1, 1));
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn cancelled_second_commit_reports_only_confirmed_progress(pool: PgPool) -> Result<()> {
+    let d = Destination::new(&pool).await?;
+    let a = Signer::register(&pool, "alpha").await?;
+    let b = Signer::register(&pool, "beta").await?;
+    let bundle = Bundle::new(&d.wasm, &[("alpha", &a, "first"), ("beta", &b, "second")])?;
+    let mut lock = pool.begin().await?;
+    let pid = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM evaluator_publisher_keys WHERE namespace='beta' FOR UPDATE",
+    )
+    .fetch_one(&mut *lock)
+    .await?;
+    let token = CancellationToken::new();
+    let client = d.client("alpha").await?;
+    let stop = async || {
+        assert_eq!(releases(&pool).await?.len(), 1);
+        token.cancel();
+        Ok(())
+    };
+    let (result, changed) = tokio::join!(
+        Box::pin(client.import_evaluators(
+            bundle.root.path(),
+            &bundle.digest,
+            &["alpha", "beta"],
+            &token
+        )),
+        after_preflight(&pool, stop, lock, pid)
+    );
+    changed?;
+    let failure = result.unwrap_err();
+    assert!(matches!(
+        failure.source,
+        crate::operations::Error::Cancelled
+    ));
+    assert_eq!(failure.ordinal, Some(1));
+    assert_eq!(
+        (failure.progress.installed, failure.progress.reused),
+        (1, 0)
+    );
+    let first = releases(&pool).await?.remove(0);
+    // Reconcile against the registry even if a previous caller lost the result.
+    let (installed, reused) = bundle.apply(&d).await?;
+    assert_eq!(installed + reused, 2);
+    assert!(reused >= 1);
+    assert_eq!(first, releases(&pool).await?[0]);
+    assert_eq!(bundle.apply(&d).await?, (0, 2));
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn disabled_after_preflight_cannot_count_as_reused(pool: PgPool) -> Result<()> {
+    unavailable_after_preflight(pool, Change::Disable).await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn compromised_after_preflight_cannot_count_as_reused(pool: PgPool) -> Result<()> {
+    unavailable_after_preflight(pool, Change::Compromise).await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn revoked_after_preflight_cannot_authorize_new_publication(pool: PgPool) -> Result<()> {
+    unavailable_after_preflight(pool, Change::Revoke).await
+}
+
+enum Change {
+    Disable,
+    Compromise,
+    Revoke,
+}
+
+async fn unavailable_after_preflight(pool: PgPool, action: Change) -> Result<()> {
+    let d = Destination::new(&pool).await?;
+    let a = Signer::register(&pool, "alpha").await?;
+    let b = Signer::register(&pool, "beta").await?;
+    let fresh = matches!(action, Change::Revoke);
+    if !fresh {
+        let existing = Bundle::new(&d.wasm, &[("beta", &b, "second")])?;
+        assert_eq!(existing.apply(&d).await?, (1, 0));
+    }
+    let bundle = Bundle::new(&d.wasm, &[("alpha", &a, "first"), ("beta", &b, "second")])?;
+    let mut lock = pool.begin().await?;
+    let pid = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM evaluator_publisher_keys WHERE namespace='alpha' FOR UPDATE",
+    )
+    .fetch_one(&mut *lock)
+    .await?;
+    let change = async || {
+        if fresh {
+            PublisherTrust::new(pool.clone(), "beta")?
+                .revoke(b.key_id())
+                .await?;
+        } else if matches!(action, Change::Compromise) {
+            RegistrySigningKeys::new(pool.clone())
+                .contain_compromise(b.key_id(), "fixture")
+                .await?;
+        } else {
+            d.client("beta")
+                .await?
+                .set_state(
+                    &EvaluatorId::parse("beta/sentiment-basic-en:0.2.0")?,
+                    State::Disabled,
+                    Some("fixture".into()),
+                )
+                .await?;
+        }
+        Ok(())
+    };
+    let (result, changed) = tokio::join!(
+        Box::pin(bundle.apply(&d)),
+        after_preflight(&pool, change, lock, pid)
+    );
+    changed?;
+    assert_eq!(releases(&pool).await?.len(), if fresh { 1 } else { 2 });
+    let failure = result
+        .unwrap_err()
+        .downcast::<crate::operations::evaluators::ImportFailure>()?;
+    assert_eq!(
+        (failure.progress.installed, failure.progress.reused),
+        (1, 0)
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn publisher_suite_survives_source_removal_and_reexports(pool: PgPool) -> Result<()> {
+    let d = Destination::new(&pool).await?;
+    let signer = Signer::register(&pool, "alpha").await?;
+    let client = d.client("alpha").await?;
+    let source = tempfile::tempdir()?;
+    let root = source.path().join("transfer");
+    let (_, package) = official_suite(source.path(), &root, d.wasm)?;
+    let reference = "alpha/sentiment-basic-en:0.2.0";
+    let id = EvaluatorId::parse(reference)?;
+    let bytes = fs::read(root.join("000/package.tar.gz"))?;
+    let hash = blake3::hash(&bytes);
+    let signature = signer.detached(&id, hash.as_bytes())?;
+    let proof = VerifiedPublication::verify_publisher(
+        reference,
+        hash.as_bytes(),
+        signer.public_pem(),
+        &signature,
+    )?;
+    let cases = package.cases.unwrap();
+    let inventory = serde_json::to_vec(
+        &json!({"format":"vigilo/evaluator-transfer/v1","publications":[{
+            "evaluator_ref":reference,"publication_id":package.publication_id,"archive_bytes":bytes.len(),"archive_blake3":hash.to_string(),
+            "publication_evidence":proof.evidence(),"cases":{"inventory_bytes":cases.inventory_bytes,"inventory_blake3":cases.inventory_blake3,"root_bytes":cases.root_bytes,"root_blake3":cases.root_blake3}
+        }]}),
+    )?;
+    fs::write(root.join("inventory.json"), &inventory)?;
+    let digest = blake3::hash(&inventory).to_string();
+    let token = CancellationToken::new();
+    for expected in [(1, 0), (0, 1)] {
+        let report = client
+            .import_evaluators(&root, &digest, &["alpha"], &token)
+            .await?;
+        assert_eq!((report.installed, report.reused), expected);
+    }
+    source.close()?;
+    let output = tempfile::tempdir()?;
+    let dest = output.path().join("export");
+    let exported = read_and_export(
+        &client,
+        &id,
+        &format!("{reference}@{}", package.publication_id),
+        &dest,
+    )
+    .await?;
+    let checked = verify_transfer(
+        &dest,
+        &exported,
+        &TransferVerification {
+            publisher_keys: &[("alpha", signer.public_pem())],
+            ..Default::default()
+        },
+        &token,
+    )?;
+    assert_eq!(checked[0].publication_id, package.publication_id);
+    assert_eq!(
+        json!(checked[0].publication_evidence),
+        json!(proof.evidence())
+    );
+    Ok(())
+}
+
+async fn read_and_export(
+    client: &EvaluatorClient,
+    id: &EvaluatorId,
+    selector: &str,
+    dest: &Path,
+) -> Result<String> {
+    use crate::operations::evaluators::{
+        EvaluatorSelector,
+        ExportRequest,
+    };
+    let page = client
+        .list_collection_cases(id, "sample", Default::default(), None)
+        .await?;
+    assert_eq!(page.items.len(), 1);
+
+    let reader = client.clone();
+    let selection = json!([{"evaluator":selector,"collections":["sample"]}]);
+    let input = tokio::task::spawn_blocking(move || -> Result<_> {
+        let files =
+            reader.bundled_files(selection, Default::default(), &CancellationToken::new())?;
+        assert_eq!(files.len(), 1);
+        let (path, _, provider) = &files[0];
+        Ok(std::io::read_to_string(provider.open(path)?)?)
+    })
+    .await??;
+    assert_eq!(serde_json::from_str::<Value>(&input)?["input"], "great");
+
+    let report = client
+        .export_evaluators(
+            ExportRequest {
+                profile: None,
+                case_sources: &[EvaluatorSelector::parse(selector)?],
+                include_cases: true,
+            },
+            dest,
+            &CancellationToken::new(),
+        )
+        .await?;
+    Ok(report.digest)
 }

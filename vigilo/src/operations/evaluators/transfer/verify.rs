@@ -1,4 +1,4 @@
-//! Offline verification has no deployment client. Authenticate the exact
+//! Offline verification and confined transfer reads. Authenticate the exact
 //! inventory before interpreting it, validate the full set before file work,
 //! and release each decoded package and replay spool before the next ordinal.
 mod files;
@@ -260,19 +260,7 @@ fn verify_entry(
     authenticate: &Authenticate<'_>,
     prepare: &mut impl FnMut(evaluator_package::PackageInput) -> Result<()>,
 ) -> Result<VerifiedTransferEntry> {
-    let mut names = vec![ARCHIVE];
-    if entry.cases.is_some() {
-        names.push("package.tar.gz.cases");
-    }
-    if matches!(
-        entry.publication_evidence,
-        PublicationEvidence::Official { .. }
-    ) {
-        names.extend(["manifest.json", "manifest.jws"]);
-    }
-    dir.exact(names.into_iter().map(String::from))?;
-    let file = dir.file(ARCHIVE)?;
-    ensure!(file.len == entry.archive_bytes, "archive length mismatch");
+    let file = archive(dir, &entry)?;
     let mut reader = DigestReader::new(file);
     let package = evaluator_package::decode(&mut reader, options.package_limits)?;
     let id = EvaluatorId::parse(&entry.evaluator_ref)?;
@@ -342,10 +330,7 @@ fn verify_cases(
         .cases
         .as_ref()
         .context("missing case summary")?;
-    let root = dir.child("package.tar.gz.cases")?;
-    root.exact(["inventory.jsonl".into(), "volumes".into()])?;
-    let volumes = root.child("volumes")?;
-    let source = Arc::new(Cases { root, volumes });
+    let source = case_source(dir)?;
     let mut index = official
         .as_ref()
         .map(|_| tempfile::tempfile().map(BufWriter::new))
@@ -368,4 +353,84 @@ fn verify_cases(
         )?;
     }
     Ok(())
+}
+
+fn archive(dir: &Directory, entry: &Entry) -> Result<files::CheckedFile> {
+    let mut names = vec![ARCHIVE];
+    if entry.cases.is_some() {
+        names.push("package.tar.gz.cases");
+    }
+    if matches!(
+        entry.publication_evidence,
+        PublicationEvidence::Official { .. }
+    ) {
+        names.extend(["manifest.json", "manifest.jws"]);
+    }
+    dir.exact(names.into_iter().map(String::from))?;
+    let file = dir.file(ARCHIVE)?;
+    ensure!(file.len == entry.archive_bytes, "archive length mismatch");
+    Ok(file)
+}
+
+fn case_source(dir: &Directory) -> Result<Arc<Cases>> {
+    let root = dir.child("package.tar.gz.cases")?;
+    root.exact(["inventory.jsonl".into(), "volumes".into()])?;
+    let volumes = root.child("volumes")?;
+    Ok(Arc::new(Cases { root, volumes }))
+}
+
+impl Opened {
+    /// Reopen the exact ordinal under the pinned directory handle. Never
+    /// delegate a transfer path to the trusted local development reader.
+    pub(super) async fn prepare_publisher(
+        self: &Arc<Self>,
+        client: &super::EvaluatorClient,
+        i: usize,
+        cancel: &CancellationToken,
+    ) -> Result<crate::operations::evaluators::PreparedPackage> {
+        let opened = self.clone();
+        let (file, cases) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let entry = &opened.inventory.publications[i];
+            let dir = opened.root.child(&format!("{i:03}"))?;
+            let file = archive(&dir, entry)?;
+            let cases = entry
+                .cases
+                .as_ref()
+                .map(|_| case_source(&dir))
+                .transpose()?;
+            Ok((file.into_async(), cases))
+        })
+        .await??;
+        let entry = &self.inventory.publications[i];
+        let companions = client.runtime.options.companions;
+        let assets = client.runtime.options.assets;
+        let pins = entry.cases.clone();
+        let expected = (entry.archive_bytes, digest(&entry.archive_blake3)?);
+        let prepared = client
+            .prepare_receipt(file, false, Some(expected), cancel, move |package| {
+                match (cases, pins, &package.summary.cases) {
+                    (None, None, None) => Ok(None),
+                    (Some(source), Some(pins), Some(summary)) if pins.matches(summary) => {
+                        Ok(Some(evaluator_companions::VerifiedSuite::prepare_opened(
+                            source.clone(),
+                            summary,
+                            &package.files,
+                            companions,
+                            assets,
+                            |names| source.volumes.exact(names),
+                        )?))
+                    }
+                    _ => anyhow::bail!("case commitments changed during import"),
+                }
+            })
+            .await?;
+        let id = EvaluatorId::parse(&entry.evaluator_ref)?;
+        ensure!(
+            prepared.publication_id() == entry.publication_id
+                && id.name() == prepared.name()
+                && id.version() == prepared.version(),
+            "package changed during import"
+        );
+        Ok(prepared)
+    }
 }

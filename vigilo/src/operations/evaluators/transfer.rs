@@ -3,7 +3,12 @@
 //! transfer. Only a complete, rechecked bundle can become visible.
 mod companions;
 mod directory;
+mod import;
 mod preflight;
+pub use import::{
+    ImportFailure,
+    ImportProgress,
+};
 mod registry;
 mod verify;
 use std::{

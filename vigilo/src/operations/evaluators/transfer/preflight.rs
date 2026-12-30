@@ -56,7 +56,7 @@ impl EvaluatorClient {
             .await
     }
 
-    async fn check_transfer(
+    pub(super) async fn check_transfer(
         &self,
         root: &Path,
         expected_digest: &str,
@@ -118,7 +118,7 @@ impl EvaluatorClient {
             Ok((opened, options, permit))
         })
         .await??;
-        let keys = self
+        let (keys, _) = self
             .destination_keys(&opened.inventory.publications, namespaces)
             .await?;
         let wasm = self.runtime.wasm().await?;
@@ -131,11 +131,11 @@ impl EvaluatorClient {
         .await?
     }
 
-    async fn destination_keys(
+    pub(super) async fn destination_keys(
         &self,
         entries: &[Entry],
         namespaces: &[&str],
-    ) -> Result<verify::Keys> {
+    ) -> Result<(verify::Keys, Vec<registry::Receipt>)> {
         let scope = namespaces.iter().copied().collect::<HashSet<_>>();
         let mut requests = Vec::with_capacity(entries.len());
         for (ord, entry) in entries.iter().enumerate() {
@@ -194,21 +194,23 @@ impl EvaluatorClient {
                 existing.push(entry);
             }
         }
-        if !ids.is_empty() {
-            let receipts = registry::receipts(self, &ids).await?;
-            for (entry, row) in existing.into_iter().zip(receipts) {
-                store.validate_member(
-                    row.registry,
-                    row.attempt_id,
-                    &row.binding,
-                    &row.archive,
-                    None,
-                    self.runtime.options.package_limits,
-                )?;
-                check_existing(entry, &row)?;
-            }
+        let receipts = if ids.is_empty() {
+            Vec::new()
+        } else {
+            registry::receipts(self, &ids).await?
+        };
+        for (entry, row) in existing.into_iter().zip(&receipts) {
+            store.validate_member(
+                row.registry,
+                row.attempt_id,
+                &row.binding,
+                &row.archive,
+                None,
+                self.runtime.options.package_limits,
+            )?;
+            check_existing(entry, row)?;
         }
-        Ok(keys)
+        Ok((keys, receipts))
     }
 }
 

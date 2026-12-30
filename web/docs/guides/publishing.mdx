@@ -319,6 +319,32 @@ registry data, reserves no names and makes no guarantee of continued access
 or local case availability. Recheck the files, grants and row policies at
 publication.
 
+### Import publisher-signed evaluators
+
+Rust hosts can call `EvaluatorClient::import_evaluators` or
+`EvaluatorService::import_evaluators` with the same arguments as
+`preflight_transfer`. Import checks the whole directory and destination before
+writing. Every entry must carry a publisher signature. A directory containing
+an official release fails before any publication.
+
+Import reopens each archive, checks its bytes and complete suite, and publishes
+one release at a time. The original publisher keys must already be registered.
+No operation restores a hidden release or changes an installed signature.
+The staging deadline covers the entire import. Success requires visible
+releases and complete local case receipts. Reuse also reads the recorded
+companion revisions, so a retry may transfer substantial data.
+
+`ImportProgress` counts new installs as each commit is acknowledged.
+The `reused` count stays zero until final authorization and case checks pass.
+On error,
+`ImportFailure` includes confirmed progress, the cause and a zero-based
+`ordinal` when processing a particular entry. A final validation error can
+occur after every publication was acknowledged. Cancellation or a lost
+acknowledgement can leave more publications committed than the counts show.
+Keep the original directory and retry with the same trusted digest. Import
+rechecks every entry, reuses matching releases and leaves committed history
+intact.
+
 ## Source Packages
 
 Each evaluator crate declares its name and version in `Cargo.toml`. Its
