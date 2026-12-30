@@ -536,10 +536,12 @@ async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
     if existing {
         assert_eq!(before, after);
     }
+    let members = 1 + fs::read_dir(bundle.join("000/package.tar.gz.cases/volumes"))?.count();
+    assert!(members >= 3, "fixture needs case and asset volumes");
     source.close()?;
     let retained:i64=sqlx::query_scalar("SELECT count(*) FROM storage_retention WHERE source='release' AND owner_id=$1 AND object_key LIKE '%/cases/%'").bind(release).fetch_one(&pool).await?;
     assert_eq!(
-        retained, 2,
+        retained, members as i64,
         "official import returned success without retained inventory and volume"
     );
     let output = tempfile::tempdir()?;
@@ -559,6 +561,15 @@ async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
         dest.join("000/package.tar.gz.cases/inventory.jsonl")
             .is_file()
     );
+    qualify_dataset(
+        &pool,
+        &client,
+        &id,
+        package.publication_id,
+        &entry.archive_blake3,
+        release,
+    )
+    .await?;
     if existing {
         let caller =
             crate::operations::UserContext::new(uuid::Uuid::now_v7(), uuid::Uuid::now_v7())
@@ -997,6 +1008,16 @@ async fn publisher_suite_survives_source_removal_and_reexports(pool: PgPool) -> 
         json!(checked[0].publication_evidence),
         json!(proof.evidence())
     );
+    let release = client.inspect(&id).await?.id;
+    qualify_dataset(
+        &pool,
+        &client,
+        &id,
+        package.publication_id,
+        &hash.to_string(),
+        release,
+    )
+    .await?;
     Ok(())
 }
 
@@ -1039,4 +1060,135 @@ async fn read_and_export(
         )
         .await?;
     Ok(report.digest)
+}
+
+/// Exercise the actual upload ledger after removing all transfer input.
+/// For a later attachment the storage attempt differs from the release
+/// whose visibility must be fenced at publication.
+async fn qualify_dataset(
+    pool: &PgPool,
+    client: &EvaluatorClient,
+    id: &EvaluatorId,
+    pin: crate::contracts::evaluator_publication::PublicationId,
+    archive: &str,
+    release: uuid::Uuid,
+) -> Result<()> {
+    use crate::operations::datasets::{
+        InputFormat,
+        PreparedDataset,
+        Segmentation,
+    };
+    let token = CancellationToken::new();
+    let document =
+        json!({"cases":{"bundled":[{"evaluator":format!("{id}@{pin}"),"collections":["sample"]}]}})
+            .to_string();
+    let prepared = PreparedDataset::prepare_with_sources(
+        document.as_bytes(),
+        InputFormat::Json,
+        Segmentation::default(),
+        None,
+        Some(client),
+        &token,
+    )
+    .await?;
+    assert_eq!(prepared.identity().case_count, 1);
+    let files = &prepared.inner.fields.files;
+    assert_eq!(files.len(), 1);
+    let origin = files[0].origin.as_ref().unwrap();
+    assert_eq!(origin.evaluator, id.to_string());
+    assert_eq!(origin.collection, "sample");
+    assert_eq!(origin.publication_id, pin);
+    assert_eq!(origin.archive_blake3, archive);
+    prepared.inner.verify_assets(&token).await?;
+    Box::pin(
+        crate::db::workflows::dataset_upload::postgres_tests::verify_bundled_import(
+            pool,
+            &prepared.inner,
+            release,
+        ),
+    )
+    .await?;
+    Ok(())
+}
+
+/// A valid signature from a newer trusted key cannot replace the authority
+/// pinned by a mixed transfer, even between preflight and the second commit.
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn mixed_import_rechecks_original_official_signer_and_recovers(pool: PgPool) -> Result<()> {
+    let d = Destination::new(&pool).await?;
+    let publisher = Signer::register(&pool, "alpha").await?;
+    let first = Bundle::new(&d.wasm, &[("alpha", &publisher, "independent scorer")])?;
+    let mut client = d.client("alpha").await?;
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path().join("transfer");
+    let (catalog, package) = official_suite(scratch.path(), &root, d.wasm)?;
+    let (old, sign) = signing::fixture();
+    let (current, replace) = signing::fixture();
+    let body = serde_json::to_vec(&catalog)?;
+    let signature = sign(&body);
+    let signer = old.verify(&body, &signature)?.to_string();
+    let trust = current.with_rotation(&old);
+    client.test_catalog = Some(std::sync::Arc::new(move |proof, hash, key| {
+        OriginalCatalog::from_trust(&trust, proof, hash, key)
+    }));
+    super::write_official_transfer(&root, &catalog, &package, &body, &signature, &signer)?;
+    let inventory = root.join("inventory.json");
+    let mut batch: Value = serde_json::from_slice(&fs::read(&inventory)?)?;
+    let mut other: Value =
+        serde_json::from_slice(&fs::read(first.root.path().join("inventory.json"))?)?;
+    batch["publications"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, other["publications"][0].take());
+    fs::rename(root.join("000"), root.join("001"))?;
+    fs::rename(first.root.path().join("000"), root.join("000"))?;
+    let bytes = serde_json::to_vec(&batch)?;
+    fs::write(inventory, &bytes)?;
+    let digest = blake3::hash(&bytes).to_string();
+    let cancel = CancellationToken::new();
+    let apply = || client.import_evaluators(&root, &digest, &["alpha", "vigilo"], &cancel);
+    let jws = root.join("001/manifest.jws");
+    let replacement = replace(&body);
+    fs::write(&jws, &replacement)?;
+    let rejected = apply().await.unwrap_err();
+    assert_eq!(rejected.ordinal, None);
+    assert_eq!(rejected.progress, Default::default());
+    assert!(releases(&pool).await?.is_empty());
+    fs::write(&jws, &signature)?;
+    let mut lock = pool.begin().await?;
+    let pid = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM evaluator_publisher_keys WHERE namespace='alpha' FOR UPDATE",
+    )
+    .fetch_one(&mut *lock)
+    .await?;
+    let change = async || {
+        fs::write(&jws, &replacement)?;
+        Ok(())
+    };
+    let (result, changed) =
+        tokio::join!(Box::pin(apply()), after_preflight(&pool, change, lock, pid));
+    changed?;
+    let failure = result.unwrap_err();
+    assert_eq!(failure.ordinal, Some(1));
+    assert_eq!(
+        (failure.progress.installed, failure.progress.reused),
+        (1, 0)
+    );
+    let prior = releases(&pool).await?;
+    assert_eq!(prior.len(), 1);
+    fs::write(&jws, signature)?;
+    let resumed = apply().await?;
+    assert_eq!((resumed.installed, resumed.reused), (1, 1));
+    let complete = releases(&pool).await?;
+    assert_eq!(complete.len(), 2);
+    assert_eq!(complete[0], prior[0]);
+    assert_eq!(complete[1]["official_signer_id"], signer);
+    RegistrySigningKeys::new(pool.clone())
+        .contain_compromise(&signer, "fixture")
+        .await?;
+    let denied = apply().await.unwrap_err();
+    assert_eq!(denied.progress, Default::default());
+    assert_eq!(complete, releases(&pool).await?);
+    Ok(())
 }

@@ -275,6 +275,15 @@ jobs:
           --features evaluator-abi-fixtures --
           core_evaluators::tests::pinned_collection_resumes_partial_install_and_preserves_registry_state
           --ignored --exact --nocapture
+      - name: Verify evaluator destination imports and dataset recovery with coverage
+        run: |
+          set -eo pipefail
+          log="$RUNNER_TEMP/evaluator-destination.log"
+          cargo llvm-cov --no-report -p vigilo --locked --lib \
+            --features evaluator-abi-fixtures -- \
+            core_evaluators::tests::destination:: --ignored --nocapture --test-threads=4 \
+            | tee "$log"
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed;' "$log"
       - name: Generate SQLx coverage report
         run: >-
           cargo llvm-cov report

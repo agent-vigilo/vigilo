@@ -156,6 +156,10 @@ impl Mixed {
             &files("bundled", revision),
         )
         .await?;
+        self.upload(revision, &release)
+    }
+
+    fn upload(&self, revision: &str, release: &str) -> Result<String> {
         let root = self.dir.path();
         for (name, bytes) in files("local", revision) {
             fs::write(root.join(name), bytes)?;
@@ -406,6 +410,10 @@ async fn retry_and_replay_pinned_publications() -> Result<()> {
     };
     let m = Mixed::setup(f).await?;
     let original = m.publish("v1").await?;
+    retry_and_replay(&m, original).await
+}
+
+async fn retry_and_replay(m: &Mixed, original: String) -> Result<()> {
     let run = m.create(&original, "retry")?;
     m.first_delivery(None)?;
     m.check_wire(&[("retry", 1)]);
@@ -458,4 +466,102 @@ async fn corrupt_pack_fails_closed_then_recovers() -> Result<()> {
     m.recover(run, &upload, &first).await?;
     m.check_wire(&[("guided", 1)]);
     Ok(())
+}
+
+/// Start with an independently signed transfer. Remove both the package
+/// workspace and the transfer before the CLI resolves the dataset sources.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn imported_suite_survives_retry_download_and_replay() -> Result<()> {
+    let Some(f) = E2eFixture::setup().await? else {
+        return Ok(());
+    };
+    let m = Mixed::setup(f).await?;
+    let bundled = case(m.ids[1], "bundled");
+    let selector = import_suite(&m, &bundled).await?;
+    let upload = m.upload("v1", &selector)?;
+    let download = |name: &str| -> Result<Vec<u8>> {
+        let dest = m.dir.path().join(name);
+        run_vigilo_ok(
+            &m.f.config,
+            PRIMARY_ALIAS,
+            POLICY,
+            [
+                "dataset",
+                &upload,
+                "download",
+                "--storage-config",
+                &std::env::var("VIGILO_STORAGE_CONFIG")?,
+                "--output-file",
+                path_arg(&dest)?,
+            ],
+        )?;
+        Ok(fs::read(dest)?)
+    };
+    let before = download("before.jsonl")?;
+    assert_eq!(
+        &parse_jsonl(&before)?[1..],
+        &[case(m.ids[0], "local"), bundled]
+    );
+    retry_and_replay(&m, upload.clone()).await?;
+    assert_eq!(before, download("replayed.jsonl")?);
+    Ok(())
+}
+
+async fn import_suite(m: &Mixed, row: &Value) -> Result<String> {
+    use vigilo::operations::evaluators::{
+        EvaluatorId,
+        VerifiedPublication,
+    };
+    let source = tempfile::tempdir()?;
+    let archive = bundled::package_in(
+        &m.f,
+        "1.0.0",
+        &[std::slice::from_ref(row)],
+        &files("bundled", "v1"),
+        source.path(),
+    )?;
+    let client = fixture_publisher(&m.f.config.primary_url, "fixture")?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let pin = client
+        .prepare_local_package(&archive, &cancel)
+        .await?
+        .publication_id();
+    let reference = "fixture/sentiment-basic-en:1.0.0";
+    let bytes = fs::read(&archive)?;
+    let hash = blake3::hash(&bytes);
+    let signature = m
+        .signer
+        .detached(&EvaluatorId::parse(reference)?, hash.as_bytes())?;
+    let proof = VerifiedPublication::verify_publisher(
+        reference,
+        hash.as_bytes(),
+        m.signer.public_pem(),
+        &signature,
+    )?;
+    let transfer = source.path().join("transfer");
+    let dir = transfer.join("000");
+    fs::create_dir_all(&dir)?;
+    fs::rename(archive, dir.join("package.tar.gz"))?;
+    let cases = dir.join("package.tar.gz.cases");
+    fs::rename(source.path().join("fixture.tar.gz.cases"), &cases)?;
+    let inventory = fs::read(cases.join("inventory.jsonl"))?;
+    let root = inventory.split_inclusive(|b| *b == b'\n').next().unwrap();
+    let body = serde_json::to_vec(
+        &json!({"format":"vigilo/evaluator-transfer/v1","publications":[{
+            "evaluator_ref":reference,"publication_id":pin,"archive_bytes":bytes.len(),
+            "archive_blake3":hash.to_string(),"publication_evidence":proof.evidence(),
+            "cases":{"inventory_bytes":inventory.len(),"inventory_blake3":blake3::hash(&inventory).to_string(),
+                "root_bytes":root.len(),"root_blake3":blake3::hash(root).to_string()}
+        }]}),
+    )?;
+    fs::write(transfer.join("inventory.json"), &body)?;
+    let digest = blake3::hash(&body).to_string();
+    for expected in [(1, 0), (0, 1)] {
+        let report = client
+            .import_evaluators(&transfer, &digest, &["fixture"], &cancel)
+            .await?;
+        assert_eq!((report.installed, report.reused), expected);
+    }
+    source.close()?;
+    Ok(format!("{reference}@{pin}"))
 }

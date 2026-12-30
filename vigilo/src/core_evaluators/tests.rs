@@ -1383,10 +1383,12 @@ fn official_suite(
     let dir = root.join("000");
     fs::create_dir_all(&dir)?;
     let path = dir.join("package.tar.gz");
-    fs::write(
-        scratch.join("sample.jsonl"),
-        b"{\"task_type\":\"sentiment\",\"input\":\"great\"}\n",
-    )?;
+    fs::write(scratch.join("answer.bin"), b"private expected bytes")?;
+    let case = json!({
+        "task_type":"sentiment","input":"great",
+        "assets":{"expected":{"answer":{"path":"answer.bin","media_type":"application/octet-stream"}}}
+    });
+    fs::write(scratch.join("sample.jsonl"), format!("{case}\n"))?;
     let stage = evaluator_companions::stage(
         scratch,
         &path,

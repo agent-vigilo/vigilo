@@ -1,14 +1,5 @@
 //! Publish signed case sources separately from the scorer. Only the finalized
 //! dataset and run snapshot should be necessary to retry or replay a chunk.
-use vigilo::operations::{
-    Client,
-    Config,
-    evaluators::{
-        Options,
-        RegistryBinding,
-    },
-};
-
 use super::*;
 
 const POLICY: &str = "single-default";
@@ -44,6 +35,24 @@ pub(super) async fn publish_in(
     files: &[(&str, String)],
     root: &Path,
 ) -> anyhow::Result<String> {
+    let archive = package_in(f, version, collections, files, root)?;
+    let publisher = fixture_publisher(&f.config.primary_url, "fixture")?;
+    let prepared = publisher
+        .prepare_local_package(&archive, &tokio_util::sync::CancellationToken::new())
+        .await?;
+    publisher.publish(signer.attach(prepared)?).await?;
+    Ok(format!("fixture/sentiment-basic-en:{version}"))
+}
+
+/// Package independently of publication so a destination can import into
+/// a registry that has never seen this archive or its cases.
+pub(super) fn package_in(
+    f: &E2eFixture,
+    version: &str,
+    collections: &[&[Value]],
+    files: &[(&str, String)],
+    root: &Path,
+) -> anyhow::Result<PathBuf> {
     let src = root.join("evaluators/sentiment-basic-en");
     fs::create_dir_all(src.join("src"))?;
     fs::write(src.join("src/lib.rs"), "")?;
@@ -102,15 +111,7 @@ edition = "2024"
         ])
         .output()?;
     anyhow::ensure!(result.status.success(), "{result:?}");
-    let owner = fs::read_to_string(std::env::var("VIGILO_EVALUATOR_REGISTRY_STORAGE_CONFIG")?)?;
-    let client = Client::new(Config::new(f.config.primary_url.clone()))?
-        .with_evaluator_registry(RegistryBinding::new(&owner)?);
-    let publisher = client.evaluators("fixture", Options::default())?;
-    let prepared = publisher
-        .prepare_local_package(&archive, &tokio_util::sync::CancellationToken::new())
-        .await?;
-    publisher.publish(signer.attach(prepared)?).await?;
-    Ok(format!("fixture/sentiment-basic-en:{version}"))
+    Ok(archive)
 }
 
 fn upload(f: &E2eFixture, release: &str, local: &Value) -> anyhow::Result<String> {
