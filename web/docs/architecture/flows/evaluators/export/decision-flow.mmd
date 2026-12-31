@@ -20,7 +20,9 @@ flowchart TD
     M -->|No| H
     M -->|Yes| N{Import requested?}
     N -->|No| J[Return verified publications]
-    N -->|Yes| P{Each reopened package verified and committed or reused?}
+    N -->|Yes| U{Staging slot acquired and inventory reverified within deadline?}
+    U -->|No or cancelled| H
+    U -->|Yes| P{Each reopened package verified and committed or reused?}
     P -->|No| Q[Report confirmed progress and preserve commits]
     P -->|Yes| O{Official suites attached and retained?}
     O -->|No| Q

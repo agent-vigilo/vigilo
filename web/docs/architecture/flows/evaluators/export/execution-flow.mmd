@@ -53,6 +53,8 @@ sequenceDiagram
     end
     Verifier-->>Recipient: Ordered verified publications
     opt Import
+        Recipient->>Recipient: Acquire one registry staging slot within deadline
+        Recipient->>Filesystem: Reopen inventory and verify trusted digest
         loop Each verified release
             Recipient->>Filesystem: Reopen exact members and stage private archive
             Recipient->>Registry: Publish with original evidence or reuse exact release
@@ -64,4 +66,5 @@ sequenceDiagram
         end
         Recipient->>Registry: Check local suites, access and release bindings
         Registry-->>Recipient: Complete set or error with confirmed progress
+        Recipient->>Recipient: Release slot after last transfer reader finishes
     end

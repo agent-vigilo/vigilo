@@ -356,6 +356,12 @@ Rust hosts can call `EvaluatorClient::import_evaluators` or
 writing. Official entries require their original signed manifests and bundled
 trust roots. Publisher entries require registered publisher keys.
 
+After preflight, import waits for one of four staging slots shared by imports,
+exports and evaluator staging on the same registry binding. The wait counts
+toward the staging deadline. Cancellation while waiting leaves the registry
+unchanged. An admitted import holds one slot through final confirmation.
+If cancelled, it releases the slot once outstanding transfer reads finish.
+
 Import reopens each archive, checks its bytes and complete suite, and publishes
 one release at a time. Import stores official cases in the registry, including
 when setup has already installed the matching archive. In that case import

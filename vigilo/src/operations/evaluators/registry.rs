@@ -64,7 +64,7 @@ struct Binding {
     owner: OwnerConfig,
     hash: String,
     transport: tokio::sync::OnceCell<Arc<S3Transport>>,
-    staging: tokio::sync::Semaphore,
+    staging: Arc<tokio::sync::Semaphore>,
     endpoint: Option<String>,
 }
 
@@ -107,7 +107,7 @@ impl RegistryBinding {
             hash: owner.binding_hash()?,
             owner,
             transport: Default::default(),
-            staging: tokio::sync::Semaphore::new(4),
+            staging: Arc::new(tokio::sync::Semaphore::new(4)),
             endpoint,
         })))
     }
@@ -141,8 +141,8 @@ impl RegistryBinding {
         Ok(())
     }
 
-    pub(crate) async fn stage_permit(&self) -> anyhow::Result<tokio::sync::SemaphorePermit<'_>> {
-        Ok(self.0.staging.acquire().await?)
+    pub(crate) async fn stage_permit(&self) -> anyhow::Result<tokio::sync::OwnedSemaphorePermit> {
+        Ok(self.0.staging.clone().acquire_owned().await?)
     }
 
     pub(super) fn storage_hash(&self) -> &str {

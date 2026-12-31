@@ -400,7 +400,14 @@ fn case_source(dir: &Directory) -> Result<Arc<Cases>> {
     Ok(Arc::new(Cases { root, volumes }))
 }
 
-impl Opened {
+/// Blocking tasks can outlive cancellation. Keep the slot with the directory
+/// and inventory until the last reader and the import itself have finished.
+pub(super) struct ImportSource {
+    pub opened: Opened,
+    pub _admission: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl ImportSource {
     /// Reopen the exact ordinal under the pinned directory handle. Never
     /// delegate a transfer path to the trusted local development reader.
     pub(super) async fn prepare_publication(
@@ -409,11 +416,11 @@ impl Opened {
         i: usize,
         cancel: &CancellationToken,
     ) -> Result<crate::operations::evaluators::PreparedPackage> {
-        let opened = self.clone();
+        let source = self.clone();
         let authority = client.clone();
         let (file, cases, official) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let entry = &opened.inventory.publications[i];
-            let dir = opened.root.child(&format!("{i:03}"))?;
+            let entry = &source.opened.inventory.publications[i];
+            let dir = source.opened.root.child(&format!("{i:03}"))?;
             let file = archive(&dir, entry)?;
             let cases = entry
                 .cases
@@ -426,15 +433,15 @@ impl Opened {
             Ok((file.into_async(), cases, official))
         })
         .await??;
-        let entry = &self.inventory.publications[i];
+        let entry = &self.opened.inventory.publications[i];
         let companions = client.runtime.options.companions;
         let assets = client.runtime.options.assets;
         let expected = (entry.archive_bytes, digest(&entry.archive_blake3)?);
         let signed = official.as_ref().map(|o| o.signed.clone());
-        let opened = self.clone();
+        let source = self.clone();
         let prepared = client
             .prepare_receipt(file, false, Some(expected), cancel, move |package| {
-                let entry = &opened.inventory.publications[i];
+                let entry = &source.opened.inventory.publications[i];
                 let signed_cases = official_assets(official.as_ref(), entry, package)?;
                 match (cases, &entry.cases, &package.summary.cases) {
                     (None, None, None) => Ok(None),

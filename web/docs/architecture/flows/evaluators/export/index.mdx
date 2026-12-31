@@ -39,7 +39,13 @@ one decision for the batch. A second batch reads visible existing receipts
 when needed. Preflight releases the connection before replaying suites and
 compiling Wasm. Each package is discarded before opening the next.
 
-Import preflights the complete selection. It reopens each ordinal
+Import preflights the complete selection and releases the preparation permit.
+It waits for one registry staging slot without retaining a database connection
+or the preflight inventory. The slot covers the reopened inventory through
+final confirmation. Blocking readers share ownership of the slot so cancellation
+cannot admit replacement work while they still hold the transfer source.
+
+Import reopens each ordinal
 under a directory handle, verifies the private archive copy and replays the
 companion inventory. The registry owns upload attempts, resumable suite pages,
 commit checks, retention and cleanup. Each commit stands independently.

@@ -405,6 +405,177 @@ async fn hidden_collisions_do_not_restore_or_partially_install(pool: PgPool) -> 
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
+async fn queued_import_cancels_before_publication_and_returns_its_slot(pool: PgPool) -> Result<()> {
+    use std::{
+        future::poll_fn,
+        task::Poll,
+    };
+
+    use futures_util::FutureExt;
+
+    let d = Destination::new(&pool).await?;
+    let signer = Signer::register(&pool, "alpha").await?;
+    let bundle = Bundle::new(&d.wasm, &[("alpha", &signer, "queued")])?;
+    let client = d.client("alpha").await?;
+    let store = &d.storage.binding;
+    let _reserved = [
+        store.stage_permit().await?,
+        store.stage_permit().await?,
+        store.stage_permit().await?,
+    ];
+    let mut last = Some(store.stage_permit().await?);
+    let cancel = CancellationToken::new();
+    let mut import =
+        Box::pin(client.import_evaluators(bundle.root.path(), &bundle.digest, &["alpha"], &cancel));
+
+    // Drive preflight with all slots held. Between polls the final slot can
+    // be reclaimed immediately until the FIFO hands it to the waiting import.
+    // Cancel before polling that import again, without a scheduling race.
+    let queued = poll_fn(|cx| {
+        assert!(
+            import.as_mut().poll(cx).is_pending(),
+            "import bypassed the full staging queue"
+        );
+        drop(last.take());
+        last = tokio::task::unconstrained(store.stage_permit())
+            .now_or_never()
+            .transpose()?;
+        if last.is_none() {
+            Poll::Ready(Ok::<_, anyhow::Error>(()))
+        } else {
+            Poll::Pending
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(60), queued).await??;
+    cancel.cancel();
+    let failure = import.await.unwrap_err();
+    assert!(matches!(
+        failure.source,
+        crate::operations::Error::Cancelled
+    ));
+    assert_eq!(failure.ordinal, None);
+    assert_eq!(failure.progress, Default::default());
+    assert!(releases(&pool).await?.is_empty());
+    let claims: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluator_package_claims")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(claims, 0);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(60), bundle.apply(&d)).await??,
+        (1, 0)
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn concurrent_imports_retain_staging_until_cancelled_reads_finish(
+    pool: PgPool,
+) -> Result<()> {
+    use std::sync::{
+        Arc,
+        Mutex,
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
+    };
+
+    let d = Destination::new(&pool).await?;
+    let mut client = d.client("vigilo").await?;
+    let source = tempfile::tempdir()?;
+    let root = source.path().join("bundle");
+    let (catalog, package) = official_suite(source.path(), &root, d.wasm)?;
+    let (trust, sign) = signing::fixture();
+    let manifest = serde_json::to_vec(&catalog)?;
+    let signature = sign(&manifest);
+    let signer = trust.verify(&manifest, &signature)?.to_string();
+    let digest =
+        super::write_official_transfer(&root, &catalog, &package, &manifest, &signature, &signer)?;
+    client.test_catalog = Some(Arc::new(move |proof, hash, key| {
+        OriginalCatalog::from_trust(&trust, proof, hash, key)
+    }));
+
+    // Occupy two of the four shared slots. Pause both imports after preflight,
+    // while their blocking tasks still own the archive and catalog.
+    let store = &d.storage.binding;
+    let _reserved = [store.stage_permit().await?, store.stage_permit().await?];
+    let (ready, mut reads) = tokio::sync::mpsc::channel(2);
+    let paused = || {
+        let mut importing = client.clone();
+        let authenticate = importing.test_catalog.take().unwrap();
+        let preflight = AtomicBool::new(true);
+        let ready = ready.clone();
+        let (resume, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        importing.test_catalog = Some(Arc::new(move |proof, hash, key| {
+            if !preflight.swap(false, Ordering::Relaxed) {
+                ready.blocking_send(())?;
+                wait.lock().unwrap().recv_timeout(Duration::from_secs(60))?;
+            }
+            authenticate(proof, hash, key)
+        }));
+        (importing, resume)
+    };
+    let (a, resume_a) = paused();
+    let (b, resume_b) = paused();
+    let cancel = CancellationToken::new();
+    let mut next = Box::pin(store.stage_permit());
+    let interrupt = async {
+        for _ in 0..2 {
+            assert_eq!(reads.recv().await, Some(()));
+        }
+        assert!(
+            futures_util::poll!(&mut next).is_pending(),
+            "imports bypassed staging admission"
+        );
+        cancel.cancel();
+    };
+    let (first, second, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(
+            Box::pin(a.import_evaluators(&root, &digest, &["vigilo"], &cancel)),
+            Box::pin(b.import_evaluators(&root, &digest, &["vigilo"], &cancel)),
+            interrupt
+        )
+    })
+    .await?;
+    for result in [first, second] {
+        let failure = result.unwrap_err();
+        assert!(matches!(
+            failure.source,
+            crate::operations::Error::Cancelled
+        ));
+        assert_eq!(failure.progress, Default::default());
+        assert_eq!(failure.ordinal, Some(0));
+    }
+    assert!(
+        futures_util::poll!(&mut next).is_pending(),
+        "cancelled reads released capacity early"
+    );
+    resume_a.send(())?;
+    resume_b.send(())?;
+    let _third = tokio::time::timeout(Duration::from_secs(60), next).await??;
+    assert!(releases(&pool).await?.is_empty());
+    let stages: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluator_suite_stages")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(stages, 0);
+
+    // Only one slot remains. Confirmation must reuse it, including on replay.
+    let token = CancellationToken::new();
+    for counts in [(1, 0), (0, 1)] {
+        let report = tokio::time::timeout(
+            Duration::from_secs(60),
+            client.import_evaluators(&root, &digest, &["vigilo"], &token),
+        )
+        .await??;
+        assert_eq!((report.installed, report.reused), counts);
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
 async fn official_first_install_retains_signed_cases(pool: PgPool) -> Result<()> {
     Box::pin(official_destination(pool, false)).await
 }

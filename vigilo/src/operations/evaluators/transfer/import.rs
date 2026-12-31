@@ -162,6 +162,10 @@ impl Attempt {
         cancel: &CancellationToken,
     ) -> Result<()> {
         client.check_transfer(root, digest, scope, cancel).await?;
+        // Preflight has released its preparation permit. Wait without holding
+        // an inventory or connection, then use one slot through confirmation.
+        let store = client.runtime.registry_storage().await?;
+        let admission = store.stage_permit().await?;
         // Reauthenticate the exact inventory before using its ordinal paths.
         let root = root.to_owned();
         let digest = digest.to_owned();
@@ -172,18 +176,23 @@ impl Attempt {
             companions: client.runtime.options.companions,
             ..Default::default()
         };
-        let opened = Arc::new(
-            tokio::task::spawn_blocking(move || verify::open(&root, &digest, &options, &token))
-                .await??,
-        );
-        let entries = &opened.inventory.publications;
+        let source = tokio::task::spawn_blocking(move || {
+            verify::open(&root, &digest, &options, &token).map(|opened| {
+                Arc::new(verify::ImportSource {
+                    opened,
+                    _admission: admission,
+                })
+            })
+        })
+        .await??;
+        let entries = &source.opened.inventory.publications;
         let mut suites = Vec::new();
         for (i, entry) in entries.iter().enumerate() {
             self.ordinal = Some(i);
             let mut scoped = client.clone();
             // Only the exact names authorized by preflight can reach this point.
             scoped.namespace = EvaluatorId::parse(&entry.evaluator_ref)?.namespace;
-            let prepared = opened.prepare_publication(&scoped, i, cancel).await?;
+            let prepared = source.prepare_publication(&scoped, i, cancel).await?;
             let prepared = match &entry.publication_evidence {
                 PublicationEvidence::Publisher {
                     key_id, signature, ..
@@ -215,7 +224,7 @@ impl Attempt {
         }
         self.ordinal = None;
         if !suites.is_empty() {
-            check_suites(client, suites).await?;
+            check_suites(client, store, suites).await?;
         }
         let (_, rows) = client.destination_keys(entries, scope).await?;
         ensure!(
@@ -231,10 +240,12 @@ impl Attempt {
 
 /// Check committed companion pages under the caller's policies independently
 /// of the transfer directory. Activation already enforces exact page spans.
-async fn check_suites(client: &EvaluatorClient, suites: Vec<(Uuid, Summary, bool)>) -> Result<()> {
+async fn check_suites(
+    client: &EvaluatorClient,
+    store: &super::RegistryBinding,
+    suites: Vec<(Uuid, Summary, bool)>,
+) -> Result<()> {
     let ids = suites.iter().map(|s| s.0).collect::<Vec<_>>();
-    let store = client.runtime.registry_storage().await?;
-    let _permit = store.stage_permit().await?;
     let rows = registry::receipts(client, &ids).await?;
     let mut ordered = suites.into_iter().zip(&rows).collect::<Vec<_>>();
     ordered.sort_unstable_by_key(|(_, row)| row.stage);
