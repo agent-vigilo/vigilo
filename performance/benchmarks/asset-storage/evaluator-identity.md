@@ -627,3 +627,193 @@ The timing runs exclude RSS probes.
 | Selector | 1 | Pinned | `e8fab159f7f1922ecd98c018a031d394472b08fd4c676d606055f73745c01e2f` |
 | Selector | 2 | Bare | `3ca9854ac83216928471ce2369b3e21d333aa61be1f27a34217865115483ed33` |
 | Selector | 2 | Pinned | `430b4687f00adbfb64e451428102d915b96a0b8a2b377b2f3d0dbb5d8cfe9d1e` |
+
+## Repeated publication and planning crossover
+
+The crossover checks how project assignment affects repeated publication
+and planning times.
+Four local CLI processes concurrently publish the same signed 0.2.0
+archive into an empty registry. In a separate pass, four processes create
+runs using the same bare reference four times per profile, against an
+eight-case dataset and a warm installation. Each publication pass verifies
+the exact stored release and its replay. Each planning pass verifies the
+plan, replay, execution and score attribution with the corresponding
+build's contract. The measurements exclude setup, cold staging, correctness
+queries and teardown.
+
+### Project assignments
+
+Two persistent local Compose projects each hosted the archived release
+builds from `6d7013f` and `cba0b0a2` in turn. Each build used its own
+migrated database template, runtime database and run IDs within the project.
+Each project kept the same PostgreSQL servers, broker, object store and
+health checks throughout the experiment. Each build used its own local
+HTTP forwarding process. Both builds used the same frozen packages,
+service images, dataset and profile apart from the loopback endpoint.
+
+Each of 16 rounds includes all four assignments. A is the baseline on
+project 1, B the current build on project 2, C the baseline on project 2
+and D the current build on project 1. Within each group of four rounds,
+shuffle the orders ABCD, BADC, CDAB and DCBA independently for the startup,
+publication and planning passes, in that sequence, using a single Python
+`random.Random(50176)` generator. Start with the startup control, then
+alternate whether publication or planning goes next. Each assignment
+appears in each position four times. Waves never overlap. The idle
+checks from the balanced comparison apply before services and before
+each four-assignment pass. A separate pilot and each build's preflight
+are excluded.
+
+The change compares the mean of both projects on the current build with
+the corresponding baseline mean. The 95% intervals use 10,000 paired
+bootstrap resamples of whole rounds, sampling four rounds with replacement
+within each assignment order (seed 50177). Times are in milliseconds.
+Each build contributes 32 waves and 128 client observations per operation.
+Intervals describe individual comparisons on the local host.
+
+| Operation | Mean wave | Change | 95% interval | Client p50 | Client p95 | Client p99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| startup | 4.28 → 4.52 | +5.50% | +2.76% to +8.10% | 3.39 → 3.59 | 4.34 → 4.31 | 4.63 → 4.61 |
+| publish | 413.46 → 428.25 | +3.58% | -6.61% to +14.38% | 384.53 → 432.43 | 598.11 → 568.15 | 603.52 → 572.08 |
+| plan | 553.59 → 567.12 | +2.45% | +0.50% to +4.42% | 539.30 → 548.75 | 586.27 → 615.65 | 625.89 → 645.21 |
+| retry | 149.34 → 150.45 | +0.74% | -2.63% to +3.68% | 139.65 → 140.33 | 159.16 → 164.65 | 171.05 → 171.91 |
+| plan-retry | 50.09 → 53.03 | +5.88% | +0.56% to +12.31% | 46.76 → 47.56 | 63.83 → 75.82 | 67.07 → 91.71 |
+| execute | 1638.25 → 1673.46 | +2.15% | -2.30% to +6.71% | 1567.75 → 1596.23 | 1899.91 → 1904.38 | 2300.56 → 2014.42 |
+
+### Effect of switching projects
+
+The first two comparisons hold the project fixed. The last two put the
+builds on different projects and then reverse the assignments. Positive
+changes indicate longer waves for the current build.
+
+| Operation | Project 1 | Project 2 | Baseline 1, current 2 | Baseline 2, current 1 |
+| --- | ---: | ---: | ---: | ---: |
+| publish | +10.29% | -2.60% | +5.89% | +1.44% |
+| plan | +2.28% | +2.61% | +2.82% | +2.07% |
+
+### Timing by component
+
+The startup control launches four concurrent `vigilo -q --version`
+commands. It includes process exit and checks for zero measured application
+SQL and storage requests. First authorization measures elapsed time from
+wave start to the earliest matching PostgreSQL connection authorization
+log entry, at millisecond resolution. That includes initial CLI work and
+connection setup. CLI CPU is the sum of user and system CPU across the
+four children from Linux `wait4`.
+
+PostgreSQL 16 recorded planning and execution with
+`pg_stat_statements.track_planning` and I/O timing enabled. SQL times
+sum statements marked top level across sessions. They can include waits
+and overlapping work, including deferred checks recorded during commit.
+Storage coverage is the union of the intervals from the forwarder's
+upstream connection attempt through receipt of the full object response.
+Overlapping requests count once. Time outside those intervals includes
+client work, database activity, scheduling and other waits. SQL, CPU and
+storage times overlap and cannot be added to obtain elapsed time.
+
+| Mean ms per wave | Publish baseline → current | Plan baseline → current |
+| --- | ---: | ---: |
+| Elapsed | 413.46 → 428.25 | 553.59 → 567.12 |
+| CLI CPU | 1664.70 → 1665.01 | 163.29 → 166.75 |
+| First DB authorization | 7.46 → 7.48 | 7.40 → 7.49 |
+| PostgreSQL planning | 20.91 → 24.71 | 119.26 → 125.69 |
+| PostgreSQL execution | 36.24 → 47.19 | 214.00 → 237.73 |
+| First storage request | 142.77 → 143.77 | 70.58 → 73.63 |
+| Storage coverage | 220.69 → 235.41 | 231.44 → 239.00 |
+| Outside storage intervals | 192.77 → 192.84 | 322.14 → 328.12 |
+| Last storage response to exit | 5.74 → 6.62 | 37.85 → 36.86 |
+
+### Findings
+
+**Planning.** The current build took 13.54 ms longer per four-client
+wave on average. The increase appeared on both projects and in 13 of 16
+paired rounds. The mean increase of 2.45% is smaller than the earlier
+5.56% estimate. The crossover uses a separate publication pass and
+additional PostgreSQL instrumentation, so the two estimates describe
+different experiments. Neither is a published performance gate.
+
+Both builds used 784 or 786 SQL calls and 88 object requests. Storage
+coverage increased by 7.56 ms on average, with a median paired difference
+of 1.72 ms. Time outside storage intervals increased by 5.98 ms. The
+startup control increased by 0.24 ms and the first database authorization
+arrived 0.09 ms later on average. These measurements give little evidence
+of a substantial startup delay.
+
+Cumulative SQL time increased by 30.17 ms across the four processes,
+with increases in 15 rounds. The largest change was execution of the
+[plan acceptance update](../../../vigilo/src/db/workflows/run_plan/queries.rs).
+The same four calls took 9.66 ms on the baseline and 31.71 ms on the
+current build in aggregate. Planning the four evaluator resolution
+queries took 6.52 ms and 12.09 ms respectively. Execution of the four
+staging inserts stayed close to 55 ms in both builds.
+
+**Publication.** The estimated increase of 14.79 ms changed direction
+between projects and the interval includes zero. Mean storage coverage
+increased by 14.72 ms, while the time outside storage intervals changed
+by 0.06 ms. The four processes consumed almost identical total CPU time.
+Each build made 42 storage requests. These timings show where the elapsed
+difference occurred. They cannot distinguish storage service time from
+concurrent client and database work.
+
+The current build used 34 SQL calls versus 33. The one extra deferred
+reference check averaged 0.076 ms of recorded SQL planning and execution
+per wave. The larger increases in cumulative SQL time came from the seven
+release lookups (+6.14 ms), four release inserts (+4.56 ms) and four
+publisher-key lock calls (+3.55 ms). The measurements give no performance
+reason to remove the reference check.
+
+**Replay.** Publication replay made eight SQL calls and zero object
+requests. Plan replay used 68 SQL calls and 12 reads on both builds.
+Plan replay averaged 2.95 ms longer, with a median paired difference
+of 0.84 ms. Cumulative SQL and storage coverage each increased by about
+0.25 ms. The experiment does not isolate the remaining replay difference.
+
+### First acceptance diagnostic
+
+A separate four-round crossover enabled PostgreSQL
+`track_functions=pl`. It used the same four assignments, with fresh
+projects and one occurrence of each order. Differences between function
+statistics before and after each wave cover eight waves per build for
+each operation. These diagnostic times are excluded from the primary
+timing comparison.
+
+| Mean per four-client planning wave | Baseline | Current |
+| --- | ---: | ---: |
+| Acceptance update execution | 9.02 ms | 30.54 ms |
+| Evaluator authorization calls | 0 | 8 |
+| Inclusive evaluator authorization time | 0 ms | 23.20 ms |
+| Inclusive compromise check time | 6.65 ms | 5.45 ms |
+
+The [first acceptance triggers](../../../vigilo/migrations/0067_fence_evaluator_acceptance.sql)
+check caller visibility and evaluator identity before and after the
+privileged locks. Each newly accepted run invoked the authorization
+function twice. Neither authorization nor compromise checks ran again
+on accepted plan replay. The current compromise check includes its
+signer lock helper. Function times are included in the enclosing
+statement and add across concurrent sessions. They identify the main
+source of the extra database work during acceptance, without assigning
+the entire elapsed planning difference to authorization.
+
+### Verification and limitations
+
+The primary comparison verified 384 measured waves and 8,192 evaluator
+results. The separate function diagnostic verified 96 waves and 2,048
+results. All current-build cold preflights staged a single Wasm digest.
+No measured wave restaged Wasm. The primary run averaged 10.0% host CPU
+busy time before service startup and 12.4% immediately before passes,
+with all admission samples below 20%. The host was monitored and shared.
+The startup control cannot isolate command-specific initialization.
+PostgreSQL statistics do not capture all network or connection costs.
+Storage intervals include the local forwarding and gateway path.
+
+Database cleanup, removal of project containers, volumes and networks,
+and sample verification passed. The pilot and diagnostic runs contributed
+no samples to the table below.
+
+### Crossover sample digests
+
+| Project | Build | Samples BLAKE3-256 |
+| --- | --- | --- |
+| 1 | Baseline | `f37de98514f069383b1a034a74829aade0e8ea308c6cfccd305e3bd4190b55dd` |
+| 2 | Current | `da9ffebc8132d84404bb753ecb9e093295dabda3790a0aec50bbd71732776de8` |
+| 2 | Baseline | `4515c20fc42e0989157dc83fa61ea541d052a0f8d69ba297cad7aaacd1b800f2` |
+| 1 | Current | `345748627e8b1f2e4d03b7a08cfca18df009d2128615ab2db925c0806d9faa6e` |
