@@ -32,7 +32,7 @@ const PUBLIC_KEYS: &[u8] =
 /// The consumer chooses the purpose before examining untrusted bytes.
 #[derive(Clone, Copy)]
 #[cfg_attr(
-    not(any(test, feature = "release-verifier")),
+    not(any(test, feature = "release-verifier", feature = "evaluator-oci-services")),
     expect(dead_code, reason = "pending directory source integration")
 )]
 pub(super) enum Purpose {

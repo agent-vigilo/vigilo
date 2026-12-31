@@ -156,6 +156,19 @@ publishes the retrieved archive locally and runs the Wasm. A separate test
 checks signed collection installation. The gateway simulates authorization,
 redirects and rate limits. Hosted permissions and TLS require separate checks.
 
+The OCI read tier runs independently with Docker, Python 3.10+, `b3sum`,
+OpenSSL with ML-DSA-87 and the cached registry image pinned in
+`scripts/testing/evaluator_oci_reads.py`.
+
+```bash
+cargo test --offline -p vigilo --locked --features evaluator-oci-services --test evaluator_oci_services -- --nocapture
+```
+
+It publishes fixtures to a disposable loopback registry, runs garbage
+collection and checks pinned reads against the offline mirror. Separate
+loopback origins exercise token scope, redirects, range validation and
+retry budgets. The fixture checks that Docker removes its container.
+
 ### Native service TLS qualification
 
 Run the evaluator release downloader and SDK credential bootstrap against

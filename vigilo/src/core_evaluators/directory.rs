@@ -261,6 +261,12 @@ impl Snapshot {
         Ok((raw[..32].try_into()?, raw[32..].try_into()?))
     }
 
+    pub(super) fn manifest_pin(&self, manifest: &[u8]) -> Result<String> {
+        oci::proof(manifest, &self.proof)?;
+        let raw = [oci::sha(manifest), *self.digest.as_bytes()].concat();
+        Ok(format!("v1.{}", URL_SAFE_NO_PAD.encode(raw)))
+    }
+
     /// A pin selects a historical snapshot without advancing the current head.
     pub fn check_pin(&self, pin: &str, manifest: &[u8]) -> Result<()> {
         let (address, root) = Self::selector(pin)?;
@@ -289,6 +295,10 @@ impl Snapshot {
         range.bounds(rows.len(), &rows[0].name, &rows[rows.len() - 1].name)?;
         ordered(&rows)?;
         Ok(rows)
+    }
+
+    pub(super) fn previous(&self) -> Option<&str> {
+        self.root.previous.as_deref()
     }
 
     pub fn head(&self) -> Head {

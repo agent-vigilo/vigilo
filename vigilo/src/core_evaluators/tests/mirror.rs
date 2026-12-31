@@ -291,7 +291,7 @@ fn current_and_predecessors_replay_across_rotation() -> Result<()> {
         let (m, p) = source.proof(DIRECTORY, &selector)?;
         let root = Snapshot::authenticate(&trust(), p)?;
         root.check_pin(v["directories"][name]["pin"].as_str().unwrap(), &m)?;
-        if let Some(prev) = read(&root.proof().manifest)["previous"].as_str() {
+        if let Some(prev) = root.previous() {
             selector = format!("root-{prev}");
         }
         chain.push(root);

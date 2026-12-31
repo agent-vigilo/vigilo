@@ -101,6 +101,12 @@ blob-storage-services = []
 agent-http-services = []
 evaluator-http-services = []
 bootstrap-tls-services = []
+evaluator-oci-services = []
+
+[[test]]
+name = "evaluator_oci_services"
+path = "tests/evaluator_oci_services.rs"
+required-features = ["evaluator-oci-services"]
 
 [[test]]
 name = "bootstrap_tls_services"

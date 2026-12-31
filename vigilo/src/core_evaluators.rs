@@ -51,10 +51,12 @@ mod directory;
 mod history;
 mod http;
 #[cfg_attr(
-    not(test),
+    not(any(test, feature = "evaluator-oci-services")),
     expect(dead_code, reason = "pending official discovery integration")
 )]
 mod offline;
+#[expect(dead_code, reason = "hosted registry configuration awaits activation")]
+mod online;
 #[cfg(feature = "release-verifier")]
 pub mod publisher;
 #[cfg_attr(
@@ -62,9 +64,11 @@ pub mod publisher;
     expect(dead_code, reason = "pending official proof integration")
 )]
 mod record;
+#[cfg(feature = "evaluator-oci-services")]
+pub mod rehearsal;
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "pending official discovery integration")
+    not(feature = "evaluator-oci-services"),
+    expect(dead_code, reason = "pending discovery and lazy case integration")
 )]
 mod source;
 pub(crate) use record::transfer::{

@@ -17,10 +17,10 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::{
     core_evaluators::{
-        offline::Offline,
         record::Pin,
         source::{
             Budget,
+            Reader,
             Repository,
             Source,
         },
@@ -50,11 +50,11 @@ fn write_mirror(path: &Path, mirror: Mirror) -> Result<()> {
     Ok(())
 }
 
-fn reader(path: &Path, pin: &str) -> Result<Offline> {
+fn reader(path: &Path, pin: &str) -> Result<Reader> {
     let mut limits = CompanionLimits::default();
     limits.transfer.concurrency = 1;
     limits.transfer.buffer_bytes = 37;
-    Offline::new(path.to_owned(), pin.to_owned(), limits, Default::default())
+    Reader::offline(path.to_owned(), pin.to_owned(), limits, Default::default())
 }
 
 fn current() -> String {

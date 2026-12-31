@@ -60,3 +60,6 @@ pub mod evaluator_http;
 #[cfg(feature = "release-verifier")]
 #[doc(hidden)]
 pub use core_evaluators::publisher;
+#[cfg(feature = "evaluator-oci-services")]
+#[doc(hidden)]
+pub use core_evaluators::rehearsal as oci_rehearsal;

@@ -1,7 +1,8 @@
 //! Bounded reads for signed official discovery and release evidence.
-//! Only typed repository and object identities become mirror paths. Locators
+//! One admitted worker owns a pinned mirror or a registry session. Locators
 //! select untrusted manifests. The pure verifiers bind their layers to the
-//! signed bytes. Large blobs remain private until length and both digests pass.
+//! signed bytes. Large blobs remain private until length and digest checks
+//! pass. A partial read requires its own independently authenticated pin.
 
 use std::{
     io::{
@@ -9,6 +10,8 @@ use std::{
         Seek,
         Write,
     },
+    path::PathBuf,
+    sync::Arc,
     time::{
         Duration,
         Instant,
@@ -24,6 +27,7 @@ use aws_lc_rs::digest::{
     Context as Sha256,
     SHA256,
 };
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -35,6 +39,11 @@ use super::{
         Snapshot,
     },
     offline::Root,
+    online::{
+        Object,
+        Registry,
+        Session,
+    },
     record::{
         Pin,
         VerifiedRecord,
@@ -53,6 +62,7 @@ use crate::{
         validate_identity,
     },
     evaluator_companions::CompanionLimits,
+    operations::datasets::AssetLimits,
 };
 
 const MANIFEST_BYTES: u64 = 1 << 20;
@@ -67,10 +77,10 @@ pub(super) struct Budget {
 }
 impl Budget {
     pub fn check(&self, cancel: &CancellationToken) -> Result<()> {
-        ensure!(!cancel.is_cancelled(), "offline evaluator read cancelled");
+        ensure!(!cancel.is_cancelled(), "evaluator source read cancelled");
         ensure!(
             Instant::now() < self.deadline,
-            "offline evaluator deadline exceeded"
+            "evaluator source deadline exceeded"
         );
         Ok(())
     }
@@ -88,28 +98,127 @@ impl Repository {
     }
 }
 
+#[derive(Clone)]
+enum Location {
+    Local(PathBuf, String),
+    Remote(Registry, Option<String>),
+}
+enum Backend {
+    Local(Root),
+    Remote(Session),
+}
+
+pub(super) struct Reader {
+    location: Location,
+    slots: Arc<Semaphore>,
+    limits: CompanionLimits,
+}
+
+impl Reader {
+    pub fn offline(
+        root: PathBuf,
+        pin: String,
+        limits: CompanionLimits,
+        assets: AssetLimits,
+    ) -> Result<Self> {
+        Snapshot::selector(&pin)?;
+        limits.validate(assets)?;
+        Ok(Self {
+            location: Location::Local(root, pin),
+            slots: Arc::new(Semaphore::new(limits.transfer.concurrency)),
+            limits,
+        })
+    }
+
+    pub fn online(
+        registry: Registry,
+        pin: Option<String>,
+        limits: CompanionLimits,
+        assets: AssetLimits,
+    ) -> Result<Self> {
+        if let Some(pin) = &pin {
+            Snapshot::selector(pin)?;
+        }
+        limits.validate(assets)?;
+        Ok(Self {
+            location: Location::Remote(registry, pin),
+            slots: Arc::new(Semaphore::new(limits.transfer.concurrency)),
+            limits,
+        })
+    }
+
+    /// The callback sees an authenticated snapshot and may request only
+    /// bounded objects. Neither the source nor a staged reader can escape.
+    pub async fn read<T: Send + 'static>(
+        &self,
+        trust: Arc<Trust>,
+        budget: Budget,
+        cancel: &CancellationToken,
+        work: impl FnOnce(&mut Source, Snapshot) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.read_with_pin(trust, budget, cancel, work)
+            .await
+            .map(|(_, value)| value)
+    }
+
+    /// Return the pin of the exact manifest observed during resolution, even
+    /// if the current tag changes before the caller continues its selection.
+    pub async fn read_with_pin<T: Send + 'static>(
+        &self,
+        trust: Arc<Trust>,
+        budget: Budget,
+        cancel: &CancellationToken,
+        work: impl FnOnce(&mut Source, Snapshot) -> Result<T> + Send + 'static,
+    ) -> Result<(String, T)> {
+        let token = cancel.child_token();
+        let _guard = token.clone().drop_guard();
+        let deadline = budget.deadline;
+        let task = async {
+            let slot = self.slots.clone().acquire_owned().await?;
+            let (location, limits) = (self.location.clone(), self.limits);
+            tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                budget.check(&token)?;
+                let (backend, pin) = match location {
+                    Location::Local(path, pin) => (
+                        Backend::Local(Root::open(&path).context("open evaluator source mirror")?),
+                        Some(pin),
+                    ),
+                    Location::Remote(registry, pin) => (Backend::Remote(registry.session()), pin),
+                };
+                let mut source = Source {
+                    backend,
+                    budget,
+                    limits,
+                    cancel: token,
+                };
+                let (snapshot, selected) = match pin {
+                    Some(pin) => (source.snapshot(&pin, &trust)?, pin),
+                    None => source.discover("current", &trust)?,
+                };
+                let result = work(&mut source, snapshot)?;
+                source.check()?;
+                Ok((selected, result))
+            })
+            .await?
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => anyhow::bail!("evaluator source read cancelled"),
+            _ = tokio::time::sleep_until(deadline.into()) => anyhow::bail!("evaluator source deadline exceeded"),
+            result = task => result,
+        }
+    }
+}
+
 pub(super) struct Source {
-    root: Root,
+    backend: Backend,
     budget: Budget,
     limits: CompanionLimits,
     cancel: CancellationToken,
 }
 
 impl Source {
-    pub fn new(
-        root: Root,
-        budget: Budget,
-        limits: CompanionLimits,
-        cancel: CancellationToken,
-    ) -> Self {
-        Self {
-            root,
-            budget,
-            limits,
-            cancel,
-        }
-    }
-
     pub fn check(&self) -> Result<()> {
         self.budget.check(&self.cancel)
     }
@@ -133,8 +242,10 @@ impl Source {
         exact: bool,
     ) -> Result<(cap_std::fs::File, u64)> {
         self.check()?;
-        let (file, len) = self
-            .root
+        let Backend::Local(root) = &self.backend else {
+            anyhow::bail!("local mirror unavailable")
+        };
+        let (file, len) = root
             .file(repo, kind, key)
             .with_context(|| format!("open mirror {repo}/{kind}/{key}"))?;
         ensure!(
@@ -158,6 +269,28 @@ impl Source {
         start: Instant,
     ) -> Result<Vec<u8>> {
         let key = hex(digest)?;
+        if let Backend::Remote(session) = &mut self.backend {
+            let object = if kind == "manifests" {
+                Object::Manifest {
+                    selector: digest,
+                    size,
+                }
+            } else {
+                Object::Blob {
+                    digest,
+                    size: size.context("missing blob size")?,
+                    span: None,
+                }
+            };
+            return session.fetch(
+                repo,
+                object,
+                &mut self.budget,
+                self.limits.transfer,
+                &self.cancel,
+                None,
+            );
+        }
         let (file, len) = self.open(
             repo,
             kind,
@@ -187,6 +320,19 @@ impl Source {
 
     fn locate(&mut self, repo: &str, tag: String) -> Result<Vec<u8>> {
         let start = self.begin()?;
+        if let Backend::Remote(session) = &mut self.backend {
+            return session.fetch(
+                repo,
+                Object::Manifest {
+                    selector: &tag,
+                    size: None,
+                },
+                &mut self.budget,
+                self.limits.transfer,
+                &self.cancel,
+                None,
+            );
+        }
         let (file, len) = self.open(repo, "locators", &tag, 71, true)?;
         let mut locator = Vec::with_capacity(71);
         self.copy(file, &mut locator, len, start)?;
@@ -213,7 +359,31 @@ impl Source {
         })
     }
 
-    pub fn snapshot(&mut self, pin: &str, trust: &Trust) -> Result<Snapshot> {
+    fn discover(&mut self, tag: &str, trust: &Trust) -> Result<(Snapshot, String)> {
+        ensure!(
+            matches!(self.backend, Backend::Remote(_)),
+            "discovery requires online source"
+        );
+        let m = self.locate(DIRECTORY, tag.to_owned())?;
+        let proof = self.proof(DIRECTORY, &m, MANIFEST_BYTES)?;
+        let snapshot = Snapshot::authenticate(trust, proof)?;
+        let pin = snapshot.manifest_pin(&m)?;
+        Ok((snapshot, pin))
+    }
+
+    /// Follow one authenticated link. The caller verifies the complete bounded
+    /// chain with directory::evaluate before advancing a checkpoint.
+    pub fn predecessor(&mut self, snapshot: &Snapshot, trust: &Trust) -> Result<Snapshot> {
+        let expected = snapshot.previous().context("no previous generation")?;
+        let (prior, _) = self.discover(&format!("root-{expected}"), trust)?;
+        ensure!(
+            blake3::hash(&prior.proof().manifest).to_hex().as_str() == expected,
+            "predecessor digest differs"
+        );
+        Ok(prior)
+    }
+
+    fn snapshot(&mut self, pin: &str, trust: &Trust) -> Result<Snapshot> {
         let (digest, _) = Snapshot::selector(pin)?;
         let start = self.begin()?;
         let m = self.metadata(
@@ -261,7 +431,7 @@ impl Source {
         consume: impl FnOnce(&mut dyn Read) -> Result<T>,
     ) -> Result<T> {
         pin.validate(max_bytes)?;
-        self.staged(repo, payload.archive_layer(), pin, consume)
+        self.staged(repo, payload.archive_layer(), pin, None, consume)
     }
 
     /// Fetch only one authenticated member. Group and offset are relative to
@@ -288,7 +458,27 @@ impl Source {
         pin.validate(cap)?;
         let m = self.locate(&repo.0, format!("group-{}", blake3::hash(&page)))?;
         let layer = oci::member(&m, &pins, offset)?;
-        self.staged(repo, &layer, pin, consume)
+        self.staged(repo, &layer, pin, None, consume)
+    }
+
+    /// Only complete independently pinned subobjects may use a range.
+    pub fn range<T>(
+        &mut self,
+        repo: &Repository,
+        layer: &Layer,
+        offset: u64,
+        pin: &Pin,
+        consume: impl FnOnce(&mut dyn Read) -> Result<T>,
+    ) -> Result<T> {
+        pin.validate(self.limits.volume_bytes)?;
+        ensure!(
+            matches!(self.backend, Backend::Remote(_))
+                && offset
+                    .checked_add(pin.bytes)
+                    .is_some_and(|end| end <= layer.size),
+            "invalid online range"
+        );
+        self.staged(repo, layer, pin, Some(offset), consume)
     }
 
     fn staged<T>(
@@ -296,24 +486,42 @@ impl Source {
         repo: &Repository,
         layer: &Layer,
         pin: &Pin,
+        offset: Option<u64>,
         consume: impl FnOnce(&mut dyn Read) -> Result<T>,
     ) -> Result<T> {
         let start = self.begin()?;
         ensure!(
-            layer.size == pin.bytes
-                && layer.size
+            (offset.is_some() || layer.size == pin.bytes)
+                && pin.bytes
                     <= self.limits.transfer.disk_bytes / self.limits.transfer.concurrency as u64,
             "invalid mirror scratch size"
         );
-        let (file, len) = self.open(&repo.0, "blobs", hex(&layer.digest)?, layer.size, true)?;
         let mut scratch = tempfile::tempfile()?;
-        let (sha, b3) = self
-            .copy(file, &mut scratch, len, start)
-            .with_context(|| format!("stage mirror blob {}", layer.digest))?;
-        ensure!(
-            sha == layer.digest && b3.to_hex().as_str() == pin.blake3,
-            "mirror blob digest differs"
-        );
+        if let Backend::Remote(session) = &mut self.backend {
+            let object = Object::Blob {
+                digest: &layer.digest,
+                size: layer.size,
+                span: offset.map(|start| (start, pin.bytes)),
+            };
+            session.fetch(
+                &repo.0,
+                object,
+                &mut self.budget,
+                self.limits.transfer,
+                &self.cancel,
+                Some((&mut scratch, pin)),
+            )?;
+        } else {
+            let (file, len) = self.open(&repo.0, "blobs", hex(&layer.digest)?, layer.size, true)?;
+
+            let (sha, b3) = self
+                .copy(file, &mut scratch, len, start)
+                .with_context(|| format!("stage mirror blob {}", layer.digest))?;
+            ensure!(
+                sha == layer.digest && b3.to_hex().as_str() == pin.blake3,
+                "mirror blob digest differs"
+            );
+        }
         scratch.rewind()?;
         self.check()?;
         consume(&mut Staged {

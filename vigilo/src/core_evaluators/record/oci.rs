@@ -17,7 +17,7 @@ use super::super::{
     valid_hash,
 };
 
-const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
+pub(in crate::core_evaluators) const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const EMPTY: &str = "application/vnd.oci.empty.v1+json";
 
 #[derive(Deserialize)]
