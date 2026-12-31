@@ -465,3 +465,165 @@ The sample digests below identify the locally archived JSON Lines files.
 | memory | current | `cf18231539d1e078dcca9e669e8f282d5aa8164318babe3d982fc90736056180` |
 | offline | current | `6ce9713d5fd17cd76a9f9267b27cbef1f300c585f8d029feba13afe14b069d41` |
 | offline-memory | current | `2caac170fd2cc6936670592d31352b919844fa6c81595d6292155faf69a7964f` |
+
+## Balanced local timing comparison
+
+Two separate comparisons used the same archived Linux executables,
+signed packages, service images, empty database templates and dataset
+as the matched comparison. All 1,344 measured waves passed the campaign
+checks, including 24,576 successful evaluator results. The reporter
+reproduced all eight summaries. Database and project cleanup checks passed.
+An initial attempt to require 15 quiet seconds with the services already
+running timed out before preflight. Both projects were removed. No samples
+from that attempt entered either comparison.
+
+The build comparison used bare references on `6d7013f` and `cba0b0a2`.
+The selector comparison used bare references and explicit
+publication IDs on `cba0b0a2`. Each side had an isolated Compose project.
+The four runs alternated comparisons, starting with the build comparison.
+Each run started fresh, verified both shapes in preflight and excluded
+preflight from timing.
+
+For each run, start with the four combinations of which side goes first
+and which shape goes first. Enumerate the control before the variant and
+repeated before distinct within each side. Use a Python `random.Random`
+instance seeded with 50170 through 50173 in run order. Shuffle a fresh
+copy of the four combinations three times in succession to schedule
+12 pairs. Both sides use the same shape order within a pair. Each complete
+comparison therefore has 24 pairs, six per combination and 96 client
+observations per row on each side.
+
+Before starting services, require 15 consecutive one-second samples below
+20% host CPU busy time. Require three such samples immediately before
+each pair. Keep services running between pairs. Container health checks
+can cause brief spikes even when no clients are active. Busy time is
+one minus the idle fraction of the first eight aggregate Linux
+`/proc/stat` counters. The laptop remained available for other work.
+The checks establish low load at entry. Other activity could still affect
+measurements. The active column summarizes block averages, including
+benchmark activity.
+
+| Comparison | Pre-start mean | Before pairs mean / max | Active block mean / max |
+| --- | ---: | ---: | ---: |
+| Build | 10.6% | 10.5% / 19.9% | 39.7% / 51.3% |
+| Selector | 6.2% | 7.1% / 18.1% | 36.0% / 50.1% |
+
+Positive changes mean longer four-client wave times. Intervals use
+10,000 paired bootstrap resamples of the ratio of mean durations,
+resampling six whole pairs with replacement within each order combination
+(seed 63079, 2.5th and 97.5th percentiles). The last column shows the
+two 12-pair estimates separately. Intervals describe individual rows,
+with no adjustment for multiple comparisons. The published workload
+gates do not apply to these comparisons.
+
+### Bare references across builds
+
+The baseline appears first and the current build second.
+
+| Operation | Versions | CLI/s | p50 ms | p95 ms | p99 ms | Wave change | 95% interval | First / second run |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| publish | repeated | 8.99 → 8.14 | 401.48 → 480.54 | 661.81 → 634.85 | 694.1 → 689.79 | +10.54% | -1.32% to +22.84% | +11.11% / +9.86% |
+| publish | distinct | 9.71 → 9.6 | 399.34 → 409.14 | 611.89 → 491.01 | 626.61 → 519.8 | +1.19% | -7.73% to +10.53% | -1.03% / +3.67% |
+| retry | repeated | 27.1 → 26.31 | 135.84 → 143.72 | 176.82 → 174.98 | 251.29 → 182.81 | +3.01% | -3.26% to +8.69% | +1.06% / +5.31% |
+| retry | distinct | 27.39 → 26.85 | 138.03 → 141.15 | 168.2 → 164.72 | 183.13 → 189.47 | +2.01% | -1.68% to +5.82% | -0.06% / +4.36% |
+| second publish | repeated | 13.34 → 12.82 | 292.06 → 295.32 | 324.21 → 369.67 | 471.45 → 415.28 | +4.04% | -2.28% to +9.79% | -0.14% / +8.80% |
+| second publish | distinct | 12.23 → 12.52 | 313.85 → 315.16 | 383.68 → 361.84 | 462.99 → 443.97 | -2.33% | -6.75% to +2.33% | -6.39% / +2.17% |
+| second retry | repeated | 27.25 → 26.37 | 139.1 → 140.33 | 163.4 → 178.2 | 185.4 → 192.16 | +3.36% | -1.46% to +8.74% | +7.19% / -0.86% |
+| second retry | distinct | 27.76 → 27.37 | 138.03 → 140.03 | 158.35 → 166.21 | 179.81 → 179.03 | +1.44% | -2.08% to +5.05% | +0.52% / +2.46% |
+| plan | repeated | 7.53 → 7.13 | 523.66 → 538.91 | 600.2 → 691.92 | 615.64 → 731.94 | +5.56% | +1.80% to +9.53% | +6.77% / +4.28% |
+| plan | distinct | 7.37 → 7.42 | 535.32 → 537.27 | 594.79 → 594.49 | 622.7 → 601.12 | -0.76% | -2.98% to +1.37% | -0.57% / -0.96% |
+| plan retry | repeated | 82.51 → 81.06 | 46.11 → 47.24 | 60.58 → 64.4 | 86.98 → 73.42 | +1.79% | -5.69% to +9.38% | +1.74% / +1.84% |
+| plan retry | distinct | 82.42 → 82.48 | 47.08 → 46.73 | 58.93 → 56.04 | 63.08 → 65.27 | -0.07% | -4.89% to +4.84% | -4.66% / +5.42% |
+| execute | repeated | 2.58 → 2.52 | 1559.25 → 1587.95 | 1725.78 → 1875.49 | 1939.94 → 1918.91 | +2.29% | -1.63% to +6.20% | +3.08% / +1.40% |
+| execute | distinct | 2.06 → 2.09 | 1883.08 → 1893.23 | 2248.27 → 2278.14 | 2320.59 → 2400.3 | -1.64% | -5.91% to +2.75% | +0.10% / -3.56% |
+
+The earlier 15.98% increase for distinct planning did not recur. Repeated
+planning took 531.38 ms on the baseline and 560.94 ms on the current build
+per wave on average. It was slower in 18 of 24 pairs and in the aggregate
+for all six groups of four independently balanced pairs. The 5.56% increase
+deserves a focused check. The interval includes the 5% calibration target.
+Both builds issued 784 SQL calls and 88 object requests per repeated
+planning wave. Counts alone cannot establish where the additional time went.
+
+Repeated publication also took longer on average, with an interval spanning
+zero. The first measured statement traces still show one deferred reference
+check per new release. The older build encountered cold staging conflicts
+in both shapes during both preflights. The current build staged each
+digest once in every preflight. No measured wave staged Wasm.
+
+### Explicit publication IDs on the same build
+
+Bare references appear first and pinned references second. Append
+`@v1:<64 lowercase hexadecimal digits>` to each of the four references
+using the independently verified ID for that version. The repeated
+profile uses the same pin four times. The distinct profile uses four
+different pins. The runner checks the original signed references and
+publication IDs in the resulting dependencies, execution manifests
+and persisted scores. The signed publication commands run before
+planning and receive no selector. They provide a control for timing variability.
+
+| Operation | Versions | CLI/s | p50 ms | p95 ms | p99 ms | Wave change | 95% interval | First / second run |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| plan | repeated | 7.75 → 7.83 | 491.06 → 491.38 | 588.56 → 563.63 | 608.64 → 583.52 | -1.06% | -2.57% to +0.54% | -0.90% / -1.23% |
+| plan | distinct | 7.65 → 7.67 | 511.8 → 494.15 | 574.47 → 580.39 | 607.72 → 618.41 | -0.32% | -2.45% to +1.87% | +0.82% / -1.60% |
+| plan retry | repeated | 89.8 → 87.34 | 40.75 → 41.16 | 54.02 → 59.13 | 57.99 → 62.55 | +2.82% | -1.63% to +7.34% | +7.33% / -2.56% |
+| plan retry | distinct | 89.29 → 86.03 | 41.87 → 44.98 | 50.73 → 61.97 | 72.76 → 83.44 | +3.79% | -5.65% to +13.26% | +9.65% / -2.70% |
+| execute | repeated | 2.7 → 2.71 | 1360.86 → 1376.86 | 1996.37 → 1727.03 | 2254.11 → 1762.76 | -0.56% | -5.15% to +3.34% | -2.99% / +2.47% |
+| execute | distinct | 2.22 → 2.25 | 1680.81 → 1629.38 | 2150.29 → 2170.32 | 2585.84 → 2322.48 | -1.35% | -5.37% to +2.90% | -3.30% / +1.02% |
+
+All six selector intervals include zero. In both shapes, planning and
+execution estimates are within 1.4% of the bare-reference measurements.
+Replay estimates changed direction between runs. Each pin adds 68 bytes,
+including the separator, so each four-binding profile adds 272 bytes.
+Across four clients, object traffic grew by 3,264 body bytes during
+planning and 1,088 during replay or execution. Object request counts
+were unchanged. First-block traces showed four batched release lookups
+during planning and four batched HTTP policy reads during execution
+on each side of the selector comparison for each shape.
+
+Identical fresh publication commands on the same binary took 9.58% less
+time for repeated versions and 9.76% less for distinct versions on the
+project assigned to pinned profiles. The corresponding intervals were
+−18.19% to −0.49% and −18.76% to −0.31%. The selector cannot explain the
+difference in these commands. Alternating the order balanced when each
+project ran, but each side stayed on its own project for an entire run.
+A follow-up can swap builds between projects and time planning separately
+from publication to distinguish implementation costs from local service
+variation. These results do not justify changing the identity checks.
+
+### Resource checks
+
+Counts are per four-client wave. Variable counts show the mean and range.
+The timing runs exclude RSS probes.
+
+| Comparison | Operation | Versions | SQL | Requests | Body bytes |
+| --- | --- | --- | ---: | ---: | ---: |
+| Build | publish | repeated | 33 → 34 | 42 | 1885287 → 1886727 |
+| Build | publish | distinct | 36 → 40 | 48 | 1889778 → 1891218 |
+| Build | retry | repeated | 8 | 0 | 0 |
+| Build | retry | distinct | 8 | 0 | 0 |
+| Build | plan | repeated | 784 | 88 | 156620 → 158804 |
+| Build | plan | distinct | 784 | 88 | 197804 → 203120 |
+| Build | plan retry | repeated | 68 | 12 | 33376 → 34104 |
+| Build | plan retry | distinct | 68 | 12 | 47104 → 48876 |
+| Build | execute | repeated | 392 | 40 | 744560 → 745288 |
+| Build | execute | distinct | 392 | 52 | 2728588 → 2730360 |
+| Selector | plan | repeated | 784 | 88 | 158804 → 162068 |
+| Selector | plan | distinct | 784.08 (784–786) → 784.17 (784–786) | 88 | 203120 → 206384 |
+| Selector | plan retry | repeated | 68 | 12 | 34104 → 35192 |
+| Selector | plan retry | distinct | 68 | 12 | 48876 → 49964 |
+| Selector | execute | repeated | 392.12 (392–395) → 392.21 (392–395) | 40 | 745288 → 746376 |
+| Selector | execute | distinct | 392.25 (392–395) → 392.29 (392–395) | 52 | 2730360 → 2731448 |
+
+### Balanced sample digests
+
+| Comparison | Run | Side | Samples BLAKE3-256 |
+| --- | ---: | --- | --- |
+| Build | 1 | Baseline | `739b7db157d551490788ca70dccb5c30b9aa3942e20d12d538ea5c8f969bf640` |
+| Build | 1 | Current | `9aecd344d256a71dd1b340afa0afcc976e00e7642ff7a4a800ccb6839bf2e39b` |
+| Build | 2 | Baseline | `07c871fa530d4e793b4968ad66a83d6d01e5fa5cb8b14f9b328a792025ac0dd5` |
+| Build | 2 | Current | `bdc7b1a15f442e1acac420924d7dddeea3043187ec341c3f80d3a1ee9bf006fa` |
+| Selector | 1 | Bare | `242d97b623d6799f0b45f17580d703a9f7cca88f25e185f45eb6c6df64b03edd` |
+| Selector | 1 | Pinned | `e8fab159f7f1922ecd98c018a031d394472b08fd4c676d606055f73745c01e2f` |
+| Selector | 2 | Bare | `3ca9854ac83216928471ce2369b3e21d333aa61be1f27a34217865115483ed33` |
+| Selector | 2 | Pinned | `430b4687f00adbfb64e451428102d915b96a0b8a2b377b2f3d0dbb5d8cfe9d1e` |
