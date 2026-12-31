@@ -57,21 +57,25 @@ impl Address {
 }
 
 fn matches_digest(expected: &str, bytes: &[u8]) -> bool {
+    expected == digest_text(&sha(bytes))
+}
+
+pub(in crate::core_evaluators) fn digest_text(bytes: &[u8; 32]) -> String {
     use std::fmt::Write as _;
     let mut actual = String::with_capacity(71);
     actual.push_str("sha256:");
-    for byte in sha(bytes) {
+    for byte in bytes {
         write!(actual, "{byte:02x}").expect("string write");
     }
-    actual == expected
+    actual
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Layer {
+pub(in crate::core_evaluators) struct Layer {
     media_type: String,
-    digest: String,
-    size: u64,
+    pub(in crate::core_evaluators) digest: String,
+    pub(in crate::core_evaluators) size: u64,
 }
 impl Layer {
     fn validate(&self, media: &str, size: u64) -> Result<()> {
@@ -93,15 +97,14 @@ impl Layer {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Manifest {
+struct Manifest<const N: usize> {
     schema_version: u8,
     media_type: String,
     config: Layer,
-    // One archive and up to 161 descriptor pages.
-    #[serde(deserialize_with = "crate::core_evaluators::record::bounded::<_,_,162>")]
+    #[serde(deserialize_with = "crate::core_evaluators::record::bounded::<_,_,N>")]
     layers: Vec<Layer>,
 }
-impl Manifest {
+impl<const N: usize> Manifest<N> {
     fn parse(b: &[u8], count: usize) -> Result<Self> {
         ensure!(b.len() <= 1 << 20, "oversized OCI manifest");
         let m: Self = serde_json::from_slice(b)?;
@@ -115,9 +118,51 @@ impl Manifest {
 }
 
 pub(in crate::core_evaluators) fn proof(bytes: &[u8], p: &SignedOfficialManifest) -> Result<()> {
-    let m = Manifest::parse(bytes, 2)?;
+    let m = Manifest::<2>::parse(bytes, 2)?;
     m.layers[0].verify("application/json", &p.manifest)?;
     m.layers[1].verify("application/jose+json", &p.signature)
+}
+
+/// Validate both descriptors before reading either untrusted proof layer.
+pub(in crate::core_evaluators) fn proof_layers(
+    bytes: &[u8],
+    body_limit: u64,
+) -> Result<[Layer; 2]> {
+    let m = Manifest::<2>::parse(bytes, 2)?;
+    let [body, signature] = m
+        .layers
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid proof layer count"))?;
+    body.validate("application/json", body.size)?;
+    signature.validate("application/jose+json", signature.size)?;
+    ensure!(
+        (1..=body_limit).contains(&body.size)
+            && (1..=super::super::MAX_SIGNATURE_BYTES).contains(&signature.size),
+        "official proof exceeds limits"
+    );
+    Ok([body, signature])
+}
+
+pub(in crate::core_evaluators) fn directory_page(bytes: &[u8], size: u64) -> Result<Layer> {
+    let mut m = Manifest::<1>::parse(bytes, 1)?;
+    let page = m.layers.pop().unwrap();
+    page.validate("application/json", size)?;
+    Ok(page)
+}
+
+/// A group locator has no authority. Reconcile the entire descriptor sequence
+/// with the signed page before using any member's transport digest.
+pub(in crate::core_evaluators) fn member(
+    bytes: &[u8],
+    pins: &[super::Pin],
+    index: usize,
+) -> Result<Layer> {
+    ensure!(index < pins.len(), "unknown group member");
+    let mut m = Manifest::<256>::parse(bytes, pins.len())?;
+    for (layer, pin) in m.layers.iter().zip(pins) {
+        layer.validate("application/octet-stream", pin.bytes)?;
+    }
+    Ok(m.layers.swap_remove(index))
 }
 
 /// Bound to the signed payload manifest. Metadata verification does not
@@ -130,20 +175,25 @@ impl Payload {
         archive: u64,
         pages: impl ExactSizeIterator<Item = u64>,
     ) -> Result<Self> {
-        let m = Manifest::parse(bytes, 1 + pages.len())?;
+        let m = Manifest::<162>::parse(bytes, 1 + pages.len())?;
         m.layers[0].validate("application/gzip", archive)?;
         for (layer, size) in m.layers[1..].iter().zip(pages) {
             layer.validate("application/json", size)?;
         }
         Ok(Self(m.layers))
     }
+    pub(in crate::core_evaluators) fn archive_layer(&self) -> &Layer {
+        &self.0[0]
+    }
+    pub(in crate::core_evaluators) fn descriptor(&self, index: usize) -> Result<&Layer> {
+        self.0[1..]
+            .get(index)
+            .ok_or_else(|| anyhow::anyhow!("missing OCI layer"))
+    }
     pub fn archive(&self, bytes: &[u8]) -> Result<()> {
         self.0[0].verify("application/gzip", bytes)
     }
     pub(super) fn page(&self, i: usize, bytes: &[u8]) -> Result<()> {
-        self.0[1..]
-            .get(i)
-            .ok_or_else(|| anyhow::anyhow!("missing OCI layer"))?
-            .verify("application/json", bytes)
+        self.descriptor(i)?.verify("application/json", bytes)
     }
 }

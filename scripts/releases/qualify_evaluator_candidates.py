@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import core_evaluators as release
 import evaluator_candidates as candidates
+import mirror_fixture
 from verifier_fixture import FIXTURES, build_verifier, package_fixture
 
 SAMPLE = "vigilo/sample:1.0.0"
@@ -75,6 +76,19 @@ class CandidateTests(unittest.TestCase):
         _, history = self.store.history(self.store.head())
         for ref, name in [(NATIVE, "sentiment-basic-en"), (SAMPLE, "sample")]:
             self.assertEqual(history[ref], json.loads(fixture(name + ".json"))["versions"][0])
+
+        mirror = mirror_fixture.mirror(self.store, self.inputs[NATIVE].archive)
+        self.assertEqual(mirror, json.loads(fixture("mirror.json")))
+
+    def test_repository_names_preserve_exact_identity(self):
+        names = ["Sample", "sample", "SAMPLE", "a_b", "a-b", "A" * 4083]
+        paths = {mirror_fixture.repository(name) for name in names}
+        self.assertEqual(len(paths), len(names))
+        for path in paths:
+            self.assertRegex(path, r"^evaluator-[a-f0-9]{64}$")
+        for bad in ("", "a/b", ".", "..", "å"):
+            with self.assertRaises(ValueError):
+                mirror_fixture.repository(bad)
 
     def test_retry_after_interruption_and_rotation(self):
         self.initial_head()

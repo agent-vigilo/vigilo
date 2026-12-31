@@ -14,6 +14,8 @@ use sha2::{
     Sha256,
 };
 
+#[path = "mirror.rs"]
+mod mirror;
 #[path = "verification.rs"]
 mod verification;
 use super::*;

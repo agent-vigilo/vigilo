@@ -50,6 +50,11 @@ pub(crate) use companions::{
 mod directory;
 mod history;
 mod http;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "pending official discovery integration")
+)]
+mod offline;
 #[cfg(feature = "release-verifier")]
 pub mod publisher;
 #[cfg_attr(
@@ -57,6 +62,11 @@ pub mod publisher;
     expect(dead_code, reason = "pending official proof integration")
 )]
 mod record;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "pending official discovery integration")
+)]
+mod source;
 pub(crate) use record::transfer::{
     OfficialMember,
     OriginalProof,

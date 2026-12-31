@@ -44,7 +44,7 @@ use crate::{
     },
 };
 
-const PAGE_BYTES: u64 = 4 << 20;
+pub(super) const PAGE_BYTES: u64 = 4 << 20;
 const WIDTH: usize = 200;
 
 fn stable(v: &str) -> Result<Version> {
@@ -251,20 +251,23 @@ impl Snapshot {
         })
     }
 
-    /// A pin selects a historical snapshot without advancing the current head.
-    pub fn check_pin(&self, pin: &str, manifest: &[u8]) -> Result<()> {
-        ensure!(
-            pin.len() == 89 && manifest.len() <= 1 << 20,
-            "invalid snapshot selector or manifest length"
-        );
+    pub(super) fn selector(pin: &str) -> Result<([u8; 32], [u8; 32])> {
+        ensure!(pin.len() == 89, "invalid snapshot selector length");
         let raw = URL_SAFE_NO_PAD.decode(
             pin.strip_prefix("v1.")
                 .context("unknown snapshot selector")?,
         )?;
+        ensure!(raw.len() == 64, "invalid snapshot selector");
+        Ok((raw[..32].try_into()?, raw[32..].try_into()?))
+    }
+
+    /// A pin selects a historical snapshot without advancing the current head.
+    pub fn check_pin(&self, pin: &str, manifest: &[u8]) -> Result<()> {
+        let (address, root) = Self::selector(pin)?;
         ensure!(
-            raw.len() == 64
-                && &raw[32..] == self.digest.as_bytes()
-                && raw[..32] == oci::sha(manifest),
+            manifest.len() <= 1 << 20
+                && root == *self.digest.as_bytes()
+                && address == oci::sha(manifest),
             "snapshot selector differs"
         );
         oci::proof(manifest, &self.proof)
