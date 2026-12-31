@@ -183,3 +183,7 @@ fn identifies_the_matching_official_signer_during_rotation() {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "tests/distribution.rs"]
+mod distribution;

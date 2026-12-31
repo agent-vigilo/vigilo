@@ -1,0 +1,12 @@
+[
+  {"head":null,"mode":"current","chain":["genesis"],"result":"establish","after":"genesis"},
+  {"head":"genesis","mode":"current","chain":["current"],"result":"advance","after":"current"},
+  {"head":"current","mode":"current","chain":["current"],"result":"replay","after":"current"},
+  {"head":"current","mode":"current","chain":["genesis"],"result":"rollback","after":"current"},
+  {"head":"current","mode":"pinned","chain":["genesis"],"result":"historical","after":"current"},
+  {"head":"current","mode":"current","chain":["fork"],"result":"fork","after":"current"},
+  {"head":"fork","mode":"current","chain":["third"],"result":"disconnected","after":"fork"},
+  {"head":"genesis","mode":"current","chain":["third"],"result":"gap","after":"genesis"},
+  {"head":"genesis","mode":"current","chain":["current","third"],"result":"advance","after":"third"},
+  {"head":"genesis","mode":"current","chain":["fork","third"],"result":"disconnected","after":"genesis"}
+]

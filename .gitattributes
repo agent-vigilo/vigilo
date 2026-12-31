@@ -6,3 +6,5 @@
 # Publication IDs commit to the raw WIT digest. Keep the golden corpus byte-exact.
 /vigilo/wit/evaluator/**/*.wit -text
 /vigilo/fixtures/examples/evaluator-publication-id/vectors.json -text
+# Preserve signed bodies, detached proofs and their exact descriptor lengths.
+/vigilo/fixtures/examples/evaluator-distribution/* -text
