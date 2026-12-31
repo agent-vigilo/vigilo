@@ -1,6 +1,5 @@
-"""Local publisher admission tests. No external processes, keys or release writes."""
+"""Local publisher admission tests. No signing keys or release writes."""
 import gzip
-import io
 import json
 from pathlib import Path
 import tarfile
@@ -9,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import core_evaluators as publisher
+from verifier_fixture import package_fixture
 
 
 def package(name, version, digest):
@@ -173,24 +173,11 @@ class PreparedMetadataTests(unittest.TestCase):
     def test_catalog_cannot_override_the_archived_artifact_digest(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            entry = package("sample", "1.0.0", "a")
+            entry, data = package_fixture()
             archive = root / entry["asset"]
+            archive.write_bytes(data)
             wasm = b"\x00asm\x0d\x00\x01\x00"
-            manifest = ('format="vigilo/evaluator-package/v2"\n'
-                        '[package]\nname="sample"\nversion="1.0.0"\n'
-                        '[artifact]\npath="evaluator.wasm"\n'
-                        f'blake3="{entry["artifact_blake3"]}"\n[wit]\n').encode()
-            with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
-                for name, data in [("Vigilo.toml", manifest), ("evaluator.wasm", wasm)]:
-                    member = tarfile.TarInfo(name)
-                    member.size = len(data)
-                    tar.addfile(member, io.BytesIO(data))
-            entry["size_bytes"] = archive.stat().st_size
-            # Model the hash oracle by exact input bytes, independent of catalog edits.
-            identities = {archive.read_bytes(): entry["archive_blake3"], wasm: entry["artifact_blake3"]}
-            with patch.object(publisher, "blake3_digest", side_effect=lambda p: identities[p.read_bytes()]), patch.object(
-                publisher, "trusted_wit", return_value={}
-            ):
+            with patch.object(publisher, "trusted_wit", return_value=entry["wit"]):
                 def admit(directory, metadata):
                     output = root / directory
                     output.mkdir()
@@ -208,20 +195,17 @@ class PreparedMetadataTests(unittest.TestCase):
                     renamed.write_bytes(archive.read_bytes())
                     admit("renamed", dict(entry, name="other", asset=renamed.name))
 
-                # Recompute the outer pin for each mutation. Admission still has
-                # to check the embedded identity, bytes and member boundaries.
+                # Reject each specific inner defect before comparing the outer pin.
                 original = gzip.decompress(archive.read_bytes())
                 with tarfile.open(archive, "r:gz") as tar:
-                    end = tar.getmember("evaluator.wasm").offset_data + tarfile.BLOCKSIZE
+                    end = tar.getmember("README.md").offset_data + tarfile.BLOCKSIZE
                 altered = wasm[:-1] + b"\x01"
-                identities[altered] = "d" * 64
                 for name, raw, error in [
-                    ("component", original.replace(wasm, altered, 1), "component digest"),
+                    ("component", original.replace(wasm, altered, 1), "artifact hash mismatch"),
                     ("shadow", original[:end] + original, "trailer"),
                 ]:
                     with self.subTest(name=name):
                         archive.write_bytes(gzip.compress(raw))
-                        identities[archive.read_bytes()] = "e" * 64
                         with self.assertRaisesRegex(ValueError, error):
                             admit(name, dict(entry, archive_blake3="e" * 64, size_bytes=archive.stat().st_size))
 

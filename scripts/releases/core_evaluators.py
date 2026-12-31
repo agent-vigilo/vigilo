@@ -45,7 +45,7 @@ def collection_key(value):
     return datetime.datetime.strptime(match[1], "%Y.%m.%d").date(), int(match[2])
 
 
-def describe(path, package):
+def describe(path, package, *, verified_digest=None):
     """Index the exact archive using the packager's verified description."""
     size = path.stat().st_size
     if size <= 0:
@@ -54,7 +54,7 @@ def describe(path, package):
     if path.name != asset:
         raise ValueError("archive filename disagrees with manifest")
     return dict(name=package["name"], version=package["version"], asset=asset,
-                size_bytes=size, archive_blake3=blake3_digest(path),
+                size_bytes=size, archive_blake3=verified_digest or blake3_digest(path),
                 artifact_blake3=package["artifact_blake3"], wit=package["wit"])
 
 
@@ -120,8 +120,8 @@ def verify_catalog_signature(body, document, public_keys):
     return False
 
 
-def sign_catalog(body, private_key, public_keys):
-    """Sign exact catalog bytes and check the signature against shipped trust."""
+def sign_bytes(body, private_key, protected):
+    """Create a detached signature. Callers must authenticate it for their specific purpose."""
     with tempfile.TemporaryDirectory(prefix="vigilo-evaluator-signing-") as directory:
         scratch = Path(directory)
         private = scratch / "private.pem"
@@ -129,12 +129,18 @@ def sign_catalog(body, private_key, public_keys):
             file.write(private_key.encode())
         message = scratch / "input"
         signature = scratch / "signature"
-        message.write_bytes(PROTECTED_HEADER + b"." + base64url(body))
+        message.write_bytes(protected + b"." + base64url(body))
         command("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(private),
                 "-in", str(message), "-out", str(signature))
         raw = signature.read_bytes()
     if len(raw) != ML_DSA_87_SIGNATURE_BYTES:
         raise ValueError("official evaluator signature must use ML-DSA-87")
+    return raw
+
+
+def sign_catalog(body, private_key, public_keys):
+    """Sign exact catalog bytes and check the signature against shipped trust."""
+    raw = sign_bytes(body, private_key, PROTECTED_HEADER)
     document = json.dumps({"protected": PROTECTED_HEADER.decode(), "signature": base64url(raw).decode()}) + "\n"
     if not verify_catalog_signature(body, document.encode(), public_keys):
         raise ValueError("signing key is not trusted by the shipped evaluator verifier")
@@ -325,6 +331,30 @@ def prepare_cases(archive, verified, index):
     return dict(objects=objects, index=pages)
 
 
+def replay_cases(archive, package, cases, volumes):
+    """Recreate only validated paths and compare the independently regenerated index byte for byte."""
+    with tempfile.TemporaryDirectory(dir=archive.parent) as directory:
+        root = Path(directory)
+        local = root / "package.tar.gz"
+        local.hardlink_to(archive)
+        sidecar = root / "package.tar.gz.cases"
+        (sidecar / "volumes").mkdir(parents=True)
+        for name, pin in zip(["inventory.jsonl", *volumes], cases["objects"], strict=True):
+            (sidecar / name).hardlink_to(archive.parent / asset_name(pin))
+        index = root / "index"
+        verified = verify_release("replay", local, index)
+        if (verified["publication_id"] != package["publication_id"]
+                or verified["archive_blake3"] != package["archive_blake3"]
+                or verified["cases"] != package["cases"]):
+            raise ValueError("replayed package differs")
+        with index.open("rb") as stream:
+            for pin in cases["index"]:
+                if stream.read(pin["bytes"]) != (archive.parent / asset_name(pin)).read_bytes():
+                    raise ValueError("regenerated case index differs")
+            if stream.read(1):
+                raise ValueError("incomplete regenerated case index")
+
+
 def admit_cases(source, output, entry, summary):
     """Recompute the exact asset set in the isolated signer without executing build output."""
     if summary is None and "cases" not in entry:
@@ -359,7 +389,7 @@ def admit_cases(source, output, entry, summary):
             raise ValueError("conflicting case asset length")
     # The archive pins every byte of the paged inventory. Derive volume order
     # from those bytes so omitted, reordered and injected objects fail closed.
-    volumes = []
+    volumes, names = [], []
     with (output / asset_name(objects[0])).open("rb") as stream:
         root = stream.readline(1024 * 1024 + 1)
         if not root.endswith(b"\n") or len(root) > 1024 * 1024:
@@ -376,11 +406,15 @@ def admit_cases(source, output, entry, summary):
             if page["table"] == "volumes":
                 for v in json.loads(raw):
                     volumes.append(dict(blake3=v["blake3"], bytes=v["bytes"]))
+                    suffix = {"jsonl": ".tar.gz", "media": ".tar"}.get(v.get("kind"))
+                    if suffix is None:
+                        raise ValueError("unknown companion volume kind")
+                    names.append(f'volumes/{v["blake3"]}{suffix}')
                     if len(volumes) >= len(objects):
                         raise ValueError("unexpected companion volume")
         if stream.read(1) or volumes != objects[1:]:
             raise ValueError("incomplete or reordered companion volumes")
-
+    return names
 
 
 def build(root, output, binary):
@@ -441,6 +475,19 @@ def read_member(stream, name, maximum, output):
     return member.size
 
 
+def verify_release(*args):
+    """Only use the separately built tool in the trusted checkout, with no signing environment."""
+    root = Path(__file__).resolve().parents[2]
+    binary = root / "target/debug/examples" / ("release_verifier.exe" if os.name == "nt" else "release_verifier")
+    if not binary.is_file() or binary.is_symlink():
+        raise ValueError("missing trusted release verifier")
+    result = subprocess.run([binary, *args], capture_output=True, timeout=900, stdin=subprocess.DEVNULL,
+                            env={k: os.environ[k] for k in ("SystemRoot", "TEMP", "TMP") if k in os.environ})
+    if result.returncode:
+        raise ValueError("release verification failed: " + result.stderr[:1024].decode(errors="replace"))
+    return json.loads(result.stdout, object_pairs_hook=unique_fields)
+
+
 def archive_summary(archive, wit):
     """Derive signer metadata from the exact archive without running build output."""
     with gzip.open(archive, "rb") as stream:
@@ -450,14 +497,8 @@ def archive_summary(archive, wit):
         if (manifest.get("format") != "vigilo/evaluator-package/v2" or manifest.get("wit") != wit
                 or manifest.get("artifact", {}).get("path") != "evaluator.wasm"):
             raise ValueError("unexpected evaluator manifest format, WIT or component path")
-        with tempfile.TemporaryDirectory() as directory:
-            component = Path(directory) / "evaluator.wasm"
-            with component.open("wb") as output:
-                if not read_member(stream, "evaluator.wasm", 64 * 1024 * 1024, output):
-                    raise ValueError("empty evaluator component")
-            digest = blake3_digest(component)
-        if manifest["artifact"]["blake3"] != digest:
-            raise ValueError("evaluator component digest disagrees with manifest")
+        if not read_member(stream, "evaluator.wasm", 64 * 1024 * 1024, None):
+            raise ValueError("empty evaluator component")
 
         # The package writer emits documentation in sorted order after Wasm.
         # Check the complete framing so no later member can shadow either input.
@@ -472,9 +513,12 @@ def archive_summary(archive, wit):
         if not 1024 <= len(tail) <= 1024 + 128 * 1024 or any(tail):
             raise ValueError("unexpected evaluator archive trailer")
 
-    package = manifest["package"]
-    return dict(name=package["name"], version=package["version"], artifact_blake3=digest,
-                wit=wit), manifest.get("cases")
+    package = verify_release("inspect", archive)
+    if not re.fullmatch("v1:[a-f0-9]{64}", package.get("publication_id", "")):
+        raise ValueError("invalid verified publication ID")
+    if package["wit"] != wit or "README.md" not in package["files"]:
+        raise ValueError("unexpected WIT or missing README.md")
+    return package, package.get("cases")
 
 
 def copy_prepared(source, output):
@@ -503,12 +547,16 @@ def copy_prepared(source, output):
             package, cases = archive_summary(target, wit)
         except (gzip.BadGzipFile, EOFError, tarfile.HeaderError) as error:
             raise ValueError("prepared evaluator archive changed before signing") from error
-        verified = describe(target, package)
+        if package["archive_bytes"] != entry["size_bytes"] or package["archive_blake3"] != entry["archive_blake3"]:
+            raise ValueError("prepared evaluator archive changed before signing")
+        verified = describe(target, package, verified_digest=package["archive_blake3"])
         if "cases" in entry:
             verified["cases"] = entry["cases"]
         if verified != entry:
             raise ValueError("prepared evaluator archive changed before signing")
-        admit_cases(source, output, verified, cases)
+        names = admit_cases(source, output, verified, cases)
+        if cases:
+            replay_cases(target, package, verified["cases"], names)
         result.append(verified)
     return result
 

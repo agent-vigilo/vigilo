@@ -30,7 +30,7 @@ use super::{
     Error,
     EvaluatorClient,
     EvaluatorId,
-    OriginalCatalog,
+    OriginalProof,
     PublicationEvidence,
     TransferVerification,
     VerifiedTransferEntry,
@@ -86,7 +86,7 @@ impl EvaluatorClient {
             expected_digest,
             scope,
             cancel,
-            move |proof, digest, signer| client.original_catalog(proof, digest, signer),
+            move |proof, digest, signer| client.original_proof(proof, digest, signer),
         ));
         let timeout = Duration::from_secs(self.runtime.options.companions.transfer.staging_seconds);
         tokio::select! { biased;
@@ -108,7 +108,7 @@ impl EvaluatorClient {
         expected_digest: &str,
         scope: Scope<'_>,
         cancel: &CancellationToken,
-        authenticate: impl Fn(SignedOfficialManifest, &str, &str) -> Result<OriginalCatalog>
+        authenticate: impl Fn(SignedOfficialManifest, &str, &str) -> Result<OriginalProof>
         + Send
         + 'static,
     ) -> Result<Vec<VerifiedTransferEntry>> {

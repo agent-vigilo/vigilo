@@ -53,8 +53,8 @@ use crate::{
     core_evaluators::{
         MAX_CATALOG,
         MAX_SIGNATURE_BYTES,
-        OfficialAssets,
-        OriginalCatalog,
+        OfficialMember,
+        OriginalProof,
     },
     dataset_ingestion::sources::Opener,
     evaluator_companions::{
@@ -114,19 +114,19 @@ pub fn verify_transfer(
         expected_digest,
         options,
         cancel,
-        OriginalCatalog::authenticate,
+        OriginalProof::authenticate,
     )
 }
 
 pub(super) type Keys = HashMap<(String, String), Vec<u8>>;
-type Authenticate<'a> = dyn Fn(SignedOfficialManifest, &str, &str) -> Result<OriginalCatalog> + 'a;
+type Authenticate<'a> = dyn Fn(SignedOfficialManifest, &str, &str) -> Result<OriginalProof> + 'a;
 
 pub(crate) fn verify_with(
     root: &Path,
     expected_digest: &str,
     options: &TransferVerification<'_>,
     cancel: &CancellationToken,
-    authenticate: impl Fn(SignedOfficialManifest, &str, &str) -> Result<OriginalCatalog>,
+    authenticate: impl Fn(SignedOfficialManifest, &str, &str) -> Result<OriginalProof>,
 ) -> Result<Vec<VerifiedTransferEntry>> {
     let opened = open(root, expected_digest, options, cancel, None)?;
     let mut keys = Keys::new();
@@ -211,7 +211,7 @@ impl Opened {
         self,
         options: &TransferVerification<'_>,
         keys: &Keys,
-        authenticate: impl Fn(SignedOfficialManifest, &str, &str) -> Result<OriginalCatalog>,
+        authenticate: impl Fn(SignedOfficialManifest, &str, &str) -> Result<OriginalProof>,
         mut prepare: impl FnMut(evaluator_package::PackageInput) -> Result<()>,
     ) -> Result<Vec<VerifiedTransferEntry>> {
         let Self {
@@ -261,11 +261,11 @@ impl Opened {
     }
 }
 
-fn original_catalog(
+fn original_proof(
     dir: &Directory,
     entry: &Entry,
     authenticate: &Authenticate<'_>,
-) -> Result<Option<OriginalCatalog>> {
+) -> Result<Option<OriginalProof>> {
     if let PublicationEvidence::Official {
         manifest_digest,
         signer_id,
@@ -288,20 +288,24 @@ fn original_catalog(
 /// Both preflight and publication bind the exact package and companion
 /// presence to the original signer, independently of the active catalog.
 fn official_assets(
-    original: Option<&OriginalCatalog>,
+    original: Option<&OriginalProof>,
     entry: &Entry,
     package: &VerifiedPackage,
-) -> Result<Option<OfficialAssets>> {
+) -> Result<Option<OfficialMember>> {
     let Some(original) = original else {
         return Ok(None);
     };
-    let (_, assets) = original.verify_member(
+    let claims = original.member(
         &entry.evaluator_ref,
         entry.archive_bytes,
         &entry.archive_blake3,
         &package.summary.artifact_blake3,
         &package.input.abi,
     )?;
+    let assets = claims
+        .map(|member| member.verify(package))
+        .transpose()?
+        .flatten();
     ensure!(
         assets.is_some() == entry.cases.is_some(),
         "official suite presence mismatch"
@@ -328,7 +332,7 @@ fn verify_entry(
             && id.version() == package.input.version,
         "archive content or publication identity mismatch"
     );
-    let original = original_catalog(dir, &entry, authenticate)?;
+    let original = original_proof(dir, &entry, authenticate)?;
     let official = official_assets(original.as_ref(), &entry, &package)?;
     let collection_count = match (&entry.cases, &package.summary.cases) {
         (None, None) => 0,
@@ -352,7 +356,7 @@ fn verify_cases(
     dir: &Directory,
     package: &VerifiedPackage,
     options: &TransferVerification<'_>,
-    official: Option<OfficialAssets>,
+    official: Option<OfficialMember>,
 ) -> Result<()> {
     let summary = package
         .summary
@@ -428,8 +432,8 @@ impl Opened {
                 .as_ref()
                 .map(|_| case_source(&dir))
                 .transpose()?;
-            let official = original_catalog(&dir, entry, &|proof, digest, signer| {
-                authority.original_catalog(proof, digest, signer)
+            let official = original_proof(&dir, entry, &|proof, digest, signer| {
+                authority.original_proof(proof, digest, signer)
             })?;
             Ok((file, cases, official))
         })
@@ -461,7 +465,7 @@ impl Opened {
             })
         })
         .await??;
-        let signed = official.as_ref().map(|o| o.signed.clone());
+        let signed = official.as_ref().map(|o| o.signed().clone());
         let source = self.clone();
         let prepared = client
             .prepare_receipt(receipt, false, cancel, move |package| {

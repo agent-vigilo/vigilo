@@ -14,10 +14,15 @@ use sha2::{
     Sha256,
 };
 
+#[path = "verification.rs"]
+mod verification;
 use super::*;
 use crate::core_evaluators::{
     OriginalCatalog,
+    OriginalProof,
     SignedOfficialManifest,
+    directory::Snapshot,
+    record::VerifiedRecord,
 };
 
 fn file(name: &str) -> Vec<u8> {
@@ -68,13 +73,16 @@ fn sha(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
-fn descriptor(layers: &[(&[u8], &str)]) -> Value {
+fn manifest(layers: &[(&[u8], &str)]) -> Vec<u8> {
     let layer = |b: &[u8], typ: &str| json!({"size":b.len(),"digest":sha(b),"mediaType":typ});
     let layers: Vec<_> = layers.iter().map(|(b, t)| layer(b, t)).collect();
-    let bytes = canonical(
+    canonical(
         json!({"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",
         "config":layer(b"{}","application/vnd.oci.empty.v1+json"),"layers":layers}),
-    );
+    )
+}
+fn descriptor(layers: &[(&[u8], &str)]) -> Value {
+    let bytes = manifest(layers);
     json!({"bytes":bytes.len(),"digest":sha(&bytes)})
 }
 
@@ -212,6 +220,24 @@ fn portable_package_reconstructs_both_descriptor_groups_without_oci() -> Result<
             (&pages[1], "application/json")
         ])
     );
+    let release = VerifiedRecord::authenticate(&trust(), proof("record"))?;
+    let mut bytes = manifest(&[
+        (&archive, "application/gzip"),
+        (&pages[0], "application/json"),
+        (&pages[1], "application/json"),
+    ]);
+    let payload = release.payload(&bytes)?;
+    payload.archive(&archive)?;
+    assert!(payload.archive(&archive[1..]).is_err());
+    for (i, page) in pages.iter().enumerate() {
+        assert_eq!(
+            release.verify_group(&payload, i, page)?.len(),
+            read(page)["members"].as_array().unwrap().len()
+        );
+        assert!(release.verify_group(&payload, i, &pages[1 - i]).is_err());
+    }
+    bytes.push(b' ');
+    assert!(release.payload(&bytes).is_err());
     Ok(())
 }
 
@@ -274,21 +300,136 @@ fn historical_archive_preserves_original_signer_and_exact_bytes() -> Result<()> 
 fn native_release_is_directly_authenticatable_after_rotation() -> Result<()> {
     let p = proof("record");
     let trust = trust();
-    let signer = trust.verify(&p.manifest, &p.signature)?;
-    assert_eq!(signer.to_string(), vectors()["keys"][0]["signer_id"]);
-    let digest = blake3::hash(&p.manifest).to_string();
-    let original = OriginalCatalog::from_trust(&trust, p, &digest, &signer.to_string())?;
+    let record = VerifiedRecord::authenticate(&trust, p)?;
+    assert_eq!(
+        record.signer().to_string(),
+        vectors()["keys"][0]["signer_id"]
+    );
+    let original = proof("record");
+    assert_eq!(record.proof().manifest, original.manifest);
+    assert_eq!(record.proof().signature, original.signature);
     let archive = STANDARD.decode(vectors()["files"]["package.tar.gz"].as_str().unwrap())?;
-    original
-        .signed
-        .verify_archive("vigilo/sentiment-basic-en:0.2.0", blake3::hash(&archive))
+    let package = crate::evaluator_package::decode(archive.as_slice(), Default::default())?;
+    record.verify_package(&package, archive.len() as u64, blake3::hash(&archive))?;
+    assert!(
+        record
+            .verify_package(&package, archive.len() as u64, blake3::hash(&archive[1..]))
+            .is_err()
+    );
+    Ok(())
 }
 
 #[test]
 fn directory_authenticates_independently_of_original_release() -> Result<()> {
-    let p = proof("current");
-    let signer = trust().verify(&p.manifest, &p.signature)?;
-    assert_eq!(signer.to_string(), vectors()["keys"][1]["signer_id"]);
+    let snapshot = Snapshot::authenticate(&trust(), proof("current"))?;
+    assert_eq!(
+        snapshot.signer().to_string(),
+        vectors()["keys"][1]["signer_id"]
+    );
+    assert!(Snapshot::authenticate(&trust(), proof("record")).is_err());
+    assert!(VerifiedRecord::authenticate(&trust(), proof("current")).is_err());
+    Ok(())
+}
+
+/// Build independent signed-release fixtures from the portable writer's
+/// verified output. No production descriptor encoder participates.
+pub(in crate::core_evaluators) fn suite_record(
+    path: &std::path::Path,
+    entry: &crate::core_evaluators::Entry,
+    package: &crate::evaluator_package::PackageSummary,
+) -> Result<Value> {
+    let archive = fs::read(path)?;
+    let decoded = crate::evaluator_package::decode(archive.as_slice(), Default::default())?;
+    let pins = serde_json::to_value(entry.cases.as_ref().unwrap())?;
+    let mut groups = vec![];
+    let mut pages = vec![];
+    for kind in ["objects", "index"] {
+        let members = pins[kind].as_array().unwrap();
+        let page = canonical(
+            json!({"format":"vigilo/evaluator-descriptors/v1","kind":kind,"first":0,"members":members}),
+        );
+        groups.push(json!({"kind":kind,"first":0,"count":members.len(),"page":pin(&page)}));
+        pages.push(page);
+    }
+    let payload = descriptor(&[
+        (&archive, "application/gzip"),
+        (&pages[0], "application/json"),
+        (&pages[1], "application/json"),
+    ]);
+    Ok(
+        json!({"format":"vigilo/evaluator-record/v1","evaluator_ref":format!("vigilo/{}:{}",entry.name,entry.version),
+    "publication_id":package.publication_id,"source_commit":"a".repeat(40),"wit":package.wit,
+    "archive":pin(&archive),"artifact":pin(&decoded.input.wasm),"payload":payload,"documentation":"README.md","license":"evaluators/LICENSE",
+    "cases":{"summary":package.cases,"groups":groups}}),
+    )
+}
+
+#[test]
+fn signed_record_replay_rejects_substituted_claims_and_descriptor_pages() -> Result<()> {
+    use crate::{
+        core_evaluators::tests::{
+            official_suite,
+            write_official_transfer,
+        },
+        operations::evaluators::verify_with,
+    };
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("transfer");
+    let (catalog, package) = official_suite(temp.path(), &root, b"\0asm\x0d\0\x01\0".to_vec())?;
+    let valid = suite_record(
+        &root.join("000/package.tar.gz"),
+        &catalog.evaluators[0],
+        &package,
+    )?;
+    let (trust, sign) = fixture_for(Purpose::Record);
+    let check = |record: Value| -> Result<()> {
+        let body = canonical(record);
+        let signature = sign(&body);
+        let signer = trust
+            .verify_for(Purpose::Record, &body, &signature)?
+            .to_string();
+        let digest =
+            write_official_transfer(&root, &catalog, &package, &body, &signature, &signer)?;
+        verify_with(
+            &root,
+            &digest,
+            &Default::default(),
+            &Default::default(),
+            |p, h, k| OriginalProof::from_trust(&trust, p, h, k),
+        )?;
+        Ok(())
+    };
+    check(valid.clone())?;
+    for (pointer, value, reason) in [
+        (
+            "/publication_id",
+            json!(format!("v1:{}", "0".repeat(64))),
+            "verified package differs",
+        ),
+        ("/artifact/bytes", json!(9), "verified package differs"),
+        (
+            "/archive/blake3",
+            json!("0".repeat(64)),
+            "record archive differs",
+        ),
+        (
+            "/cases/groups/0/page/blake3",
+            json!("0".repeat(64)),
+            "content pin differs",
+        ),
+        (
+            "/cases/groups/1/page/blake3",
+            json!("0".repeat(64)),
+            "content pin differs",
+        ),
+    ] {
+        let mut altered = valid.clone();
+        *altered.pointer_mut(pointer).unwrap() = value;
+        let err = check(altered).unwrap_err();
+        assert!(format!("{err:#}").contains(reason), "{pointer}: {err:#}");
+    }
+    fs::write(root.join("000/directory.json"), file("current.json"))?;
+    assert!(check(valid).is_err());
     Ok(())
 }
 
@@ -320,7 +461,7 @@ fn native_offline_transfer_replays_without_a_directory_or_extra_files() -> Resul
             &blake3::hash(&bytes).to_string(),
             &Default::default(),
             &tokio_util::sync::CancellationToken::new(),
-            |p, h, k| OriginalCatalog::from_trust(&trust, p, h, k),
+            |p, h, k| OriginalProof::from_trust(&trust, p, h, k),
         )
     };
     let result = check()?;
@@ -340,7 +481,7 @@ fn proof_limits_apply_before_parsing_and_directory_cannot_authorize_a_package() 
     let trust = trust();
     let original = |p: SignedOfficialManifest| {
         let digest = blake3::hash(&p.manifest).to_string();
-        OriginalCatalog::from_trust(
+        OriginalProof::from_trust(
             &trust,
             p,
             &digest,
@@ -365,7 +506,7 @@ fn proof_limits_apply_before_parsing_and_directory_cannot_authorize_a_package() 
     let p = proof("current");
     let digest = blake3::hash(&p.manifest).to_string();
     assert!(
-        OriginalCatalog::from_trust(
+        OriginalProof::from_trust(
             &trust,
             p,
             &digest,
@@ -446,4 +587,56 @@ fn spilled_names_preserve_order_range_and_exact_page_commitment() {
     let mut reordered = page;
     reordered["names"].as_array_mut().unwrap().reverse();
     assert_ne!(pin(&canonical(reordered)), descriptor["page"]);
+}
+
+#[test]
+fn native_scorer_only_replay_requires_original_authority_and_no_sidecar() -> Result<()> {
+    use crate::operations::evaluators::verify_with;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let dir = root.join("000");
+    fs::create_dir(&dir)?;
+    let archive = STANDARD.decode(vectors()["historical_archive"].as_str().unwrap())?;
+    fs::write(dir.join("package.tar.gz"), &archive)?;
+    let package = crate::evaluator_package::decode(archive.as_slice(), Default::default())?;
+    let body = canonical(
+        json!({"format":"vigilo/evaluator-record/v1","evaluator_ref":"vigilo/sample:1.0.0",
+        "publication_id":package.summary.publication_id,"source_commit":"a".repeat(40),"wit":package.summary.wit,
+        "archive":pin(&archive),"artifact":pin(&package.input.wasm),"payload":descriptor(&[(&archive,"application/gzip")]),
+        "documentation":"README.md","license":"evaluators/LICENSE"}),
+    );
+    let (old, sign) = fixture_for(Purpose::Record);
+    let (new, replace) = fixture_for(Purpose::Record);
+    let trust = new.with_rotation(&old);
+    let signature = sign(&body);
+    let signer = trust
+        .verify_for(Purpose::Record, &body, &signature)?
+        .to_string();
+    let inventory = canonical(
+        json!({"format":"vigilo/evaluator-transfer/v1","publications":[{
+            "evaluator_ref":"vigilo/sample:1.0.0","publication_id":package.summary.publication_id,"cases":null,
+            "archive_bytes":archive.len(),"archive_blake3":pin(&archive)["blake3"],
+            "publication_evidence":{"kind":"official","signer_id":signer,"manifest_digest":pin(&body)["blake3"],"archive_blake3":pin(&archive)["blake3"]}
+        }]}),
+    );
+    fs::write(root.join("inventory.json"), &inventory)?;
+    fs::write(dir.join("manifest.json"), &body)?;
+    let path = dir.join("manifest.jws");
+    let check = || {
+        verify_with(
+            root,
+            &blake3::hash(&inventory).to_string(),
+            &Default::default(),
+            &Default::default(),
+            |p, h, k| OriginalProof::from_trust(&trust, p, h, k),
+        )
+    };
+    fs::write(&path, &signature)?;
+    assert_eq!(check()?[0].collection_count, 0);
+    fs::write(&path, replace(&body))?;
+    assert!(format!("{:#}", check().unwrap_err()).contains("attribution differs"));
+    fs::write(&path, &signature)?;
+    fs::create_dir(dir.join("package.tar.gz.cases"))?;
+    assert!(check().is_err());
+    Ok(())
 }

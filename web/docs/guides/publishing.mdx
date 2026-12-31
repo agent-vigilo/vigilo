@@ -245,9 +245,10 @@ aliases for the same publication. Explicit sources add no scoring bindings.
 Any selected release with cases requires `--include-cases`. This exports the
 complete suite, including private expected assets, under `package.tar.gz.cases/`.
 Export never selects a subset or follows dataset references. Official suites imported into registry storage use their retained revisions.
-For official suites without local storage, supply the original inventory and volume files in
+For catalog releases without local case storage, supply the original inventory and volume files in
 [`official_case_directory`](/docs/configuration/system-toml#official-case-files).
-Export verifies the regenerated case index against the original signed catalog
+Suites signed by individual version records require retained registry case storage.
+Export verifies the regenerated case index against the original release proof
 and never downloads missing files. Restore missing or damaged files and retry.
 
 The destination must be new. Each numbered directory contains the exact
@@ -294,7 +295,11 @@ lowercase inventory digest, `TransferVerification` options and a cancellation
 token. For publisher releases, supply up to 256 trusted namespace and ML-DSA-87
 public key PEM pairs. During rotation, include each original key you still
 trust. A shared key needs a separate entry for each namespace. Official releases
-require the original signed manifest and a bundled trusted signer.
+require the original signed version record or collection catalog and a bundled
+trusted signer. A signed directory cannot authorize a release. For version
+records, Vigilo matches the publication ID and archive separately and rebuilds
+the signed descriptor pages from the case files and regenerated index. Leave
+directory snapshots, descriptor pages and index files out of the transfer.
 
 Verification reads one archive at a time and may use temporary disk to replay
 complete case suites. Package, companion and asset limits apply to each release.

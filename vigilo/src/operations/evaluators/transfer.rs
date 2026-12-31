@@ -50,31 +50,34 @@ use crate::{
         case_storage::identity::canonical_json,
         evaluator_abi::ResolvedEvaluator,
     },
-    core_evaluators::OriginalCatalog,
+    core_evaluators::{
+        OfficialMember,
+        OriginalProof,
+    },
     evaluator_package,
 };
 
 // Test keys are confined to one client. Production always authenticates
 // retained proofs against the bundled trust roots.
 #[cfg(test)]
-pub(super) type TestCatalog = std::sync::Arc<
-    dyn Fn(super::SignedOfficialManifest, &str, &str) -> anyhow::Result<OriginalCatalog>
+pub(super) type TestProof = std::sync::Arc<
+    dyn Fn(super::SignedOfficialManifest, &str, &str) -> anyhow::Result<OriginalProof>
         + Send
         + Sync,
 >;
 
 impl EvaluatorClient {
-    fn original_catalog(
+    fn original_proof(
         &self,
         proof: super::SignedOfficialManifest,
         digest: &str,
         signer: &str,
-    ) -> anyhow::Result<OriginalCatalog> {
+    ) -> anyhow::Result<OriginalProof> {
         #[cfg(test)]
-        if let Some(authenticate) = &self.test_catalog {
+        if let Some(authenticate) = &self.test_proof {
             return authenticate(proof, digest, signer);
         }
-        OriginalCatalog::authenticate(proof, digest, signer)
+        OriginalProof::authenticate(proof, digest, signer)
     }
 }
 
@@ -278,23 +281,20 @@ impl EvaluatorClient {
                 .collect::<Vec<_>>();
             let proofs = registry::proofs(self, &representatives).await?;
             for (((digest, signer), indexes), proof) in batch.iter().zip(proofs) {
-                let original = self.original_catalog(proof, digest, signer)?;
+                let original = self.original_proof(proof, digest, signer)?;
                 for &index in indexes {
                     let dep = &selected[index];
                     let archive = &rows[index].archive;
-                    let (proof, assets) = original.verify_member(
+                    let proof = original.signed().proof().1;
+                    let claims = original.member(
                         &dep.evaluator_ref,
                         archive.bytes,
                         &archive.blake3,
                         &dep.content_hash,
                         &dep.abi,
                     )?;
-                    ensure!(
-                        assets.is_some() == rows[index].cases.is_some(),
-                        "official companion attribution differs"
-                    );
-                    if let Some(assets) = assets {
-                        official.insert(index, assets);
+                    if let Some(claims) = claims {
+                        official.insert(index, claims);
                     }
                     let root = dir.path().join(format!("{index:03}"));
                     tokio::fs::write(root.join("manifest.json"), &proof.manifest).await?;
@@ -308,8 +308,10 @@ impl EvaluatorClient {
         for i in order {
             let (row, dep) = (&rows[i], &selected[i]);
             let path = dir.path().join(format!("{i:03}")).join(ARCHIVE);
-            if let Some(suite) = Box::pin(self.export_archive(store, row, dep, &path)).await? {
-                Box::pin(suite.export(self, row, &path, official.remove(&i), &mut pages)).await?;
+            if let Some((suite, assets)) =
+                Box::pin(self.export_archive(store, row, dep, &path, official.remove(&i))).await?
+            {
+                Box::pin(suite.export(self, row, &path, assets, &mut pages)).await?;
             }
         }
         pages.finish(self).await?;
@@ -325,7 +327,8 @@ impl EvaluatorClient {
         row: &Receipt,
         dep: &ResolvedEvaluator,
         path: &Path,
-    ) -> anyhow::Result<Option<companions::Suite>> {
+        claims: Option<OfficialMember>,
+    ) -> anyhow::Result<Option<(companions::Suite, Option<OfficialMember>)>> {
         let mut file = companions::copy_object(
             store,
             &row.archive,
@@ -337,18 +340,23 @@ impl EvaluatorClient {
         .await;
         let permit = self.runtime.prepare.clone().acquire_owned().await?;
         let limits = self.runtime.options.package_limits;
-        let (name, version, abi, summary, files) =
+        let (name, version, abi, summary, files, assets) =
             tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
                 use std::io::Seek;
                 let _permit = permit;
                 file.rewind()?;
                 let package = evaluator_package::decode(file, limits)?;
+                let assets = claims
+                    .map(|member| member.verify(&package))
+                    .transpose()?
+                    .flatten();
                 Ok((
                     package.input.name,
                     package.input.version,
                     package.input.abi,
                     package.summary,
                     package.files,
+                    assets,
                 ))
             })
             .await
@@ -363,8 +371,14 @@ impl EvaluatorClient {
                 && summary.cases.is_some() == row.cases.is_some(),
             "archive does not match the selected evaluator"
         );
+        if matches!(row.evidence.0, PublicationEvidence::Official { .. }) {
+            ensure!(
+                assets.is_some() == row.cases.is_some(),
+                "official companion attribution differs"
+            );
+        }
         Ok(summary
             .cases
-            .map(|summary| companions::Suite { summary, files }))
+            .map(|summary| (companions::Suite { summary, files }, assets)))
     }
 }

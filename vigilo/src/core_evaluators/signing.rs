@@ -1,4 +1,4 @@
-//! Verifies detached JWS signatures on exact official setup manifest bytes.
+//! Verifies purpose-bound detached JWS signatures on exact official bytes.
 //! Trust comes from a bounded list of bundled ML-DSA-87 public keys.
 
 use anyhow::{
@@ -29,6 +29,28 @@ pub(super) const CONTENT_TYPE: &str = "vigilo-evaluator-catalog-v3+json";
 const PUBLIC_KEYS: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/vigilo-evaluators-signer.pem"));
 
+/// The consumer chooses the purpose before examining untrusted bytes.
+#[derive(Clone, Copy)]
+#[cfg_attr(
+    not(any(test, feature = "release-verifier")),
+    expect(dead_code, reason = "pending directory source integration")
+)]
+pub(super) enum Purpose {
+    Catalog,
+    Record,
+    Directory,
+}
+
+impl Purpose {
+    fn content_type(self) -> &'static str {
+        match self {
+            Self::Catalog => CONTENT_TYPE,
+            Self::Record => "vigilo-evaluator-record-v1+json",
+            Self::Directory => "vigilo-evaluator-directory-v1+json",
+        }
+    }
+}
+
 pub(super) struct Trust(Vec<SubjectPublicKeyInfoDer<'static>>);
 
 #[derive(Deserialize)]
@@ -55,7 +77,7 @@ impl Trust {
         Self::from_pem(PUBLIC_KEYS)
     }
 
-    fn from_pem(bytes: &[u8]) -> anyhow::Result<Self> {
+    pub(super) fn from_pem(bytes: &[u8]) -> anyhow::Result<Self> {
         ensure!(
             bytes.len() <= 32 * 1024,
             "official evaluator signer file is too large"
@@ -84,6 +106,24 @@ impl Trust {
     /// Return the fingerprint of the key authenticating these exact bytes.
     /// A later catalog signature alone cannot establish historical ownership.
     pub(super) fn verify(&self, manifest: &[u8], document: &[u8]) -> anyhow::Result<blake3::Hash> {
+        self.verify_for(Purpose::Catalog, manifest, document)
+    }
+
+    pub(super) fn verify_for(
+        &self,
+        purpose: Purpose,
+        manifest: &[u8],
+        document: &[u8],
+    ) -> anyhow::Result<blake3::Hash> {
+        let max = match purpose {
+            Purpose::Directory => 1 << 20,
+            Purpose::Catalog | Purpose::Record => super::MAX_CATALOG,
+        };
+        ensure!(
+            (1..=max).contains(&(manifest.len() as u64))
+                && (1..=MAX_SIGNATURE_BYTES).contains(&(document.len() as u64)),
+            "official proof exceeds limits"
+        );
         let signature: Signature<'_> = serde_json::from_slice(document)
             .context("invalid official evaluator signature document")?;
         ensure!(
@@ -95,15 +135,16 @@ impl Trust {
         })?;
         let header: Header<'_> = serde_json::from_slice(&header_bytes)?;
         ensure!(
-            header.alg == "ML-DSA-87" && header.typ == CONTENT_TYPE,
+            header.alg == "ML-DSA-87" && header.typ == purpose.content_type(),
             "unexpected official evaluator signature algorithm or type"
         );
         let raw = URL_SAFE_NO_PAD
             .decode(signature.signature)
             .map_err(|_| anyhow::anyhow!("invalid encoding of official evaluator signature"))?;
-        let message = signing_input(signature.protected, manifest);
+
         let invalid = "official evaluator manifest signature does not match a trusted key";
         ensure!(raw.len() == 4627, "{invalid}");
+        let message = signing_input(signature.protected, manifest);
         let signer = self
             .0
             .iter()
@@ -123,6 +164,11 @@ fn signing_input(protected: &str, manifest: &[u8]) -> String {
 
 #[cfg(test)]
 pub(super) fn fixture() -> (Trust, impl Fn(&[u8]) -> Vec<u8>) {
+    fixture_for(Purpose::Catalog)
+}
+
+#[cfg(test)]
+pub(super) fn fixture_for(purpose: Purpose) -> (Trust, impl Fn(&[u8]) -> Vec<u8>) {
     use aws_lc_rs::{
         encoding::AsDer,
         signature::{
@@ -141,7 +187,8 @@ pub(super) fn fixture() -> (Trust, impl Fn(&[u8]) -> Vec<u8>) {
     );
     let trust = Trust::from_pem(pem.as_bytes()).unwrap();
     let protected = URL_SAFE_NO_PAD.encode(
-        serde_json::to_vec(&serde_json::json!({"alg":"ML-DSA-87","typ":CONTENT_TYPE})).unwrap(),
+        serde_json::to_vec(&serde_json::json!({"alg":"ML-DSA-87","typ":purpose.content_type()}))
+            .unwrap(),
     );
     (trust, move |bytes| {
         let mut signature = vec![0; 4627];
@@ -186,4 +233,4 @@ fn identifies_the_matching_official_signer_during_rotation() {
 
 #[cfg(test)]
 #[path = "tests/distribution.rs"]
-mod distribution;
+pub(super) mod distribution;

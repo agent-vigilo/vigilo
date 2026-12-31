@@ -17,10 +17,17 @@ before streaming archive bytes. It stages one archive at a time beside the
 destination. The inventory is sorted by signed reference. Registry reads use
 attempt ID and page order to batch object receipts across suites. Each page
 pins up to 16 members. Only the authenticated inventory supplies volume names.
-Official suites use the attached registry stage when present. Otherwise,
-export reads the configured local files. Both sources must match the original
-signed object and index pins. Both paths replay
-the complete packing recipe before publication. A final scoped read checks visibility before publication.
+Official suites use the attached registry stage. Only a catalog release without
+a local stage can use the configured offline files. Export replays the complete
+packing recipe and checks visibility again before publication.
+
+Each official proof authenticates either a collection catalog or an individual
+version record. The signed type must match the body format. A catalog pins
+the objects and index pages directly. A version record binds the publication
+ID, archive and package details, then commits to groups of up to 256 object
+or index page descriptors. The verifier reconstructs one group at a time from
+verified files and regenerated index rows. It needs no directory snapshot or
+registry metadata to verify the proof offline.
 
 The CLI routes `evaluator verify-transfer` before loading deployment settings.
 The recipient supplies the independent inventory digest and trusted publisher

@@ -1,9 +1,10 @@
-"""Service-free release policy tests; no builds, network, tags, or publication."""
+"""Service-free release policy tests; no network, tags, or publication."""
 import io
 import tarfile
 import unittest
 from unittest.mock import patch
 from core_evaluators import collection_key, compare, release_notes
+from verifier_fixture import package_fixture
 
 
 def evaluator_archive(path, manifest, wasm=None):
@@ -45,11 +46,9 @@ class ReleasePolicyTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory:
             path = Path(directory) / "fixture.tar.gz"
-            manifest = ('format="vigilo/evaluator-package/v2"\n[package]\nname="fixture"\nversion="1.0.0"\n'
-                        '[artifact]\npath="evaluator.wasm"\nblake3="' + 'c' * 64 + '"\n[wit]\n')
-            evaluator_archive(path, manifest.encode() + b'[cases]\ninventory_bytes=1\n', b"component")
-            with patch("core_evaluators.blake3_digest", return_value="c" * 64):
-                _, cases = archive_summary(path, {})
+            record, data = package_fixture(native=True)
+            path.write_bytes(data)
+            _, cases = archive_summary(path, record["wit"])
             with self.assertRaisesRegex(ValueError, "metadata disagree"):
                 admit_cases(path.parent, path.parent, {}, cases)
             evaluator_archive(path, b" " * (1024 * 1024 + 1))
@@ -79,7 +78,7 @@ class ReleasePolicyTests(unittest.TestCase):
                 return pin
 
             first, second = asset(b"case volume"), asset(b"media volume")
-            raw = json.dumps([first, second]).encode()
+            raw = json.dumps([dict(first, kind="jsonl"), dict(second, kind="media")]).encode()
             root = dict(pages=[dict(table="volumes", bytes=len(raw))])
             inventory = asset(json.dumps(root).encode() + b"\n" + raw)
             index = asset(bytes(17))
@@ -389,20 +388,11 @@ class ArchiveCatalogTests(unittest.TestCase):
             prepared, output, rejected = (root / name for name in ("prepared", "out", "rejected"))
             for path in (prepared, output, rejected):
                 path.mkdir()
-            archive = prepared / "fixture-1.0.0.tar.gz"
-            manifest = ('format="vigilo/evaluator-package/v2"\n[package]\nname="fixture"\nversion="1.0.0"\n'
-                        '[artifact]\npath="evaluator.wasm"\nblake3="' + 'c' * 64 + '"\n[wit]\n')
-            evaluator_archive(archive, manifest.encode(), b"component")
-            original = archive.read_bytes()
-
-            def digest(path):
-                if path.read_bytes() == b"component":
-                    return "c" * 64
-                return ("a" if path.read_bytes() == original else "b") * 64
-
-            package = dict(name="fixture", version="1.0.0", artifact_blake3="c" * 64, wit={})
-            with patch("core_evaluators.blake3_digest", side_effect=digest), patch(
-                "core_evaluators.trusted_wit", return_value={}
+            package, original = package_fixture()
+            archive = prepared / package["asset"]
+            archive.write_bytes(original)
+            with patch("core_evaluators.blake3_digest", return_value=package["archive_blake3"]), patch(
+                "core_evaluators.trusted_wit", return_value=package["wit"]
             ):
                 entry = describe(archive, package)
                 write_catalog(prepared, PREPARED_CATALOG, "1970.01.01.1", [entry])

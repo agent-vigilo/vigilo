@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     OriginalCatalog,
+    OriginalProof,
     SignedOfficialManifest,
     official_suite,
     signing,
@@ -494,8 +495,8 @@ async fn concurrent_imports_retain_staging_until_cancelled_reads_finish(
     let signer = trust.verify(&manifest, &signature)?.to_string();
     let digest =
         super::write_official_transfer(&root, &catalog, &package, &manifest, &signature, &signer)?;
-    client.test_catalog = Some(Arc::new(move |proof, hash, key| {
-        OriginalCatalog::from_trust(&trust, proof, hash, key)
+    client.test_proof = Some(Arc::new(move |proof, hash, key| {
+        OriginalProof::from_trust(&trust, proof, hash, key)
     }));
 
     // Occupy two of the four shared slots. Pause both imports after preflight,
@@ -505,12 +506,12 @@ async fn concurrent_imports_retain_staging_until_cancelled_reads_finish(
     let (ready, mut reads) = tokio::sync::mpsc::channel(2);
     let paused = || {
         let mut importing = client.clone();
-        let authenticate = importing.test_catalog.take().unwrap();
+        let authenticate = importing.test_proof.take().unwrap();
         let preflight = AtomicBool::new(true);
         let ready = ready.clone();
         let (resume, wait) = std::sync::mpsc::channel::<()>();
         let wait = Mutex::new(wait);
-        importing.test_catalog = Some(Arc::new(move |proof, hash, key| {
+        importing.test_proof = Some(Arc::new(move |proof, hash, key| {
             if !preflight.swap(false, Ordering::Relaxed) {
                 ready.blocking_send(())?;
                 wait.lock().unwrap().recv_timeout(Duration::from_secs(60))?;
@@ -579,16 +580,30 @@ async fn concurrent_imports_retain_staging_until_cancelled_reads_finish(
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn official_first_install_retains_signed_cases(pool: PgPool) -> Result<()> {
-    Box::pin(official_destination(pool, false)).await
+    Box::pin(official_destination(pool, Install::Catalog)).await
 }
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires PostgreSQL"]
 async fn external_official_replay_requires_local_cases(pool: PgPool) -> Result<()> {
-    Box::pin(official_destination(pool, true)).await
+    Box::pin(official_destination(pool, Install::External)).await
 }
 
-async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn native_record_retains_authority_after_recovery_and_export(pool: PgPool) -> Result<()> {
+    Box::pin(official_destination(pool, Install::Native)).await
+}
+
+enum Install {
+    Catalog,
+    External,
+    Native,
+}
+
+async fn official_destination(pool: PgPool, mode: Install) -> Result<()> {
+    let existing = matches!(mode, Install::External);
+    let native = matches!(mode, Install::Native);
     let d = Destination::new(&pool).await?;
     let mut client = d.client("vigilo").await?;
     let source = tempfile::tempdir()?;
@@ -597,41 +612,48 @@ async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
     let path = bundle.join("000/package.tar.gz");
     let reference = "vigilo/sentiment-basic-en:0.2.0";
     let id = EvaluatorId::parse(reference)?;
-    let (trust, sign) = signing::fixture();
-    let manifest = serde_json::to_vec(&catalog)?;
+    let (purpose, manifest) = if native {
+        (
+            signing::Purpose::Record,
+            serde_json::to_vec(&signing::distribution::suite_record(
+                &path,
+                &catalog.evaluators[0],
+                &package,
+            )?)?,
+        )
+    } else {
+        (signing::Purpose::Catalog, serde_json::to_vec(&catalog)?)
+    };
+    let (original_key, sign) = signing::fixture_for(purpose);
+    let (new_key, _) = signing::fixture_for(purpose);
+    let trust = new_key.with_rotation(&original_key);
     let signature = sign(&manifest);
-    let signer = trust.verify(&manifest, &signature)?.to_string();
+    let signer = trust
+        .verify_for(purpose, &manifest, &signature)?
+        .to_string();
     let digest = blake3::hash(&manifest).to_string();
     let inventory_digest = super::write_official_transfer(
         &bundle, &catalog, &package, &manifest, &signature, &signer,
     )?;
-    let original = OriginalCatalog::from_trust(
-        &trust,
-        SignedOfficialManifest {
-            manifest,
-            signature,
-        },
-        &digest,
-        &signer,
-    )?;
     let entry = &catalog.evaluators[0];
-    let (_, pins) = original.verify_member(
-        reference,
-        entry.size_bytes,
-        &entry.archive_blake3,
-        &package.artifact_blake3,
-        &crate::evaluator_abi::current_identity(),
-    )?;
-    assert!(pins.is_some());
     if existing {
+        let original = OriginalCatalog::from_trust(
+            &trust,
+            SignedOfficialManifest {
+                manifest: manifest.clone(),
+                signature: signature.clone(),
+            },
+            &digest,
+            &signer,
+        )?;
         assert!(
             super::publish_archive(&client, path.clone(), entry, original.signed.clone()).await?
         );
     }
     let before = releases(&pool).await?;
     let token = CancellationToken::new();
-    client.test_catalog = Some(std::sync::Arc::new(move |proof, hash, key| {
-        OriginalCatalog::from_trust(&trust, proof, hash, key)
+    client.test_proof = Some(std::sync::Arc::new(move |proof, hash, key| {
+        OriginalProof::from_trust(&trust, proof, hash, key)
     }));
     let preflight = client
         .preflight_transfer(&bundle, &inventory_digest, &["vigilo"], &token)
@@ -719,7 +741,7 @@ async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
     );
     let output = tempfile::tempdir()?;
     let dest = output.path().join("again");
-    read_and_export(
+    let exported = read_and_export(
         &client,
         &id,
         &format!("{reference}@{}", package.publication_id),
@@ -734,6 +756,12 @@ async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
         dest.join("000/package.tar.gz.cases/inventory.jsonl")
             .is_file()
     );
+    assert_eq!(fs::read(dest.join("000/manifest.json"))?, manifest);
+    assert_eq!(fs::read(dest.join("000/manifest.jws"))?, signature);
+    let verified = client
+        .preflight_transfer(&dest, &exported, &["vigilo"], &token)
+        .await?;
+    assert_eq!(verified[0].publication_id, package.publication_id);
     qualify_dataset(
         &pool,
         &client,
@@ -743,6 +771,17 @@ async fn official_destination(pool: PgPool, existing: bool) -> Result<()> {
         release,
     )
     .await?;
+    if native {
+        RegistrySigningKeys::new(pool.clone())
+            .contain_compromise(&signer, "fixture")
+            .await?;
+        let denied = client
+            .import_evaluators(&dest, &exported, &["vigilo"], &token)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.progress, Default::default());
+        assert_eq!(releases(&pool).await?, after);
+    }
     if existing {
         let caller =
             crate::operations::UserContext::new(uuid::Uuid::now_v7(), uuid::Uuid::now_v7())
@@ -1302,8 +1341,8 @@ async fn mixed_import_rechecks_original_official_signer_and_recovers(pool: PgPoo
     let signature = sign(&body);
     let signer = old.verify(&body, &signature)?.to_string();
     let trust = current.with_rotation(&old);
-    client.test_catalog = Some(std::sync::Arc::new(move |proof, hash, key| {
-        OriginalCatalog::from_trust(&trust, proof, hash, key)
+    client.test_proof = Some(std::sync::Arc::new(move |proof, hash, key| {
+        OriginalProof::from_trust(&trust, proof, hash, key)
     }));
     super::write_official_transfer(&root, &catalog, &package, &body, &signature, &signer)?;
     let inventory = root.join("inventory.json");

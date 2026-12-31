@@ -56,3 +56,7 @@ pub mod response_mapping;
 
 /// Operator-authorized evaluator HTTP, snapshot caching and bounded transport.
 pub mod evaluator_http;
+
+#[cfg(feature = "release-verifier")]
+#[doc(hidden)]
+pub use core_evaluators::publisher;

@@ -14,7 +14,7 @@ flowchart TD
     L -->|No| H
     K -->|Offline verification| T[Use explicit publisher keys and bundled official authority]
     T --> I
-    L -->|Yes| I{Exact layout, trusted proofs and all bytes verified within limits?}
+    L -->|Yes| I{Exact layout, original release authority and all content commitments verified within limits?}
     I -->|No or cancelled| H
     I -->|Yes| M{Offline check or destination compilation succeeded?}
     M -->|No| H

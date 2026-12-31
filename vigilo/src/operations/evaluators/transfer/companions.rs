@@ -27,7 +27,7 @@ use super::{
     registry::Pages,
 };
 use crate::{
-    core_evaluators::OfficialAssets,
+    core_evaluators::OfficialMember,
     evaluator_companions::{
         self,
         Member,
@@ -108,7 +108,7 @@ impl Suite {
         client: &EvaluatorClient,
         row: &Receipt,
         path: &Path,
-        official: Option<OfficialAssets>,
+        official: Option<OfficialMember>,
         pages: &mut Pages,
     ) -> Result<()> {
         let options = &client.runtime.options;
@@ -132,7 +132,7 @@ impl Suite {
             let verified =
                 VerifiedSuite::prepare(&dir, &self.summary, &self.files, limits, assets)?;
             if let Some(pins) = official {
-                pins.verify_index(verified)?;
+                pins.verify_replay(&verified.summary, &verified.members, verified.index)?;
             }
             Ok::<_, anyhow::Error>(())
         })
@@ -142,7 +142,7 @@ impl Suite {
 
 #[derive(Clone, Copy)]
 enum Mode<'a> {
-    Export(Option<&'a OfficialAssets>),
+    Export(Option<&'a OfficialMember>),
     Confirm { reused: bool },
 }
 
@@ -188,6 +188,7 @@ async fn walk(
     );
     summary.validate(limits.inventory_bytes.min(limits.total_bytes))?;
     let offline = if let (Mode::Export(Some(pins)), None) = (mode, row.stage) {
+        let pins = pins.external()?;
         pins.check_summary(summary)?;
         Some((
             pins,

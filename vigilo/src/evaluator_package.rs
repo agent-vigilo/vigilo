@@ -136,7 +136,7 @@ pub(crate) struct PackageSummary {
     name: String,
     version: String,
     pub(crate) artifact_blake3: String,
-    wit: Wit,
+    pub(crate) wit: Wit,
     files: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cases: Option<companions::Summary>,

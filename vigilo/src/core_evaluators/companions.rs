@@ -34,8 +34,8 @@ use crate::{
     },
 };
 
-const ROWS: usize = 65536;
-const WIDTH: usize = 17;
+pub(super) const ROWS: usize = 65536;
+pub(super) const WIDTH: usize = 17;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -307,6 +307,7 @@ impl Assets {
 
     /// Derive discovery pages from verified cases instead of trusting an
     /// unrelated index file. Only the current page hash is retained.
+    #[cfg(test)]
     pub(crate) fn verify_index(
         &self,
         suite: crate::evaluator_companions::VerifiedSuite,
@@ -330,24 +331,44 @@ impl Assets {
             "official companion object sequence differs"
         );
         let mut pins = self.index.iter();
-        let mut hash = blake3::Hasher::new();
-        let mut n = 0;
-        crate::evaluator_companions::encode_index(index, summary, |row| {
-            hash.update(row);
-            n += row.len() as u64;
-            let pin = pins.as_slice().first().context("unexpected index row")?;
-            if n == pin.bytes {
-                ensure!(
-                    hash.finalize().to_hex().as_str() == pin.blake3,
-                    "official case index differs"
-                );
-                pins.next();
-                hash.reset();
-                n = 0;
-            }
+        index_pages(index, summary, |bytes, hash| {
+            let pin = pins.next().context("unexpected index page")?;
+            ensure!(
+                bytes == pin.bytes && hash.to_hex().as_str() == pin.blake3,
+                "official case index differs"
+            );
             Ok(())
         })?;
-        ensure!(n == 0 && pins.len() == 0, "incomplete official case index");
+        ensure!(pins.len() == 0, "incomplete official case index");
         Ok(())
     }
+}
+
+/// Recreate the exact binary pages for both flat and grouped commitments.
+/// Hash rows directly from the portable spool without retaining page bytes.
+pub(super) fn index_pages(
+    index: std::fs::File,
+    summary: &Summary,
+    mut emit: impl FnMut(u64, blake3::Hash) -> Result<()>,
+) -> Result<()> {
+    let mut hash = blake3::Hasher::new();
+    let mut n = 0;
+    let mut remaining = summary
+        .collections
+        .iter()
+        .map(|c| c.case_count as u64)
+        .sum::<u64>();
+    crate::evaluator_companions::encode_index(index, summary, |row| {
+        remaining = remaining.checked_sub(1).context("unexpected index row")?;
+        hash.update(row);
+        n += row.len();
+        if n == ROWS * WIDTH || remaining == 0 {
+            emit(n as u64, hash.finalize())?;
+            hash.reset();
+            n = 0;
+        }
+        Ok(())
+    })?;
+    ensure!(remaining == 0, "incomplete official case index");
+    Ok(())
 }

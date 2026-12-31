@@ -95,6 +95,7 @@ sha2 = "0.10"
 
 [features]
 default = []
+release-verifier = []
 evaluator-abi-fixtures = []
 blob-storage-services = []
 agent-http-services = []
@@ -135,3 +136,7 @@ required-features = ["evaluator-http-services"]
 name = "evaluator_operations_services"
 path = "tests/evaluator_operations_services.rs"
 required-features = ["evaluator-http-services"]
+
+[[example]]
+name = "release_verifier"
+required-features = ["release-verifier"]

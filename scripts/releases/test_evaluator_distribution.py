@@ -3,19 +3,20 @@
 import base64
 import gzip
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import core_evaluators as publisher
+from verifier_fixture import FIXTURES, build_verifier
 
-
-FIXTURES = Path(__file__).resolve().parents[2] / "vigilo/fixtures/examples/evaluator-distribution"
 
 
 class DistributionAdmissionTests(unittest.TestCase):
     def setUp(self):
+        build_verifier()
         vectors = json.loads((FIXTURES / "vectors.json").read_bytes())
         self.record = json.loads((FIXTURES / "record.json").read_bytes())
         self.archive = base64.b64decode(vectors["files"]["package.tar.gz"], validate=True)
@@ -24,12 +25,7 @@ class DistributionAdmissionTests(unittest.TestCase):
         self.assertEqual(len(self.wasm), self.record["artifact"]["bytes"])
 
     def inspect(self, data):
-        # Keep the service-free suite independent of b3sum. The Rust controls
-        # verify the exact archive, Wasm and publication ID independently.
-        digests = {self.wasm: self.record["artifact"]["blake3"],
-                   self.archive: self.record["archive"]["blake3"]}
-        with tempfile.TemporaryDirectory() as tmp, patch.object(
-                publisher, "blake3_digest", side_effect=lambda path: digests[path.read_bytes()]):
+        with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "sentiment-basic-en-0.2.0.tar.gz"
             path.write_bytes(data)
             return publisher.archive_summary(path, self.record["wit"])
@@ -39,7 +35,20 @@ class DistributionAdmissionTests(unittest.TestCase):
         self.assertEqual(f'vigilo/{package["name"]}:{package["version"]}', self.record["evaluator_ref"])
         self.assertEqual(package["artifact_blake3"], self.record["artifact"]["blake3"])
         self.assertEqual(package["wit"], self.record["wit"])
+        self.assertEqual(package["archive_blake3"], self.record["archive"]["blake3"])
+        self.assertEqual(package["archive_bytes"], len(self.archive))
+        self.assertEqual(package["artifact_bytes"], len(self.wasm))
+        self.assertIn("README.md", package["files"])
         self.assertEqual(cases, self.record["cases"]["summary"])
+
+    def test_verifier_uses_checkout_and_receives_no_signing_credentials(self):
+        with patch.dict(os.environ, {publisher.SIGNING_SECRET: "fixture", "GH_TOKEN": "fixture"}), patch.object(
+                publisher.subprocess, "run", wraps=publisher.subprocess.run) as run:
+            self.inspect(self.archive)
+        args, kwargs = run.call_args
+        self.assertEqual(args[0][0].parent, FIXTURES.parents[3] / "target/debug/examples")
+        self.assertNotIn(publisher.SIGNING_SECRET, kwargs["env"])
+        self.assertNotIn("GH_TOKEN", kwargs["env"])
 
     def test_signer_derives_content_id_without_prepared_metadata(self):
         package, _ = self.inspect(self.archive)
@@ -54,13 +63,11 @@ class DistributionAdmissionTests(unittest.TestCase):
         raw = gzip.decompress(original)
         self.assertEqual(raw.count(b"# Example\n"), 1)
         self.assertEqual(gzip.decompress(edited), raw.replace(b"# Example\n", b"# Changed\n"))
-        digests = {original: entry["archive_blake3"], edited: changed["blake3"],
-                   self.wasm: entry["artifact_blake3"]}
+        digests = {original: entry["archive_blake3"], edited: changed["blake3"]}
 
         def admit(data):
             with tempfile.TemporaryDirectory() as tmp, patch.object(
-                    publisher, "trusted_wit", return_value=entry["wit"]), patch.object(
-                    publisher, "blake3_digest", side_effect=lambda path: digests[path.read_bytes()]):
+                    publisher, "trusted_wit", return_value=entry["wit"]):
                 root = Path(tmp)
                 (root / entry["asset"]).write_bytes(data)
                 metadata = dict(entry, archive_blake3=digests[data], size_bytes=len(data))

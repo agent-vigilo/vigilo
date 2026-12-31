@@ -61,8 +61,8 @@ async fn interrupt(pool: PgPool, stop: Stop) -> Result<()> {
     let digest = super::super::write_official_transfer(
         &root, &catalog, &package, &manifest, &signature, &signer,
     )?;
-    client.test_catalog = Some(Arc::new(move |proof, hash, key| {
-        OriginalCatalog::from_trust(&trust, proof, hash, key)
+    client.test_proof = Some(Arc::new(move |proof, hash, key| {
+        OriginalProof::from_trust(&trust, proof, hash, key)
     }));
     let store = &d.storage.binding;
     let _reserved = [
@@ -75,10 +75,10 @@ async fn interrupt(pool: PgPool, stop: Stop) -> Result<()> {
     let (fail_inventory, sibling) = mpsc::channel();
     let (ready, mut started) = tokio::sync::mpsc::channel(1);
     if stop == Stop::Archive {
-        let authenticate = attempt.test_catalog.take().unwrap();
+        let authenticate = attempt.test_proof.take().unwrap();
         let preflight = AtomicBool::new(true);
         let gate = Mutex::new(Some((ready, wait)));
-        attempt.test_catalog = Some(Arc::new(move |proof, hash, key| {
+        attempt.test_proof = Some(Arc::new(move |proof, hash, key| {
             let original = authenticate(proof, hash, key)?;
             if !preflight.swap(false, Ordering::Relaxed) {
                 let (ready, wait) = gate.lock().unwrap().take().unwrap();

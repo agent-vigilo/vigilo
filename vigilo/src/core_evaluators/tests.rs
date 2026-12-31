@@ -1364,7 +1364,7 @@ mod destination;
 
 /// The service-free verifier uses a minimal component. Registry tests pass
 /// the real portable evaluator through the same signed suite fixture.
-fn official_suite(
+pub(super) fn official_suite(
     scratch: &std::path::Path,
     root: &std::path::Path,
     wasm: Vec<u8>,
@@ -1410,7 +1410,7 @@ fn official_suite(
             abi: crate::evaluator_abi::current_identity(),
             wasm,
         },
-        Default::default(),
+        [("README.md".into(), b"# Sample".to_vec())].into(),
         Default::default(),
         Some(stage),
     )?;
@@ -1439,7 +1439,7 @@ fn official_suite(
     Ok((catalog, package))
 }
 
-fn write_official_transfer(
+pub(super) fn write_official_transfer(
     root: &std::path::Path,
     catalog: &Catalog,
     package: &crate::evaluator_package::PackageSummary,
@@ -1498,7 +1498,7 @@ fn offline_transfer_pins_the_original_authority_and_replays_the_signed_suite() -
     let check = |cancel: bool| {
         let child = token.child_token();
         verify_with(&root, &digest, &options, &child, |proof, hash, key| {
-            let original = OriginalCatalog::from_trust(&trust, proof, hash, key)?;
+            let original = OriginalProof::from_trust(&trust, proof, hash, key)?;
             if cancel {
                 child.cancel();
             }

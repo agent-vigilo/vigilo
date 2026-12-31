@@ -42,8 +42,25 @@ pub(crate) use companions::{
     Assets as OfficialAssets,
     Companions,
 };
+// The verified types stay internal until the transport adapters consume them.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "pending directory source integration")
+)]
+mod directory;
 mod history;
 mod http;
+#[cfg(feature = "release-verifier")]
+pub mod publisher;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "pending official proof integration")
+)]
+mod record;
+pub(crate) use record::transfer::{
+    OfficialMember,
+    OriginalProof,
+};
 mod signing;
 use http::response;
 pub(crate) use signing::MAX_SIGNATURE_BYTES;
@@ -179,14 +196,6 @@ pub(crate) struct OriginalCatalog {
 }
 
 impl OriginalCatalog {
-    pub(crate) fn authenticate(
-        proof: SignedOfficialManifest,
-        digest: &str,
-        signer: &str,
-    ) -> anyhow::Result<Self> {
-        Self::from_trust(&Trust::bundled()?, proof, digest, signer)
-    }
-
     fn from_trust(
         trust: &Trust,
         proof: SignedOfficialManifest,
@@ -336,17 +345,24 @@ impl Catalog {
     fn compatible(&self) -> anyhow::Result<bool> {
         let mut supported = true;
         for entry in &self.evaluators {
-            let wit = &entry.wit;
-            match resolve_declaration(&wit.package, &wit.world, &wit.interface, &wit.version) {
-                Ok(adapter) => ensure!(
-                    adapter.identity().contract_hash == wit.contract_hash,
-                    "catalog changes a supported WIT contract"
-                ),
-                Err(_) => supported = false,
-            }
+            supported &= supported_wit(&entry.wit)?;
         }
         Ok(supported)
     }
+}
+
+/// Unknown declarations may be skipped during discovery. A changed
+/// contract on an existing adapter is never an incompatibility fallback.
+fn supported_wit(wit: &Wit) -> anyhow::Result<bool> {
+    let Ok(adapter) = resolve_declaration(&wit.package, &wit.world, &wit.interface, &wit.version)
+    else {
+        return Ok(false);
+    };
+    ensure!(
+        adapter.identity().contract_hash == wit.contract_hash,
+        "catalog changes a supported WIT contract"
+    );
+    Ok(true)
 }
 
 fn asset_url(collection: &str, asset: &str) -> anyhow::Result<reqwest::Url> {

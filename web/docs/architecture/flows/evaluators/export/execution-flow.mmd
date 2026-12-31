@@ -20,11 +20,11 @@ sequenceDiagram
             alt Local registry stage
                 Export->>Registry: Page scoped object receipts
                 Export->>Storage: Stream exact inventory and volume revisions
-            else Unattached official release
+            else Catalog release without local storage
                 Export->>Filesystem: Read offline objects by signed digest
             end
             Export->>Filesystem: Verify staged suite and replay packing
-            Export->>Export: Check original index pins for official cases
+            Export->>Export: Verify signed catalog pins or rebuild version record descriptor groups
         end
     end
     Export->>Filesystem: Write canonical inventory
@@ -46,7 +46,7 @@ sequenceDiagram
     end
     loop Each ordinal
         Verifier->>Filesystem: Open exact members without following links
-        Verifier->>Verifier: Check original authority, package and suite
+        Verifier->>Verifier: Authenticate original proof and match package and full suite
         opt Destination preflight
             Verifier->>Verifier: Compile with destination runtime
         end

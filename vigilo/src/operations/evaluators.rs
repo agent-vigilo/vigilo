@@ -179,7 +179,7 @@ impl EvaluatorService {
 #[derive(Clone)]
 pub struct EvaluatorClient {
     #[cfg(test)]
-    pub(crate) test_catalog: Option<transfer::TestCatalog>,
+    pub(crate) test_proof: Option<transfer::TestProof>,
     #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
     pub(crate) test_member_copy: Option<test_storage::MemberCopy>,
     database: Database,
@@ -329,7 +329,7 @@ impl super::Client {
             namespace: publication_namespace.into(),
             caller: None,
             #[cfg(test)]
-            test_catalog: None,
+            test_proof: None,
             #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
             test_member_copy: None,
             runtime: runtime(options, None)?,
@@ -353,7 +353,7 @@ impl UserClient {
                 namespace: publication_namespace.into(),
                 caller: None,
                 #[cfg(test)]
-                test_catalog: None,
+                test_proof: None,
                 #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
                 test_member_copy: None,
                 runtime,
@@ -381,7 +381,7 @@ impl EvaluatorClient {
             namespace: publication_namespace.into(),
             caller: None,
             #[cfg(test)]
-            test_catalog: None,
+            test_proof: None,
             #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
             test_member_copy: None,
             runtime: runtime(
