@@ -26,7 +26,9 @@ is a second PostgreSQL registry on the same local Ceph gateway.
   for distinct input and four reuses on retry. Discovery, file transport
   to the client and key registration are outside these measurements.
 - Plan creates four runs with unique IDs against a reused eight-case dataset.
-  Each profile binds four evaluators, using the original executable namespace.
+  Timed profiles use four bare `<namespace>/<name>:<version>` references.
+  They measure resolution and persistence of the resulting publication IDs.
+  Explicitly pinned creation requires a separate timing comparison.
   Plan retry repeats each request with the same ID and inputs. The first
   staging of each Wasm digest happens in preflight.
 - Execute runs four one-shot workers after coordinator dispatch. Each wave
@@ -48,8 +50,10 @@ execution must have exactly one positive, passing result with score 1 for
 every expected binding, evaluator ID, version and reference. The same checks
 apply to every measured wave. On the current build, compare publication IDs
 in plans, execution manifests and results with the independent archive IDs.
-Before timing, require a valid pinned lookup and reject an unknown ID and
-a mismatched version even when the bare reference resolves. Any measured failure invalidates the campaign.
+Before timing, `evaluator <selector> show` must accept a valid pin and reject
+an unknown ID and a mismatched version even when the bare reference resolves.
+These probes cover lookup. Separate [distributed selector tests](../../../vigilo/tests/multi_database_e2e/selectors.rs)
+exercise validation and creation. Any measured failure invalidates the campaign.
 
 ## Reproduction
 
@@ -108,12 +112,43 @@ Retain inputs.json, images, cases.json, profiles when present, preflight.jsonl, 
 cleanup.ok under target/perf/runs. Compare the fixture manifest and service
 image IDs before comparing builds. Loopback ports and local UUIDs vary.
 
+### Evidence checks
+
+The reporter requires a matching cleanup marker, an explicit measurement
+mode and 1–25 measured blocks. Use `timing`, `memory`, `offline` or
+`offline-memory`. Qualification produces no measured report. The reporter
+accepts the standalone `fresh-registries` workload and the matched
+`fresh-template-clones` workload described below.
+
+Each phase and shape must occur exactly once in preflight block zero and
+once in each measured block. Preflight never contributes to statistics.
+The reporter checks four positive client durations bounded by wave time,
+RSS appropriate to the mode, SQL counters without statement eviction,
+object requests against response counts, zero publication and import retry
+traffic, and zero worker queries matching the release and key filter.
+Only preflight planning can record staged Wasm writes. The current runner
+checks the exact cold staging counts during execution. The report checks
+recorded counters and inventory. Signature verification, attribution and
+live teardown checks run during the campaign.
+
+Counters are unsigned 64-bit integers. File limits are 256 bytes for
+`cleanup.ok`, 64 KiB for `inputs.json` and 8 KiB per JSON Lines record
+including its newline. Invalid evidence fails before any summary is emitted.
+Run the service-free regression tests from the repository root.
+
+```bash
+python3 -m unittest discover -s scripts/testing -p 'test_evaluator_identity_report.py'
+```
+
 ## Local baseline
 
 The historical measurements below used fresh namespaces on the same
 registries. The current workload creates fresh registries for each shape
 because identical content cannot be published under multiple namespaces.
-Compare timings only within the same workload.
+Compare timings only within the same workload. The two original runs
+lack separate preflight records and workload metadata. Their summaries
+reproduce with the archived reporter. The current reporter requires both
+records and metadata.
 
 Linux on an Intel Core i9-11900H with 62.5 GiB RAM. Release binary built
 offline at `6d7013f`. Two Tokio worker threads per process. Cached PostgreSQL,
@@ -335,11 +370,19 @@ remain in the primary comparison.
 | execute | repeated | 1.74 → 1.79 | 1785.54 → 1793.26 | 4440.23 → 4115.62 | 6136.83 → 4482.18 | -3.12% | -17.87% to +10.49% | +0.92% |
 | execute | distinct | 1.45 → 1.41 | 2110.83 → 2253.06 | 6727.64 → 6354.63 | 7254.49 → 6809.93 | +2.57% | -11.27% to +15.94% | -3.75% |
 
-Host load approached saturation in several early blocks. Every full-sample
-interval includes zero. Distinct planning had the largest increase in mean
-duration, but its p50 moved by only 1.99 ms and the difference in wave time
-disappeared under lighter load. The subset is exploratory. Repeat on an
-idle host before assigning latency changes to the implementation.
+Host load approached saturation in several early blocks. All 14 intervals
+include both zero and the [5% calibration target](../../budgets/review-targets-v1.toml).
+Distinct planning had the largest increase in mean duration. Its p50 moved
+by 1.99 ms. The lower-load subset is exploratory. Build and shape order
+changed together. Distinct second publication took 14.60% less time with
+the baseline first and 46.52% more with the current build first. Repeat
+on an idle host with independently balanced build and shape order before
+attributing differences to the implementation.
+
+No published timing gate or [creation statement budget](../../guides/results.md#creation-statement-budgets)
+matches this four-client, eight-case workload. The four-creator reference
+ceiling in the [workload registry](../../registry/workloads-v1.toml) covers
+50,000 cases. This comparison establishes no pass or failure for those gates.
 
 ### Resource costs
 
@@ -369,7 +412,15 @@ trigger. It checks the evaluator UUID and reference together inside the
 database. The client sends no additional query. Replays made eight SQL
 calls and zero object requests in both registries. Setup queries for each
 connection account for variation in the sampled planning and execution
-traces. Workers issued zero measured registry lookups.
+traces.
+
+The worker SQL counter matched zero statements containing
+`evaluator_package_releases`, `evaluator_publisher_keys` or
+`vigilo_lock_evaluator_publisher_key`. Its scope excludes HTTP policy reads.
+The first measured block on both builds showed four batched
+`evaluator_http_policies` queries per execution wave for either shape.
+These measurements cannot rule out other registry access or quantify
+signature checks.
 
 Object request counts held steady. Publication transferred 1,440 additional
 body bytes per wave. Frozen bindings and publication IDs add 182 bytes per
