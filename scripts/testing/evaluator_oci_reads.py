@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from evaluator_oci import Handler, HOST, MANIFEST, proxy, request, require, serve
 import evaluator_candidates as candidate
+from evaluator_oci_callers import workloads
 from qualify_evaluator_candidates import keypair
 from verifier_fixture import FIXTURES
 
@@ -85,6 +86,7 @@ def mirror(root):
     files["directory/locators/current"] = digest.encode()
     keys = "".join("-----BEGIN PUBLIC KEY-----\n" + k["der"] + "\n-----END PUBLIC KEY-----\n"
                    for k in vectors["keys"])
+    workloads(root, files, secret, public)
     (root / "keys.pem").write_bytes(keys.encode() + public)
     (root / "release.pem").write_text(keys)
     (root / "pin").write_text(candidate.selector(body, proof))
@@ -198,7 +200,10 @@ def services(port, target):
                 if mode == "total":
                     time.sleep(.6)
                 if mode in ("idle", "cancel"):
-                    time.sleep(1.5)
+                    # Wait for cancellation to close the connection before
+                    # serving the next scenario on this single-threaded origin.
+                    self.connection.settimeout(3)
+                    require(self.connection.recv(1) == b"", "expected client cancellation")
                     return
                 asked = scope + ",push" if mode == "scope" else scope
                 endpoint = realm + "?secret=do-not-log" if mode == "realm" else realm

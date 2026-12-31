@@ -1,6 +1,10 @@
 //! Authenticates snapshot roots and each selected metadata page. A summary
 //! can locate a version but cannot authorize publication. Checkpoint decisions
 //! are pure and leave persistence and concurrent head acceptance to the caller.
+#[cfg(any(test, feature = "evaluator-oci-services"))]
+mod budget;
+#[cfg(feature = "evaluator-oci-services")]
+pub(super) mod callers;
 mod history;
 
 use std::collections::HashSet;

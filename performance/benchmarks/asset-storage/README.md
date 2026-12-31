@@ -83,6 +83,8 @@ Compare layer reuse on publication with request counts on a fresh download.
 version history, volume descriptors and interrupted reads.
 [Measure signed release records](oci-records.md) for exact lookup, cached
 verification, directory insertions and retained historical pins.
+[Measure pinned directory reads](oci-callers.md) for sparse search, latest
+compatible selection and bulk preflight across a mirror and loopback registry.
 
 [Compare 8, 64 and 256 MiB tar targets](tar-volumes.md) for cold reads,
 selective downloads and repeated publication after a small edit.

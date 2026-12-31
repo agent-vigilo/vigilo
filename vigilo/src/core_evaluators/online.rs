@@ -176,6 +176,11 @@ struct Fetch<'a> {
 }
 
 impl Session {
+    #[cfg(feature = "evaluator-oci-services")]
+    pub fn remaining_exchanges(&self) -> u64 {
+        self.registry.exchanges
+    }
+
     /// Called only by the admitted blocking worker. Network waits run on the
     /// caller's Tokio runtime, so cancellation also interrupts a stalled body.
     pub fn fetch(

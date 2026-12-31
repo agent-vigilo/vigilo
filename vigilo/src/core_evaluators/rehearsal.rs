@@ -298,5 +298,6 @@ pub async fn qualify(
         );
     }
     scenario("normal")?;
+    super::directory::callers::measure(path, ports, keys).await?;
     Ok(())
 }

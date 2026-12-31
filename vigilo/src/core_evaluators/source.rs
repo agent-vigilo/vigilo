@@ -219,6 +219,15 @@ pub(super) struct Source {
 }
 
 impl Source {
+    #[cfg(feature = "evaluator-oci-services")]
+    pub fn remaining(&self) -> (u64, u64, u64) {
+        let exchanges = match &self.backend {
+            Backend::Local(_) => 0,
+            Backend::Remote(session) => session.remaining_exchanges(),
+        };
+        (self.budget.reads, self.budget.bytes, exchanges)
+    }
+
     pub fn check(&self) -> Result<()> {
         self.budget.check(&self.cancel)
     }

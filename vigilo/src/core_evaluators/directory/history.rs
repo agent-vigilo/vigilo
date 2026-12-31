@@ -255,3 +255,28 @@ impl Release<'_> {
         }
     }
 }
+
+/// Select only from a validated page. An unknown ABI may be skipped.
+/// Authentication of the selected row is terminal on failure.
+#[cfg(feature = "evaluator-oci-services")]
+impl History<'_> {
+    pub(super) fn compatible(
+        &self,
+        exact: Option<&str>,
+    ) -> Result<Option<(&str, &oci::Address, PublicationId, u64)>> {
+        for row in &self.rows {
+            if exact.is_none_or(|v| v == row.version)
+                && row.state == State::Active
+                && crate::core_evaluators::supported_wit(&row.wit)?
+            {
+                return Ok(Some((
+                    &row.version,
+                    &row.proof.manifest,
+                    row.publication_id,
+                    row.archive.bytes,
+                )));
+            }
+        }
+        Ok(None)
+    }
+}
