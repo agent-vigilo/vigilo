@@ -107,6 +107,9 @@ enum PerfCommand {
         /// Compare signed directory, history and volume descriptor layouts.
         #[arg(long, conflicts_with = "tar_volumes")]
         layouts: bool,
+        /// Measure frozen signed release proofs and directory insertions.
+        #[arg(long, conflicts_with_all = ["tar_volumes", "layouts"])]
+        records: bool,
     },
     /// Race asset publishers and verify recovery and exact staging cleanup.
     AssetContention,
@@ -186,7 +189,8 @@ pub fn run(args: PerfArgs) -> Result<u8> {
         PerfCommand::EvaluatorOci {
             tar_volumes,
             layouts,
-        } => asset_scale::evaluator_oci(tar_volumes, layouts),
+            records,
+        } => asset_scale::evaluator_oci(tar_volumes, layouts, records),
         PerfCommand::AssetScale(args) => asset_scale::execute(args),
         PerfCommand::AssetPublication => asset_catalog::publication::execute(),
         PerfCommand::AssetRetention => storage::retention::execute(),

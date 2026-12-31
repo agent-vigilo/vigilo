@@ -4,6 +4,7 @@
 //! No production signing keys, hosted services, registry login or CLI install.
 mod client;
 mod layouts;
+mod records;
 mod registry;
 
 use std::{
@@ -532,7 +533,7 @@ fn campaign(port: Option<u16>, root: &Path) -> Result<Value> {
     )
 }
 
-pub(in crate::perf) fn execute(tar_volumes: bool, layouts: bool) -> Result<u8> {
+pub(in crate::perf) fn execute(tar_volumes: bool, layouts: bool, records: bool) -> Result<u8> {
     ensure!(
         cfg!(target_os = "linux") && !cfg!(debug_assertions),
         "use an optimized Linux harness"
@@ -541,7 +542,9 @@ pub(in crate::perf) fn execute(tar_volumes: bool, layouts: bool) -> Result<u8> {
     let _lease = CampaignLease::acquire(&root)?;
     let output = artifact::create_run_dir(&root, None, "evaluator-oci")?;
     let scratch = tempfile::tempdir_in(&output)?;
-    let result = if layouts {
+    let result = if records {
+        registry::run(records::campaign)
+    } else if layouts {
         registry::run(|port| layouts::campaign(port, scratch.path()))
     } else if tar_volumes {
         campaign(None, scratch.path())
@@ -549,7 +552,9 @@ pub(in crate::perf) fn execute(tar_volumes: bool, layouts: bool) -> Result<u8> {
         registry::run(|port| campaign(Some(port), scratch.path()))
     };
     scratch.close()?;
-    let report = output.join(if layouts {
+    let report = output.join(if records {
+        "evaluator-records.json"
+    } else if layouts {
         "evaluator-layouts.json"
     } else {
         "evaluator-oci.json"

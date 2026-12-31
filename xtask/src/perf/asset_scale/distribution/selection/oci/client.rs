@@ -106,6 +106,7 @@ impl Descriptor {
 pub(super) struct Manifest {
     schema_version: u8,
     media_type: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     artifact_type: String,
     config: Descriptor,
     pub layers: Vec<Descriptor>,
@@ -120,8 +121,23 @@ impl Manifest {
             layers,
         }
     }
+    /// The frozen proof manifest has sorted keys and no synthetic artifact type.
+    pub fn frozen(layers: Vec<Descriptor>) -> Self {
+        Self {
+            artifact_type: String::new(),
+            ..Self::new(layers)
+        }
+    }
+    fn encode(&self) -> Result<Vec<u8>> {
+        if self.artifact_type.is_empty() {
+            let mut value = serde_json::to_value(self)?;
+            value.sort_all_objects();
+            return Ok(serde_json::to_vec(&value)?);
+        }
+        Ok(serde_json::to_vec(self)?)
+    }
     pub fn descriptor(&self) -> Result<Descriptor> {
-        Ok(Descriptor::bytes(MIME, &serde_json::to_vec(self)?))
+        Ok(Descriptor::bytes(MIME, &self.encode()?))
     }
 }
 
@@ -250,7 +266,7 @@ impl Origin {
             .client
             .put(self.url(repo, &path))
             .header(CONTENT_TYPE, MIME)
-            .body(serde_json::to_vec(m)?)
+            .body(m.encode()?)
             .send()?;
         ensure!(
             r.status() == 201
@@ -278,6 +294,26 @@ impl Origin {
         d.verify(&bytes)?;
         Ok(serde_json::from_slice(&bytes)?)
     }
+    /// A BLAKE3 page pin needs an OCI locator. Treat the tag as untrusted
+    /// routing data and require the caller to verify the signed pin.
+    pub fn locate_page(&mut self, repo: &str, pin: &str) -> Result<Descriptor> {
+        ensure!(pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()));
+        self.counts.get += 1;
+        let r = self
+            .client
+            .get(self.url(repo, &format!("manifests/page-{pin}")))
+            .header(ACCEPT, MIME)
+            .send()?;
+        ensure!(r.status() == 200 && r.headers().get(CONTENT_TYPE).is_some_and(|v| v == MIME));
+        let mut bytes = vec![];
+        r.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        self.counts.received += bytes.len() as u64;
+        ensure!(bytes.len() as u64 <= LIMIT);
+        let m: Manifest = serde_json::from_slice(&bytes)?;
+        ensure!(m.layers.len() == 1 && m.encode()? == bytes);
+        Ok(m.layers.into_iter().next().unwrap())
+    }
+
     pub fn small(&mut self, repo: &str, d: &Descriptor) -> Result<Vec<u8>> {
         ensure!(d.size <= LIMIT);
         let mut out = vec![];

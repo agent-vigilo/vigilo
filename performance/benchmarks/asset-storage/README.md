@@ -81,6 +81,8 @@ costs remain when the dataset verifies retained assets.
 Compare layer reuse on publication with request counts on a fresh download.
 [Compare signed metadata layouts](oci-layouts.md) for directory browsing,
 version history, volume descriptors and interrupted reads.
+[Measure signed release records](oci-records.md) for exact lookup, cached
+verification, directory insertions and retained historical pins.
 
 [Compare 8, 64 and 256 MiB tar targets](tar-volumes.md) for cold reads,
 selective downloads and repeated publication after a small edit.
