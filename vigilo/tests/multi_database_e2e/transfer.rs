@@ -42,6 +42,80 @@ fn rejected(f: &E2eFixture, args: &[&str]) -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn lock_rejects_positional_profiles_groups_and_bindings() -> anyhow::Result<()> {
+    let Some(f) = E2eFixture::setup().await? else {
+        return Ok(());
+    };
+    let client = fixture_publisher(&f.config.primary_url, "vigilo")?;
+    let dir = tempfile::tempdir()?;
+    let output = dir.path().join("locked.json");
+    let row = release(&f, SENTIMENT_EVALUATOR_REF).await?;
+    let pin = row["publication_id"].as_str().unwrap();
+    let pinned = format!("{SENTIMENT_EVALUATOR_REF}@{pin}");
+    for reference in [SENTIMENT_EVALUATOR_REF, &pinned] {
+        let mut source: Value =
+            serde_yaml::from_str(&profile_yaml("lock", &f.agent.url, reference))?;
+        source["case_groups"][0]["evaluators"][0]["config"] = json!([{"ref":"opaque"}, [1,2]]);
+        let mut expected = source.clone();
+        expected["case_groups"][0]["evaluators"][0]["ref"] = pinned.clone().into();
+        assert_eq!(
+            client.lock_profile(&serde_json::to_vec(&source)?).await?,
+            expected
+        );
+
+        // Positional sequences can decode as structs but have no named paths to lock.
+        for (path, fields) in [
+            (
+                "",
+                "profile_id profile_version description defaults persistence scorecard agent harness case_groups",
+            ),
+            (
+                "/case_groups/0",
+                "id description applies_to evaluators aggregation",
+            ),
+            (
+                "/case_groups/0/evaluators/0",
+                "id ref required dimension blocking weight normalization pass_threshold config",
+            ),
+        ] {
+            let mut malformed = source.clone();
+            let node = malformed.pointer_mut(path).unwrap();
+            *node = Value::Array(
+                fields
+                    .split_ascii_whitespace()
+                    .map(|key| node[key].clone())
+                    .collect(),
+            );
+            for text in [
+                serde_json::to_string(&malformed)?,
+                serde_yaml::to_string(&malformed)?,
+            ] {
+                let input = dir.path().join("profile.yaml");
+                fs::write(&input, &text)?;
+                rejected(
+                    &f,
+                    &[
+                        "run",
+                        "lock",
+                        "--profile-file",
+                        input.to_str().unwrap(),
+                        "--output",
+                        output.to_str().unwrap(),
+                    ],
+                )?;
+                assert!(!output.exists());
+                assert_eq!(fs::read_to_string(&input)?, text);
+                assert!(matches!(
+                    client.lock_profile(text.as_bytes()).await,
+                    Err(vigilo::operations::Error::InvalidInput(_))
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn lock_pins_only_typed_bindings_and_never_replaces_files() -> anyhow::Result<()> {
     let Some(f) = E2eFixture::setup().await? else {
         return Ok(());

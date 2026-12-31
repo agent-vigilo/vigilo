@@ -194,6 +194,25 @@ mod tests {
         );
     }
     #[test]
+    fn profile_input_requires_named_objects_along_binding_paths() {
+        for source in [
+            "[]",
+            "case_groups: [{}, []]",
+            "case_groups: [{evaluators: [{}, []]}]",
+        ] {
+            assert!(
+                profile_input(Some(source.into()), None).is_err(),
+                "{source}"
+            );
+        }
+        let source = json!({"case_groups": [{}, {"evaluators": [{"config": [[], 1]}]}]});
+        assert_eq!(
+            profile_input(Some(source.to_string()), None).unwrap(),
+            source
+        );
+    }
+
+    #[test]
     fn bounded_profile_source_rejects_missing_conflicting_and_oversized_inputs() {
         assert!(profile_input(None, None).is_err());
         assert!(profile_input(Some("cases: []".into()), None).is_err());

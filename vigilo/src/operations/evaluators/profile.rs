@@ -36,12 +36,27 @@ use crate::{
 pub(crate) fn document(bytes: &[u8]) -> anyhow::Result<Value> {
     ensure!(bytes.len() as u64 <= DOCUMENT_CAP, "profile exceeds 8 MiB");
     let value = canonical_json(&input::yaml(bytes)?);
+    // Serde also accepts positional sequences for structs. Locking needs named
+    // paths even when a binding is already pinned. Leave opaque config alone.
+    ensure!(value.is_object(), "profile must be an object");
+    for group in object_list(&value, "case_groups")? {
+        object_list(group, "evaluators")?;
+    }
     ensure!(
         value.get("cases").is_none(),
         "select cases in the dataset, not the profile"
     );
     check_size(&value)?;
     Ok(value)
+}
+
+fn object_list<'a>(parent: &'a Value, field: &str) -> anyhow::Result<&'a [Value]> {
+    match parent.get(field) {
+        // The typed profile owns required fields and defaults.
+        None => Ok(&[]),
+        Some(Value::Array(items)) if items.iter().all(Value::is_object) => Ok(items),
+        _ => anyhow::bail!("{field} must be an array of objects"),
+    }
 }
 
 fn check_size(value: &Value) -> anyhow::Result<()> {
@@ -78,8 +93,15 @@ impl EvaluatorClient {
                     let pin = pins
                         .get(authored)
                         .ok_or(Error::InvalidInput("missing evaluator publication"))?;
-                    payload["case_groups"][g]["evaluators"][b]["ref"] =
-                        format!("{authored}@{pin}").into();
+                    let reference = payload
+                        .get_mut("case_groups")
+                        .and_then(|groups| groups.get_mut(g))
+                        .and_then(|group| group.get_mut("evaluators"))
+                        .and_then(|bindings| bindings.get_mut(b))
+                        .and_then(|binding| binding.get_mut("ref"))
+                        .filter(|value| value.as_str() == Some(authored))
+                        .ok_or(Error::InvalidInput("invalid evaluator binding path"))?;
+                    *reference = format!("{authored}@{pin}").into();
                 }
             }
         }

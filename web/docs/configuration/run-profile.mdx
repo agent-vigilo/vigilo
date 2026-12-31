@@ -20,7 +20,12 @@ supplies the individual cases.
 
 ## File Format
 
-Use YAML or JSON. The [full example](#full-example) is a working YAML profile.
+Use YAML or JSON. Write the profile, each case group and each evaluator binding
+as an object with named fields. Positional arrays are invalid at these levels.
+The `case_groups` and `evaluators` fields hold arrays of objects. Evaluator
+`config` can contain arrays.
+
+The [full example](#full-example) is a working YAML profile.
 After [setting up the example registry](../guides/getting-started.mdx), validate
 the profile and dataset together from the repository root:
 
