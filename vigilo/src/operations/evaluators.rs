@@ -180,11 +180,22 @@ impl EvaluatorService {
 pub struct EvaluatorClient {
     #[cfg(test)]
     pub(crate) test_catalog: Option<transfer::TestCatalog>,
+    #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+    pub(crate) test_member_copy: Option<test_storage::MemberCopy>,
     database: Database,
     namespace: String,
     caller: Option<UserContext>,
     runtime: Arc<Runtime>,
 }
+/// Private archive shared by streamed inputs and confined transfer copies.
+/// Preparation admission moves with the scratch file through compilation.
+struct ArchiveReceipt {
+    file: tempfile::NamedTempFile,
+    length: u64,
+    archive_blake3: blake3::Hash,
+    permit: tokio::sync::OwnedSemaphorePermit,
+}
+
 /// A verified package owns preparation admission until consumed or dropped.
 /// It is not permission to publish into a namespace.
 pub struct PreparedPackage {
@@ -319,6 +330,8 @@ impl super::Client {
             caller: None,
             #[cfg(test)]
             test_catalog: None,
+            #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+            test_member_copy: None,
             runtime: runtime(options, None)?,
         })
     }
@@ -341,6 +354,8 @@ impl UserClient {
                 caller: None,
                 #[cfg(test)]
                 test_catalog: None,
+                #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+                test_member_copy: None,
                 runtime,
             },
         })
@@ -367,6 +382,8 @@ impl EvaluatorClient {
             caller: None,
             #[cfg(test)]
             test_catalog: None,
+            #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+            test_member_copy: None,
             runtime: runtime(
                 Options {
                     package_limits,
@@ -468,7 +485,8 @@ impl EvaluatorClient {
     ) -> Result<PreparedPackage, Error> {
         let companions = self.runtime.options.companions;
         let assets = self.runtime.options.assets;
-        self.prepare_receipt(reader, external, None, cancel, move |verified| {
+        let receipt = self.receive_input(reader, cancel).await?;
+        self.prepare_receipt(receipt, external, cancel, move |verified| {
             Ok(match (&verified.summary.cases, dir) {
                 (Some(summary), Some(dir)) => {
                     Some(crate::evaluator_companions::VerifiedSuite::prepare(
@@ -493,34 +511,33 @@ impl EvaluatorClient {
         .await
     }
 
-    /// Own a bounded private archive before decoding or compiling. Each source
-    /// controls how adjacent cases are opened, never the resulting identity.
-    async fn prepare_receipt<R: tokio::io::AsyncRead + Unpin + Send>(
+    async fn preparation_permit(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, Error> {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(Error::Cancelled),
+            permit = self.runtime.prepare.clone().acquire_owned() =>
+                permit.map_err(|_| Error::Conflict("evaluator preparation closed")),
+        }
+    }
+
+    async fn receive_input<R: tokio::io::AsyncRead + Unpin + Send>(
         &self,
         reader: R,
-        external: bool,
-        expected: Option<(u64, blake3::Hash)>,
         cancel: &CancellationToken,
-        prepare_suite: impl FnOnce(
-            &crate::evaluator_package::VerifiedPackage,
-        )
-            -> anyhow::Result<Option<crate::evaluator_companions::VerifiedSuite>>
-        + Send
-        + 'static,
-    ) -> Result<PreparedPackage, Error> {
+    ) -> Result<ArchiveReceipt, Error> {
         use tokio::io::{
             AsyncReadExt,
             AsyncWriteExt,
         };
-        let permit = tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Cancelled),p=self.runtime.prepare.clone().acquire_owned()=>p.map_err(|_|Error::Conflict("evaluator preparation closed"))?};
+        let permit = self.preparation_permit(cancel).await?;
         let file = tempfile::NamedTempFile::new().map_err(|e| Error::Dependency(e.into()))?;
         let mut out =
             tokio::fs::File::from_std(file.reopen().map_err(|e| Error::Dependency(e.into()))?);
         let limits = self.runtime.options.package_limits;
-        let maximum = expected.map_or(limits.archive_bytes, |(len, _)| {
-            len.min(limits.archive_bytes)
-        });
-        let mut reader = reader.take(maximum + 1);
+        let mut reader = reader.take(limits.archive_bytes + 1);
         let receipt = async {
             let mut archive_blake3 = blake3::Hasher::new();
             let mut buffer = vec![0; 32 * 1024];
@@ -546,11 +563,36 @@ impl EvaluatorClient {
                 "evaluator package exceeds compressed archive limit",
             ));
         }
-        if expected.is_some_and(|pin| pin != (length, archive_blake3)) {
-            return Err(Error::InvalidInput("archive changed during import"));
-        }
         out.flush().await.map_err(|e| Error::Dependency(e.into()))?;
-        drop(out);
+        Ok(ArchiveReceipt {
+            file,
+            length,
+            archive_blake3,
+            permit,
+        })
+    }
+
+    /// Decode only a bounded private archive. Each source controls how
+    /// adjacent cases are opened, never the resulting identity.
+    async fn prepare_receipt(
+        &self,
+        receipt: ArchiveReceipt,
+        external: bool,
+        cancel: &CancellationToken,
+        prepare_suite: impl FnOnce(
+            &crate::evaluator_package::VerifiedPackage,
+        )
+            -> anyhow::Result<Option<crate::evaluator_companions::VerifiedSuite>>
+        + Send
+        + 'static,
+    ) -> Result<PreparedPackage, Error> {
+        let ArchiveReceipt {
+            file,
+            length,
+            archive_blake3,
+            permit,
+        } = receipt;
+        let limits = self.runtime.options.package_limits;
         let wasm = self.runtime.wasm().await.map_err(Error::Dependency)?;
         let work = tokio::task::spawn_blocking(move || {
             let mut verified = crate::evaluator_package::decode(file.reopen()?, limits)?;

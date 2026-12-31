@@ -360,7 +360,9 @@ After preflight, import waits for one of four staging slots shared by imports,
 exports and evaluator staging on the same registry binding. The wait counts
 toward the staging deadline. Cancellation while waiting leaves the registry
 unchanged. An admitted import holds one slot through final confirmation.
-If cancelled, it releases the slot once outstanding transfer reads finish.
+Cancellation or a failed companion copy can return an error while another
+read is still running. The slot stays occupied until the last outstanding
+transfer read finishes.
 
 Import reopens each archive, checks its bytes and complete suite, and publishes
 one release at a time. Import stores official cases in the registry, including

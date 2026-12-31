@@ -7,6 +7,7 @@ use std::{
         Read,
     },
     path::Path,
+    sync::Arc,
     time::{
         Duration,
         Instant,
@@ -36,11 +37,19 @@ use crate::dataset_ingestion::sources::CaseFiles;
 pub(super) struct Budget {
     token: CancellationToken,
     deadline: Instant,
+    // Every opened file inherits the import slot. A blocking copy can outlive
+    // both its async caller and the other members of a failed upload batch.
+    _admission: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
 }
 impl Budget {
-    pub(super) fn new(token: &CancellationToken, seconds: u64) -> Self {
+    pub(super) fn new(
+        token: &CancellationToken,
+        seconds: u64,
+        admission: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Self {
         Self {
             token: token.clone(),
+            _admission: admission.map(Arc::new),
             deadline: Instant::now() + Duration::from_secs(seconds),
         }
     }
@@ -140,11 +149,6 @@ pub(super) struct CheckedFile {
     file: File,
     pub len: u64,
     budget: Budget,
-}
-impl CheckedFile {
-    pub(super) fn into_async(self) -> tokio::fs::File {
-        tokio::fs::File::from_std(self.file.into_std())
-    }
 }
 impl Read for CheckedFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {

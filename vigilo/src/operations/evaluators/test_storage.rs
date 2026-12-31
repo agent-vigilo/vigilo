@@ -17,6 +17,10 @@ use tokio::io::{
 
 use crate::operations::evaluators::RegistryBinding;
 
+/// Client-local interruption point after a real companion read.
+pub(crate) type MemberCopy =
+    std::sync::Arc<dyn Fn(usize, &std::path::Path) -> Result<()> + Send + Sync>;
+
 pub(crate) struct Storage {
     pub(crate) binding: RegistryBinding,
     server: tokio::task::JoinHandle<()>,

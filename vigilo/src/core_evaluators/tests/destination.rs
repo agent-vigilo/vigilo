@@ -48,6 +48,8 @@ use crate::{
     publisher_fixture::Signer,
 };
 
+mod copy;
+
 struct Destination {
     storage: Storage,
     context: Context,

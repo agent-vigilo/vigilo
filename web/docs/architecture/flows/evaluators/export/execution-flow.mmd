@@ -56,9 +56,10 @@ sequenceDiagram
         Recipient->>Recipient: Acquire one registry staging slot within deadline
         Recipient->>Filesystem: Reopen inventory and verify trusted digest
         loop Each verified release
-            Recipient->>Filesystem: Reopen exact members and stage private archive
+            Recipient->>Filesystem: Copy archive under staging slot and verify length and digest
             Recipient->>Registry: Publish with original evidence or reuse exact release
             opt Official suite without local storage
+                Registry->>Filesystem: Copy companion members under the same slot
                 Registry->>Storage: Store verified inventory and volumes
                 Registry->>Registry: Claim stage, link release and schedule retention atomically
             end

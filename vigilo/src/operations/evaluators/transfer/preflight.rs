@@ -124,7 +124,7 @@ impl EvaluatorClient {
         let token = cancel.child_token();
         let _guard = token.clone().drop_guard();
         let (opened, options, permit) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let opened = verify::open(&path, &digest, &options, &token)?;
+            let opened = verify::open(&path, &digest, &options, &token, None)?;
             Ok((opened, options, permit))
         })
         .await??;

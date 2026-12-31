@@ -23,7 +23,8 @@ flowchart TD
     N -->|Yes| U{Staging slot acquired and inventory reverified within deadline?}
     U -->|No or cancelled| H
     U -->|Yes| P{Each reopened package verified and committed or reused?}
-    P -->|No| Q[Report confirmed progress and preserve commits]
+    P -->|No or cancelled| Q[Report confirmed progress and preserve commits]
+    Q --> V[Release slot after last outstanding transfer read]
     P -->|Yes| O{Official suites attached and retained?}
     O -->|No| Q
     O -->|Yes or none| R{Entire set and local suites available?}

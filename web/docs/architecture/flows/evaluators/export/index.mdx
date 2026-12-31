@@ -42,11 +42,13 @@ compiling Wasm. Each package is discarded before opening the next.
 Import preflights the complete selection and releases the preparation permit.
 It waits for one registry staging slot without retaining a database connection
 or the preflight inventory. The slot covers the reopened inventory through
-final confirmation. Blocking readers share ownership of the slot so cancellation
-cannot admit replacement work while they still hold the transfer source.
+final confirmation. Each archive and companion reader shares the slot through
+its last read. If cancellation or a failed companion interrupts a batch,
+outstanding copies keep the slot occupied even after the caller receives an error.
 
-Import reopens each ordinal
-under a directory handle, verifies the private archive copy and replays the
+Import reopens each ordinal under a directory handle. A blocking task copies
+the archive into private storage and checks its length and digest in one pass.
+The shared package verifier decodes the private copy and replays the
 companion inventory. The registry owns upload attempts, resumable suite pages,
 commit checks, retention and cleanup. Each commit stands independently.
 A fresh official release and its local case link commit together. An existing

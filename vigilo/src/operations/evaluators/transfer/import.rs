@@ -177,15 +177,10 @@ impl Attempt {
             ..Default::default()
         };
         let source = tokio::task::spawn_blocking(move || {
-            verify::open(&root, &digest, &options, &token).map(|opened| {
-                Arc::new(verify::ImportSource {
-                    opened,
-                    _admission: admission,
-                })
-            })
+            verify::open(&root, &digest, &options, &token, Some(admission)).map(Arc::new)
         })
         .await??;
-        let entries = &source.opened.inventory.publications;
+        let entries = &source.inventory.publications;
         let mut suites = Vec::new();
         for (i, entry) in entries.iter().enumerate() {
             self.ordinal = Some(i);

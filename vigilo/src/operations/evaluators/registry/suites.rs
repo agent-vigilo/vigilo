@@ -286,6 +286,8 @@ impl PackageRegistry {
         let mut source = suite.open(i)?.take(member.bytes + 1);
         let bytes = member.bytes;
         let digest = member.digest;
+        #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+        let mut on_copy = self.client.test_member_copy.clone();
         let tmp = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let mut file = tempfile::NamedTempFile::new()?;
             let mut buffer = vec![0; limits.buffer_bytes];
@@ -297,6 +299,10 @@ impl PackageRegistry {
                 }
                 hash.update(&buffer[..n]);
                 file.write_all(&buffer[..n])?;
+                #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+                if let Some(hook) = on_copy.take() {
+                    hook(i, file.path())?;
+                }
             }
             anyhow::ensure!(
                 source.limit() == 1 && hash.finalize() == digest,

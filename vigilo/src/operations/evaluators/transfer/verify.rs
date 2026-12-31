@@ -10,7 +10,9 @@ use std::{
     },
     io::{
         BufWriter,
+        Read,
         Seek,
+        Write,
     },
     path::Path,
     sync::Arc,
@@ -68,6 +70,7 @@ use crate::{
     operations::{
         datasets::AssetLimits,
         evaluators::{
+            ArchiveReceipt,
             SignedOfficialManifest,
             publisher_trust,
         },
@@ -125,7 +128,7 @@ pub(crate) fn verify_with(
     cancel: &CancellationToken,
     authenticate: impl Fn(SignedOfficialManifest, &str, &str) -> Result<OriginalCatalog>,
 ) -> Result<Vec<VerifiedTransferEntry>> {
-    let opened = open(root, expected_digest, options, cancel)?;
+    let opened = open(root, expected_digest, options, cancel, None)?;
     let mut keys = Keys::new();
     ensure!(
         options.publisher_keys.len() <= MAX_DEPENDENCIES,
@@ -153,11 +156,16 @@ pub(super) fn open(
     expected_digest: &str,
     options: &TransferVerification<'_>,
     cancel: &CancellationToken,
+    admission: Option<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<Opened> {
     let expected = digest(expected_digest)?;
     options.package_limits.validate()?;
     options.companions.validate(options.assets)?;
-    let budget = Budget::new(cancel, options.companions.transfer.staging_seconds);
+    let budget = Budget::new(
+        cancel,
+        options.companions.transfer.staging_seconds,
+        admission,
+    );
     let root = Directory::root(root, budget.clone())?;
     let bytes = root.read("inventory.json", INVENTORY_LIMIT as u64)?;
     ensure!(
@@ -400,14 +408,7 @@ fn case_source(dir: &Directory) -> Result<Arc<Cases>> {
     Ok(Arc::new(Cases { root, volumes }))
 }
 
-/// Blocking tasks can outlive cancellation. Keep the slot with the directory
-/// and inventory until the last reader and the import itself have finished.
-pub(super) struct ImportSource {
-    pub opened: Opened,
-    pub _admission: tokio::sync::OwnedSemaphorePermit,
-}
-
-impl ImportSource {
+impl Opened {
     /// Reopen the exact ordinal under the pinned directory handle. Never
     /// delegate a transfer path to the trusted local development reader.
     pub(super) async fn prepare_publication(
@@ -419,8 +420,8 @@ impl ImportSource {
         let source = self.clone();
         let authority = client.clone();
         let (file, cases, official) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let entry = &source.opened.inventory.publications[i];
-            let dir = source.opened.root.child(&format!("{i:03}"))?;
+            let entry = &source.inventory.publications[i];
+            let dir = source.root.child(&format!("{i:03}"))?;
             let file = archive(&dir, entry)?;
             let cases = entry
                 .cases
@@ -430,18 +431,41 @@ impl ImportSource {
             let official = original_catalog(&dir, entry, &|proof, digest, signer| {
                 authority.original_catalog(proof, digest, signer)
             })?;
-            Ok((file.into_async(), cases, official))
+            Ok((file, cases, official))
         })
         .await??;
-        let entry = &self.opened.inventory.publications[i];
+        let entry = &self.inventory.publications[i];
         let companions = client.runtime.options.companions;
         let assets = client.runtime.options.assets;
         let expected = (entry.archive_bytes, digest(&entry.archive_blake3)?);
+        // Keep the checked reader, both permits and scratch work together.
+        // Dropping an async file alone can leave its underlying read queued.
+        let permit = client.preparation_permit(cancel).await?;
+        let receipt = tokio::task::spawn_blocking(move || -> Result<ArchiveReceipt> {
+            let mut reader = DigestReader::new(file.take(expected.0 + 1));
+            let mut scratch = tempfile::NamedTempFile::new()?;
+            let mut out = BufWriter::with_capacity(32 * 1024, &mut scratch);
+            let length = std::io::copy(&mut reader, &mut out)?;
+            let archive_blake3 = reader.digest.finalize();
+            ensure!(
+                (length, archive_blake3) == expected,
+                super::Error::InvalidInput("archive changed during import")
+            );
+            out.flush()?;
+            drop(out);
+            Ok(ArchiveReceipt {
+                file: scratch,
+                length,
+                archive_blake3,
+                permit,
+            })
+        })
+        .await??;
         let signed = official.as_ref().map(|o| o.signed.clone());
         let source = self.clone();
         let prepared = client
-            .prepare_receipt(file, false, Some(expected), cancel, move |package| {
-                let entry = &source.opened.inventory.publications[i];
+            .prepare_receipt(receipt, false, cancel, move |package| {
+                let entry = &source.inventory.publications[i];
                 let signed_cases = official_assets(official.as_ref(), entry, package)?;
                 match (cases, &entry.cases, &package.summary.cases) {
                     (None, None, None) => Ok(None),
