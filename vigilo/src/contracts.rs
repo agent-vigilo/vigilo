@@ -21,6 +21,14 @@ mod evaluator_dependency_tests;
 pub(crate) mod evaluator_publication;
 pub(crate) mod evaluator_ref;
 pub(crate) mod normalization;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "read-only discovery operations pending integration"
+    )
+)]
+pub(crate) mod official;
 pub(crate) mod run;
 pub(crate) mod scorecard;
 

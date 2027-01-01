@@ -14,10 +14,6 @@ use anyhow::{
     Result,
     ensure,
 };
-use base64::{
-    Engine as _,
-    engine::general_purpose::URL_SAFE_NO_PAD,
-};
 use cargo_metadata::semver::Version;
 use serde::Deserialize;
 
@@ -35,9 +31,16 @@ use super::{
     valid_hash,
 };
 use crate::{
-    contracts::evaluator_ref::{
-        MAX_REFERENCE_BYTES,
-        validate_identity,
+    contracts::{
+        evaluator_ref::{
+            MAX_REFERENCE_BYTES,
+            validate_identity,
+        },
+        official::{
+            self,
+            SnapshotPin,
+            State,
+        },
     },
     evaluator_package::{
         PackageLimits,
@@ -64,16 +67,6 @@ fn identity(name: &str, version: &str) -> Result<()> {
     validate_identity(name, version)?;
     stable(version)?;
     Ok(())
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum State {
-    Active,
-    Deprecated,
-    Yanked,
-    Disabled,
-    Removed,
 }
 
 #[derive(Deserialize)]
@@ -116,6 +109,21 @@ pub(super) struct Name {
     history: Vec<Range>,
 }
 impl Name {
+    pub fn summary(&self) -> Result<official::Summary> {
+        Ok(official::Summary {
+            name: official::Name::parse(&self.name)?,
+            latest: self.latest.clone(),
+            state: self.state,
+            archive_bytes: self.archive_bytes,
+            task_types: self.task_types.clone(),
+            collections: self.collections.clone(),
+        })
+    }
+
+    pub fn check_version_position(&self, pos: official::Position) -> Result<()> {
+        pos.check(0, |i| self.history.get(i).map(|range| range.count))
+    }
+
     fn validate(&self) -> Result<()> {
         identity(&self.name, &self.latest)?;
         ensure!(
@@ -255,25 +263,21 @@ impl Snapshot {
         })
     }
 
-    pub(super) fn selector(pin: &str) -> Result<([u8; 32], [u8; 32])> {
-        ensure!(pin.len() == 89, "invalid snapshot selector length");
-        let raw = URL_SAFE_NO_PAD.decode(
-            pin.strip_prefix("v1.")
-                .context("unknown snapshot selector")?,
-        )?;
-        ensure!(raw.len() == 64, "invalid snapshot selector");
-        Ok((raw[..32].try_into()?, raw[32..].try_into()?))
-    }
-
     pub(super) fn manifest_pin(&self, manifest: &[u8]) -> Result<String> {
         oci::proof(manifest, &self.proof)?;
-        let raw = [oci::sha(manifest), *self.digest.as_bytes()].concat();
-        Ok(format!("v1.{}", URL_SAFE_NO_PAD.encode(raw)))
+        Ok(SnapshotPin {
+            manifest: oci::sha(manifest),
+            root: *self.digest.as_bytes(),
+        }
+        .encode())
     }
 
     /// A pin selects a historical snapshot without advancing the current head.
     pub fn check_pin(&self, pin: &str, manifest: &[u8]) -> Result<()> {
-        let (address, root) = Self::selector(pin)?;
+        let SnapshotPin {
+            manifest: address,
+            root,
+        } = SnapshotPin::parse(pin)?;
         ensure!(
             manifest.len() <= 1 << 20
                 && root == *self.digest.as_bytes()
@@ -281,6 +285,12 @@ impl Snapshot {
             "snapshot selector differs"
         );
         oci::proof(manifest, &self.proof)
+    }
+
+    pub fn check_name_position(&self, pos: official::Position) -> Result<()> {
+        pos.check(self.root.names.len(), |i| {
+            self.root.pages.get(i).map(|range| range.count)
+        })
     }
 
     pub fn inline(&self) -> &[Name] {
@@ -303,6 +313,10 @@ impl Snapshot {
 
     pub(super) fn previous(&self) -> Option<&str> {
         self.root.previous.as_deref()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.root.generation
     }
 
     pub fn head(&self) -> Head {

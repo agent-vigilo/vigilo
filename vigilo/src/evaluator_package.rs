@@ -51,6 +51,8 @@ pub(crate) use assets::{
 pub(crate) use limits::MAX_MANIFEST;
 pub use limits::PackageLimits;
 
+pub(crate) use crate::contracts::evaluator_abi::Wit;
+
 const FORMAT: &str = "vigilo/evaluator-package/v1";
 const DOCUMENTED_FORMAT: &str = "vigilo/evaluator-package/v2";
 pub(crate) const MANIFEST: &str = "Vigilo.toml";
@@ -87,16 +89,6 @@ struct Package {
 struct Artifact {
     path: String,
     blake3: String,
-}
-
-#[derive(Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Wit {
-    pub(crate) package: String,
-    pub(crate) world: String,
-    pub(crate) interface: String,
-    pub(crate) version: String,
-    pub(crate) contract_hash: String,
 }
 
 /// Verified package bytes and metadata, ready for host ABI compilation.

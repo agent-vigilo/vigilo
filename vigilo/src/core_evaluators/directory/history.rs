@@ -15,7 +15,13 @@ use super::{
     stable,
 };
 use crate::{
-    contracts::evaluator_publication::PublicationId,
+    contracts::{
+        evaluator_publication::PublicationId,
+        official::{
+            self,
+            Authority,
+        },
+    },
     core_evaluators::{
         MAX_CATALOG,
         MAX_SIGNATURE_BYTES,
@@ -44,13 +50,6 @@ struct Proof {
     signature: Pin,
     manifest: oci::Address,
     signer_id: String,
-}
-#[derive(Deserialize, PartialEq)]
-enum Authority {
-    #[serde(rename = "catalog-v3")]
-    Catalog,
-    #[serde(rename = "record-v1")]
-    Record,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,7 +135,28 @@ pub(in crate::core_evaluators) struct Release<'a> {
     name: &'a Name,
     row: &'a Row,
 }
+impl Row {
+    fn project(&self, name: &str) -> Result<official::Version> {
+        Ok(official::Version {
+            reference: official::Exact::parse(&format!("vigilo/{name}:{}", self.version))?,
+            state: self.state,
+            compatible: crate::core_evaluators::supported_wit(&self.wit)?,
+            wit: self.wit.clone(),
+            archive_bytes: self.archive.bytes,
+            archive_blake3: self.archive.blake3.clone(),
+            advertised_publication_id: self.publication_id,
+        })
+    }
+}
+
 impl History<'_> {
+    pub fn version(&self, index: usize) -> Result<official::Version> {
+        self.rows
+            .get(index)
+            .context("unknown history row")?
+            .project(&self.name.name)
+    }
+
     pub fn authenticate(
         &self,
         trust: &Trust,
@@ -190,6 +210,28 @@ impl History<'_> {
 }
 
 impl Release<'_> {
+    /// Original authority supplies the component hash. Historical catalogs
+    /// retain the directory's advertised ID until archive verification.
+    pub fn detail(&self) -> Result<official::Detail> {
+        let version = self.row.project(&self.name.name)?;
+        let artifact_blake3 = match &self.original {
+            Original::Record(r) => r.artifact_blake3(),
+            Original::Catalog(c) => {
+                &c.entries
+                    .get(version.reference.as_str())
+                    .context("missing original release")?
+                    .artifact_blake3
+            }
+        };
+        Ok(official::Detail {
+            version,
+            authority: self.row.authority,
+            signer_id: self.row.proof.signer_id.clone(),
+            proof_manifest_digest: self.row.proof.manifest.digest.clone(),
+            artifact_blake3: artifact_blake3.to_owned(),
+        })
+    }
+
     /// A seeded historical archive retains its original case pins in the
     /// catalog. Its OCI address comes from the authenticated history row.
     pub fn payload(&self, manifest: &[u8]) -> Result<oci::Payload> {

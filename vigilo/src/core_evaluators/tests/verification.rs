@@ -1,9 +1,15 @@
 //! Drive production verification from the frozen corpus. Re-sign semantic
 //! mutations with disposable keys so failures reach the intended validator.
 use super::*;
-use crate::core_evaluators::directory::{
-    Change,
-    evaluate,
+use crate::{
+    contracts::official::{
+        self,
+        Position,
+    },
+    core_evaluators::directory::{
+        Change,
+        evaluate,
+    },
 };
 
 fn envelope(p: &SignedOfficialManifest) -> Vec<u8> {
@@ -68,6 +74,15 @@ fn snapshot_selectors_and_original_proofs_bind_both_digests() -> Result<()> {
     let m = envelope(root.proof());
     let selector = v["directories"]["current"]["pin"].as_str().unwrap();
     root.check_pin(selector, &m)?;
+    root.check_name_position(Position::Inline(1))?;
+    assert!(root.check_name_position(Position::Inline(2)).is_err());
+    assert!(
+        root.check_name_position(Position::Page {
+            index: 0,
+            offset: 0
+        })
+        .is_err()
+    );
     for i in [0, 32] {
         let mut b = URL_SAFE_NO_PAD.decode(&selector[3..])?;
         b[i] ^= 1;
@@ -87,6 +102,26 @@ fn snapshot_selectors_and_original_proofs_bind_both_digests() -> Result<()> {
     {
         let page = file(&format!("{name}.json"));
         let n = &root.inline()[i];
+        let summary = n.summary()?;
+        assert_eq!(summary.name.as_str(), *name);
+        assert_eq!(summary.latest, *version);
+        n.check_version_position(Position::Page {
+            index: 0,
+            offset: 0,
+        })?;
+        for pos in [
+            Position::Inline(1),
+            Position::Page {
+                index: 0,
+                offset: 1,
+            },
+            Position::Page {
+                index: 1,
+                offset: 0,
+            },
+        ] {
+            assert!(n.check_version_position(pos).is_err());
+        }
         assert!(n.history(0, &page[1..]).is_err());
         let h = n.history(0, &page)?;
         let m = envelope(&proof(authority));
@@ -97,6 +132,44 @@ fn snapshot_selectors_and_original_proofs_bind_both_digests() -> Result<()> {
         );
         assert!(h.authenticate(&t, version, &m, proof("current")).is_err());
         let verified = h.authenticate(&t, version, &m, proof(authority))?;
+        let row = h.version(0)?;
+        assert!(h.version(1).is_err());
+        assert_eq!(row.reference.as_str(), format!("vigilo/{name}:{version}"));
+        assert!(row.compatible);
+        assert_eq!(row.archive_bytes, summary.archive_bytes);
+        let detail = verified.detail()?;
+        assert_eq!(
+            detail.authority,
+            if i == 0 {
+                official::Authority::Catalog
+            } else {
+                official::Authority::Record
+            }
+        );
+        assert_eq!(detail.proof_manifest_digest, sha(&m));
+        assert_eq!(
+            detail.signer_id,
+            read(&page)["versions"][0]["proof"]["signer_id"]
+        );
+        assert_eq!(
+            serde_json::to_value(&detail.version)?,
+            serde_json::to_value(&row)?
+        );
+        let response = official::AsOf {
+            snapshot: official::SnapshotPin::parse(selector)?,
+            generation: root.generation(),
+            result: official::Selection::Exact(row.reference).preflight([Ok(detail)])?,
+        };
+        let rendered = serde_json::to_value(response)?;
+        assert_eq!(rendered["snapshot"], selector);
+        assert_eq!(
+            rendered["result"]["releases"][0]["release"]["artifact_blake3"],
+            if i == 0 {
+                read(&file("historical.json"))["evaluators"][0]["artifact_blake3"].clone()
+            } else {
+                read(&file("record.json"))["artifact"]["blake3"].clone()
+            }
+        );
         let b = STANDARD.decode(
             if i == 0 {
                 &v["historical_archive"]
@@ -167,6 +240,18 @@ fn signed_spill_and_page_limits_fail_closed() -> Result<()> {
     let snapshot = check(root.clone())?;
     let bytes = file("names.json");
     assert_eq!(snapshot.page(0, &bytes)?.len(), 2);
+    snapshot.check_name_position(Position::Page {
+        index: 0,
+        offset: 1,
+    })?;
+    assert!(
+        snapshot
+            .check_name_position(Position::Page {
+                index: 0,
+                offset: 2
+            })
+            .is_err()
+    );
     assert!(snapshot.page(0, &bytes[1..]).is_err());
     let mut wrong = root.clone();
     wrong["pages"][0]["last"] = json!("z");
@@ -317,5 +402,57 @@ fn record_and_checkpoint_budgets_include_the_exact_limit() -> Result<()> {
     }
     assert!(evaluate(None, &chain[..16], None).is_ok());
     assert!(evaluate(None, &chain, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn official_plan_rejects_partial_incompatible_and_excess_selections() -> Result<()> {
+    let keys = trust();
+    let snapshot = Snapshot::authenticate(&keys, proof("current"))?;
+    let history = snapshot.inline()[0].history(0, &file("sample.json"))?;
+    let verified = history.authenticate(
+        &keys,
+        "1.0.0",
+        &envelope(&proof("historical")),
+        proof("historical"),
+    )?;
+    let all = official::Selection::All;
+    assert!(
+        all.preflight([
+            Ok(verified.detail()?),
+            Err(anyhow::anyhow!("no compatible version"))
+        ])
+        .is_err()
+    );
+    assert!(
+        all.preflight([Ok(verified.detail()?), Ok(verified.detail()?)])
+            .is_err()
+    );
+    let mut incompatible = verified.detail()?;
+    incompatible.version.compatible = false;
+    assert!(all.preflight([Ok(incompatible)]).is_err());
+
+    let latest = official::Selection::LatestCompatible(official::Name::parse("sample")?);
+    latest.preflight([Ok(verified.detail()?)])?;
+    assert!(latest.preflight([]).is_err());
+    let mut yanked = verified.detail()?;
+    yanked.version.state = official::State::Yanked;
+    assert!(latest.preflight([Ok(yanked)]).is_err());
+
+    // Vary only the projected metadata to exercise the aggregate checks.
+    let choices = |n, bytes| {
+        let verified = &verified;
+        (0..n).map(move |i| {
+            let mut item = verified.detail()?;
+            item.version.reference =
+                official::Exact::parse(&format!("vigilo/fixture-{i:02}:1.0.0"))?;
+            item.version.archive_bytes = bytes;
+            Ok(item)
+        })
+    };
+    let plan = all.preflight(choices(16, 32 << 20))?;
+    assert_eq!(serde_json::to_value(plan)?["archive_bytes"], 512 << 20);
+    assert!(all.preflight(choices(17, 1)).is_err());
+    assert!(all.preflight(choices(16, (32 << 20) + 1)).is_err());
     Ok(())
 }

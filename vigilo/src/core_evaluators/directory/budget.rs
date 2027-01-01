@@ -6,6 +6,11 @@ use anyhow::{
     ensure,
 };
 
+use crate::contracts::official::{
+    MAX_PLANNED_BYTES,
+    MAX_SELECTIONS,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Operation {
     Search,
@@ -31,7 +36,7 @@ impl Operation {
             Self::Search => (4, 0, 24, 30),
             Self::Exact => (2, 1, 20, 30),
             Self::Latest => (5, 1, 36, 30),
-            Self::Bulk => (32, 16, 128, 120),
+            Self::Bulk => (32, MAX_SELECTIONS, 128, 120),
         };
         Limits {
             pages,
@@ -39,7 +44,7 @@ impl Operation {
             page_bytes: pages as u64 * super::PAGE_BYTES,
             proofs,
             archives: if self == Self::Bulk {
-                512 << 20
+                MAX_PLANNED_BYTES
             } else {
                 super::PackageLimits::DEFAULT.archive_bytes
             },

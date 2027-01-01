@@ -93,6 +93,10 @@ pub(super) struct VerifiedRecord {
 }
 
 impl VerifiedRecord {
+    pub fn artifact_blake3(&self) -> &str {
+        &self.record.artifact.blake3
+    }
+
     #[cfg(feature = "release-verifier")]
     pub(super) fn verify_pages(
         &self,

@@ -57,9 +57,9 @@ use super::{
     valid_hash,
 };
 use crate::{
-    contracts::evaluator_ref::{
-        MAX_REFERENCE_BYTES,
-        validate_identity,
+    contracts::official::{
+        Name,
+        SnapshotPin,
     },
     evaluator_companions::CompanionLimits,
     operations::datasets::AssetLimits,
@@ -89,12 +89,11 @@ impl Budget {
 pub(super) struct Repository(String);
 impl Repository {
     pub fn evaluator(name: &str) -> Result<Self> {
-        ensure!(
-            name.len() <= MAX_REFERENCE_BYTES - "vigilo/:0.0.0".len(),
-            "official name too long"
-        );
-        validate_identity(name, "0.0.0")?;
-        Ok(Self(format!("evaluator-{}", blake3::hash(name.as_bytes()))))
+        let name = Name::parse(name)?;
+        Ok(Self(format!(
+            "evaluator-{}",
+            blake3::hash(name.as_str().as_bytes())
+        )))
     }
 }
 
@@ -121,7 +120,7 @@ impl Reader {
         limits: CompanionLimits,
         assets: AssetLimits,
     ) -> Result<Self> {
-        Snapshot::selector(&pin)?;
+        SnapshotPin::parse(&pin)?;
         limits.validate(assets)?;
         Ok(Self {
             location: Location::Local(root, pin),
@@ -137,7 +136,7 @@ impl Reader {
         assets: AssetLimits,
     ) -> Result<Self> {
         if let Some(pin) = &pin {
-            Snapshot::selector(pin)?;
+            SnapshotPin::parse(pin)?;
         }
         limits.validate(assets)?;
         Ok(Self {
@@ -393,7 +392,7 @@ impl Source {
     }
 
     fn snapshot(&mut self, pin: &str, trust: &Trust) -> Result<Snapshot> {
-        let (digest, _) = Snapshot::selector(pin)?;
+        let digest = SnapshotPin::parse(pin)?.manifest;
         let start = self.begin()?;
         let m = self.metadata(
             DIRECTORY,
