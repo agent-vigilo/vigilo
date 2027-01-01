@@ -594,6 +594,7 @@ impl PackageRegistry {
     pub(super) async fn publish_local(
         client: &EvaluatorClient,
         mut prepared: PreparedPackage,
+        guard: Option<&mut official::InstallGuard<'_>>,
     ) -> Result<Publication, Error> {
         let authorization = prepared.authorization.take().ok_or(Error::InvalidInput(
             "evaluator publication requires a publisher signature",
@@ -712,8 +713,8 @@ impl PackageRegistry {
                 publish_before,
                 &release,
                 &authorization,
-                summary,
-                suite.is_some(),
+                (summary, suite.is_some()),
+                guard,
             )
             .await?;
         let evaluator = if inserted {
@@ -930,7 +931,14 @@ impl PackageRegistry {
             .prepare_release(request, attempt, marker.publish_before)
             .await?;
         if !self
-            .commit(attempt, marker.publish_before, &release, &auth, None, false)
+            .commit(
+                attempt,
+                marker.publish_before,
+                &release,
+                &auth,
+                (None, false),
+                None,
+            )
             .await?
         {
             return self.recover(request, &auth).await;

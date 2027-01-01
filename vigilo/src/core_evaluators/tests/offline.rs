@@ -17,7 +17,10 @@ use std::{
 };
 
 #[cfg(feature = "evaluator-abi-fixtures")]
-pub(in crate::core_evaluators) use resolve::exact_install;
+pub(in crate::core_evaluators) use resolve::{
+    catalog_install,
+    native_install,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::*;

@@ -1,6 +1,8 @@
 //! A page binds an ordered version range to one name. Authenticate the
 //! exact original authority selected by the row before using the package.
 //! Historical catalogs retain their signed bytes across directory rotation.
+use std::sync::Arc;
+
 use anyhow::{
     Context,
     Result,
@@ -43,7 +45,7 @@ use crate::{
     },
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Proof {
     body: Pin,
@@ -51,7 +53,7 @@ struct Proof {
     manifest: oci::Address,
     signer_id: String,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Row {
     version: String,
@@ -127,13 +129,13 @@ impl Name {
 
 enum Original {
     Record(Box<VerifiedRecord>),
-    Catalog(OriginalCatalog),
+    Catalog(Arc<OriginalCatalog>),
 }
 
-pub(in crate::core_evaluators) struct Release<'a> {
+pub(crate) struct Release {
     original: Original,
-    name: &'a Name,
-    row: &'a Row,
+    name: official::Summary,
+    row: Row,
 }
 impl Row {
     fn project(&self, name: &str) -> Result<official::Version> {
@@ -163,41 +165,34 @@ impl History<'_> {
         version: &str,
         manifest: &[u8],
         proof: SignedOfficialManifest,
-    ) -> Result<Release<'_>> {
-        let row = self.exact(version)?;
-        let reference = format!("vigilo/{}:{version}", self.name.name);
-        let pins = &row.proof;
-        row.check_proof(manifest, &proof)?;
-        let original = match row.authority {
-            Authority::Record => {
-                let r = VerifiedRecord::authenticate(trust, proof)?;
-                ensure!(
-                    r.signer().to_hex().as_str() == pins.signer_id,
-                    "original signer differs"
-                );
-                r.matches(&reference, row.publication_id, &row.archive, &row.wit)?;
-                Original::Record(Box::new(r))
-            }
-            Authority::Catalog => {
-                let catalog =
-                    OriginalCatalog::from_trust(trust, proof, &pins.body.blake3, &pins.signer_id)?;
-                row.catalog_artifact(&catalog, &reference)?;
-                Original::Catalog(catalog)
-            }
-        };
-        Ok(Release {
-            original,
-            name: self.name,
-            row,
-        })
+    ) -> Result<Release> {
+        Evidence::new(trust).authenticate(self.name, self.exact(version)?, manifest, proof)
     }
 }
 
-impl Release<'_> {
+impl Release {
+    pub(crate) fn signed(&self) -> &Arc<crate::core_evaluators::VerifiedOfficialManifest> {
+        match &self.original {
+            Original::Record(r) => r.signed(),
+            Original::Catalog(c) => &c.signed,
+        }
+    }
+    pub(super) fn stage(
+        &self,
+        source: &mut crate::core_evaluators::source::Source,
+    ) -> Result<tempfile::NamedTempFile> {
+        let repo = crate::core_evaluators::source::Repository::evaluator(self.name.name.as_str())?;
+        let address = match &self.original {
+            Original::Record(r) => r.address(),
+            Original::Catalog(_) => self.row.payload.as_ref().context("missing payload")?,
+        };
+        let payload = self.payload(&source.payload(&repo, address)?)?;
+        source.scorer(&repo, &payload, &self.row.archive)
+    }
     /// Original authority supplies the component hash. Historical catalogs
     /// retain the directory's advertised ID until archive verification.
     pub fn detail(&self) -> Result<official::Detail> {
-        let version = self.row.project(&self.name.name)?;
+        let version = self.row.project(self.name.name.as_str())?;
         let artifact_blake3 = match &self.original {
             Original::Record(r) => r.artifact_blake3(),
             Original::Catalog(c) => {
@@ -212,7 +207,7 @@ impl Release<'_> {
 
     /// A seeded historical archive retains its original case pins in the
     /// catalog. Its OCI address comes from the authenticated history row.
-    pub fn payload(&self, manifest: &[u8]) -> Result<oci::Payload> {
+    pub(in crate::core_evaluators) fn payload(&self, manifest: &[u8]) -> Result<oci::Payload> {
         match &self.original {
             Original::Record(record) => record.payload(manifest),
             Original::Catalog(_) => {
@@ -234,10 +229,10 @@ impl Release<'_> {
         bytes: u64,
         digest: blake3::Hash,
     ) -> Result<()> {
-        let row = self.row;
+        let row = &self.row;
         ensure!(
             row.publication_id == p.summary.publication_id
-                && self.name.name == p.input.name
+                && self.name.name.as_str() == p.input.name
                 && row.version == p.input.version,
             "package identity differs"
         );
@@ -347,7 +342,7 @@ impl Row {
 /// layers. No cache hit can bypass membership or signer checks.
 pub(super) struct Evidence<'a> {
     trust: &'a Trust,
-    catalog: Option<(String, OriginalCatalog)>,
+    catalog: Option<(String, Arc<OriginalCatalog>)>,
 }
 impl<'a> Evidence<'a> {
     pub(super) fn new(trust: &'a Trust) -> Self {
@@ -356,32 +351,25 @@ impl<'a> Evidence<'a> {
             catalog: None,
         }
     }
-    pub(super) fn verify(
+    pub(super) fn authenticate(
         &mut self,
-        name: &str,
+        name: &Name,
         row: &Row,
         manifest: &[u8],
         proof: SignedOfficialManifest,
-    ) -> Result<official::Detail> {
+    ) -> Result<Release> {
         row.check_proof(manifest, &proof)?;
         let pins = &row.proof;
-        let version = row.project(name)?;
-        let reference = version.reference.as_str();
-        let artifact = match row.authority {
+        let reference = format!("vigilo/{}:{}", name.name, row.version);
+        let original = match row.authority {
             Authority::Record => {
-                let (signer, hash) = VerifiedRecord::describe(
-                    self.trust,
-                    proof,
-                    reference,
-                    row.publication_id,
-                    &row.archive,
-                    &row.wit,
-                )?;
+                let r = VerifiedRecord::authenticate(self.trust, proof)?;
                 ensure!(
-                    signer.to_string() == pins.signer_id,
+                    r.signer().to_hex().as_str() == pins.signer_id,
                     "original signer differs"
                 );
-                hash
+                r.matches(&reference, row.publication_id, &row.archive, &row.wit)?;
+                Original::Record(Box::new(r))
             }
             Authority::Catalog => {
                 if self
@@ -395,16 +383,54 @@ impl<'a> Evidence<'a> {
                         &pins.body.blake3,
                         &pins.signer_id,
                     )?;
-                    self.catalog = Some((pins.manifest.digest.clone(), catalog));
+                    self.catalog = Some((pins.manifest.digest.clone(), Arc::new(catalog)));
                 }
                 let (_, catalog) = self.catalog.as_ref().context("missing original catalog")?;
                 ensure!(
                     catalog.signed.signer_id() == pins.signer_id,
                     "original signer differs"
                 );
-                row.catalog_artifact(catalog, reference)?.to_owned()
+                row.catalog_artifact(catalog, &reference)?;
+                Original::Catalog(catalog.clone())
             }
         };
-        Ok(row.detail(version, artifact))
+        Ok(Release {
+            original,
+            name: name.summary()?,
+            row: row.clone(),
+        })
+    }
+
+    pub(super) fn verify(
+        &mut self,
+        name: &Name,
+        row: &Row,
+        manifest: &[u8],
+        proof: SignedOfficialManifest,
+        capture: Option<&mut Vec<Release>>,
+    ) -> Result<official::Detail> {
+        let version = row.project(&name.name)?;
+        if row.authority == Authority::Record && !version.compatible {
+            row.check_proof(manifest, &proof)?;
+            let (signer, artifact) = VerifiedRecord::describe(
+                self.trust,
+                proof,
+                version.reference.as_str(),
+                row.publication_id,
+                &row.archive,
+                &row.wit,
+            )?;
+            ensure!(
+                signer.to_string() == row.proof.signer_id,
+                "original signer differs"
+            );
+            return Ok(row.detail(version, artifact));
+        }
+        let release = self.authenticate(name, row, manifest, proof)?;
+        let detail = release.detail()?;
+        if let Some(list) = capture {
+            list.push(release);
+        }
+        Ok(detail)
     }
 }

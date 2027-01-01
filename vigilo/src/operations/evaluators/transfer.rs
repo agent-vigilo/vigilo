@@ -9,7 +9,7 @@ pub use import::{
     ImportFailure,
     ImportProgress,
 };
-mod registry;
+pub(super) mod registry;
 mod verify;
 use std::{
     collections::{

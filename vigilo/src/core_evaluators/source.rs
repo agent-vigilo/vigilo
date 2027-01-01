@@ -11,7 +11,10 @@ use std::{
         Write,
     },
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        OnceLock,
+    },
     time::{
         Duration,
         Instant,
@@ -63,6 +66,7 @@ use crate::{
     contracts::official::{
         Checkpoint,
         Name,
+        ResolvedSnapshot,
         SnapshotPin,
     },
     evaluator_companions::CompanionLimits,
@@ -74,6 +78,7 @@ const DIRECTORY: &str = "directory";
 
 /// Count one logical read per manifest (including its locator) or blob.
 /// Byte reservations include locator contents and are never refunded.
+#[derive(Clone, Copy)]
 pub(super) struct Budget {
     pub reads: u64,
     pub bytes: u64,
@@ -211,9 +216,13 @@ impl Reader {
         cancel: &CancellationToken,
         work: impl FnOnce(&mut Source, Snapshot) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.read_with_pin(trust, budget, cancel, move |s, root, _| work(s, root))
-            .await
-            .map(|(_, value)| value)
+        self.worker(trust, budget, cancel, false, move |mut source, root, _| {
+            let result = work(&mut source, root)?;
+            source.check()?;
+            Ok(result)
+        })
+        .await
+        .map(|(_, value)| value)
     }
 
     /// Make the resolved pin available inside the admitted operation so
@@ -225,14 +234,45 @@ impl Reader {
         cancel: &CancellationToken,
         work: impl FnOnce(&mut Source, Snapshot, &str) -> Result<T> + Send + 'static,
     ) -> Result<(String, T)> {
+        self.admitted(trust, budget, cancel, move |mut source, root, pin| {
+            let result = work(&mut source, root, pin)?;
+            source.check()?;
+            Ok(result)
+        })
+        .await
+    }
+
+    /// Installation may carry this session through sequential blocking reads.
+    /// The slot follows the session even if the async owner drops its future.
+    pub(super) async fn admitted<T: Send + 'static>(
+        &self,
+        trust: Arc<Trust>,
+        budget: Budget,
+        cancel: &CancellationToken,
+        work: impl FnOnce(Source, Snapshot, &str) -> Result<T> + Send + 'static,
+    ) -> Result<(String, T)> {
+        self.worker(trust, budget, cancel, true, work).await
+    }
+
+    /// Raw object consumers preserve their exact transport error. Only
+    /// snapshot-aware operations expose a continuation on failure.
+    async fn worker<T: Send + 'static>(
+        &self,
+        trust: Arc<Trust>,
+        budget: Budget,
+        cancel: &CancellationToken,
+        report_pin: bool,
+        work: impl FnOnce(Source, Snapshot, &str) -> Result<T> + Send + 'static,
+    ) -> Result<(String, T)> {
+        let observed = Arc::new(OnceLock::new());
+        let worker_pin = observed.clone();
         let token = cancel.child_token();
-        let _guard = token.clone().drop_guard();
+        let guard = token.clone().drop_guard();
         let deadline = budget.deadline;
         let task = async {
             let slot = self.slots.clone().acquire_owned().await?;
             let (location, limits) = (self.location.clone(), self.limits);
             tokio::task::spawn_blocking(move || {
-                let _slot = slot;
                 budget.check(&token)?;
                 let (backend, pin) = match location {
                     Location::Local(path, pin) => (
@@ -242,6 +282,7 @@ impl Reader {
                     Location::Remote(registry, pin) => (Backend::Remote(registry.session()), pin),
                 };
                 let mut source = Source {
+                    _slot: slot,
                     backend,
                     budget,
                     limits,
@@ -251,22 +292,34 @@ impl Reader {
                     Some(pin) => (source.snapshot(&pin, &trust)?, pin),
                     None => source.discover("current", &trust)?,
                 };
-                let result = work(&mut source, snapshot, &selected)?;
-                source.check()?;
+                if report_pin {
+                    worker_pin
+                        .set(SnapshotPin::parse(&selected)?)
+                        .expect("one authenticated selection");
+                }
+                let result = work(source, snapshot, &selected)?;
                 Ok((selected, result))
             })
             .await?
         };
-        tokio::select! {
+        let result = tokio::select! {
             biased;
-            _ = cancel.cancelled() => anyhow::bail!("evaluator source read cancelled"),
-            _ = tokio::time::sleep_until(deadline.into()) => anyhow::bail!("evaluator source deadline exceeded"),
+            _ = cancel.cancelled() => Err(anyhow::anyhow!("evaluator source read cancelled")),
+            _ = tokio::time::sleep_until(deadline.into()) => Err(anyhow::anyhow!("evaluator source deadline exceeded")),
             result = task => result,
+        };
+        if result.is_ok() {
+            guard.disarm();
         }
+        result.map_err(|error| match observed.get() {
+            Some(pin) => error.context(ResolvedSnapshot(*pin)),
+            None => error,
+        })
     }
 }
 
 pub(super) struct Source {
+    _slot: tokio::sync::OwnedSemaphorePermit,
     backend: Backend,
     budget: Budget,
     limits: CompanionLimits,
@@ -274,6 +327,16 @@ pub(super) struct Source {
 }
 
 impl Source {
+    pub(super) fn payload_budget(&mut self, count: usize, archives: u64) {
+        self.budget.reads = 2 * count as u64;
+        self.budget.bytes = archives + count as u64 * MANIFEST_BYTES;
+    }
+
+    /// Isolate metadata views and payloads under one immutable deadline.
+    pub(super) fn exchange_budget(&mut self, mut next: Budget) -> Budget {
+        next.deadline = self.budget.deadline;
+        std::mem::replace(&mut self.budget, next)
+    }
     #[cfg(feature = "evaluator-oci-services")]
     pub fn remaining(&self) -> (u64, u64, u64) {
         let exchanges = match &self.backend {
@@ -423,7 +486,10 @@ impl Source {
         })
     }
 
-    fn discover(&mut self, tag: &str, trust: &Trust) -> Result<(Snapshot, String)> {
+    pub(super) fn remote(&self) -> bool {
+        matches!(self.backend, Backend::Remote(_))
+    }
+    pub(super) fn discover(&mut self, tag: &str, trust: &Trust) -> Result<(Snapshot, String)> {
         ensure!(
             matches!(self.backend, Backend::Remote(_)),
             "discovery requires online source"
@@ -490,7 +556,7 @@ impl Source {
         Ok(prior)
     }
 
-    fn snapshot(&mut self, pin: &str, trust: &Trust) -> Result<Snapshot> {
+    pub(super) fn snapshot(&mut self, pin: &str, trust: &Trust) -> Result<Snapshot> {
         let digest = SnapshotPin::parse(pin)?.manifest;
         let start = self.begin()?;
         let m = self.metadata(
@@ -596,6 +662,32 @@ impl Source {
         offset: Option<u64>,
         consume: impl FnOnce(&mut dyn Read) -> Result<T>,
     ) -> Result<T> {
+        let mut scratch = tempfile::tempfile()?;
+        self.stage_into(repo, layer, pin, offset, &mut scratch)?;
+        consume(&mut Staged {
+            file: scratch,
+            source: self,
+        })
+    }
+
+    pub(super) fn scorer(
+        &mut self,
+        repo: &Repository,
+        payload: &Payload,
+        pin: &Pin,
+    ) -> Result<tempfile::NamedTempFile> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        self.stage_into(repo, payload.archive_layer(), pin, None, file.as_file_mut())?;
+        Ok(file)
+    }
+    fn stage_into(
+        &mut self,
+        repo: &Repository,
+        layer: &Layer,
+        pin: &Pin,
+        offset: Option<u64>,
+        scratch: &mut std::fs::File,
+    ) -> Result<()> {
         let start = self.begin()?;
         ensure!(
             (offset.is_some() || layer.size == pin.bytes)
@@ -603,7 +695,7 @@ impl Source {
                     <= self.limits.transfer.disk_bytes / self.limits.transfer.concurrency as u64,
             "invalid mirror scratch size"
         );
-        let mut scratch = tempfile::tempfile()?;
+
         if let Backend::Remote(session) = &mut self.backend {
             let object = Object::Blob {
                 digest: &layer.digest,
@@ -616,13 +708,13 @@ impl Source {
                 &mut self.budget,
                 self.limits.transfer,
                 &self.cancel,
-                Some((&mut scratch, pin)),
+                Some((scratch, pin)),
             )?;
         } else {
             let (file, len) = self.open(&repo.0, "blobs", hex(&layer.digest)?, layer.size, true)?;
 
             let (sha, b3) = self
-                .copy(file, &mut scratch, len, start)
+                .copy(file, &mut *scratch, len, start)
                 .with_context(|| format!("stage mirror blob {}", layer.digest))?;
             ensure!(
                 sha == layer.digest && b3.to_hex().as_str() == pin.blake3,
@@ -630,13 +722,8 @@ impl Source {
             );
         }
         scratch.rewind()?;
-        self.check()?;
-        consume(&mut Staged {
-            file: scratch,
-            source: self,
-        })
+        self.check()
     }
-
     fn copy(
         &self,
         mut file: impl Read,

@@ -141,6 +141,23 @@ impl EvaluatorClient {
         .await?
     }
 
+    pub(in crate::operations::evaluators) async fn destination_rows(
+        &self,
+        requests: &[serde_json::Value],
+    ) -> Result<Vec<(Option<Uuid>, Option<Vec<u8>>)>> {
+        Ok(bounded(async {
+            let mut conn = self.connection().await?;
+            let rows =
+                sqlx::query_as::<_, (Option<Uuid>, Option<Vec<u8>>)>(include_str!("preflight.sql"))
+                    .bind(Json(&requests))
+                    .fetch_all(&mut *conn)
+                    .await?;
+            conn.finish().await?;
+            Ok(rows)
+        })
+        .await?)
+    }
+
     pub(super) async fn destination_keys(
         &self,
         entries: &[Entry],
@@ -180,17 +197,7 @@ impl EvaluatorClient {
             self.suite_permissions().await?;
         }
         let store = self.runtime.registry_storage().await?;
-        let rows = bounded(async {
-            let mut conn = self.connection().await?;
-            let rows =
-                sqlx::query_as::<_, (Option<Uuid>, Option<Vec<u8>>)>(include_str!("preflight.sql"))
-                    .bind(Json(&requests))
-                    .fetch_all(&mut *conn)
-                    .await?;
-            conn.finish().await?;
-            Ok(rows)
-        })
-        .await?;
+        let rows = self.destination_rows(&requests).await?;
         if rows.len() != entries.len() {
             return Err(Error::Conflict("evaluator transfer unavailable or conflicting").into());
         }

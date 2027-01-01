@@ -1,14 +1,21 @@
-//! Read-only official evaluator discovery for embedding hosts. One client owns
+//! Official evaluator discovery and operator installation. One client owns
 //! source policy, separate trust roots and shared admission. Each call authenticates
-//! one snapshot and returns only metadata. Callers own checkpoint persistence.
-//! No deployment, installed registry or package staging is involved.
-
+//! a selection snapshot. Only explicit installation through an operator
+//! evaluator client updates the registry or accepts a current checkpoint.
+mod install;
 use std::{
     path::PathBuf,
     sync::Arc,
 };
 
 use anyhow::Result;
+pub(super) use install::InstallGuard;
+pub use install::{
+    InstallFailure,
+    InstallOutcome,
+    InstallProgress,
+    InstallStatus,
+};
 use tokio_util::sync::CancellationToken;
 
 pub use crate::contracts::{
@@ -56,6 +63,13 @@ pub struct Authorities {
 }
 
 impl Authorities {
+    #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
+    pub(crate) fn fixture(directory: Arc<Trust>, publishers: Arc<Trust>) -> Self {
+        Self {
+            directory,
+            publishers,
+        }
+    }
     /// Parse bounded PEM key sets independently for directory and release proofs.
     pub fn from_pem(directory: &[u8], publishers: &[u8]) -> Result<Self> {
         Ok(Self {

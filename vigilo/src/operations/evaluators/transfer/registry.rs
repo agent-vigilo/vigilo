@@ -16,7 +16,7 @@ use super::super::{
 };
 
 #[derive(sqlx::FromRow)]
-pub(super) struct Receipt {
+pub(in crate::operations::evaluators) struct Receipt {
     pub registry: Uuid,
     pub attempt_id: Uuid,
     pub stage: Option<Uuid>,
@@ -25,7 +25,7 @@ pub(super) struct Receipt {
     pub binding: String,
     pub archive: Json<PackageObject>,
     pub evidence: Json<PublicationEvidence>,
-    pub cases: Option<Json<super::Commitments>>,
+    pub(super) cases: Option<Json<super::Commitments>>,
     publisher_key_id: Option<String>,
     signer: Option<Vec<u8>>,
     official_manifest_digest: Option<String>,
@@ -66,7 +66,7 @@ impl Receipt {
     }
 }
 
-pub(super) async fn receipts(
+pub(in crate::operations::evaluators) async fn receipts(
     client: &EvaluatorClient,
     ids: &[Uuid],
 ) -> anyhow::Result<Vec<Receipt>> {
@@ -101,7 +101,7 @@ pub(super) async fn receipts(
 
 /// Each ID represents one distinct (manifest, signer) pair. Never materialize
 /// the full worst-case 256 * 4 MiB of proof bytes.
-pub(super) async fn proofs(
+pub(in crate::operations::evaluators) async fn proofs(
     client: &EvaluatorClient,
     ids: &[Uuid],
 ) -> anyhow::Result<Vec<SignedOfficialManifest>> {

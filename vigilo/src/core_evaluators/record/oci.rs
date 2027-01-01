@@ -20,7 +20,7 @@ use super::super::{
 pub(in crate::core_evaluators) const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const EMPTY: &str = "application/vnd.oci.empty.v1+json";
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::core_evaluators) struct Address {
     pub bytes: u64,

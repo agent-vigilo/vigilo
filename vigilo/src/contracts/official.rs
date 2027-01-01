@@ -277,7 +277,7 @@ pub struct Detail {
     pub artifact_blake3: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Warning {
     Deprecated,
@@ -311,6 +311,9 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub(crate) fn into_releases(self) -> Vec<PlannedRelease> {
+        self.releases
+    }
     pub fn releases(&self) -> &[PlannedRelease] {
         &self.releases
     }

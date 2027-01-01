@@ -15,10 +15,7 @@ use super::{
     VerifiedRecord,
 };
 use crate::{
-    contracts::{
-        evaluator_abi::EvaluatorAbiIdentity,
-        evaluator_publication::digest,
-    },
+    contracts::evaluator_abi::EvaluatorAbiIdentity,
     core_evaluators::{
         FORMAT,
         MAX_CATALOG,
@@ -63,7 +60,7 @@ impl OriginalProof {
         Self::from_trust(&Trust::bundled()?, proof, hash, signer)
     }
 
-    pub(in crate::core_evaluators) fn from_trust(
+    pub(crate) fn from_trust(
         trust: &Trust,
         proof: SignedOfficialManifest,
         hash: &str,
@@ -83,27 +80,13 @@ impl OriginalProof {
                 trust, proof, hash, signer,
             )?)),
             super::FORMAT => {
-                let VerifiedRecord {
-                    record,
-                    proof,
-                    signer: key,
-                } = VerifiedRecord::authenticate(trust, proof)?;
-                let actual = blake3::hash(&proof.manifest).to_string();
+                let VerifiedRecord { record, signed } = VerifiedRecord::authenticate(trust, proof)?;
                 ensure!(
-                    actual == hash && key.to_hex().as_str() == signer,
+                    signed.digest == hash && signed.signer_id() == signer,
                     "official proof attribution differs"
                 );
-                let archives = std::collections::HashMap::from([(
-                    record.evaluator_ref.clone(),
-                    digest(&record.archive.blake3)?,
-                )]);
                 Ok(Self::Record {
-                    signed: Arc::new(VerifiedOfficialManifest {
-                        signed: proof,
-                        digest: actual,
-                        signer: key,
-                        archives,
-                    }),
+                    signed,
                     claims: Native(Arc::new(record)),
                 })
             }

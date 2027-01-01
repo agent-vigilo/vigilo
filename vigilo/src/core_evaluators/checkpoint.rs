@@ -38,6 +38,27 @@ impl Accepted {
     }
 }
 
+pub(crate) struct Observation {
+    pub(super) prior: Option<Accepted>,
+    pub(super) current: Current,
+}
+impl Observation {
+    /// Commit the authenticated head independently of later policy or payload
+    /// failures. A different concurrent winner requires fresh verification.
+    pub(crate) async fn accept(&self, db: &mut sqlx::PgConnection) -> Result<Accepted> {
+        let current = self.current;
+        ensure!(
+            accept(db, self.prior, current).await?,
+            "official checkpoint changed, retry at the selected pin"
+        );
+        let (_, head, pin) = current.parts();
+        Ok(Accepted {
+            generation: head.generation,
+            pin,
+        })
+    }
+}
+
 type Row = (Option<String>, Option<Vec<u8>>, Option<Vec<u8>>);
 
 fn decode(row: Row) -> Result<Option<Accepted>> {

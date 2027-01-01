@@ -50,16 +50,21 @@ struct Fixture {
 
 impl Fixture {
     // One row per history page makes every unwanted read observable.
-    fn new(
+    fn new(files: Files, publishers: Trust, histories: Vec<(&str, Vec<Value>)>) -> Result<Self> {
+        Self::with_summaries(files, publishers, histories, |_| {})
+    }
+    fn with_summaries(
         mut files: Files,
         publishers: Trust,
         histories: Vec<(&str, Vec<Value>)>,
+        summarize: impl FnOnce(&mut [Value]),
     ) -> Result<Self> {
         let mut names = Vec::new();
         for (name, rows) in histories {
             let ranges=rows.iter().map(|row|page(&mut files,json!({"format":"vigilo/evaluator-history/v1","name":name,"versions":[row]}),"versions","version")).collect::<Vec<_>>();
             names.push(json!({"name":name,"state":rows[0]["state"],"latest":rows[0]["version"],"archive_bytes":rows[0]["archive"]["bytes"],"task_types":[],"collections":[],"history":ranges}));
         }
+        summarize(&mut names);
         let inline = names.len().min(1);
         let pages = names[inline..]
             .chunks(16)
@@ -368,83 +373,370 @@ async fn shared_catalog_checks_every_member_and_aggregate_limits() -> Result<()>
     Ok(())
 }
 
-/// The original authority covers two real packages. Provide a signed
-/// directory entry for just one. A successful exact resolve must not be
-/// widened to the authority's complete collection when applied.
+/// Both releases share their original signed catalog. Omit the second
+/// archive and all companion files to make unintended reads observable.
 #[cfg(feature = "evaluator-abi-fixtures")]
-pub(in crate::core_evaluators) async fn exact_install(
+pub(in crate::core_evaluators) async fn catalog_install(
     context: &crate::context::Context,
     pool: &sqlx::PgPool,
     catalog: &crate::core_evaluators::Catalog,
     archive: Vec<u8>,
     sibling: Vec<u8>,
+    bulk: bool,
 ) -> Result<()> {
-    let first = &catalog.evaluators[0];
-    let second = &catalog.evaluators[1];
-    let package = crate::evaluator_package::decode(archive.as_slice(), Default::default())?;
+    use crate::operations::evaluators::{
+        EvaluatorClient,
+        EvaluatorId,
+        official::{
+            Authorities,
+            Client,
+            InstallStatus::{
+                Failed,
+                Installed,
+                Reused,
+            },
+        },
+    };
     let body = serde_json::to_vec(catalog)?;
     let (keys, sign) = fixture_for(Purpose::Catalog);
     let signature = sign(&body);
     let signer = keys.verify(&body, &signature)?;
     let mut files = Files::new();
-    let m = retain(&mut files, &first.name, &body, &signature);
-    let payload = manifest(&[(&archive, "application/gzip")]);
-    for (kind, data) in [
-        ("manifests", payload.as_slice()),
-        ("blobs", archive.as_slice()),
-    ] {
+    let mut histories = Vec::new();
+    let mut paths = Vec::new();
+    let mut ids = Vec::new();
+    let mut summaries = Vec::new();
+    for (entry, bytes) in catalog.evaluators.iter().zip([&archive, &sibling]) {
+        let package = crate::evaluator_package::decode(bytes.as_slice(), Default::default())?;
+        let m = retain(&mut files, &entry.name, &body, &signature);
+        let payload = manifest(&[(bytes, "application/gzip")]);
         files.insert(
-            format!("{}/{kind}/{}", repository(&first.name), &sha(data)[7..]),
-            data.to_vec(),
+            format!(
+                "{}/manifests/{}",
+                repository(&entry.name),
+                &sha(&payload)[7..]
+            ),
+            payload.clone(),
         );
-    }
-    let item = json!({
-        "authority":"catalog-v3","state":"active","version":first.version,
-        "publication_id":package.summary.publication_id,"wit":first.wit,"archive":pin(&archive),
+        paths.push(format!(
+            "{}/blobs/{}",
+            repository(&entry.name),
+            &sha(bytes)[7..]
+        ));
+        ids.push(package.summary.publication_id);
+        summaries.push(package.summary.cases);
+        let row = json!({"authority":"catalog-v3","state":"active","version":entry.version,"publication_id":package.summary.publication_id,"wit":entry.wit,"archive":pin(bytes),
         "payload":{"digest":sha(&payload),"bytes":payload.len()},
-        "proof":{"manifest":{"digest":sha(&m),"bytes":m.len()},"body":pin(&body),
-            "signature":pin(&signature),"signer_id":signer.to_string()}
-    });
-    let f = Fixture::new(files, keys, vec![(&first.name, vec![item])])?;
-    let id = format!("vigilo/{}:{}", first.name, first.version);
-    let selected = f.resolve(Selection::Exact(Exact::parse(&id)?)).await?;
-    assert_eq!(selected.releases().len(), 1);
-    let release = &selected.releases()[0].release.version;
-    assert_eq!(release.reference.as_str(), id);
-    assert_eq!(
-        release.advertised_publication_id,
-        package.summary.publication_id
+        "proof":{"manifest":{"digest":sha(&m),"bytes":m.len()},"body":pin(&body),"signature":pin(&signature),"signer_id":signer.to_string()}});
+        histories.push((entry.name.as_str(), vec![row]));
+    }
+    files.insert(paths[0].clone(), archive);
+    let f = Fixture::with_summaries(files, keys, histories, |names| {
+        for (name, suite) in names.iter_mut().zip(summaries) {
+            if let Some(suite) = suite {
+                name["task_types"] = json!(suite.task_types);
+                name["collections"] = json!(
+                    suite
+                        .collections
+                        .into_iter()
+                        .map(|c| c.name)
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    })?;
+    let source = Client::rehearsal(f.reader, Authorities::fixture(f.directory, f.publishers));
+    let operator = EvaluatorClient::operator(context.clone(), "vigilo").await?;
+    let cancel = CancellationToken::new();
+    let first = &catalog.evaluators[0];
+    let reference = format!("vigilo/{}:{}", first.name, first.version);
+    let selection = || {
+        if bulk {
+            Selection::All
+        } else {
+            Selection::Exact(Exact::parse(&reference).unwrap())
+        }
+    };
+    let selected = source.resolve(None, selection(), &cancel).await?;
+    let snapshot = Some(selected.snapshot);
+    assert_eq!(selected.result.releases().len(), if bulk { 2 } else { 1 });
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(
+        operator
+            .install_official(&source, snapshot, selection(), &cancelled)
+            .await
+            .is_err()
     );
+    if bulk {
+        let other = EvaluatorClient::operator(context.clone(), "other").await?;
+        let denied = other
+            .install_official(&source, None, selection(), &cancel)
+            .await
+            .unwrap_err();
+        assert!(denied.progress.snapshot.is_none());
+        assert!(denied.source.to_string().contains("vigilo operator"));
+        let file = f._dir.path().join(&paths[0]);
+        let mut original = fs::read(&file)?;
+        original[0] ^= 1;
+        fs::write(&file, &original)?;
+        let corrupt = operator
+            .install_official(&source, snapshot, selection(), &cancel)
+            .await
+            .unwrap_err();
+        assert_eq!(corrupt.progress.snapshot, snapshot);
+        assert_eq!(corrupt.progress.releases[0].status, Failed);
+        assert_eq!(
+            corrupt.progress.releases[1].status,
+            crate::operations::evaluators::official::InstallStatus::Pending
+        );
+        assert!(format!("{:#}", corrupt.source).contains("digest differs"));
+        original[0] ^= 1;
+        fs::write(&file, original)?;
+    }
+    let result = operator
+        .install_official(&source, None, selection(), &cancel)
+        .await;
+    let progress = if bulk {
+        let failure = result.unwrap_err();
+        assert!(
+            format!("{:#}", failure.source).contains("open mirror"),
+            "{failure:?}"
+        );
+        failure.progress
+    } else {
+        result?
+    };
+    assert_eq!(progress.snapshot, snapshot);
+    assert_eq!(progress.generation, Some(1));
+    assert_eq!(progress.releases[0].reference.as_str(), reference);
+    assert_eq!(progress.releases[0].publication_id, ids[0]);
+    assert_eq!(progress.releases[0].status, Installed);
+    let installed:Vec<String>=sqlx::query_scalar("SELECT publication_id FROM evaluator_package_releases WHERE namespace='vigilo' AND version=$1 ORDER BY name").bind(&first.version).fetch_all(pool).await?;
+    assert_eq!(installed, [ids[0].to_string()]);
+    let retained = operator
+        .official_publication_manifest(&EvaluatorId::parse(&reference)?)
+        .await?
+        .unwrap();
+    assert_eq!(retained.manifest, body);
+    assert_eq!(retained.signature, signature);
+    fs::remove_file(f._dir.path().join(&paths[0]))?;
+    if bulk {
+        assert_eq!(progress.releases[1].publication_id, ids[1]);
+        assert_eq!(progress.releases[1].status, Failed);
+        let path = f._dir.path().join(&paths[1]);
+        fs::write(&path, &sibling)?;
+        let resumed = operator
+            .install_official(&source, snapshot, selection(), &cancel)
+            .await?;
+        assert_eq!(resumed.releases[0].status, Reused);
+        assert_eq!(resumed.releases[1].status, Installed);
+        fs::remove_file(path)?;
+    }
+    let replay = operator
+        .install_official(&source, snapshot, selection(), &cancel)
+        .await?;
+    assert_eq!(replay.releases.len(), selected.result.releases().len());
+    assert!(replay.releases.iter().all(|r| r.status == Reused));
+    assert!(
+        crate::core_evaluators::checkpoint::load(&mut *pool.acquire().await?)
+            .await?
+            .is_none()
+    );
+    sqlx::query("UPDATE evaluators SET state='disabled' WHERE version=$1")
+        .bind(&first.version)
+        .execute(pool)
+        .await?;
+    let error = operator
+        .install_official(&source, snapshot, selection(), &cancel)
+        .await
+        .unwrap_err();
+    assert!(
+        error.source.to_string().contains("conflicting"),
+        "{error:?}"
+    );
+    Ok(())
+}
 
-    // Baseline adapter. The current installer accepts only the original
-    // signed catalog. Keep it intact and observe actual committed identities.
-    // Replace this call with operator apply when it accepts a selection.
-    crate::core_evaluators::tests::install_fixture(
-        context,
-        catalog,
-        vec![
-            (&first.asset, Some(archive)),
-            (&second.asset, Some(sibling)),
-        ],
-        &f.publishers,
-        &|data| {
-            assert_eq!(data, body);
-            signature.clone()
+#[tokio::test]
+async fn pinned_install_requires_accepted_policy_without_substitution() -> Result<()> {
+    use crate::core_evaluators::checkpoint::Accepted;
+    let f = Fixture::new(originals(), trust(), vec![("sample", vec![row("sample")])])?;
+    let token = CancellationToken::new();
+    let selected = f
+        .reader
+        .resolve(
+            f.directory.clone(),
+            f.publishers.clone(),
+            None,
+            exact(),
+            &token,
+        )
+        .await?
+        .snapshot;
+    let (keys, sign) = fixture_for(Purpose::Directory);
+    let directory = Arc::new(keys.with_rotation(&f.directory));
+    for state in ["deprecated", "yanked", "disabled", "removed", "active"] {
+        let mut files = Files::new();
+        let mut item = row("sample");
+        item["state"] = json!(state);
+        if state == "active" {
+            item["publication_id"] = row(NATIVE)["publication_id"].clone();
+        }
+        let range = page(
+            &mut files,
+            json!({"format":"vigilo/evaluator-history/v1","name":"sample","versions":[item]}),
+            "versions",
+            "version",
+        );
+        let body = canonical(
+            json!({"format":"vigilo/evaluator-directory/v1","generation":2,"previous":blake3::Hash::from(selected.root).to_string(),"pages":[],"names":[{"name":"sample","state":state,"latest":item["version"],"archive_bytes":item["archive"]["bytes"],"task_types":[],"collections":[],"history":[range]}]}),
+        );
+        let sig = sign(&body);
+        let m = manifest(&[(&body, JSON), (&sig, "application/jose+json")]);
+        let prior = Accepted {
+            generation: 2,
+            pin: SnapshotPin {
+                manifest: oci::sha(&m),
+                root: *blake3::hash(&body).as_bytes(),
+            },
+        };
+        let open = |selector| {
+            f.reader.installation(
+                directory.clone(),
+                f.publishers.clone(),
+                Some(prior),
+                Some(selected),
+                selector,
+                &token,
+            )
+        };
+        let missing = open(exact()).await.err().expect("missing accepted policy");
+        assert_eq!(
+            missing
+                .downcast_ref::<crate::contracts::official::ResolvedSnapshot>()
+                .unwrap()
+                .0,
+            selected
+        );
+        put(&mut files, "manifests", m);
+        put(&mut files, "blobs", body);
+        put(&mut files, "blobs", sig);
+        write_mirror(
+            f._dir.path(),
+            Mirror {
+                files,
+                reads: vec![],
+            },
+        )?;
+        for selector in [latest(), Selection::All] {
+            let error = open(selector)
+                .await?
+                .resolve()
+                .err()
+                .expect("ineligible selection");
+            assert!(
+                error.to_string().contains(if state == "active" {
+                    "identity changed"
+                } else {
+                    "no longer active"
+                }),
+                "{error:#}"
+            );
+        }
+        let result = open(exact()).await?.resolve();
+        match state {
+            "deprecated" => assert!(matches!(result?.1[0].0.warning, Some(Warning::Deprecated))),
+            "yanked" => assert!(matches!(result?.1[0].0.warning, Some(Warning::Yanked))),
+            _ => assert!(result.is_err()),
+        }
+    }
+    Ok(())
+}
+
+/// A deferred constraint makes COMMIT itself return an error. Treat that
+/// acknowledgement as uncertain, then recheck the destination on retry.
+#[cfg(feature = "evaluator-abi-fixtures")]
+pub(in crate::core_evaluators) async fn native_install(
+    pool: &sqlx::PgPool,
+    operator: crate::operations::evaluators::EvaluatorClient,
+    wasm: Vec<u8>,
+) -> Result<()> {
+    use crate::operations::evaluators::official::{
+        Authorities,
+        Client,
+        InstallStatus::{
+            Installed,
+            Reused,
+            Uncertain,
         },
-        None,
-    )
-    .await?;
-    let installed: Vec<String> = sqlx::query_scalar(
-        "SELECT publication_id FROM evaluator_package_releases
-      WHERE namespace='vigilo' AND version=$1 ORDER BY name",
-    )
-    .bind(&first.version)
-    .fetch_all(pool)
-    .await?;
-    assert_eq!(
-        installed,
-        [release.advertised_publication_id.to_string()],
-        "exact install widened to other catalog members"
+    };
+    let root = tempfile::tempdir()?;
+    let bundle = root.path().join("bundle");
+    let (catalog, package) =
+        crate::core_evaluators::tests::official_suite(root.path(), &bundle, wasm)?;
+    let path = bundle.join("000/package.tar.gz");
+    let entry = &catalog.evaluators[0];
+    let (record, payload) = suite_payload(&path, entry, &package)?;
+    let body = canonical(record);
+    let (keys, sign) = fixture_for(Purpose::Record);
+    let sig = sign(&body);
+    let signer = keys.verify_for(Purpose::Record, &body, &sig)?;
+    let mut files = Files::new();
+    let name = &entry.name;
+    let proof = retain(&mut files, name, &body, &sig);
+    let bytes = fs::read(path)?;
+    let blob = format!("{}/blobs/{}", repository(name), &sha(&bytes)[7..]);
+    let item = json!({"authority":"record-v1","state":"active","version":entry.version,"publication_id":package.publication_id,"wit":entry.wit,"archive":pin(&bytes),"proof":{"manifest":{"digest":sha(&proof),"bytes":proof.len()},"body":pin(&body),"signature":pin(&sig),"signer_id":signer.to_string()}});
+    files.insert(blob.clone(), bytes);
+    files.insert(
+        format!("{}/manifests/{}", repository(name), &sha(&payload)[7..]),
+        payload,
     );
+    let fixture = Fixture::with_summaries(files, keys, vec![(name, vec![item])], |names| {
+        names[0]["collections"] = json!(["sample"]);
+        names[0]["task_types"] = json!(["sentiment"]);
+    })?;
+    let roots = Authorities::fixture(fixture.directory, fixture.publishers);
+    let client = Client::rehearsal(fixture.reader, roots.clone());
+    let token = CancellationToken::new();
+    let selector = || Selection::LatestCompatible(Name::parse(name).unwrap());
+    sqlx::raw_sql(
+        "CREATE FUNCTION deny_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'interrupted commit'; END $$;
+      CREATE CONSTRAINT TRIGGER deny_commit AFTER INSERT ON evaluators DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW EXECUTE FUNCTION deny_commit()",
+    )
+    .execute(pool)
+    .await?;
+    let failure = operator
+        .install_official(&client, None, selector(), &token)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.progress.releases[0].status, Uncertain,
+        "{failure:?}"
+    );
+    assert_eq!(
+        failure.progress.releases[0].publication_id,
+        package.publication_id
+    );
+    let snapshot = failure.progress.snapshot.unwrap();
+    sqlx::query("DROP TRIGGER deny_commit ON evaluators")
+        .execute(pool)
+        .await?;
+    let client = Client::offline(fixture._dir.path().to_owned(), snapshot, roots)?;
+    let apply = || operator.install_official(&client, Some(snapshot), selector(), &token);
+    let (a, b) = tokio::join!(apply(), apply());
+    let statuses = [a?.releases[0].status, b?.releases[0].status];
+    assert!(statuses.contains(&Installed) && statuses.contains(&Reused));
+    fs::remove_file(fixture._dir.path().join(blob))?;
+    let retry = apply().await?;
+    assert_eq!(retry.releases[0].status, Reused);
+    assert_eq!(retry.releases[0].publication_id, package.publication_id);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM evaluator_official_suites")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(count, 0);
     Ok(())
 }

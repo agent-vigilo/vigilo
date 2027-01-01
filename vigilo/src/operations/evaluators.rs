@@ -623,7 +623,7 @@ impl EvaluatorClient {
     /// metadata/state unchanged. No transaction spans compilation or artifact receipt.
     pub async fn publish(&self, prepared: PreparedPackage) -> Result<Publication, Error> {
         // Keep the SDK and scratch-file transfer states off request-task stacks.
-        Box::pin(PackageRegistry::publish_local(self, prepared)).await
+        Box::pin(PackageRegistry::publish_local(self, prepared, None)).await
     }
     /// Resolve at most 256 selectors under caller visibility, in request order.
     /// A returned address conveys no grant. Operations check their own target.

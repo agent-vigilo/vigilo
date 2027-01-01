@@ -46,7 +46,7 @@ pub(super) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(d).map(Some)
 }
 
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Pin {
     pub blake3: String,
@@ -88,8 +88,7 @@ struct Record {
 
 pub(super) struct VerifiedRecord {
     record: Record,
-    proof: SignedOfficialManifest,
-    signer: blake3::Hash,
+    signed: std::sync::Arc<super::VerifiedOfficialManifest>,
 }
 
 impl VerifiedRecord {
@@ -112,10 +111,10 @@ impl VerifiedRecord {
     }
 
     pub fn proof(&self) -> &SignedOfficialManifest {
-        &self.proof
+        &self.signed.signed
     }
     pub fn signer(&self) -> blake3::Hash {
-        self.signer
+        self.signed.signer
     }
 
     pub fn authenticate(trust: &Trust, proof: SignedOfficialManifest) -> Result<Self> {
@@ -159,9 +158,16 @@ impl VerifiedRecord {
         }
         Ok((
             Self {
+                signed: std::sync::Arc::new(super::VerifiedOfficialManifest {
+                    digest: blake3::hash(&proof.manifest).to_string(),
+                    signed: proof,
+                    signer,
+                    archives: std::collections::HashMap::from([(
+                        record.evaluator_ref.clone(),
+                        crate::contracts::evaluator_publication::digest(&record.archive.blake3)?,
+                    )]),
+                }),
                 record,
-                proof,
-                signer,
             },
             compatible,
         ))
@@ -178,7 +184,7 @@ impl VerifiedRecord {
     ) -> Result<(blake3::Hash, String)> {
         let (record, _) = Self::inspect(trust, proof)?;
         record.matches(reference, id, archive, wit)?;
-        Ok((record.signer, record.record.artifact.blake3))
+        Ok((record.signer(), record.record.artifact.blake3))
     }
 
     pub fn matches(
@@ -199,6 +205,12 @@ impl VerifiedRecord {
         Ok(())
     }
 
+    pub(super) fn signed(&self) -> &std::sync::Arc<super::VerifiedOfficialManifest> {
+        &self.signed
+    }
+    pub(super) fn address(&self) -> &oci::Address {
+        &self.record.payload
+    }
     pub fn payload(&self, manifest: &[u8]) -> Result<oci::Payload> {
         let r = &self.record;
         r.payload.check(manifest)?;

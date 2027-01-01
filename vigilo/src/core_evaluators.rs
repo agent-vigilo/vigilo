@@ -41,10 +41,6 @@ use crate::{
     operations::evaluators::SignedOfficialManifest,
 };
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "destination operations for official installation")
-)]
 pub(crate) mod checkpoint;
 mod companions;
 pub(crate) use companions::{
@@ -58,7 +54,7 @@ pub(crate) use companions::{
         reason = "package admission helpers used by the release verifier"
     )
 )]
-mod directory;
+pub(crate) mod directory;
 mod history;
 mod http;
 mod offline;
@@ -688,21 +684,24 @@ where
 }
 
 fn verify_installed(existing: &EvaluatorRuntimeMetadata, entry: &Entry) -> anyhow::Result<()> {
+    verify_runtime(existing, &entry.artifact_blake3, &entry.wit)
+}
+
+pub(crate) fn verify_runtime(
+    existing: &EvaluatorRuntimeMetadata,
+    artifact: &str,
+    wit: &Wit,
+) -> anyhow::Result<()> {
     ensure!(
-        existing.content_hash == entry.artifact_blake3
-            && existing.abi_contract_hash == entry.wit.contract_hash
-            && existing.interface_name == format!("{}/{}", entry.wit.package, entry.wit.interface)
-            && existing.interface_version == entry.wit.version
-            && existing.wit_world == entry.wit.world
+        existing.content_hash == artifact
+            && existing.abi_contract_hash == wit.contract_hash
+            && existing.interface_name == format!("{}/{}", wit.package, wit.interface)
+            && existing.interface_version == wit.version
+            && existing.wit_world == wit.world
             && existing.abi_adapter
-                == resolve_declaration(
-                    &entry.wit.package,
-                    &entry.wit.world,
-                    &entry.wit.interface,
-                    &entry.wit.version
-                )?
-                .identity()
-                .adapter,
+                == resolve_declaration(&wit.package, &wit.world, &wit.interface, &wit.version)?
+                    .identity()
+                    .adapter,
         "installed evaluator conflicts with catalog"
     );
     Ok(())

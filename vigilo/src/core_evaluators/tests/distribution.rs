@@ -19,7 +19,10 @@ mod checkpoints;
 #[path = "mirror.rs"]
 mod mirror;
 #[cfg(feature = "evaluator-abi-fixtures")]
-pub(in crate::core_evaluators) use mirror::exact_install;
+pub(in crate::core_evaluators) use mirror::{
+    catalog_install,
+    native_install,
+};
 #[path = "verification.rs"]
 mod verification;
 use super::*;
@@ -347,6 +350,14 @@ pub(in crate::core_evaluators) fn suite_record(
     entry: &crate::core_evaluators::Entry,
     package: &crate::evaluator_package::PackageSummary,
 ) -> Result<Value> {
+    Ok(suite_payload(path, entry, package)?.0)
+}
+
+fn suite_payload(
+    path: &std::path::Path,
+    entry: &crate::core_evaluators::Entry,
+    package: &crate::evaluator_package::PackageSummary,
+) -> Result<(Value, Vec<u8>)> {
     let archive = fs::read(path)?;
     let decoded = crate::evaluator_package::decode(archive.as_slice(), Default::default())?;
     let pins = serde_json::to_value(entry.cases.as_ref().unwrap())?;
@@ -360,17 +371,19 @@ pub(in crate::core_evaluators) fn suite_record(
         groups.push(json!({"kind":kind,"first":0,"count":members.len(),"page":pin(&page)}));
         pages.push(page);
     }
-    let payload = descriptor(&[
+    let envelope = manifest(&[
         (&archive, "application/gzip"),
         (&pages[0], "application/json"),
         (&pages[1], "application/json"),
     ]);
-    Ok(
+    let payload = json!({"digest":sha(&envelope),"bytes":envelope.len()});
+    Ok((
         json!({"format":"vigilo/evaluator-record/v1","evaluator_ref":format!("vigilo/{}:{}",entry.name,entry.version),
     "publication_id":package.publication_id,"source_commit":"a".repeat(40),"wit":package.wit,
     "archive":pin(&archive),"artifact":pin(&decoded.input.wasm),"payload":payload,"documentation":"README.md","license":"evaluators/LICENSE",
     "cases":{"summary":package.cases,"groups":groups}}),
-    )
+        envelope,
+    ))
 }
 
 #[test]

@@ -1,0 +1,19 @@
+flowchart TD
+    A[Operator selects a snapshot] --> B{Online source?}
+    B -->|Yes| C[Verify and accept current independently]
+    B -->|No| D[Read accepted policy from the mirror if different]
+    C --> E[Verify selection and original evidence]
+    D --> E
+    E --> F{Policy and destination permit the whole selection?}
+    F -->|No| X[Stop and report progress with the verified pin]
+    F -->|Yes| G{Missing release?}
+    G -->|Yes| H[Stage and verify one scorer]
+    H --> I{Checkpoint and signing authority still valid at commit?}
+    I -->|No| X
+    I -->|Yes| J{Commit confirmed?}
+    J -->|Yes| G
+    J -->|Unknown| K[Mark uncertain and retry with the same pin]
+    K --> X
+    G -->|No| L{Recheck releases and checkpoint}
+    L -->|Failed| X
+    L -->|Passed| M[Report installed and reused releases]

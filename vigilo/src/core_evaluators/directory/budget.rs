@@ -34,6 +34,14 @@ pub(super) struct Limits {
 }
 
 impl Operation {
+    pub(super) fn selection(selection: &crate::contracts::official::Selection) -> Self {
+        use crate::contracts::official::Selection;
+        match selection {
+            Selection::All => Self::Bulk,
+            Selection::Exact(_) => Self::Exact,
+            Selection::LatestCompatible(_) => Self::Latest,
+        }
+    }
     pub fn limits(self) -> Limits {
         let (pages, proofs, mib, seconds) = match self {
             Self::Search => (4, 0, 24, 30),

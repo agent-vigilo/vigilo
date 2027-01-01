@@ -91,12 +91,19 @@ impl PackageRegistry {
         publish_before: i64,
         release: &PackageRelease,
         authorization: &Authorization,
-        suite: Option<&evaluator_package::companions::Summary>,
-        local: bool,
+        cases: (Option<&evaluator_package::companions::Summary>, bool),
+        mut guard: Option<&mut official::InstallGuard<'_>>,
     ) -> Result<bool, Error> {
         bounded(async {
             let caller = self.client.caller;
             let mut tx = db::Connection::transaction(self.client.database.pool().await?, caller).await?;
+            let (suite, local) = cases;
+            if let Some(guard) = guard.as_ref() {
+                let db::Connection::User(transaction) = &mut tx else {
+                    anyhow::bail!("installation requires a transaction")
+                };
+                guard.fence(transaction).await?;
+            }
             if !self.claim_attempt(&mut tx,attempt,publish_before).await? {return Ok(false);}
             let verified = authorization.verify(&mut tx, &EvaluatorId::parse(&format!(
                 "{}/{}:{}", release.evaluator.namespace, release.evaluator.name, release.evaluator.version
@@ -159,6 +166,9 @@ impl PackageRegistry {
             if local && manifest.is_some() {
                 sqlx::query("INSERT INTO evaluator_official_suites(release_id,attempt_id) VALUES ($1,$1)")
                     .bind(attempt.id).execute(&mut *tx).await?;
+            }
+            if let Some(guard) = guard.take() {
+                guard.committing()?;
             }
             tx.finish().await?;
             Ok(true)

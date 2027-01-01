@@ -11,7 +11,10 @@ use anyhow::{
     ensure,
 };
 #[cfg(feature = "evaluator-abi-fixtures")]
-pub(in crate::core_evaluators) use offline::exact_install;
+pub(in crate::core_evaluators) use offline::{
+    catalog_install,
+    native_install,
+};
 
 use super::*;
 use crate::core_evaluators::record::oci;

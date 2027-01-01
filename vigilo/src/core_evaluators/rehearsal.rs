@@ -469,6 +469,39 @@ pub async fn qualify(
         }
         expected = Some(actual);
     }
+    // Compare install metadata for current and an older pin under the
+    // promoted head. The fault server rejects any payload in this phase.
+    let mut counts = Vec::new();
+    for requested in [None, Some(snapshot)] {
+        let session = current
+            .installation(
+                authorities.0.clone(),
+                authorities.1.clone(),
+                None,
+                requested,
+                Selection::Exact(Exact::parse("vigilo/sentiment-basic-en:0.2.0")?),
+                &cancel,
+            )
+            .await?;
+        let (_, head, observed) = session
+            .observation
+            .as_ref()
+            .context("missing current observation")?
+            .current
+            .parts();
+        ensure!(head.generation == 18 && session.snapshot == requested.unwrap_or(observed));
+        let (scorers, items) = tokio::task::spawn_blocking(move || session.resolve()).await??;
+        ensure!(items.len() == 1 && items[0].0.release.version.reference.name() == NAME);
+        counts.push(128 - scorers.remaining_exchanges());
+    }
+    ensure!(
+        counts[1] > counts[0],
+        "missing independent current policy read"
+    );
+    eprintln!(
+        "official exact install metadata exchanges floating={} pinned={}",
+        counts[0], counts[1]
+    );
     super::directory::callers::measure(path, ports, keys).await?;
     ensure!(
         scenario("normal")? == 0,

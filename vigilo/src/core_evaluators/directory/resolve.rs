@@ -27,6 +27,7 @@ use super::{
     },
     history::{
         Evidence,
+        Release,
         Row,
     },
     stable,
@@ -63,7 +64,7 @@ impl Reader {
             pin,
             Operation::Exact,
             cancel,
-            move |s, root, limits, _| Resolver::new(s, limits, &publishers).exact(root, &id, None),
+            move |s, root, limits, _| Resolver::new(s, limits, &publishers).exact(&root, &id, None),
         )
         .await
     }
@@ -76,11 +77,7 @@ impl Reader {
         selection: Selection,
         cancel: &CancellationToken,
     ) -> Result<AsOf<Plan>> {
-        let operation = match &selection {
-            Selection::Exact(_) => Operation::Exact,
-            Selection::LatestCompatible(_) => Operation::Latest,
-            Selection::All => Operation::Bulk,
-        };
+        let operation = Operation::selection(&selection);
         self.directory_read(
             directory,
             pin,
@@ -98,6 +95,7 @@ pub(super) struct Resolver<'a> {
     source: &'a mut Source,
     limits: &'a mut Limits,
     evidence: Evidence<'a>,
+    pub(super) capture: Option<Vec<Release>>,
 }
 
 impl<'a> Resolver<'a> {
@@ -106,6 +104,7 @@ impl<'a> Resolver<'a> {
             source,
             limits,
             evidence: Evidence::new(trust),
+            capture: None,
         }
     }
 
@@ -113,12 +112,18 @@ impl<'a> Resolver<'a> {
         self.limits.reserve(row.archive_bytes())?;
         let repo = Repository::evaluator(&name.name)?;
         let (manifest, proof) = self.source.original(&repo, row.address())?;
-        self.evidence.verify(&name.name, row, &manifest, proof)
+        self.evidence
+            .verify(name, row, &manifest, proof, self.capture.as_mut())
     }
 
     /// The caller may already hold the exact history page. Charge it and
     /// verify its signed pin and bounds just as for a fresh read.
-    fn exact(&mut self, root: Snapshot, id: &Exact, cached: Option<&[u8]>) -> Result<Detail> {
+    pub(super) fn exact(
+        &mut self,
+        root: &Snapshot,
+        id: &Exact,
+        cached: Option<&[u8]>,
+    ) -> Result<Detail> {
         let name = lookup(self.source, root, self.limits, id.name())?;
         let target = stable(id.version())?;
         for (index, range) in name.history.iter().enumerate() {
@@ -173,9 +178,9 @@ impl<'a> Resolver<'a> {
         cached: Option<&[u8]>,
     ) -> Result<Plan> {
         match selection {
-            Selection::Exact(id) => selection.preflight([self.exact(root, id, cached)]),
+            Selection::Exact(id) => selection.preflight([self.exact(&root, id, cached)]),
             Selection::LatestCompatible(name) => {
-                let target = lookup(self.source, root, self.limits, name.as_str())?;
+                let target = lookup(self.source, &root, self.limits, name.as_str())?;
                 selection.preflight([self.latest(&target)?.context("no active official version")])
             }
             Selection::All => {

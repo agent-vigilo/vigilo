@@ -4,10 +4,7 @@
 //! No release proof, archive or companion is necessary for browsing.
 use std::{
     io,
-    sync::{
-        Arc,
-        OnceLock,
-    },
+    sync::Arc,
     time::{
         Duration,
         Instant,
@@ -40,7 +37,6 @@ use crate::{
         Page,
         Position,
         Query,
-        ResolvedSnapshot,
         Search,
         SnapshotPin,
         Summary,
@@ -97,8 +93,6 @@ impl Reader {
         let reader = self.scoped(pin, limits.exchanges())?;
         let historical = reader.pinned();
         let accepted = reader.accepted;
-        let observed = Arc::new(OnceLock::new());
-        let worker_pin = observed.clone();
         let (_, page) = reader
             .read_with_pin(
                 trust.clone(),
@@ -106,9 +100,6 @@ impl Reader {
                 cancel,
                 move |source, root, selected| {
                     let snapshot = SnapshotPin::parse(selected)?;
-                    worker_pin
-                        .set(snapshot)
-                        .expect("one snapshot per operation");
                     let (root, change) = if historical {
                         (root, Change::Historical)
                     } else {
@@ -126,11 +117,7 @@ impl Reader {
                     })
                 },
             )
-            .await
-            .map_err(|error| match observed.get() {
-                Some(pin) => error.context(ResolvedSnapshot(*pin)),
-                None => error,
-            })?;
+            .await?;
         Ok(page)
     }
 }
@@ -274,7 +261,7 @@ pub(super) fn names(
 /// trigger a scan or fallback to another name page.
 pub(super) fn lookup(
     source: &mut Source,
-    mut root: Snapshot,
+    root: &Snapshot,
     limits: &mut Limits,
     name: &str,
 ) -> Result<Name> {
@@ -282,7 +269,7 @@ pub(super) fn lookup(
         .inline()
         .binary_search_by_key(&name, |n| n.name.as_str())
     {
-        return Ok(root.root.names.swap_remove(i));
+        return Ok(root.root.names[i].clone());
     }
     let i = root.root.pages.partition_point(|r| r.last.as_str() < name);
     let range = root
@@ -306,7 +293,7 @@ fn versions(
     request: &PageRequest,
     target: &str,
 ) -> Result<Batch<Version>> {
-    let name = lookup(source, root, limits, target)?;
+    let name = lookup(source, &root, limits, target)?;
     let mut batch = Batch::new(request);
     let (start, mut offset) = match request.position() {
         None => (0, 0),

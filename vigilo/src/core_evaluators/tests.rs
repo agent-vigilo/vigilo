@@ -446,13 +446,14 @@ async fn exercise_collection_recovery(pool: sqlx::PgPool, check: InstallationChe
     let [first, second] = pinned.evaluators.as_slice() else {
         unreachable!()
     };
-    if matches!(check, InstallationCheck::Exact) {
-        Box::pin(signing::distribution::exact_install(
+    if !matches!(check, InstallationCheck::Resume) {
+        Box::pin(signing::distribution::catalog_install(
             &context,
             &pool,
             &pinned,
             first_archive,
             other_archive,
+            matches!(check, InstallationCheck::Progress),
         ))
         .await
         .unwrap();
@@ -485,31 +486,6 @@ async fn exercise_collection_recovery(pool: sqlx::PgPool, check: InstallationChe
         rows, 2,
         "the newer version and first collection entry survive the failure"
     );
-    if matches!(check, InstallationCheck::Progress) {
-        // The service returned a failure, but the first publication is durable.
-        // The caller must be able to identify both outcomes without querying SQL.
-        let committed: Vec<String> = sqlx::query_scalar(
-            "SELECT 'vigilo/' || name || ':' || version FROM evaluator_package_releases
-             WHERE namespace='vigilo' AND version=$1",
-        )
-        .bind(&first.version)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        let confirmed = format!("vigilo/{}:{}", first.name, first.version);
-        let interrupted = format!("vigilo/{}:{}", second.name, second.version);
-        assert_eq!(committed, std::slice::from_ref(&confirmed));
-        let report = format!("{failure:#}");
-        assert!(
-            report.contains(&interrupted),
-            "missing failed release {interrupted}: {report}"
-        );
-        assert!(
-            report.contains(&confirmed),
-            "missing committed release {confirmed}: {report}"
-        );
-        return;
-    }
     sqlx::query("UPDATE evaluators SET state = 'disabled' WHERE version = $1")
         .bind(&first.version)
         .execute(&pool)
@@ -805,7 +781,7 @@ async fn exercise_collection_recovery(pool: sqlx::PgPool, check: InstallationChe
 }
 
 #[cfg(feature = "evaluator-abi-fixtures")]
-pub(super) async fn install_fixture(
+async fn install_fixture(
     context: &Context,
     catalog: &Catalog,
     archives: Vec<(&str, Option<Vec<u8>>)>,

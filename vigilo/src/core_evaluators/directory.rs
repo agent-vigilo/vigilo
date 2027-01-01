@@ -6,6 +6,7 @@ mod budget;
 #[cfg(feature = "evaluator-oci-services")]
 pub(super) mod callers;
 mod history;
+pub(crate) mod install;
 mod resolve;
 
 use std::collections::HashSet;
@@ -70,7 +71,7 @@ fn identity(name: &str, version: &str) -> Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Range {
     first: String,
@@ -96,7 +97,7 @@ impl Range {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Name {
     name: String,

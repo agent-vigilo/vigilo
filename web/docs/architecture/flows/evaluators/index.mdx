@@ -15,6 +15,7 @@ import Mermaid from '@theme/Mermaid';
 import officialDiscovery from './official-discovery.mmd';
 import officialDecisions from './official-decisions.mmd';
 import officialCheckpoint from './official-checkpoint.mmd';
+import officialInstall from './official-install.mmd';
 import localDiscovery from './local-discovery.mmd';
 import localDecisions from './local-decisions.mmd';
 
@@ -72,12 +73,45 @@ can recover the verified pin by downcasting an error to `ResolvedSnapshot`.
 
 <Mermaid value={officialDecisions} />
 
+## Official installation
+
+An embedding host calls `EvaluatorClient::install_official` on its registry
+operator handle for the `vigilo` namespace. The operator supplies the trusted
+source client, optional snapshot pin, selection and cancellation token.
+A user handle cannot install official releases. Keep the source and trust
+configuration under operator control.
+
+A pin fixes the selected versions. Online installation independently checks
+current policy even for a pinned request. Offline installation reads only the
+mirror. If the registry has accepted a different snapshot, the mirror must
+include that signed root and the pages and original proofs needed to check
+the selected versions. Missing evidence, changed identities, disabled or
+removed releases stop installation. Exact requests warn for deprecated or
+yanked versions. Automatic requests require active versions throughout.
+
+<Mermaid value={officialInstall} />
+
+Each metadata view uses the corresponding discovery limits. The selection
+is bounded to 16 releases and 512 MiB of archives in total. The destination
+checks the entire selection before fetching any scorer. Each missing release
+requires its payload manifest and archive. Installation keeps original signed
+evidence and fetches no companion objects. It never reactivates a release.
+
+The operation reports the authenticated snapshot and per-release outcomes.
+Installed releases remain committed on interruption. Failed and pending
+releases can be retried. An uncertain result means the caller could not
+confirm the commit. Retry the same selector and pin to check existing
+publications and fetch only missing archives. Save the pin returned by
+`resolve` before applying if recovery must survive process termination
+before any output.
+
 ### Control registry checkpoint
 
 The control registry keeps a separate checkpoint for the official directory.
 The row exists before first use so a transaction can protect an empty baseline.
-A missing or inaccessible row stops the operation. Read-only discovery and
-historical selections leave the row unchanged.
+A missing or inaccessible row stops the operation. Only a verified online
+current observation during installation can advance the row. Read-only
+discovery and mirror installations leave it unchanged.
 
 The trusted installer can accept an authenticated current observation after
 checking the signed chain outside the database transaction. The conditional

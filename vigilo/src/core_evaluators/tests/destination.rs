@@ -63,6 +63,13 @@ async fn exact_install_keeps_other_signed_catalog_members_out_of_the_registry(po
     super::exercise_collection_recovery(pool, super::InstallationCheck::Exact).await;
 }
 
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn native_install_retries_uncertain_commit_and_converges(pool: PgPool) -> Result<()> {
+    let d = Destination::new(&pool).await?;
+    signing::distribution::native_install(&pool, d.client("vigilo").await?, d.wasm).await
+}
+
 struct Destination {
     storage: Storage,
     context: Context,
