@@ -78,17 +78,10 @@ jobs:
           echo "The exact release commit must pass Build before publication." >&2
           exit 1
 
-  publish-evaluators:
-    needs: verify-release-build
-    permissions:
-      contents: write
-    uses: ./.github/workflows/core-evaluators.yaml
-    secrets:
-      VIGILO_CORE_EVALUATOR_SIGNING_KEY: ${{ secrets.VIGILO_CORE_EVALUATOR_SIGNING_KEY }}
-
   publish:
     name: Verify setup and publish Vigilo to crates.io
-    needs: [verify-release, publish-evaluators]
+    needs: [verify-release, verify-release-build]
+    if: ${{ !cancelled() && needs.verify-release.result == 'success' && needs.verify-release-build.result == 'success' }}
     runs-on: ubuntu-latest
     environment: crates-io
     timeout-minutes: 45
@@ -118,14 +111,10 @@ jobs:
             --binary-output "$RUNNER_TEMP/vigilo-packaged"
           echo "checksum=$(cat "$RUNNER_TEMP/vigilo-checksum")" >> "$GITHUB_OUTPUT"
           echo "blake3sums=$(cat "$RUNNER_TEMP/BLAKE3SUMS")" >> "$GITHUB_OUTPUT"
-      - name: Install the signed evaluator collection into a clean registry
-        env:
-          EVALUATOR_COLLECTION: ${{ needs.publish-evaluators.outputs.collection }}
-          VIGILO_GITHUB_TOKEN: ${{ github.token }}
+      - name: Verify database-only setup and replay with the packaged CLI
         run: |
-          bash scripts/testing/official-evaluator-setup.sh "$RUNNER_TEMP/vigilo-packaged" "$EVALUATOR_COLLECTION"
-          printf 'Verified setup with [evaluators/%s](https://github.com/%s/releases/tag/evaluators/%s).\n' \
-            "$EVALUATOR_COLLECTION" "$GITHUB_REPOSITORY" "$EVALUATOR_COLLECTION" >> "$GITHUB_STEP_SUMMARY"
+          docker pull postgres:16-alpine
+          bash scripts/testing/packaged-setup.sh "$RUNNER_TEMP/vigilo-packaged"
       - name: Check for an identical published crate
         id: registry
         env:
@@ -157,6 +146,7 @@ jobs:
   publish-checksum:
     name: Attach the verified crate's BLAKE3SUMS
     needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -182,6 +172,7 @@ jobs:
   deploy-docs:
     name: Deploy Vigilo release docs
     needs: publish-checksum
+    if: ${{ !cancelled() && needs.publish-checksum.result == 'success' }}
     permissions:
       contents: read
       id-token: write

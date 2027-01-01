@@ -188,7 +188,7 @@ HBA
 postgres_setup() {
     local host=$1 root=$2 mode=$3
     local url="postgresql://postgres:fixture-password@$host:${address##*:}/postgres?sslmode=$mode&sslrootcert=$root&application_name=vigilo-tls-qualification"
-    timeout 60 "$vigilo" -v --database-acquire-timeout-seconds 3 --database-url "$url" setup --skip-evaluators
+    timeout 60 "$vigilo" -v --database-acquire-timeout-seconds 3 --database-url "$url" setup
 }
 
 qualify_postgres() {

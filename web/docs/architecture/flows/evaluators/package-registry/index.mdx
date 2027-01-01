@@ -14,7 +14,7 @@ import compromiseFlow from './compromise.mmd';
 
 # Package registry
 
-CLI publication and setup store packages in the object-backed registry.
+CLI publication and official installation store packages in the object-backed registry.
 Configure `services.storage.registry` in [System.toml](../../../../configuration/system-toml.mdx) for standalone commands,
 or supply an explicit `RegistryBinding` to library operations. Embedding
 hosts can also open a presigned-upload publisher through
@@ -113,8 +113,8 @@ verify the same archive and check the package name and version. Registry
 admission also checks the publisher grant and stores the proof alongside
 the verified ID.
 
-Official setup verifies the detached catalog signature against the bundled
-keys. It requires stable three-part versions and fully qualified references
+Official installation verifies the directory snapshot and the original
+publisher signature with separate trust keys. It requires stable three-part versions and fully qualified references
 of at most 4,096 bytes. It associates the matching key with the exact signed
 references and archive digests when admitting a new release. Publisher
 packages can use SemVer prerelease identifiers and build metadata. Both

@@ -10,7 +10,7 @@ The verified standalone profile protects agent calls, evaluator HTTP, credential
 
 :::warning[Classical bootstrap connections]
 
-Official evaluator setup used classical HTTPS in the verified configuration. Setup verifies the downloaded manifest's ML-DSA-87 signature. If every setup connection must use PQ, run `vigilo setup --skip-evaluators` and [publish approved signed archives](../guides/publishing.mdx#sign-and-publish-an-archive) from local files. Configure explicit storage credentials to avoid the SDK's separate discovery connection.
+Database setup requires only PostgreSQL. For official installation without external HTTPS, use a [pinned offline mirror](../guides/publishing.mdx#discover-and-install-official-releases). Configure explicit storage credentials to avoid the SDK's separate discovery connection.
 
 **GitHub Container Registry also has a key exchange gap.** A direct TLS 1.3 check of `ghcr.io` on December 21, 2026 accepted classical X25519. Separate offers restricted to ML-KEM-1024 and hybrid X25519MLKEM768 both failed. A package signature authenticates the downloaded bytes. It cannot make the connection private against a future quantum attacker.
 
@@ -39,8 +39,8 @@ The bundled development stack also uses plaintext. Its `System.toml` selects `cl
 
 | Connection | PQ key exchange | What to check |
 | --- | --- | --- |
-| Official setup, case listing and dataset import → GitHub | ☐ Classical in verification | Release discovery and initial downloads negotiated TLS 1.3 with X25519. A public release CDN download used P-384. Only discovery receives the optional GitHub token. |
-| External OCI client → GitHub Container Registry | ☐ Classical in verification | The check covered the registry endpoint only. Verify the token service and every redirected download host separately. Vigilo's built-in setup uses GitHub Releases. |
+| Historical case downloads → GitHub | ☐ Classical in verification | Initial downloads negotiated TLS 1.3 with X25519. A public release CDN download used P-384. |
+| External OCI client → GitHub Container Registry | ☐ Classical in verification | The check covered the registry endpoint only. Verify the token service and every redirected download host separately. |
 | Storage SDK → credential discovery | ☐ Classical fallback or plaintext | The SDK has its own transport. The HTTPS container-credentials fixture accepted hybrid and classical X25519. Link-local metadata providers can use HTTP. |
 | Presigned uploader → registry storage | ☐ Uploader and listener controlled | The uploader opens its own connection. A PQ-required registry disables issuance by default. Enable it only when the listener enforces the policy for every uploader. |
 | Vigilo → optional agent proxy | ☐ Proxy dependent | An HTTPS proxy uses the client TLS policy. An HTTP proxy can carry a TLS tunnel while exposing the destination and proxy credentials on the outer connection. |
@@ -53,10 +53,10 @@ The bundled development stack also uses plaintext. Its `System.toml` selects `cl
 
 | Use | Cryptographic protection |
 | --- | --- |
-| Official evaluator collection | Setup verifies the detached ML-DSA-87 signature against public keys bundled with the crate. BLAKE3-256 identifies the exact manifest bytes and verifies each downloaded archive against its signed digest. [Official collections](../guides/publishing.mdx#core-evaluators). |
+| Official evaluator installation | Separate ML-DSA-87 keys authenticate the directory snapshot and original publication. Signed archive digests bind the downloaded bytes. [Official releases](../guides/publishing.mdx#discover-and-install-official-releases). |
 | Independent evaluator publication | The registry verifies an ML-DSA-87 publisher signature bound to the evaluator identity and exact archive BLAKE3-256 digest. The control database stores trusted public keys for each namespace. A BLAKE3-256 fingerprint of the canonical public key identifies each key. [Publisher keys and signing](../guides/publishing.mdx#publisher-keys). |
 | Wasm identity and stored evaluation data | Vigilo uses BLAKE3-256 for Wasm hashes and for the exact bytes referenced by case-storage objects. [Package format](../guides/publishing.mdx#portable-packages), [case-storage format](./case-storage/formats.mdx). |
-| Release checksums and exact collection pin | Evaluator and crate releases provide `BLAKE3SUMS` for manual verification. The crate release also verifies its SHA-256 checksum against crates.io. The library can pin the exact signed manifest by BLAKE3-256. Manifest authentication uses the bundled ML-DSA-87 trust keys. [Release verification](../guides/publishing.mdx#releasing-a-collection). |
+| Release checksums | The crate workflow verifies SHA-256 against crates.io and publishes `BLAKE3SUMS` for manual verification. [Release verification](../guides/publishing.mdx#release-verification). |
 
 ## Post-quantum deployment
 
@@ -148,7 +148,7 @@ rejection. At a mutual TLS database listener, also confirm that a database
 login without the client certificate fails.
 
 Then run the actual application clients using the operator file. On a
-database prepared for setup, `vigilo setup --skip-evaluators` checks
+database prepared for setup, `vigilo setup` checks
 database connectivity and applies migrations. Run a representative
 evaluation that exercises the configured broker, storage, and HTTPS
 endpoints. Use `vigilo -v` for RabbitMQ negotiation logs and for deferred,

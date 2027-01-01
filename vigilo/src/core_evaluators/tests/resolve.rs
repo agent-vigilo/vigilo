@@ -383,7 +383,7 @@ pub(in crate::core_evaluators) async fn catalog_install(
     archive: Vec<u8>,
     sibling: Vec<u8>,
     bulk: bool,
-) -> Result<()> {
+) -> Result<Arc<Trust>> {
     use crate::operations::evaluators::{
         EvaluatorClient,
         EvaluatorId,
@@ -445,7 +445,10 @@ pub(in crate::core_evaluators) async fn catalog_install(
             }
         }
     })?;
-    let source = Client::rehearsal(f.reader, Authorities::fixture(f.directory, f.publishers));
+    let source = Client::rehearsal(
+        f.reader,
+        Authorities::fixture(f.directory, f.publishers.clone()),
+    );
     let operator = EvaluatorClient::operator(context.clone(), "vigilo").await?;
     let cancel = CancellationToken::new();
     let first = &catalog.evaluators[0];
@@ -552,8 +555,9 @@ pub(in crate::core_evaluators) async fn catalog_install(
             .await?
             .is_none()
     );
-    sqlx::query("UPDATE evaluators SET state='disabled' WHERE version=$1")
+    sqlx::query("UPDATE evaluators SET state='disabled' WHERE version=$1 AND name=$2")
         .bind(&first.version)
+        .bind(&first.name)
         .execute(pool)
         .await?;
     let error = operator
@@ -564,7 +568,7 @@ pub(in crate::core_evaluators) async fn catalog_install(
         error.source.to_string().contains("conflicting"),
         "{error:?}"
     );
-    Ok(())
+    Ok(f.publishers)
 }
 
 #[tokio::test]

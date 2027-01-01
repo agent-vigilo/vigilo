@@ -9,16 +9,17 @@ the expected image private and compares the returned pixels with
 | ![A four by three grid of colored tiles](source.png) | ![The rotated grid with the red tile at top right](clockwise.png) |
 
 From the repository root, complete the [Compose quickstart](https://agentvigilo.com/docs/guides/getting-started#docker-compose-quickstart)
-to install the signed core evaluators. Start the editor and open the coordinator shell.
+to initialize the database. Start the editor and open the coordinator shell.
 
 ```sh
 docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml -f infra/dev/docker-compose.image.yml up -d
 docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml -f infra/dev/docker-compose.image.yml exec coordinator bash
 ```
 
-Inside the shell, publish the [dataset](dataset.yaml) and both PNGs together.
+Inside the shell, install Image Exact, then publish the [dataset](dataset.yaml) and both PNGs together.
 
 ```sh
+cargo run --locked -p vigilo -- evaluator official vigilo/image-exact:0.1.0 install
 cargo run --locked -p vigilo -- dataset upload --input-file example/image-edit/dataset.yaml --input-format yaml --storage-config infra/dev/storage.toml
 ```
 

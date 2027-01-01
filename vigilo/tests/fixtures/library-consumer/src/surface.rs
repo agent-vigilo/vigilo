@@ -117,14 +117,6 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
             database_url_references: Default::default(),
         },
     ));
-    operation::<setup::EvaluatorInstallation>(setup::install_official_evaluators(
-        client,
-        &setup::EvaluatorCollectionPin {
-            collection: "2026.10.28.1".into(),
-            catalog_blake3: "0".repeat(64),
-        },
-        None,
-    ));
     operation::<operations::RunResults>(client.run_results(id));
     operation::<operations::Cancellation>(client.cancel_run(id));
     operation::<operations::ControlOutcome>(
@@ -153,6 +145,7 @@ pub fn check(client: &Client, restricted: &UserClient, caller: UserContext) {
     let _ = prepared_run;
     let _ = prepared_dataset;
     let _ = prepared_package;
+    let _ = official_install;
     let _ = publisher_compromise;
 
     let dataset = client.datasets(STORAGE).unwrap();
@@ -310,6 +303,20 @@ fn evaluator_operations(client: &evaluators::EvaluatorClient, cancel: &Cancellat
     operation::<Option<evaluators::SignedOfficialManifest>>(
         client.official_publication_manifest(&id),
     );
+}
+fn official_install(
+    operator: &evaluators::EvaluatorClient,
+    source: &evaluators::official::Client,
+    pin: evaluators::official::SnapshotPin,
+    cancel: &CancellationToken,
+) {
+    use evaluators::official::{
+        InstallFailure,
+        InstallProgress,
+        Selection,
+    };
+    fn install(_: impl Future<Output = Result<InstallProgress, InstallFailure>> + Send) {}
+    install(operator.install_official(source, Some(pin), Selection::All, cancel));
 }
 fn publisher_compromise(
     trust: &evaluators::PublisherTrust,

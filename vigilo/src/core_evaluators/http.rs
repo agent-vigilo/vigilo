@@ -1,6 +1,4 @@
-//! HTTPS requests for official evaluator release discovery and downloads.
-//!
-//! The caller chooses which origins may receive release API credentials.
+//! Fixed-origin HTTPS for case files referenced by historical signed catalogs.
 
 use std::time::Duration;
 
@@ -17,13 +15,9 @@ pub(super) fn client_builder() -> reqwest::ClientBuilder {
 pub(super) async fn response(
     client: &reqwest::Client,
     url: reqwest::Url,
-    token: Option<&str>,
 ) -> anyhow::Result<reqwest::Response> {
-    let mut request = client.get(url);
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    Ok(request
+    Ok(client
+        .get(url)
         .send()
         .await
         .context("request official evaluator release")?

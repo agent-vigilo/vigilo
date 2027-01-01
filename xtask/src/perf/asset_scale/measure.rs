@@ -102,7 +102,6 @@ impl<'a> Lab<'a> {
         let args = vec![
             "-q".into(),
             "setup".into(),
-            "--skip-evaluators".into(),
             "--migrations-dir".into(),
             crate::perf::artifact::workspace_root()?
                 .join("vigilo/migrations")

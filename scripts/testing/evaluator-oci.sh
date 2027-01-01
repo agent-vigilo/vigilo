@@ -82,7 +82,7 @@ env -i PATH="$PATH" HOME="$HOME" CARGO_NET_OFFLINE=true \
 
 # The official installer exercises its separate signed-catalog path against
 # the existing SQLx fixture. Its network boundary uses fixture responses.
-DATABASE_URL="$url/template1$options" timeout 90 "$binary" --config "$scratch/System.toml" setup --skip-evaluators
+DATABASE_URL="$url/template1$options" timeout 90 "$binary" --config "$scratch/System.toml" setup
 DATABASE_URL="$url/postgres$options" timeout -k 10 900 cargo test --offline --locked -p vigilo --lib \
     --features evaluator-abi-fixtures -- \
     core_evaluators::tests::pinned_collection_resumes_partial_install_and_preserves_registry_state \

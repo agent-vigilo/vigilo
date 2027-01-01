@@ -80,8 +80,8 @@ The public `operations` module returns typed values for interface adapters:
 | Bounded ordinary and sensitive exports | `export::ExportClient` and `export::SensitiveExportClient` |
 | Dataset upload, resume and cleanup | `datasets::DatasetClient` |
 | [Read-only official discovery](/docs/architecture/flows/evaluators/#read-only-official-discovery) | `evaluators::official::Client` |
-| Installed evaluator discovery, publication, state and tests | `evaluators::EvaluatorClient` |
-| Verified migrations, placement checks and pinned evaluator installation | `operations::setup` |
+| Official installation, installed evaluator discovery, publication, state and tests | `evaluators::EvaluatorClient` |
+| Verified migrations and placement checks | `operations::setup` |
 | Database placement catalog, per-run routes, shard moves and bounded rebalancing | `placement::PlacementClient` |
 | Coordinator and worker execution | `Coordinator` and `Worker`, constructed directly or through `HostedRuntime` |
 | Authenticated callback acceptance and due invocation work | `HostedRuntime::invocations` or `Worker::invocations` when a callback issuer is configured |

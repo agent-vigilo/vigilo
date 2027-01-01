@@ -50,6 +50,6 @@ for i in {1..60}; do
     if "${local_env[@]}" psql -X "$DATABASE_URL" -c 'select 1' >/dev/null 2>&1; then break; fi
     sleep .5
 done
-timeout -k 10 180 "${local_env[@]}" "$binary" --config System.toml setup --skip-evaluators --migrations-dir vigilo/migrations >"$out/setup.log" 2>&1
+timeout -k 10 180 "${local_env[@]}" "$binary" --config System.toml setup --migrations-dir vigilo/migrations >"$out/setup.log" 2>&1
 cp "$fixture/inputs.json" "$out/inputs.json"
 timeout -k 10 300 "${local_env[@]}" python3 -B -u "$runner" "$out" "${3:-60}" | tee "$out/report"

@@ -70,7 +70,7 @@ impl PublisherSignature {
     }
 }
 
-/// The unmodified official setup manifest and its detached JWS.
+/// The unmodified official publication manifest and its detached JWS.
 #[derive(Debug)]
 pub struct SignedOfficialManifest {
     pub manifest: Vec<u8>,

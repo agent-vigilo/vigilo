@@ -62,9 +62,9 @@ docker compose --env-file infra/dev/.env.single \
   up setup
 ```
 
-Compose passes `--skip-evaluators` to its database setup jobs. The
+Compose setup jobs migrate databases and validate placement. The
 [quickstart](../../web/docs/guides/getting-started.mdx#docker-compose-quickstart)
-shows how to install the signed official collection and test the bundled
+shows how to install the official sentiment evaluator and test the bundled
 evaluator from inside Compose.
 
 Start the full single-database runtime:
@@ -111,15 +111,14 @@ Use the sharded stack's Compose files and environment file for that topology.
 The bootstrap publishes `local/sentiment-basic-en:0.2.0` for registry tests.
 Repeating it reuses a version with matching content. The quickstart and
 [image editing example](../../example/image-edit/README.md) require the
-official `vigilo` namespace installed by `vigilo setup`.
+official versions installed with `vigilo evaluator official EVALUATOR_ID install`.
 
 The provisioning service reaches PostgreSQL through the Compose volume's Unix
 socket. It installs a capability for a passwordless, peer-authenticated login
 that is restricted to publishing in `local`. The bootstrap signs an archive
 with an in-memory ML-DSA-87 key. The publication transaction registers its
 public key, verifies the signature, records the release, and revokes the key.
-The regular `vigilo setup` command verifies official evaluator releases using
-its bundled public key. See the [publishing guide](../../web/docs/guides/publishing.mdx#sign-and-publish-an-archive)
+See the [publishing guide](../../web/docs/guides/publishing.mdx#sign-and-publish-an-archive)
 for operator-managed publisher keys.
 
 Run `bash scripts/testing/local-bootstrap.sh` to exercise the bootstrap boundary
@@ -298,7 +297,7 @@ cargo test -p vigilo --locked --features blob-storage-services \
 ```
 
 For dataset ingestion acceptance, also start the disposable PostgreSQL service,
-set `DATABASE_URL`, and initialize it through `vigilo setup --skip-evaluators`.
+set `DATABASE_URL`, and initialize it through `vigilo setup`.
 Then run:
 
 ```bash

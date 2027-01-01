@@ -1,29 +1,14 @@
 flowchart TD
     Start[Setup] --> Caller{Library or CLI?}
-    Caller -->|Library| Identity{Target matches on the migration session?}
-    Identity -->|Yes| Schema[Apply migrations and validate placement]
-    Identity -->|No| Fail[Fail with context and retain completed work]
+    Caller -->|Library migration| Identity{Target matches on the migration session?}
+    Identity -->|Yes| Schema[Apply pending migrations]
+    Identity -->|No| Fail[Return error and retain completed work]
     Caller -->|CLI| Schema
-    Schema --> Install{Install evaluators?}
-    Install -->|No| Done[Success]
-    Install -->|Yes| Select[Verify library tag and BLAKE3 catalog pin or select CLI collection]
-    Select --> Valid{Catalog trusted, assets present and ABI supported?}
+    Schema --> Applied{Migrations succeeded?}
+    Applied -->|No| Fail
+    Applied -->|Library success| Done[Return success]
+    Applied -->|CLI success| Validate[Check placement configuration]
+    Caller -->|Library placement check| Validate
+    Validate --> Valid{Valid placement?}
     Valid -->|No| Fail
-    Valid -->|Yes| Load[Batch read evaluator metadata and official signature evidence]
-    Load --> Proofs{Original signatures, pins, entries and ABI verified?}
-    Proofs -->|No| Fail
-    Proofs -->|Yes| Missing{Missing versions?}
-    Missing -->|No| Done
-    Missing -->|Yes| History[Authenticate earlier catalogs oldest first]
-    History --> Origins{Unambiguous original versions?}
-    Origins -->|No| Fail
-    Origins -->|Yes| Next{More missing versions?}
-    Next -->|No| Done
-    Next -->|Yes| Download[Bounded download and BLAKE3 verification]
-    Download --> Verify{Package and host ABI match catalog?}
-    Verify -->|No| Fail
-    Verify -->|Yes| Publish[Insert missing version with original proof and publication ID]
-    Publish --> Next
-    Download -. Request or integrity failure .-> Fail
-    Publish -. Database failure .-> Fail
-    Schema -. Database failure .-> Fail
+    Valid -->|Yes| Done

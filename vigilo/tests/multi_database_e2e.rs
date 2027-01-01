@@ -1567,12 +1567,7 @@ impl E2eFixture {
                     primary_url: url.clone(),
                     ..config.clone()
                 };
-                run_vigilo_ok(
-                    &setup,
-                    PRIMARY_ALIAS,
-                    "single-default",
-                    ["setup", "--skip-evaluators"],
-                )?;
+                run_vigilo_ok(&setup, PRIMARY_ALIAS, "single-default", ["setup"])?;
             }
         }
         let agent = MockAgent::start(broker_ca.as_deref())?;

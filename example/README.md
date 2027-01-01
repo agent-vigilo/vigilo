@@ -4,7 +4,7 @@ Try the [image editor](image-edit/README.md) for a model-free test of an exact i
 
 ## Sentiment evaluation
 
-The [quickstart](https://agentvigilo.com/docs/guides/getting-started) runs this example from the repository root. It starts the Compose services, installs the signed official evaluator collection with `vigilo setup`, and walks through validation, execution, and reading the gate result.
+The [quickstart](https://agentvigilo.com/docs/guides/getting-started) runs this example from the repository root. It starts the Compose services, installs the signed sentiment evaluator with `vigilo evaluator official vigilo/sentiment-basic-en:0.2.0 install`, and walks through validation, execution, and reading the gate result.
 
 | File | What it supplies |
 | --- | --- |

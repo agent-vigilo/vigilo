@@ -298,7 +298,7 @@ def fresh_database(port):
 
 def setup(db):
     sql(db, 'CREATE EXTENSION pg_stat_statements')
-    invoke(db, ['setup', '--skip-evaluators'])
+    invoke(db, ['setup'])
 
 
 def setup_pair(source, target):

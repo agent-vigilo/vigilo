@@ -190,7 +190,7 @@ sed "s/alias = 'cases'/alias = 'registry'/; s/prefix = 'runtime-tests'/prefix = 
 # or contend for locks with another fixture's migration.
 for endpoint in "$primary" "$shard"; do
     DATABASE_URL="postgresql://postgres:password@$endpoint/template1?$tenant_options" \
-        "${setup_command[@]}" -p vigilo --locked -- --config System.toml setup --skip-evaluators \
+        "${setup_command[@]}" -p vigilo --locked -- --config System.toml setup \
         2>&1 | tee -a "$logs/templates.log"
 done
 export VIGILO_E2E_USE_MIGRATED_TEMPLATE=1

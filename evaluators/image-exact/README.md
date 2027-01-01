@@ -7,10 +7,11 @@ lossless conversion. A visually similar result can fail this test.
 
 ## Try it
 
-After installing the signed collection with `vigilo setup`, run these commands
+After database setup, install and test the signed evaluator
 from the repository root with your registry configured.
 
 ```bash
+vigilo evaluator official vigilo/image-exact:0.1.0 install
 vigilo evaluator 'vigilo/image-exact:0.1.0' test --input-file evaluators/image-exact/example-input.json
 vigilo evaluator 'vigilo/image-exact:0.1.0' test --input-file evaluators/image-exact/example-mismatch.json
 ```

@@ -130,7 +130,7 @@ async fn collection_operations_and_process_modes() {
     check(
         Expected::Database,
         &[
-            "setup --skip-evaluators",
+            "setup",
             "run create --profile {} --dataset-upload-id ID --config System.toml",
             "evaluator cleanup once --storage-config storage.toml",
             "evaluator cleanup start --storage-config storage.toml",
@@ -729,7 +729,7 @@ async fn setup_help_separates_database_bootstrap_from_official_installation() {
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("--migrations-dir"));
-    for flag in ["--skip-evaluators", "--evaluators"] {
+    for flag in ["--skip-evaluators", "--evaluators", "--evaluator-package-"] {
         assert!(!help.contains(flag), "setup still advertises {flag}");
     }
 }
@@ -1043,4 +1043,27 @@ async fn official_route_distinguishes_deployment_values_and_install_help() {
                 .contains("vigilo evaluator official <ID> install")
         );
     }
+}
+
+#[tokio::test]
+async fn setup_rejects_install_options_before_deployment() {
+    check(
+        Expected::UsageError,
+        &[
+            "setup --skip-evaluators",
+            "setup --evaluators 2026.01.01.1",
+            "setup --evaluator-package-max-archive-bytes 1",
+            "setup --evaluator-package-max-wasm-bytes 1",
+            "setup --evaluator-package-max-readme-bytes 1",
+            "setup --evaluator-package-max-asset-bytes 1",
+            "setup --evaluator-package-max-documentation-bytes 1",
+            "setup --evaluator-package-max-files 1",
+        ],
+    )
+    .await;
+    let result = Fixture::new()
+        .run_with_env("setup", &[("VIGILO_EVALUATOR_PACKAGE_MAX_FILES", "bad")])
+        .await;
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("DATABASE_URL"));
 }

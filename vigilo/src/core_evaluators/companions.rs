@@ -20,8 +20,6 @@ use tokio::io::AsyncWriteExt;
 
 use super::{
     OriginalProof,
-    Release,
-    asset_size,
     asset_url,
     http,
     source::cases::{
@@ -72,15 +70,6 @@ impl Assets {
             ensure!(
                 valid_hash(&p.blake3) && (1..=1 << 30).contains(&p.bytes),
                 "invalid official companion pin"
-            );
-        }
-        Ok(())
-    }
-    pub(super) fn check_release(&self, release: &Release) -> Result<()> {
-        for p in self.objects.iter().chain(&self.index) {
-            ensure!(
-                asset_size(release, &p.name(), 1 << 30)? == p.bytes,
-                "official companion size differs"
             );
         }
         Ok(())
@@ -283,7 +272,6 @@ impl Flat {
                 let mut response = http::response(
                     self.client.as_ref().context("missing historical client")?,
                     asset_url(&self.collection, &name)?,
-                    None,
                 )
                 .await?;
                 ensure!(

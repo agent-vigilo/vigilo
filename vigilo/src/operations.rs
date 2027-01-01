@@ -206,7 +206,7 @@ impl Client {
         })
     }
 
-    /// Configure the trusted registry binding for publishing, setup and run preparation.
+    /// Configure the trusted registry binding for publication, installation and run preparation.
     pub fn with_evaluator_registry(mut self, registry: evaluators::RegistryBinding) -> Self {
         self.evaluator_registry = Some(registry);
         self

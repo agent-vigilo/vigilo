@@ -19,7 +19,7 @@ keywords:
 
 ## Docker Compose quickstart
 
-Run these commands from the repository root with Docker Compose. The first start also pulls images, compiles Vigilo in Docker, and downloads the signed official evaluator collection. The quickstart uses sample input, so you can start before downloading a model.
+Run these commands from the repository root with Docker Compose. The first start also pulls images and compiles Vigilo in Docker. The quickstart uses sample input, so you can start before downloading a model.
 
 The development stack uses plaintext service connections. For your own deployment, follow the [post-quantum configuration and verification guide](../architecture/security.mdx#post-quantum-deployment).
 
@@ -30,10 +30,13 @@ docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.sing
 docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.single.yml run --rm --no-deps setup bash
 ```
 
-In that shell, apply database setup, install the signed evaluators, and test the bundled sentiment evaluator.
+In that shell, apply database setup, install the sentiment evaluator, and test it.
+The install step requires a build with both verification keys and access to
+the [official directory or a pinned offline mirror](./publishing.mdx#discover-and-install-official-releases).
 
 ```bash
 cargo run --locked -p vigilo -- setup
+cargo run --locked -p vigilo -- evaluator official vigilo/sentiment-basic-en:0.2.0 install
 cargo run --locked -p vigilo -- evaluator 'vigilo/sentiment-basic-en:0.2.0' test \
   --input-file evaluators/sentiment-basic-en/example-input.json
 exit
@@ -127,12 +130,12 @@ docker compose --env-file infra/dev/.env.single -f infra/dev/docker-compose.sing
 
 ## Use your own services
 
-Install the released CLI with `cargo install vigilo --locked`. Configure your database, messaging, and storage in [System.toml](../configuration/system-toml.mdx), then run `vigilo --config /path/to/System.toml setup`. Use the same configuration for the coordinator, workers, and CLI commands. Supply connection URLs and credentials through the variables and bindings referenced by that file.
+Install the released CLI with `cargo install vigilo --locked`. Configure your database, messaging, and storage in [System.toml](../configuration/system-toml.mdx), then run `vigilo --config /path/to/System.toml setup`. Install the evaluators required by your profiles separately. Use the same configuration for the coordinator, workers, and CLI commands. Supply connection URLs and credentials through the variables and bindings referenced by that file.
 
 See the [CLI reference](./cli-reference.mdx) for commands to start the runtime and submit runs from your host or CI.
 
 ## Next steps
 
 - [Create an evaluator](./creating-evaluators.mdx) to measure a criterion of your own.
-- [Pin an official collection](./publishing.mdx#core-evaluators) when you need to reproduce an installation.
+- [Pin an official snapshot](./publishing.mdx#discover-and-install-official-releases) when you need to reproduce an installation.
 - [Development infrastructure](https://github.com/agent-vigilo/vigilo/blob/main/infra/dev/README.md) covers the sharded stack and service-specific setup.

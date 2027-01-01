@@ -265,7 +265,7 @@ including certificate status handling.
 ```mermaid
 flowchart LR
     root["Commands<br/>output + scoped services"]
-    setup["setup<br/>placement + migrations + core evaluators"]
+    setup["setup<br/>migrations + placement"]
     create["run create<br/>placement + creation + DB resilience"]
     coordinator["coordinator<br/>messaging + creation + DB resilience"]
     worker["worker<br/>messaging + Wasm + DB resilience"]
@@ -458,7 +458,7 @@ wasm_max_concurrent_evaluations <= CPU and memory budget
 
 ## Wasm Evaluator Isolation
 
-Default setup uses the host's Wasm limits when validating downloaded packages. `setup --skip-evaluators` skips download and compilation. See [core evaluator installation](../guides/publishing.mdx#core-evaluators) for download limits, collection pins, and GitHub authentication.
+[Official installation](../guides/publishing.mdx#discover-and-install-official-releases) enforces package limits, including the maximum Wasm size. Database setup requires no package or Wasm settings.
 
 
 Each evaluator invocation runs in a fresh

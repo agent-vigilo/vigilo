@@ -3,8 +3,6 @@ sequenceDiagram
     participant Setup as Vigilo Setup
     participant Target as PostgreSQL Migration Target
     participant DB as Control Database
-    participant GitHub as Official GitHub Releases
-    participant Host as Evaluator Host
     alt Standalone Rust host
         Operator->>Setup: apply_migrations with verified target identity
         Setup->>Target: Check cluster, database, schema and recovery state
@@ -12,28 +10,8 @@ sequenceDiagram
         Operator->>Setup: validate_placements with connection reference names
         Setup->>DB: Validate the control catalog and routes
     else CLI setup
-        Operator->>Setup: setup [--evaluators ID | --skip-evaluators]
-        Setup->>DB: Apply pending migrations and validate placement
+        Operator->>Setup: setup
+        Setup->>DB: Apply pending migrations
+        Setup->>DB: Validate placement
     end
-    opt Evaluators enabled
-        Setup->>GitHub: Read release metadata, bounded catalog and detached signature
-        Setup->>Setup: Verify ML-DSA-87 signature, BLAKE3 catalog pin and ABI set
-        Setup->>DB: Batch read installed version metadata and official evidence
-        Setup->>Setup: Verify original signatures and compare release bindings and complete entries
-        break Missing proof or conflicting entry
-            Setup-->>Operator: Fail before publishing
-        end
-        opt Missing versions
-            Setup->>GitHub: Read earlier signed catalogs in collection order
-            Setup->>Setup: Resolve earliest matching proof for each missing version
-            loop Each missing version
-                Setup->>GitHub: Stream archive into owned temporary file
-                Setup->>Setup: Verify size and BLAKE3 archive digest
-                Setup->>Host: Validate portable package, compile, typed-link ABI
-                Host-->>Setup: Prepared artifact
-                Setup->>Setup: Match artifact and companion summary to signed catalog
-                Setup->>DB: Record original signer, manifest, signature and publication ID
-            end
-        end
-    end
-    Setup-->>Operator: Success or contextual error, completed work retained
+    Setup-->>Operator: Success or error with context

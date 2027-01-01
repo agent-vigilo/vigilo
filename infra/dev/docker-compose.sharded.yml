@@ -22,7 +22,7 @@ services:
     image: rust:latest
     working_dir: /workspace
     command:
-      ["cargo", "run", "-p", "vigilo", "--", "setup", "--skip-evaluators"]
+      ["cargo", "run", "-p", "vigilo", "--", "setup"]
     environment:
       VIGILO_SYSTEM_CONFIG: /workspace/System.toml
       DATABASE_URL: ${VIGILO_CONTAINER_SHARD_001_DATABASE_URL:-postgresql://postgres:password@postgres-shard-001:5432/agent_vigilo}

@@ -32,7 +32,7 @@ use crate::{
 
 pub(crate) const DEFAULT_DATABASE_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Shared operator limits for packaging, publication, and collection setup.
+/// Shared operator limits for packaging, publication, and official installation.
 #[derive(Debug, Clone, Copy, Args)]
 pub(crate) struct EvaluatorPackageOptions {
     #[arg(long = "evaluator-package-max-archive-bytes", env = "VIGILO_EVALUATOR_PACKAGE_MAX_ARCHIVE_BYTES", default_value_t = PackageLimits::DEFAULT.archive_bytes)]

@@ -257,7 +257,7 @@ def rehearse(root, config, backing):
     def openssl(*args):
         return subprocess.check_output(["openssl", *args], cwd=root, timeout=15)
 
-    cli("setup", "--skip-evaluators")
+    cli("setup")
     archive = root / "evaluator.tar.gz"
     info = json.loads(cli("evaluator", "package", source, "--release", "--output", archive))["data"]
     name = info["name"]

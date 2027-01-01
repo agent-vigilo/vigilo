@@ -4,10 +4,10 @@
 `vX.Y.Z` runs **Publish Vigilo Crate**. It checks the tag against
 `vigilo/Cargo.toml` and reuses a successful **Build** only if it tested the exact
 tagged commit. If verification is missing, the release runs **Build** before
-publishing any artifacts. It publishes or reuses a signed core evaluator
-collection, verifies that the packaged CLI installs it into a clean registry,
-and publishes the `vigilo` crate. The release run records the collection it
-verified.
+publishing any artifacts. The workflow builds the packaged CLI, applies its embedded
+migrations twice to a clean PostgreSQL database with registry access disabled,
+and checks invalid placement and an empty evaluator registry before publishing
+the crate. Evaluator releases have a separate signing and publication process.
 
 Configure the GitHub environment `crates-io` with the required reviewers and
 release-tag deployment restrictions for your repository. Add the secret
@@ -29,5 +29,6 @@ Rerunning the job skips a version already present on crates.io. Registry errors
 fail the job instead of being treated as an absent version. To verify locally
 without uploading, run `cargo publish -p vigilo --dry-run --locked`.
 
-The crate workflow calls **Release Core Evaluators** to build and sign the
-collection. [Publishing Evaluators](https://agentvigilo.com/docs/guides/publishing#core-evaluators).
+To repeat the database check locally, make sure Docker has the
+`postgres:16-alpine` image and run
+`bash scripts/testing/packaged-setup.sh PATH_TO_PACKAGED_VIGILO`.

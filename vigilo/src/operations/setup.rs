@@ -3,8 +3,7 @@
 //! These explicit calls reuse the standalone client's pool and never run during
 //! runtime construction, submission, or execution. Migrations verify and pin the
 //! target on the migration session. Placement validation reads configuration on
-//! control. Evaluator installation pins the official catalog and commits one
-//! validated package at a time so an interrupted installation can resume.
+//! control.
 
 use std::{
     collections::BTreeSet,
@@ -15,14 +14,10 @@ use super::{
     Client,
     Error,
 };
+pub use crate::db::migrations::DatabaseIdentity;
 use crate::{
     context::database,
-    core_evaluators,
     db::migrations,
-};
-pub use crate::{
-    core_evaluators::EvaluatorInstallation,
-    db::migrations::DatabaseIdentity,
 };
 
 /// Confirmation that migrations completed on the verified target.
@@ -117,57 +112,6 @@ pub async fn validate_placements(
         default_shard_database_alias: placement.default_shard_database_alias,
         serviceable_placements,
     })
-}
-
-/// Exact identity of an official evaluator collection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EvaluatorCollectionPin {
-    /// Canonical collection identifier `YYYY.MM.DD.N` without the `evaluators/` prefix.
-    pub collection: String,
-    /// Lowercase hexadecimal BLAKE3-256 of the unmodified `catalog.v3.json` release asset.
-    pub catalog_blake3: String,
-}
-
-/// Installs the pinned official collection into the client's control database.
-///
-/// The optional token is sent only to the official release metadata API. The
-/// original catalog bytes must match the pin before registry access. Matching
-/// versions retain their lifecycle state. Each publication commits separately
-/// and can be skipped on retry after a partial install.
-pub async fn install_official_evaluators(
-    client: &Client,
-    pin: &EvaluatorCollectionPin,
-    github_token: Option<&str>,
-) -> Result<EvaluatorInstallation, Error> {
-    install_official_evaluators_with_limits(client, pin, github_token, Default::default()).await
-}
-
-/// Installs a pinned collection under explicit operator package limits.
-pub async fn install_official_evaluators_with_limits(
-    client: &Client,
-    pin: &EvaluatorCollectionPin,
-    github_token: Option<&str>,
-    limits: super::evaluators::PackageLimits,
-) -> Result<EvaluatorInstallation, Error> {
-    limits
-        .validate()
-        .map_err(|_| Error::InvalidConfiguration("invalid evaluator package limits"))?;
-    core_evaluators::parse_collection(&pin.collection)
-        .map_err(|_| Error::InvalidInput("invalid official evaluator collection identifier"))?;
-    if !core_evaluators::valid_hash(&pin.catalog_blake3) {
-        return Err(Error::InvalidInput(
-            "invalid official evaluator catalog BLAKE3-256",
-        ));
-    }
-    core_evaluators::install(
-        &client.context(),
-        Some(&pin.collection),
-        Some(&pin.catalog_blake3),
-        github_token,
-        limits,
-    )
-    .await
-    .map_err(Error::Dependency)
 }
 
 #[cfg(test)]

@@ -37,12 +37,20 @@ The selected release must be writable for mutations. Signing always uses the
 bare identifier. Run, upload and rebalance operation IDs are UUIDs.
 Use a shard number from 0 through 127. Each line below starts after `vigilo`.
 The tree shows the command paths and key operands. Some commands require
-additional flags or settings in `System.toml`.
+additional flags or settings in `System.toml`. Setup applies migrations and
+checks placement. See [official installation](./publishing.mdx#discover-and-install-official-releases)
+for snapshot pins, mirrors and retries.
 
 ```text
 setup
 
 evaluator list
+evaluator official list
+evaluator official search QUERY
+evaluator official version list --name NAME
+evaluator official EVALUATOR_ID show
+evaluator official EVALUATOR_ID install [--dry-run]
+evaluator official install (--all | --latest-compatible NAME) [--dry-run]
 evaluator dev DIRECTORY [--input JSON | --input-file FILE] [--release | --profile NAME] [--namespace NAME]
 evaluator dev DIRECTORY (--collection NAME | --all-collections) [--list-cases]
 evaluator search [QUERY]

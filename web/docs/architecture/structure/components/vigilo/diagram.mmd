@@ -42,7 +42,7 @@ flowchart TD
     RuntimeContext["fa:fa-layer-group <br/> <b>Runtime Context Provider</b> <br/> <small>[Component: Rust]</small> <br/> <small>Lazily initializes routed database access, storage adapters, messaging, output, registry cache, and Wasm runtime clients.</small>"]:::component
     OutputRenderer["fa:fa-file-lines <br/> <b>Output Renderer</b> <br/> <small>[Component: Rust]</small> <br/> <small>Writes structured command responses as JSON or TOON.</small>"]:::component
 
-    SetupManager["fa:fa-screwdriver-wrench <br/> <b>Setup Manager</b> <br/> <small>[Component: Rust]</small> <br/> <small>Applies embedded schema migrations or an explicit SQL directory, validates database placement, and installs the official core evaluator collection unless skipped.</small>"]:::component
+    SetupManager["fa:fa-screwdriver-wrench <br/> <b>Setup Manager</b> <br/> <small>[Component: Rust]</small> <br/> <small>Applies embedded schema migrations or an explicit SQL directory and validates database placement.</small>"]:::component
     EvaluatorRegistry["fa:fa-box-archive <br/> <b>Evaluator Registry Manager</b> <br/> <small>[Component: Rust]</small> <br/> <small>Publishes, searches, inspects, tests, and changes evaluator registry state.</small>"]:::component
     EvaluatorPreparer["fa:fa-cubes <br/> <b>Evaluator Package Preparer</b> <br/> <small>[Component: Rust / Wasmtime]</small> <br/> <small>Resolves the static ABI adapter registry, typed-links versioned components, and computes artifact metadata.</small>"]:::component
 
@@ -104,7 +104,7 @@ flowchart TD
     RuntimeContext -->|"Provides output buffer to"| OutputRenderer
 
     CliRouter -->|"Runs setup commands using"| SetupManager
-    LibraryHost -->|"Verifies migration target and pins evaluator catalog"| SetupManager
+    LibraryHost -->|"Verifies migration target and validates placement"| SetupManager
     CliRouter -->|"Runs evaluator commands using"| EvaluatorRegistry
     CliRouter -->|"Runs run commands using"| RunPlanner
     LibraryHost -->|"RunClient prepares and accepts immutable work"| RunPlanner
@@ -144,6 +144,7 @@ flowchart TD
     click Coordinator "/docs/architecture/structure/components/coordinator/"
     click Worker "/docs/architecture/structure/components/worker/"
 
-    CoreReleases["Official evaluator collections<br/>GitHub Releases"]
-    SetupManager -->|"Fetches catalog and verified packages over HTTPS"| CoreReleases
-    SetupManager -->|"Validates and publishes core evaluators"| EvaluatorRegistry
+    CliRouter -->|Reads signed snapshots| OfficialDiscovery
+    CliRouter -->|Requests official installation| EvaluatorRegistry
+    LibraryHost -->|Requests official installation| EvaluatorRegistry
+    EvaluatorRegistry -->|Checks signed selection| OfficialDiscovery

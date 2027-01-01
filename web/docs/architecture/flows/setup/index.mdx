@@ -1,7 +1,7 @@
 ---
 title: Setup
 sidebar_label: Setup
-description: Database setup and installation of official core evaluator collections.
+description: Database migrations and placement validation.
 ---
 
 import Mermaid from '@theme/Mermaid';
@@ -11,9 +11,7 @@ import localBootstrap from './local-bootstrap.mmd';
 
 # Setup
 
-The CLI `vigilo setup` applies pending migrations and validates placement before
-installing the selected official evaluator collection. `--skip-evaluators` ends
-after database setup. A trusted Rust host calls `vigilo::operations::setup`
+The CLI `vigilo setup` applies pending migrations and validates placement. A trusted Rust host calls `vigilo::operations::setup`
 with a standalone operator `Client`. Setup stays outside runtime construction,
 run submission, and execution.
 
@@ -28,36 +26,12 @@ run submission, and execution.
   connection reference names, default shard alias, and serviceable routes.
   Use it to check configuration independently of remote reachability and
   installation readiness.
-- `install_official_evaluators` requires an exact collection identifier and the
-  BLAKE3-256 of the original `catalog.v3.json` bytes in `catalog_blake3`. It uses the official release
-  metadata endpoint and accepts an explicit optional GitHub token. A pin
-  mismatch or an invalid ML-DSA-87 signature fails before registry access.
 
-Installation preserves completed work on failure. Batched lookups stream each
-distinct installed proof once. Setup verifies its original signature against
-the bundled keys, checks the immutable release binding and compares the exact entry,
-archive size, digests, ABI and companion pins to the selected collection.
-
-For missing versions, setup verifies earlier signed catalogs in collection
-order before downloading archives. The earliest authenticated matching entry
-supplies the original signer and proof. Temporary files hold distinct historical
-manifests needed for installation. A new collection signature can authorize
-selection without replacing the original proof. Conflicting entries, duplicate
-collection identities and unverifiable history stop installation.
-
-Pinning an older collection
-adds missing versions while retaining newer ones; using an older evaluator
-requires an explicit profile reference change. There is no transaction across
-a whole collection. Temporary downloads are cleaned up on success and failure.
-See [Publishing Evaluators](/docs/guides/publishing#core-evaluators) for pins,
-release naming, limits, and retry behavior.
-
-An official scorer with bundled examples keeps the signed catalog and
-collection summaries. Setup checks asset names and lengths without downloading
-the case inventory, case index or media. Case listing reads verified index
-pages on demand. Dataset preparation fetches selected dependencies from the
-exact release or a configured offline directory. Only imported datasets own
-local copies of the case content.
+A placement error leaves completed migrations in place. Correct the
+configuration and rerun setup. The migration runner skips applied versions.
+Setup requires no evaluator registry access. Use the separate
+[official installation operation](../evaluators/index.mdx#official-installation)
+to add signed releases.
 
 ## Execution Flow
 
@@ -70,8 +44,8 @@ local copies of the case content.
 ## Dev Compose Bootstrap
 
 The optional Compose `local-bootstrap` service exercises publication in the
-`local` namespace. Evaluation runs in the quickstart use the official
-`vigilo` collection installed by `setup`. The provisioning service installs a
+`local` namespace. Evaluation runs in the quickstart use an explicitly
+installed official sentiment evaluator. The provisioning service installs a
 database capability over the Compose Unix socket after database setup. The
 signing process uses its own peer-authenticated role and checks the capability
 before preparing or uploading an archive. The registry transaction stages the

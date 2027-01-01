@@ -17,8 +17,8 @@ keywords:
 This walkthrough publishes `acme/my-evaluator:0.1.0` from the crate in
 [Creating Evaluators](./creating-evaluators.mdx). Use your own namespace, crate
 name, and version consistently in the evaluator output, signing statement, and
-registry commands. To install the official collection instead, go to
-[Core Evaluators](#core-evaluators).
+registry commands. To install official versions instead, go to
+[Discover and install official releases](#discover-and-install-official-releases).
 
 For standalone publication, configure the control database and registry storage
 in [System.toml](../configuration/system-toml.mdx). You can also supply the
@@ -214,7 +214,7 @@ versions are unavailable for collection discovery.
 | README and supporting files combined | 20 MiB | `--evaluator-package-max-documentation-bytes` |
 | Regular files in the archive | 128 | `--evaluator-package-max-files` |
 
-These options apply to `evaluator package`, `evaluator verify`, `evaluator publish`, and `setup`.
+These options apply to `evaluator package`, `evaluator verify`, `evaluator publish`, and `evaluator official install`.
 Each has a matching uppercase environment variable with a `VIGILO_` prefix
 and underscores in place of hyphens. Expanded content is checked against its
 own limits as it is read.
@@ -371,7 +371,7 @@ transfer read finishes.
 
 Import reopens each archive, checks its bytes and complete suite, and publishes
 one release at a time. Import stores official cases in the registry, including
-when setup has already installed the matching archive. In that case import
+when the registry already contains the matching archive. In that case import
 keeps the release and its original evidence intact and reports a reuse after
 checking the local cases. The importing role needs permission to insert into
 `evaluator_official_suites` under its row policy, claim the storage attempt
@@ -568,59 +568,16 @@ for eligibility, size limits and checkpoint policy.
 
 ## Core Evaluators
 
-`vigilo setup` installs the latest compatible official core collection from
-[GitHub Releases](https://github.com/agent-vigilo/vigilo/releases) after applying
-migrations and validating database placement. No separate catalog service is
-required. Evaluators are registered under `vigilo`, for example
-`vigilo/sentiment-basic-en:0.2.0`.
+`vigilo setup` applies database migrations and checks placement. Use
+[official installation](#discover-and-install-official-releases) to add
+the versions your profiles require. Installation preserves existing versions,
+lifecycle states and profile selections. An installed version must match its
+original signed publication. Retain the publisher keys for earlier releases
+when rotating keys.
 
-```bash
-vigilo setup
-vigilo setup --skip-evaluators
-```
-
-For a reproducible installation, pass `--evaluators YYYY.MM.DD.N`, replacing
-the placeholder with a published collection identifier. `--skip-evaluators`
-performs database-only setup and cannot be combined with a collection pin.
-
-Collections use `evaluators/YYYY.MM.DD.N` tags: a UTC date and a sequence starting
-at 1. CLI releases use `vX.Y.Z`. Each evaluator retains its own semantic
-version; a collection groups exact versions without coupling them to CLI releases.
-Setup searches published, non-prerelease collection tags, orders them by date
-and sequence, and selects the newest collection with a supported manifest
-generation and complete ABI set. A pinned collection must satisfy both checks.
-
-Each release contains the signed setup manifest `catalog.v3.json` and its
-detached ML-DSA-87 signature `catalog.v3.jws`. The manifest records the source
-commit, exact evaluator versions, archive names and sizes, BLAKE3-256 archive
-digests, BLAKE3 Wasm hashes, and WIT identities. Setup verifies the signature
-with the public keys bundled with Vigilo before trusting the manifest. It
-verifies each archive, embedded package identity, and exact host ABI before
-publishing. For packages with collections the release builder uses
-`vigilo evaluator verify <archive> --case-index <new-file>` to generate
-a compact case index. The catalog pins the inventory, payload volumes
-and index pages. The release carries the archives, case assets, Apache-2.0
-`LICENSE` and `BLAKE3SUMS`. To check all files manually, put the archives,
-case assets and
-`BLAKE3SUMS` in the same directory and run
-`b3sum --check BLAKE3SUMS`.
-
-Downloads are sequential and streamed into temporary files. Catalogs are limited
-to 4 MiB. The release has a total budget of 1,000 assets including archives,
-case assets, the catalog, signature, license and checksums. Setup enforces the same
-[package limits](#package-limits) as local publishing. Discovery scans
-up to ten pages of 100 GitHub releases. Setup stops if the listing cannot
-establish the end of history within that bound. A pin selects a collection
-directly. Installing missing versions still requires the release listing. HTTP
-requests have a 10-second connection timeout and a 120-second total timeout.
-Set `VIGILO_GITHUB_TOKEN` when authenticated GitHub API requests are needed to
-avoid anonymous rate limits; it is not sent to archive downloads.
-
-Setup checks the advertised case assets and installs the scorer with its
-signed catalog reference. It skips case data. For releases without imported
-case storage, listing case IDs reads only signed index pages. A dataset import downloads the pinned
-inventory, selected case volumes and shared media they need. It never uses
-the latest catalog to fill a missing file.
+For releases without imported case storage, listing case IDs reads signed
+index pages. Dataset import fetches the pinned inventory, selected case
+volumes and required shared media from the same release.
 
 Imported official cases use registry storage for discovery, datasets and
 export. Missing permissions, damaged receipts or unavailable revisions fail
@@ -635,72 +592,26 @@ Individually signed versions use the OCI mirror layout documented under
 [official case files](/docs/configuration/system-toml#official-case-files).
 Keep the original publisher key trusted for both formats.
 
-Setup uses the earliest authenticated catalog entry for each version to
-identify its original signing key. Later collections can use a replacement
-key while retaining the same version, archive and companion commitments.
-Keep the original verification keys trusted. Missing or untrusted proofs,
-duplicate collection IDs, version regressions and changed entries stop
-installation. Independent catalog signatures cannot prove that the external
-release listing includes every historical release.
+### Release verification
 
-Setup verifies installed versions against their retained original signatures
-and immutable publication bindings without downloading their archives.
-Conflicting content fails; old versions and operator-set lifecycle states are
-preserved. Selecting an older collection adds its missing evaluator versions;
-it does not remove newer versions or switch profiles to older evaluators.
-To use an older evaluator, select its version in the profile.
-Existing runs retain their exact evaluator references. If a
-request or publication fails, setup returns an error; completed migrations and
-publications remain durable. Rerun setup to retry, preferably with the reported
-collection pinned when resuming a specific installation.
+The Vigilo crate and official evaluators are released independently.
+The crate workflow checks the tagged commit against a successful **Build**
+or runs **Build** for that commit. It verifies database setup with the
+packaged binary, checks the crate's SHA-256 against crates.io and publishes
+`BLAKE3SUMS` before deploying documentation.
 
-### Releasing A Collection
+For official evaluator installation, verify the directory snapshot and each
+original publisher signature with independently provisioned keys. A crate
+checksum alone cannot authenticate evaluator releases.
 
-Publishing the versioned Vigilo GitHub release starts the crate release
-workflow. It reuses CI for the exact tagged commit or runs **Build** if needed.
-Once verification succeeds, the workflow calls **Release Core Evaluators** to
-test and build the evaluator packages. The publisher authenticates every
-published, non-prerelease evaluator catalog in collection order. Missing
-history, an invalid signature or a catalog that disagrees with its release
-tag stops publication. Keep the verification keys for historical catalogs
-in the bundled trust list when rotating the signing key.
-
-The release notes describe changes since the latest collection. An unchanged,
-complete collection with `BLAKE3SUMS` can be reused. Each evaluator keeps its
-last published version even when absent from a later collection. Reintroducing
-it at that version requires identical bytes and metadata. Changes to the
-archive, companion pins or metadata require a higher stable semantic version,
-including changes caused by the compiler or dependencies.
-
-Put the official signer public PEM in
-`vigilo/trust/vigilo-evaluators-signer.pem`. Configure the private signing key
-as the `VIGILO_CORE_EVALUATOR_SIGNING_KEY` secret in the
-`core-evaluator-release` GitHub Actions environment. The release workflow
-keeps the signing key in a separate job from the build. The signing job
-reads the package name and version from the archived manifest, hashes the
-embedded Wasm component and checks the WIT identity against the release
-checkout. It compares the results with the prepared catalog, rechecks archive
-and companion digests and verifies inventory membership. It verifies the new
-signature against the bundled public keys before creating a draft.
-
-Assets are uploaded to a draft release before publication. Upload failure leaves
-a draft for inspection; setup ignores it. Published tags and assets are immutable.
-A workflow retry reserves another sequence rather than overwriting a draft.
-Before publishing the crate to crates.io, the release workflow uses the CLI
-built from the packaged crate to install the exact signed collection in a clean
-registry. The Actions run records the verified collection tag.
-After crates.io confirms the published archive's SHA-256, the workflow
-attaches the crate's `BLAKE3SUMS` to the versioned Vigilo GitHub release.
-Download the matching `.crate` from crates.io and run the same check beside
-that release's checksum file.
-
-To inspect built assets without publishing:
+To inspect official archives locally, use Python 3.11 or later, `b3sum`,
+the Rust `wasm32-wasip2` target and a new output directory.
 
 ```bash
 cargo build -p vigilo --locked --release
 python3 scripts/releases/core_evaluators.py --prepare-only --output /tmp/core-evaluators
 ```
 
-This requires Python 3.11+, `b3sum`, the Rust `wasm32-wasip2` target, and a new output
-directory. The preview catalog has a placeholder collection ID. Actual release
-publication also requires GitHub CLI authentication and repository write access.
+The preview uses a placeholder catalog identifier. It publishes nothing.
+Changes to an existing release's archive, companion pins or metadata require
+a higher stable version, including changes caused by the compiler or dependencies.
