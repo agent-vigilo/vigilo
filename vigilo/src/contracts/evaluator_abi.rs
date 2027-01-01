@@ -27,12 +27,12 @@ use super::case_storage::{
 /// Declared component contract before resolving a host adapter.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Wit {
-    pub(crate) package: String,
-    pub(crate) world: String,
-    pub(crate) interface: String,
-    pub(crate) version: String,
-    pub(crate) contract_hash: String,
+pub struct Wit {
+    pub package: String,
+    pub world: String,
+    pub interface: String,
+    pub version: String,
+    pub contract_hash: String,
 }
 
 /// Each binding stores a zero-based byte index into the dependency table.

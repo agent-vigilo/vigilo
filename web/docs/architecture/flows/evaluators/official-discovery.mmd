@@ -1,0 +1,17 @@
+flowchart TD
+    A[Embedding host supplies trusted keys and source policy] --> B[Validate selector and cursor]
+    B --> C[Acquire shared slot under the request deadline]
+    C --> D{Source selection}
+    D -->|Offline pin or online pin or cursor| E[Verify exact snapshot as historical]
+    D -->|Floating online| F[Resolve current once and verify the signed root]
+    F --> G[Compare checkpoint and authenticate required predecessors]
+    E --> H[Read signed metadata ranges]
+    G --> H
+    H -->|Browse| I[Collect bounded page and continuation]
+    H -->|Show or resolve| J[Verify each selected original proof]
+    J -->|Show| K[Project exact release detail]
+    J -->|Resolve| L[Check complete plan and warning policy]
+    I --> M[Return pin, generation, change and result]
+    K --> M
+    L --> M
+    M --> N[Release slot after worker cleanup]

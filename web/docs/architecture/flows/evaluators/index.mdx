@@ -12,6 +12,8 @@ keywords:
 ---
 
 import Mermaid from '@theme/Mermaid';
+import officialDiscovery from './official-discovery.mmd';
+import officialDecisions from './official-decisions.mmd';
 import localDiscovery from './local-discovery.mmd';
 import localDecisions from './local-decisions.mmd';
 
@@ -29,6 +31,45 @@ The diagrams follow each command from the CLI to the services it calls and show 
 - [Set state](./set-state/) updates an evaluator version state used by run selection.
 - [Package registry](./package-registry/) publishes object-backed releases from embedding hosts and reclaims abandoned uploads.
 
+
+## Read-only official discovery
+
+Embedding hosts use `vigilo::operations::evaluators::official::Client` without
+a deployment or installed registry. Supply trusted directory and publisher
+keys independently through `Authorities::from_pem`. The offline constructor
+requires a mirror directory and snapshot pin. The online constructor uses
+the fixed official registry and token service with the host's TLS policy.
+Clones share four operation slots. The deadline includes queueing, reads and
+verification. Cancellation stops the caller's wait while the worker keeps
+its slot through cleanup.
+
+- `browse` lists names, searches evaluator names, task types and collections
+  by case-insensitive literal substring, or lists versions newest first.
+  Pages default to 50 entries and accept 1 through 200. Follow the next
+  cursor even on an empty page. Keep the query and pin unchanged.
+- `show` checks the original release proof for an exact stable reference
+  such as `vigilo/sample:1.0.0`. Withdrawn and incompatible releases remain
+  visible. A historical catalog's advertised publication ID still requires
+  archive verification.
+- `resolve` preflights an exact version, the latest compatible active version
+  of a name, or all active names. Exact selections warn for deprecated or
+  yanked releases and reject disabled, removed and incompatible versions.
+  Bulk resolution skips only names proven entirely inactive. Missing proofs,
+  incompatible active histories and incomplete scans fail the whole plan.
+  The client reads metadata only. A plan grants no installation authority.
+
+<Mermaid value={officialDiscovery} />
+
+A floating read authenticates current once. Use `with_checkpoint` to compare
+it with a caller-owned baseline for that directory. The first observation
+establishes a baseline without asserting freshness. Catch-up checks up to
+16 consecutive signed roots totaling at most 16 MiB under the same deadline.
+A successful floating result exposes a candidate through `checkpoint()`.
+The host owns acceptance and persistence. Pins and continuations are
+historical and never advance the baseline. After authentication, callers
+can recover the verified pin by downcasting an error to `ResolvedSnapshot`.
+
+<Mermaid value={officialDecisions} />
 
 ## Local case discovery and evaluation
 

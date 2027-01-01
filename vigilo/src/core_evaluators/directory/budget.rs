@@ -60,10 +60,8 @@ impl Operation {
 }
 
 impl Limits {
-    /// Three attempts with at most one challenge, token request,
-    /// authorized replay and two blob redirects after the initial GET.
     pub fn exchanges(&self) -> u64 {
-        self.reads * 3 * 5
+        self.reads * crate::core_evaluators::online::EXCHANGES_PER_READ
     }
 
     pub fn page(&mut self, count: usize, bytes: u64) -> Result<()> {

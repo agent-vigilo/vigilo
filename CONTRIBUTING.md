@@ -168,6 +168,9 @@ It publishes fixtures to a disposable loopback registry, runs garbage
 collection and checks pinned reads against the offline mirror. It advances
 the signed directory between list requests and checks that a continuation
 stays on its original snapshot while a fresh request sees the new head.
+The operations client checks replay, rollback, forks and signed catch-up at
+16 and 17 successors. The tier compares browse, show and resolution results
+across both sources and cancels stalled reads.
 Separate loopback origins exercise token scope, redirects, range validation and
 retry budgets. The tier [measures pinned directory reads](performance/benchmarks/asset-storage/oci-callers.md)
 after checking exact selection and accounting on both backends. During

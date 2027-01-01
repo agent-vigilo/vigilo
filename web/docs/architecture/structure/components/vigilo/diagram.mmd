@@ -17,6 +17,9 @@ flowchart TD
     LibraryHost["Rust host<br/>Caller-owned runtime and presentation"]:::actor
     StatusOperations["Typed inspection operations<br/>Status, results and control-store run listing"]:::component
     HostedRuntime["Hosted runtime<br/>Validated fixed roles and injected resources"]:::component
+    LibraryHost --> OfficialDiscovery["Official evaluator discovery<br/>Shared admission, signed snapshots and read-only plans"]:::component
+    OfficialDiscovery -->|Pinned metadata| OfficialMirror["Offline directory mirror"]
+    OfficialDiscovery -->|Current or pinned metadata| OfficialRegistry["Official OCI registry"]
     LibraryHost --> HostedRuntime
     HostedRuntime --> StatusOperations
     HostedRuntime -->|"Calls shared cycles in process"| Coordinator

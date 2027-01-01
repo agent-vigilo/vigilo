@@ -31,10 +31,6 @@ const PUBLIC_KEYS: &[u8] =
 
 /// The consumer chooses the purpose before examining untrusted bytes.
 #[derive(Clone, Copy)]
-#[cfg_attr(
-    not(any(test, feature = "release-verifier", feature = "evaluator-oci-services")),
-    expect(dead_code, reason = "pending directory source integration")
-)]
 pub(super) enum Purpose {
     Catalog,
     Record,
@@ -51,7 +47,7 @@ impl Purpose {
     }
 }
 
-pub(super) struct Trust(Vec<SubjectPublicKeyInfoDer<'static>>);
+pub(crate) struct Trust(Vec<SubjectPublicKeyInfoDer<'static>>);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,7 +73,7 @@ impl Trust {
         Self::from_pem(PUBLIC_KEYS)
     }
 
-    pub(super) fn from_pem(bytes: &[u8]) -> anyhow::Result<Self> {
+    pub(crate) fn from_pem(bytes: &[u8]) -> anyhow::Result<Self> {
         ensure!(
             bytes.len() <= 32 * 1024,
             "official evaluator signer file is too large"

@@ -35,7 +35,7 @@ use super::{
 /// Both digests are required. Neither an OCI address nor a root digest
 /// alone identifies the proof that a caller observed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SnapshotPin {
+pub struct SnapshotPin {
     pub manifest: [u8; 32],
     pub root: [u8; 32],
 }
@@ -66,7 +66,7 @@ impl Serialize for SnapshotPin {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-pub(crate) struct Name(String);
+pub struct Name(String);
 impl Name {
     pub fn parse(name: &str) -> Result<Self> {
         ensure!(
@@ -83,7 +83,7 @@ impl Name {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
-pub(crate) struct Exact(String);
+pub struct Exact(String);
 impl Exact {
     pub fn parse(reference: &str) -> Result<Self> {
         validate_reference(reference)?;
@@ -111,7 +111,7 @@ impl Exact {
 /// Mutually exclusive selectors. All requires a complete preflight for
 /// every name with active versions, even when the newest is withdrawn.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Selection {
+pub enum Selection {
     Exact(Exact),
     LatestCompatible(Name),
     All,
@@ -130,7 +130,7 @@ impl Selection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Search(String);
+pub struct Search(String);
 impl Search {
     pub fn parse(text: &str) -> Result<Self> {
         ensure!(
@@ -142,7 +142,7 @@ impl Search {
 
     /// Literal matching stays within a single field. Keep identity and
     /// ordering byte-exact even when case differs only in the query.
-    pub fn matches(&self, name: &str, tasks: &[String], collections: &[String]) -> bool {
+    pub(crate) fn matches(&self, name: &str, tasks: &[String], collections: &[String]) -> bool {
         std::iter::once(name)
             .chain(tasks.iter().chain(collections).map(String::as_str))
             .any(|field| field.to_lowercase().contains(&self.0))
@@ -150,7 +150,7 @@ impl Search {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Query {
+pub enum Query {
     List,
     Search(Search),
     Versions(Name),
@@ -158,7 +158,7 @@ pub(crate) enum Query {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum State {
+pub enum State {
     Active,
     Deprecated,
     Yanked,
@@ -167,23 +167,72 @@ pub(crate) enum State {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Authority {
+pub enum Authority {
     #[serde(rename = "catalog-v3")]
     Catalog,
     #[serde(rename = "record-v1")]
     Record,
 }
 
+/// Downcast an operation error to this context to recover the verified pin.
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedSnapshot(pub SnapshotPin);
+
+impl std::fmt::Display for ResolvedSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "read official snapshot {}", self.0.encode())
+    }
+}
+
+/// An accepted generation and signed root digest for one trusted directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checkpoint {
+    pub(crate) generation: u64,
+    pub(crate) digest: blake3::Hash,
+}
+
+impl Checkpoint {
+    /// Restore a trusted baseline. This does not verify its provenance.
+    pub fn new(generation: u64, root: [u8; 32]) -> Result<Self> {
+        ensure!(generation > 0, "invalid checkpoint generation");
+        Ok(Self {
+            generation,
+            digest: root.into(),
+        })
+    }
+}
+
+/// Only floating observations can establish or advance a checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Change {
+    Establish,
+    Replay,
+    Advance,
+    Historical,
+}
+
 /// The generation describes the observation, without asserting freshness.
 #[derive(Serialize)]
-pub(crate) struct AsOf<T> {
+pub struct AsOf<T> {
     pub snapshot: SnapshotPin,
     pub generation: u64,
+    pub change: Change,
     pub result: T,
 }
 
+impl<T> AsOf<T> {
+    /// A candidate for caller-owned acceptance. Historical reads never supply one.
+    pub fn checkpoint(&self) -> Option<Checkpoint> {
+        (self.change != Change::Historical).then(|| Checkpoint {
+            generation: self.generation,
+            digest: self.snapshot.root.into(),
+        })
+    }
+}
+
 #[derive(Serialize)]
-pub(crate) struct Page<T> {
+pub struct Page<T> {
     pub items: Vec<T>,
     pub next: Option<Cursor>,
 }
@@ -191,13 +240,13 @@ pub(crate) struct Page<T> {
 /// Each query produces a homogeneous page under the same snapshot.
 #[derive(Serialize)]
 #[serde(untagged)]
-pub(crate) enum BrowsePage {
+pub enum BrowsePage {
     Names(Page<Summary>),
     Versions(Page<Version>),
 }
 
 #[derive(Serialize)]
-pub(crate) struct Summary {
+pub struct Summary {
     pub name: Name,
     pub latest: String,
     pub state: State,
@@ -209,7 +258,7 @@ pub(crate) struct Summary {
 /// A historical catalog does not attest to the advertised publication ID.
 /// Reconcile it with decoded package contents before admitting a release.
 #[derive(Serialize)]
-pub(crate) struct Version {
+pub struct Version {
     pub reference: Exact,
     pub state: State,
     pub wit: Wit,
@@ -220,7 +269,7 @@ pub(crate) struct Version {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Detail {
+pub struct Detail {
     pub version: Version,
     pub authority: Authority,
     pub signer_id: String,
@@ -230,13 +279,13 @@ pub(crate) struct Detail {
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Warning {
+pub enum Warning {
     Deprecated,
     Yanked,
 }
 
 impl State {
-    pub fn exact_warning(self) -> Result<Option<Warning>> {
+    pub(crate) fn exact_warning(self) -> Result<Option<Warning>> {
         match self {
             Self::Active => Ok(None),
             Self::Deprecated => Ok(Some(Warning::Deprecated)),
@@ -249,14 +298,14 @@ impl State {
 }
 
 #[derive(Serialize)]
-pub(crate) struct PlannedRelease {
+pub struct PlannedRelease {
     pub release: Detail,
     pub warning: Option<Warning>,
 }
 
 /// Only a successfully completed preflight produces a plan.
 #[derive(Serialize)]
-pub(crate) struct Plan {
+pub struct Plan {
     releases: Vec<PlannedRelease>,
     archive_bytes: u64,
 }
@@ -277,7 +326,10 @@ impl Selection {
     /// Each active name must contribute either its verified choice or a
     /// failure. The resolver owns the history scan and proof reservations.
     /// A late error discards every earlier choice.
-    pub fn preflight(&self, outcomes: impl IntoIterator<Item = Result<Detail>>) -> Result<Plan> {
+    pub(crate) fn preflight(
+        &self,
+        outcomes: impl IntoIterator<Item = Result<Detail>>,
+    ) -> Result<Plan> {
         let mut releases: Vec<PlannedRelease> = Vec::new();
         let mut archive_bytes = 0u64;
         for outcome in outcomes {

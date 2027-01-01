@@ -77,13 +77,28 @@ def mirror(root):
     secret, public = keypair()
     third = (FIXTURES / "third.json").read_bytes()
     body = candidate.wire(dict(json.loads(third), generation=4, previous=candidate.pin(third)["blake3"]))
-    sig = candidate.sign(body, "directory", secret)
-    proof = candidate.envelope(body, sig)
-    digest = candidate.address(proof)["digest"]
-    for kind, data in (("manifests", proof), ("blobs", body), ("blobs", sig)):
-        files["directory/" + kind + "/" + candidate.address(data)["digest"][7:]] = data
-    files["directory/locators/root-" + candidate.pin(body)["blake3"]] = digest.encode()
-    files["directory/locators/current"] = digest.encode()
+    def retain_root(data):
+        signature = candidate.sign(data, "directory", secret)
+        manifest = candidate.envelope(data, signature)
+        for kind, layer in (("manifests", manifest), ("blobs", data), ("blobs", signature)):
+            files["directory/" + kind + "/" + candidate.address(layer)["digest"][7:]] = layer
+        digest = candidate.address(manifest)["digest"].encode()
+        files["directory/locators/root-" + candidate.pin(data)["blake3"]] = digest
+        return manifest
+
+    proof = retain_root(body)
+    files["directory/locators/current"] = candidate.address(proof)["digest"].encode()
+    # Promotion inserts a name before the first row. Live offset pagination
+    # would repeat that row. The last head is 16 successors from generation two.
+    names = json.loads(body)["names"]
+    tree = dict(json.loads(body), names=[dict(names[0], name="added")] + names)
+    promotions = {}
+    prior = body
+    for generation in range(5, 19):
+        prior = candidate.wire(dict(tree, generation=generation, previous=candidate.pin(prior)["blake3"]))
+        manifest = retain_root(prior)
+        if generation in (5, 18):
+            promotions["advance" if generation == 5 else "catchup"] = manifest
     keys = "".join("-----BEGIN PUBLIC KEY-----\n" + k["der"] + "\n-----END PUBLIC KEY-----\n"
                    for k in vectors["keys"])
     workloads(root, files, secret, public)
@@ -97,13 +112,7 @@ def mirror(root):
             target.write_bytes(data)
     archive = base64.b64decode(vectors["files"]["package.tar.gz"])
     (root / "range").write_bytes(archive[5:37])
-    # Insert a name before the original first row. Live offset pagination
-    # would now repeat that row instead of returning the original second.
-    names = json.loads(body)["names"]
-    successor = candidate.wire(dict(json.loads(body), generation=5, previous=candidate.pin(body)["blake3"],
-                                    names=[dict(names[0], name="added")] + names))
-    signature = candidate.sign(successor, "directory", secret)
-    return files, candidate.address(archive)["digest"], (successor, signature)
+    return files, candidate.address(archive)["digest"], promotions
 
 
 def upload(port, base, data):
@@ -142,11 +151,8 @@ def seed(container, port, files):
             require(status == 200 and actual == data, "retained content missing after GC")
 
 
-def advance(port, successor):
+def advance(port, data):
     base = "/v2/agent-vigilo/directory/"
-    for layer in successor:
-        upload(port, base + "blobs/", layer)
-    data = candidate.envelope(*successor)
     code, headers, _ = request(port, "PUT", base + "manifests/current", data, {"Content-Type": MANIFEST})
     require(code == 201 and headers["Docker-Content-Digest"] == candidate.address(data)["digest"],
             "directory promotion failed")
@@ -171,7 +177,7 @@ def discovery_paths(objects):
     return allowed
 
 
-def services(port, target, successor, allowed):
+def services(port, target, promotions, allowed):
     tokens = {}
     unexpected = []
     state = {"mode": "normal", "hits": 0, "leak": False}
@@ -270,8 +276,8 @@ def services(port, target, successor, allowed):
             require(not unexpected, "unexpected preflight reads: " + str(unexpected))
             hits = state["hits"]
             mode = line.strip()
-            if mode == "advance":
-                advance(port, successor)
+            if mode in promotions:
+                advance(port, promotions[mode])
                 mode = "normal"
             state.update(mode=mode, hits=0)
             print(hits, flush=True)
@@ -279,7 +285,7 @@ def services(port, target, successor, allowed):
 
 
 if __name__ == "__main__":
-    objects, archive, successor = mirror(Path(sys.argv[1]))
+    objects, archive, promotions = mirror(Path(sys.argv[1]))
     with registry() as (container, port):
         seed(container, port, objects)
-        services(port, archive, successor, discovery_paths(objects))
+        services(port, archive, promotions, discovery_paths(objects))

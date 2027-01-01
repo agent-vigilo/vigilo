@@ -39,14 +39,22 @@ use super::{
     },
 };
 use crate::{
-    contracts::official::{
-        BrowsePage,
-        Exact,
-        Query,
-        Selection,
-        paging::PageRequest,
-    },
     evaluator_companions::CompanionLimits,
+    operations::evaluators::official::{
+        Authorities,
+        BrowsePage,
+        Change,
+        Checkpoint,
+        Client,
+        Exact,
+        Name,
+        PageRequest,
+        Query,
+        ResolvedSnapshot,
+        Search,
+        Selection,
+        SnapshotPin,
+    },
 };
 
 fn budget(reads: u64) -> Budget {
@@ -159,6 +167,19 @@ pub async fn qualify(
     let registry = Registry::loopback(ports, 128)?;
     let online = |pin, limits| Reader::online(registry.clone(), pin, limits, Default::default());
     let current = online(None, limits)?;
+    let roots = Authorities::from_pem(
+        &fs::read(path.join("keys.pem"))?,
+        &fs::read(path.join("release.pem"))?,
+    )?;
+    let client = Client::rehearsal(
+        Reader::online(
+            Registry::loopback(ports, u64::MAX)?,
+            None,
+            limits,
+            Default::default(),
+        )?,
+        roots.clone(),
+    );
     let trusted = keys.clone();
     let (resolved, ()) = current
         .read_with_pin(
@@ -287,15 +308,19 @@ pub async fn qualify(
         short.transfer.request_seconds = if mode == "total" { 1 } else { 5 };
         let reader = online(Some(pin.clone()), short)?;
         let cancel = CancellationToken::new();
-        let read = reader.read(keys.clone(), budget(3), &cancel, |_, _| Ok(()));
+        let stalled = Client::rehearsal(reader, roots.clone());
+        let read = stalled.browse(PageRequest::new(Query::List, None, None, None)?, &cancel);
         let err = if mode == "cancel" {
             let cancel_later = async {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 cancel.cancel()
             };
-            tokio::join!(read, cancel_later).0.unwrap_err()
+            tokio::join!(read, cancel_later)
+                .0
+                .err()
+                .context("cancelled read succeeded")?
         } else {
-            read.await.unwrap_err()
+            read.await.err().context("stalled read succeeded")?
         };
         ensure!(
             format!("{err:#}").contains(if mode == "cancel" {
@@ -307,13 +332,40 @@ pub async fn qualify(
         );
     }
     scenario("normal")?;
-    let first = current
-        .browse(
-            keys.clone(),
-            PageRequest::new(Query::List, Some(1), None, None)?,
-            &cancel,
-        )
+    let list = || PageRequest::new(Query::List, None, None, None);
+    let first = client
+        .browse(PageRequest::new(Query::List, Some(1), None, None)?, &cancel)
         .await?;
+    ensure!(first.change == Change::Establish);
+    let checkpoint = first.checkpoint().context("missing current checkpoint")?;
+    let tracked = client.with_checkpoint(checkpoint);
+    let replayed = tracked.browse(list()?, &cancel).await?;
+    ensure!(replayed.change == Change::Replay && replayed.checkpoint() == Some(checkpoint));
+    let genesis = Checkpoint::new(
+        1,
+        *blake3::hash(include_bytes!(
+            "../../fixtures/examples/evaluator-distribution/genesis.json"
+        ))
+        .as_bytes(),
+    )?;
+    let caught_up = client
+        .with_checkpoint(genesis)
+        .browse(list()?, &cancel)
+        .await?;
+    ensure!(caught_up.change == Change::Advance && caught_up.checkpoint() == Some(checkpoint));
+    for (generation, reason) in [(4, "fork"), (5, "rollback"), (1, "disconnected")] {
+        let err = client
+            .with_checkpoint(Checkpoint::new(generation, [0; 32])?)
+            .browse(list()?, &cancel)
+            .await
+            .err()
+            .context("invalid checkpoint accepted")?;
+        ensure!(
+            format!("{err:#}").contains(reason)
+                && err.downcast_ref::<ResolvedSnapshot>().map(|p| p.0) == Some(first.snapshot),
+            "checkpoint failure differs: {err:#}"
+        );
+    }
     let BrowsePage::Names(start) = first.result else {
         anyhow::bail!("expected names")
     };
@@ -325,13 +377,9 @@ pub async fn qualify(
     );
     let cursor = start.next.context("missing first continuation")?;
     scenario("advance")?;
-    let changed = current
-        .browse(
-            keys.clone(),
-            PageRequest::new(Query::List, None, None, None)?,
-            &cancel,
-        )
-        .await?;
+    let changed = tracked.browse(list()?, &cancel).await?;
+    ensure!(changed.change == Change::Advance);
+    let advanced = client.with_checkpoint(changed.checkpoint().context("missing successor")?);
     let BrowsePage::Names(new) = changed.result else {
         anyhow::bail!("expected names")
     };
@@ -341,13 +389,13 @@ pub async fn qualify(
             && new.items.len() == 3
             && new.items[0].name.as_str() == "added"
     );
-    let resumed = current
+    let resumed = advanced
         .browse(
-            keys.clone(),
             PageRequest::new(Query::List, None, None, Some(cursor.as_str()))?,
             &cancel,
         )
         .await?;
+    ensure!(resumed.change == Change::Historical && resumed.checkpoint().is_none());
     let BrowsePage::Names(end) = resumed.result else {
         anyhow::bail!("expected names")
     };
@@ -359,33 +407,63 @@ pub async fn qualify(
             && end.next.is_none(),
         "continuation followed a moved head"
     );
+    scenario("catchup")?;
+    let second = Checkpoint::new(2, SnapshotPin::parse(&older)?.root)?;
+    let boundary = client
+        .with_checkpoint(second)
+        .browse(list()?, &cancel)
+        .await?;
+    ensure!(boundary.generation == 18 && boundary.change == Change::Advance);
+    let gap = client
+        .with_checkpoint(genesis)
+        .browse(list()?, &cancel)
+        .await
+        .err()
+        .context("17 successors accepted")?;
+    ensure!(format!("{gap:#}").contains("catch-up limit"));
     scenario("metadata")?;
     let mut expected = None;
-    for reader in [&mirror, &pinned] {
-        let detail = reader
-            .show(
-                keys.clone(),
-                authorities.1.clone(),
-                None,
-                Exact::parse("vigilo/sample:1.0.0")?,
-                &cancel,
-            )
-            .await?;
+    let snapshot = SnapshotPin::parse(&pin)?;
+    let offline = Client::offline(path.to_owned(), snapshot, roots)?;
+    for reader in [&offline, &advanced] {
+        let id = Exact::parse("vigilo/sample:1.0.0")?;
+        let detail = reader.show(Some(snapshot), id.clone(), &cancel).await?;
         let plan = reader
+            .resolve(Some(snapshot), Selection::All, &cancel)
+            .await?;
+        let exact = reader
+            .resolve(Some(snapshot), Selection::Exact(id), &cancel)
+            .await?;
+        let latest = reader
             .resolve(
-                keys.clone(),
-                authorities.1.clone(),
-                None,
-                Selection::All,
+                Some(snapshot),
+                Selection::LatestCompatible(Name::parse(NAME)?),
                 &cancel,
             )
             .await?;
+        let mut pages = Vec::new();
+        for query in [
+            Query::List,
+            Query::Search(Search::parse("SAMPLE")?),
+            Query::Versions(Name::parse(NAME)?),
+        ] {
+            let request = PageRequest::new(query, None, Some(snapshot), None)?;
+            pages.push(reader.browse(request, &cancel).await?);
+        }
+        let missing = Exact::parse("vigilo/sample:9.0.0")?;
+        let error = reader
+            .show(Some(snapshot), missing, &cancel)
+            .await
+            .err()
+            .context("missing version found")?;
+        ensure!(error.downcast_ref::<ResolvedSnapshot>().map(|p| p.0) == Some(snapshot));
         ensure!(
             detail.snapshot == first.snapshot
                 && plan.snapshot == first.snapshot
                 && plan.result.releases().len() == 2
         );
-        let actual = serde_json::to_vec(&(detail, plan))?;
+        let actual =
+            serde_json::to_vec(&(pages, detail, exact, latest, plan, format!("{error:#}")))?;
         if let Some(prior) = expected.as_ref() {
             ensure!(prior == &actual, "metadata preflight differs");
         }

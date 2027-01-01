@@ -156,6 +156,7 @@ fn snapshot_selectors_and_original_proofs_bind_both_digests() -> Result<()> {
             serde_json::to_value(&row)?
         );
         let response = official::AsOf {
+            change: Change::Historical,
             snapshot: official::SnapshotPin::parse(selector)?,
             generation: root.generation(),
             result: official::Selection::Exact(row.reference).preflight([Ok(detail)])?,

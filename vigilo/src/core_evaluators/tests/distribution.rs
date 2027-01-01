@@ -44,8 +44,8 @@ fn vectors() -> Value {
     read(&file("vectors.json"))
 }
 
-fn trust() -> Trust {
-    let pem = vectors()["keys"]
+fn trust_pem() -> String {
+    vectors()["keys"]
         .as_array()
         .unwrap()
         .iter()
@@ -56,8 +56,11 @@ fn trust() -> Trust {
                 k["der"].as_str().unwrap()
             )
         })
-        .collect::<String>();
-    Trust::from_pem(pem.as_bytes()).unwrap()
+        .collect::<String>()
+}
+
+fn trust() -> Trust {
+    Trust::from_pem(trust_pem().as_bytes()).unwrap()
 }
 
 fn proof(name: &str) -> SignedOfficialManifest {

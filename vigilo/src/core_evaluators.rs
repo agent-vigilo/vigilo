@@ -1,5 +1,9 @@
 //! Official evaluator collection discovery and installation.
 //!
+//! Read-only discovery authenticates OCI or mirror metadata independently
+//! of the installation workflow. Each reader shares admission across clones.
+//! The embedding host supplies trust roots and owns checkpoint persistence.
+//!
 //! GitHub Releases supplies a bounded catalog and immutable portable archives.
 //! Catalogs select versions; the existing host and registry enforce artifact/ABI
 //! validation and immutable publication. Installation is incremental: a failure
@@ -42,33 +46,38 @@ pub(crate) use companions::{
     Assets as OfficialAssets,
     Companions,
 };
-// The verified types stay internal until the transport adapters consume them.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "pending directory source integration")
+    expect(
+        dead_code,
+        reason = "package admission helpers used by the release verifier"
+    )
 )]
 mod directory;
 mod history;
 mod http;
-#[cfg_attr(
-    not(any(test, feature = "evaluator-oci-services")),
-    expect(dead_code, reason = "pending official discovery integration")
-)]
 mod offline;
-#[expect(dead_code, reason = "hosted registry configuration awaits activation")]
 mod online;
+pub(crate) use signing::Trust;
+pub(crate) use source::Reader;
 #[cfg(feature = "release-verifier")]
 pub mod publisher;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "pending official proof integration")
+    expect(
+        dead_code,
+        reason = "package and case verification used by source qualification"
+    )
 )]
 mod record;
 #[cfg(feature = "evaluator-oci-services")]
 pub mod rehearsal;
 #[cfg_attr(
     not(feature = "evaluator-oci-services"),
-    expect(dead_code, reason = "pending discovery and lazy case integration")
+    expect(
+        dead_code,
+        reason = "payload and companion reads used by source qualification"
+    )
 )]
 mod source;
 pub(crate) use record::transfer::{
@@ -81,7 +90,6 @@ pub(crate) use signing::MAX_SIGNATURE_BYTES;
 use signing::{
     MANIFEST_NAME,
     SIGNATURE_NAME,
-    Trust,
 };
 
 const API: &str = "https://api.github.com/repos/agent-vigilo/vigilo";

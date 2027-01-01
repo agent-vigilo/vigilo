@@ -49,6 +49,9 @@ use super::{
 };
 use crate::evaluator_companions::TransferLimits;
 
+/// Three attempts, each with challenge, token, replay and up to two redirects.
+pub(super) const EXCHANGES_PER_READ: u64 = 3 * 5;
+
 /// Only trusted host configuration selects the endpoints. Never derive an
 /// endpoint, scope or repository from a response or signed package URL.
 struct Policy {

@@ -38,7 +38,7 @@ impl Position {
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
-pub(crate) struct Cursor(String);
+pub struct Cursor(String);
 impl Cursor {
     pub fn as_str(&self) -> &str {
         &self.0
@@ -63,7 +63,7 @@ impl Query {
 
 /// The limit can change on continuation. The query and snapshot cannot.
 #[derive(Debug)]
-pub(crate) struct PageRequest {
+pub struct PageRequest {
     query: Query,
     limit: usize,
     pin: Option<SnapshotPin>,
@@ -138,7 +138,7 @@ impl PageRequest {
     pub fn pin(&self) -> Option<SnapshotPin> {
         self.pin
     }
-    pub fn position(&self) -> Option<Position> {
+    pub(crate) fn position(&self) -> Option<Position> {
         self.position
     }
 
@@ -153,7 +153,7 @@ impl PageRequest {
         Ok(())
     }
 
-    pub fn continuation(&self, pin: SnapshotPin, next: Position) -> Result<Cursor> {
+    pub(crate) fn continuation(&self, pin: SnapshotPin, next: Position) -> Result<Cursor> {
         self.validate(next)?;
         ensure!(
             self.pin.is_none_or(|p| p == pin),

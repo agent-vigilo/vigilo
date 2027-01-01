@@ -328,19 +328,10 @@ impl Snapshot {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Head {
-    generation: u64,
-    digest: blake3::Hash,
-}
+pub(super) use official::Change;
+use official::Checkpoint as Head;
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Change {
-    Establish,
-    Replay,
-    Advance,
-    Historical,
-}
+pub(super) const MAX_SUCCESSORS: usize = 16;
 
 /// Return a candidate for compare-and-swap only after the complete chain
 /// passes. The first observation is a baseline without a freshness assertion.
@@ -357,7 +348,7 @@ pub(super) fn evaluate(
         return Ok((Change::Historical, accepted));
     }
     ensure!(
-        (1..=16).contains(&chain.len()),
+        (1..=MAX_SUCCESSORS).contains(&chain.len()),
         "invalid checkpoint chain length"
     );
     let mut prior = accepted;

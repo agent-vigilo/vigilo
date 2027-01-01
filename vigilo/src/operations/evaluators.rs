@@ -7,6 +7,7 @@
 //! shared admission, never SQL connections, and install no interface process state.
 mod assets;
 mod collections;
+pub mod official;
 pub use collections::*;
 mod db;
 mod http;

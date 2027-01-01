@@ -79,7 +79,8 @@ The public `operations` module returns typed values for interface adapters:
 | Status, summary and execution control | `Client` and caller-bound `HostedUser` |
 | Bounded ordinary and sensitive exports | `export::ExportClient` and `export::SensitiveExportClient` |
 | Dataset upload, resume and cleanup | `datasets::DatasetClient` |
-| Evaluator discovery, publication, state and tests | `evaluators::EvaluatorClient` |
+| [Read-only official discovery](/docs/architecture/flows/evaluators/#read-only-official-discovery) | `evaluators::official::Client` |
+| Installed evaluator discovery, publication, state and tests | `evaluators::EvaluatorClient` |
 | Verified migrations, placement checks and pinned evaluator installation | `operations::setup` |
 | Database placement catalog, per-run routes, shard moves and bounded rebalancing | `placement::PlacementClient` |
 | Coordinator and worker execution | `Coordinator` and `Worker`, constructed directly or through `HostedRuntime` |

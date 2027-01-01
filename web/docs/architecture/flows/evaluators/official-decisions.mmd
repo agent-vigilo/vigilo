@@ -1,0 +1,19 @@
+flowchart TD
+    A{Selector and source agree?} -->|No| B[Reject before I/O]
+    A -->|Yes| C{Root and requested pin verified?}
+    C -->|No| D[Fail without a verified pin]
+    C -->|Yes| E{Historical read?}
+    E -->|Yes| F[Leave checkpoint unchanged]
+    E -->|No| G{Compare with caller baseline}
+    G -->|Absent or identical| H[Establish or replay]
+    G -->|Newer| I{At most 16 connected successors?}
+    G -->|Rollback or fork| X[Fail with verified pin]
+    I -->|No| X
+    I -->|Yes| J[Propose advancement]
+    J --> K{Requested evidence verified within limits?}
+    H --> K
+    F --> K
+    K -->|No| X
+    K -->|Yes| L{Complete eligible selection for resolution?}
+    L -->|No| X
+    L -->|Yes or browse or show| M[Return as-of result]

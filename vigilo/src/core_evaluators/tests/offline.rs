@@ -30,6 +30,19 @@ use crate::{
         },
     },
     evaluator_companions::CompanionLimits,
+    operations::evaluators::official::{
+        Authorities,
+        BrowsePage,
+        Change,
+        Checkpoint,
+        Client,
+        Exact,
+        PageRequest,
+        Query,
+        ResolvedSnapshot,
+        Selection,
+        SnapshotPin,
+    },
 };
 
 const NATIVE: &str = "sentiment-basic-en";
@@ -354,12 +367,63 @@ async fn replacement_group_cannot_authorize_another_index() -> Result<()> {
     Ok(())
 }
 
+fn authorities() -> Result<Authorities> {
+    let pem = trust_pem();
+    Authorities::from_pem(pem.as_bytes(), pem.as_bytes())
+}
+
+#[tokio::test]
+async fn official_client_pins_history_and_preserves_verified_failure_context() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let pin = SnapshotPin::parse(&current())?;
+    assert!(Checkpoint::new(0, pin.root).is_err());
+    let keys = authorities()?;
+    assert!(Authorities::from_pem(&[], trust_pem().as_bytes()).is_err());
+    assert!(Authorities::from_pem(trust_pem().as_bytes(), &[]).is_err());
+    let client = Client::offline(temp.path().into(), pin, keys)?
+        .with_checkpoint(Checkpoint::new(100, [7; 32])?);
+    let cancel = CancellationToken::new();
+    let id = Exact::parse("vigilo/sample:1.0.0")?;
+    let err = client.show(None, id.clone(), &cancel).await.err().unwrap();
+    assert!(err.downcast_ref::<ResolvedSnapshot>().is_none());
+    write_mirror(temp.path(), Mirror::load()?)?;
+    let detail = client.show(None, id.clone(), &cancel).await?;
+    assert_eq!(detail.snapshot, pin);
+    assert_eq!(detail.change, Change::Historical);
+    assert!(detail.checkpoint().is_none());
+    let plan = client
+        .resolve(Some(pin), Selection::Exact(id), &cancel)
+        .await?;
+    assert_eq!(plan.result.releases().len(), 1);
+    assert_eq!(plan.change, Change::Historical);
+    let missing = Exact::parse("vigilo/missing:1.0.0")?;
+    let err = client.show(None, missing, &cancel).await.err().unwrap();
+    assert_eq!(err.downcast_ref::<ResolvedSnapshot>().unwrap().0, pin);
+    cancel.cancel();
+    let err = client
+        .resolve(None, Selection::All, &cancel)
+        .await
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("cancelled"));
+    Ok(())
+}
+
 #[tokio::test]
 async fn cancellation_retains_admission_through_blocking_work_and_cleanup() -> Result<()> {
     let temp = tempfile::tempdir()?;
     write_mirror(temp.path(), Mirror::load()?)?;
     let source = Arc::new(reader(temp.path(), &current())?);
     let token = CancellationToken::new();
+    let client = Client::rehearsal((*source).clone(), authorities()?);
+    let first = client
+        .browse(PageRequest::new(Query::List, Some(1), None, None)?, &token)
+        .await?;
+    let BrowsePage::Names(page) = first.result else {
+        panic!("expected names")
+    };
+    let cursor = page.next.unwrap();
+    let resume = || PageRequest::new(Query::List, None, None, Some(cursor.as_str()));
     let (started, ready) = tokio::sync::oneshot::channel();
     let (finish, hold) = std::sync::mpsc::channel();
     let (checked, stopped) = tokio::sync::oneshot::channel();
@@ -383,6 +447,23 @@ async fn cancellation_retains_admission_through_blocking_work_and_cleanup() -> R
     token.cancel();
     assert!(task.await?.unwrap_err().to_string().contains("cancelled"));
     let other = CancellationToken::new();
+    let queued_cancel = CancellationToken::new();
+    let clone = client.with_checkpoint(Checkpoint::new(1, [0; 32])?);
+    let mut queued_read = std::pin::pin!(clone.browse(resume()?, &queued_cancel));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut queued_read)
+            .await
+            .is_err()
+    );
+    queued_cancel.cancel();
+    assert!(
+        queued_read
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("cancelled")
+    );
     let mut queued = budget(3);
     queued.deadline = Instant::now() + Duration::from_millis(50);
     let err = source
@@ -395,9 +476,10 @@ async fn cancellation_retains_admission_through_blocking_work_and_cleanup() -> R
         tokio::time::timeout(Duration::from_secs(10), stopped).await??,
         "cancelled scratch reader still returned bytes"
     );
-    source
-        .read(Arc::new(trust()), budget(3), &other, |_, _| Ok(()))
-        .await
+    let resumed = client.browse(resume()?, &other).await?;
+    assert_eq!(resumed.snapshot, first.snapshot);
+    assert_eq!(resumed.change, Change::Historical);
+    Ok(())
 }
 
 #[test]

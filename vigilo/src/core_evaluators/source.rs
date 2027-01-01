@@ -35,11 +35,15 @@ use super::{
     SignedOfficialManifest,
     Trust,
     directory::{
+        Change,
+        MAX_SUCCESSORS,
         PAGE_BYTES,
         Snapshot,
+        evaluate,
     },
     offline::Root,
     online::{
+        EXCHANGES_PER_READ,
         Object,
         Registry,
         Session,
@@ -58,6 +62,7 @@ use super::{
 };
 use crate::{
     contracts::official::{
+        Checkpoint,
         Name,
         SnapshotPin,
     },
@@ -108,14 +113,15 @@ enum Backend {
 }
 
 #[derive(Clone)]
-pub(super) struct Reader {
+pub(crate) struct Reader {
+    pub(super) accepted: Option<Checkpoint>,
     location: Location,
     slots: Arc<Semaphore>,
     limits: CompanionLimits,
 }
 
 impl Reader {
-    pub fn offline(
+    pub(crate) fn offline(
         root: PathBuf,
         pin: String,
         limits: CompanionLimits,
@@ -124,13 +130,34 @@ impl Reader {
         SnapshotPin::parse(&pin)?;
         limits.validate(assets)?;
         Ok(Self {
+            accepted: None,
             location: Location::Local(root, pin),
             slots: Arc::new(Semaphore::new(limits.transfer.concurrency)),
             limits,
         })
     }
 
-    pub fn online(
+    pub(crate) fn official(tls: &crate::tls::ClientPolicy) -> Result<Self> {
+        Self::online(
+            Registry::official(tls, u64::MAX)?,
+            None,
+            Default::default(),
+            Default::default(),
+        )
+    }
+
+    pub(crate) fn with_checkpoint(&self, accepted: Checkpoint) -> Self {
+        Self {
+            accepted: Some(accepted),
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn pinned(&self) -> bool {
+        !matches!(self.location, Location::Remote(_, None))
+    }
+
+    pub(super) fn online(
         registry: Registry,
         pin: Option<String>,
         limits: CompanionLimits,
@@ -141,6 +168,7 @@ impl Reader {
         }
         limits.validate(assets)?;
         Ok(Self {
+            accepted: None,
             location: Location::Remote(registry, pin),
             slots: Arc::new(Semaphore::new(limits.transfer.concurrency)),
             limits,
@@ -154,7 +182,12 @@ impl Reader {
         let bound = match &mut scoped.location {
             Location::Local(_, pin) => Some(pin),
             Location::Remote(registry, pin) => {
-                registry.cap_exchanges(exchanges);
+                let catchup = if self.accepted.is_some() && requested.is_none() && pin.is_none() {
+                    (MAX_SUCCESSORS - 1) as u64 * 3 * EXCHANGES_PER_READ
+                } else {
+                    0
+                };
+                registry.cap_exchanges(exchanges.saturating_add(catchup));
                 if pin.is_none() {
                     *pin = requested.map(|p| p.encode());
                 }
@@ -172,7 +205,7 @@ impl Reader {
 
     /// The callback sees an authenticated snapshot and may request only
     /// bounded objects. Neither the source nor a staged reader can escape.
-    pub async fn read<T: Send + 'static>(
+    pub(super) async fn read<T: Send + 'static>(
         &self,
         trust: Arc<Trust>,
         budget: Budget,
@@ -401,6 +434,48 @@ impl Source {
         let snapshot = Snapshot::authenticate(trust, proof)?;
         let pin = snapshot.manifest_pin(&m)?;
         Ok((snapshot, pin))
+    }
+
+    /// Verify current against a caller baseline before reading any directory pages.
+    /// The observed root already consumed its ordinary budget. Predecessors have
+    /// separate read and transfer allowances under the same slot and deadline.
+    pub(super) fn compare_head(
+        &mut self,
+        head: Snapshot,
+        accepted: Option<Checkpoint>,
+        trust: &Trust,
+    ) -> Result<(Snapshot, Change)> {
+        let distance = accepted.map_or(1, |prior| {
+            head.generation().saturating_sub(prior.generation)
+        });
+        ensure!(
+            distance <= MAX_SUCCESSORS as u64,
+            "checkpoint gap exceeds catch-up limit"
+        );
+        let mut chain = vec![head];
+        if distance > 1 {
+            let extra = distance - 1;
+            let catchup = Budget {
+                reads: 3 * extra,
+                bytes: extra * (2 * MANIFEST_BYTES + super::MAX_SIGNATURE_BYTES),
+                deadline: self.budget.deadline,
+            };
+            let ordinary = std::mem::replace(&mut self.budget, catchup);
+            for _ in 0..extra {
+                let successor = chain.last().unwrap();
+                let prior = self.predecessor(successor, trust)?;
+                ensure!(
+                    prior.generation() == successor.generation() - 1,
+                    "checkpoint generation gap"
+                );
+                chain.push(prior);
+            }
+            self.budget = ordinary;
+            chain.reverse();
+        }
+        // Each authenticated body is capped at 1 MiB by discover.
+        let (change, _) = evaluate(accepted, &chain, None)?;
+        Ok((chain.pop().unwrap(), change))
     }
 
     /// Follow one authenticated link. The caller verifies the complete bounded

@@ -50,7 +50,7 @@ use crate::{
 
 impl Reader {
     /// Show lifecycle and compatibility even for an ineligible release.
-    pub(in crate::core_evaluators) async fn show(
+    pub(crate) async fn show(
         &self,
         directory: Arc<Trust>,
         publishers: Arc<Trust>,
@@ -68,7 +68,7 @@ impl Reader {
         .await
     }
 
-    pub(in crate::core_evaluators) async fn resolve(
+    pub(crate) async fn resolve(
         &self,
         directory: Arc<Trust>,
         publishers: Arc<Trust>,

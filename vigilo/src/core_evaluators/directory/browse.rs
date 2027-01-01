@@ -4,7 +4,10 @@
 //! No release proof, archive or companion is necessary for browsing.
 use std::{
     io,
-    sync::Arc,
+    sync::{
+        Arc,
+        OnceLock,
+    },
     time::{
         Duration,
         Instant,
@@ -33,9 +36,11 @@ use crate::{
     contracts::official::{
         AsOf,
         BrowsePage,
+        Change,
         Page,
         Position,
         Query,
+        ResolvedSnapshot,
         Search,
         SnapshotPin,
         Summary,
@@ -50,7 +55,7 @@ use crate::{
 };
 
 impl Reader {
-    pub(in crate::core_evaluators) async fn browse(
+    pub(crate) async fn browse(
         &self,
         trust: Arc<Trust>,
         request: PageRequest,
@@ -90,19 +95,40 @@ impl Reader {
             deadline: Instant::now() + Duration::from_secs(limits.seconds),
         };
         let reader = self.scoped(pin, limits.exchanges())?;
+        let historical = reader.pinned();
+        let accepted = reader.accepted;
+        let observed = Arc::new(OnceLock::new());
+        let worker_pin = observed.clone();
         let (_, page) = reader
-            .read_with_pin(trust, budget, cancel, move |source, root, selected| {
-                let snapshot = SnapshotPin::parse(selected)?;
-                let generation = root.generation();
-                let result = work(source, root, &mut limits, snapshot)
-                    .with_context(|| format!("read official snapshot {selected}"))?;
-                Ok(AsOf {
-                    snapshot,
-                    generation,
-                    result,
-                })
-            })
-            .await?;
+            .read_with_pin(
+                trust.clone(),
+                budget,
+                cancel,
+                move |source, root, selected| {
+                    let snapshot = SnapshotPin::parse(selected)?;
+                    worker_pin
+                        .set(snapshot)
+                        .expect("one snapshot per operation");
+                    let (root, change) = if historical {
+                        (root, Change::Historical)
+                    } else {
+                        source.compare_head(root, accepted, &trust)?
+                    };
+                    let generation = root.generation();
+                    let result = work(source, root, &mut limits, snapshot)?;
+                    Ok(AsOf {
+                        snapshot,
+                        generation,
+                        change,
+                        result,
+                    })
+                },
+            )
+            .await
+            .map_err(|error| match observed.get() {
+                Some(pin) => error.context(ResolvedSnapshot(*pin)),
+                None => error,
+            })?;
         Ok(page)
     }
 }
@@ -324,6 +350,7 @@ mod tests {
         let response = AsOf {
             snapshot: pin,
             generation: u64::MAX,
+            change: crate::contracts::official::Change::Historical,
             result: batch.finish(&request, pin)?,
         };
         assert_eq!(response.result.items, [item.as_str()]);
