@@ -14,8 +14,12 @@ use sha2::{
     Sha256,
 };
 
+#[path = "checkpoints.rs"]
+mod checkpoints;
 #[path = "mirror.rs"]
 mod mirror;
+#[cfg(feature = "evaluator-abi-fixtures")]
+pub(in crate::core_evaluators) use mirror::exact_install;
 #[path = "verification.rs"]
 mod verification;
 use super::*;

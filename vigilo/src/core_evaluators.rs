@@ -41,6 +41,11 @@ use crate::{
     operations::evaluators::SignedOfficialManifest,
 };
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "destination operations for official installation")
+)]
+pub(crate) mod checkpoint;
 mod companions;
 pub(crate) use companions::{
     Assets as OfficialAssets,

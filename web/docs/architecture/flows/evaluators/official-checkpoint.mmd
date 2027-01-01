@@ -1,0 +1,17 @@
+flowchart TD
+    A[Read the control registry checkpoint] --> B{Visible directory row?}
+    B -->|No| X[Stop]
+    B -->|Yes| C[Release connection and verify current and its predecessors]
+    C --> D{Valid chain?}
+    D -->|No| X
+    D -->|Yes| E{Establish or advance?}
+    E -->|Yes| F{Conditional update succeeded?}
+    F -->|Yes| G[Accept the full pin and generation]
+    F -->|No| H{Stored checkpoint identical to candidate?}
+    E -->|Replay| H
+    H -->|Yes| G
+    H -->|No| I[Require fresh verification against the winner]
+    G --> J[Transfer outside the transaction]
+    J --> K{Shared lock confirms expected checkpoint?}
+    K -->|No| I
+    K -->|Yes| L[Keep the lock through commit]

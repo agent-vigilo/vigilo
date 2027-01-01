@@ -16,6 +16,8 @@ use std::{
     },
 };
 
+#[cfg(feature = "evaluator-abi-fixtures")]
+pub(in crate::core_evaluators) use resolve::exact_install;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -557,4 +559,72 @@ fn page(files: &mut HashMap<String, Vec<u8>>, data: Value, field: &str, key: &st
     );
     put(files, "blobs", bytes);
     json!({"first":rows[0][key],"last":rows.last().unwrap()[key],"count":rows.len(),"page":page})
+}
+
+/// The directory, both authorities and both scorer archives suffice. A
+/// companion-bearing scorer must still install without any case objects.
+/// The frozen Wasm header exercises archive verification only.
+#[tokio::test]
+async fn install_sources_retry_only_the_missing_scorer_under_the_original_pin() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut mirror = Mirror::load()?;
+    let inventory = read(&file("mirror.json"));
+    let path = |key: &str| -> PathBuf {
+        dir.path().join(
+            inventory
+                .as_object()
+                .unwrap()
+                .iter()
+                .find(|(_, v)| *v == key)
+                .unwrap()
+                .0,
+        )
+    };
+    let record = read(&file("record.json"));
+    for group in record["cases"]["groups"].as_array().unwrap() {
+        let digest = group["page"]["blake3"].as_str().unwrap();
+        mirror
+            .files
+            .retain(|k, v| !k.ends_with(digest) && blake3::hash(v).to_string() != digest);
+    }
+    write_mirror(dir.path(), mirror)?;
+    let token = CancellationToken::new();
+    let pin = SnapshotPin::parse(&current())?;
+    let client = Client::offline(dir.path().into(), pin, authorities()?)?;
+    let source = reader(dir.path(), &current())?;
+    let verify = async |name: &'static str| {
+        source
+            .read_with_pin(Arc::new(trust()), budget(10), &token, move |s, root, _| {
+                scorer(s, root, name)
+            })
+            .await
+    };
+    let second = path("package.tar.gz");
+    let bytes = fs::read(&second)?;
+    fs::remove_file(&second)?;
+    let plan = client.resolve(None, Selection::All, &token).await?;
+    assert_eq!(plan.snapshot, pin);
+    assert_eq!(plan.result.releases().len(), 2);
+    assert_eq!(verify("sample").await?.0, pin.encode());
+    let missing = verify(NATIVE).await.unwrap_err();
+    fs::remove_file(path("historical_archive"))?;
+    let mut corrupt = bytes.clone();
+    corrupt[0] ^= 1;
+    fs::write(&second, corrupt)?;
+    let altered = verify(NATIVE).await.unwrap_err();
+    fs::write(&second, bytes)?;
+    let retry = client.resolve(Some(pin), Selection::All, &token).await?;
+    assert_eq!(
+        serde_json::to_value(plan.result)?,
+        serde_json::to_value(retry.result)?
+    );
+    assert_eq!(verify(NATIVE).await?.0, pin.encode());
+    for error in [missing, altered] {
+        assert_eq!(
+            error.downcast_ref::<ResolvedSnapshot>().map(|s| s.0),
+            Some(pin),
+            "authenticated archive failure lost its retry pin: {error:#}"
+        );
+    }
+    Ok(())
 }

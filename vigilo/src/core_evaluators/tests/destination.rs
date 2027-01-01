@@ -51,6 +51,18 @@ use crate::{
 
 mod copy;
 
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn interrupted_install_identifies_confirmed_and_failed_releases(pool: PgPool) {
+    super::exercise_collection_recovery(pool, super::InstallationCheck::Progress).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn exact_install_keeps_other_signed_catalog_members_out_of_the_registry(pool: PgPool) {
+    super::exercise_collection_recovery(pool, super::InstallationCheck::Exact).await;
+}
+
 struct Destination {
     storage: Storage,
     context: Context,

@@ -4,13 +4,14 @@
 
 #[path = "offline.rs"]
 mod offline;
-
 use std::collections::HashMap;
 
 use anyhow::{
     Context,
     ensure,
 };
+#[cfg(feature = "evaluator-abi-fixtures")]
+pub(in crate::core_evaluators) use offline::exact_install;
 
 use super::*;
 use crate::core_evaluators::record::oci;

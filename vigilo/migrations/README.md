@@ -52,6 +52,8 @@ placement owns.
 | 0068 | Bind each preparation pin to the immutable publication ID and signed reference |
 | 0069 | Immutable evaluator result publication IDs on execution placements |
 | 0070 | Read-only evaluator import conflict and signing authority checks |
+| 0071 | Local storage of signed official case collections |
+| 0072 | Control registry checkpoint for the official evaluator directory |
 
 Grant execution of `vigilo_contain_signing_key(text,text)` only to registry
 incident responders. It records the database login, timestamp and reason in
@@ -66,6 +68,13 @@ Official installation writes manifest bodies to `evaluator_official_manifests`
 and detached signatures to `evaluator_official_proofs`. Grant read access to
 both tables to roles serving official proofs. Restrict inserts to the trusted
 installer. A release references one exact manifest digest and signer pair.
+
+The control placement owns the `evaluator_official_checkpoint` row for
+`agent-vigilo/directory`. Grant only the trusted installer SELECT and UPDATE
+on the three checkpoint fields, with SELECT on the directory key and row
+policies covering that directory. No runtime role needs INSERT, DELETE or
+TRUNCATE. A missing or invisible row fails closed. Keep the checkpoint with
+the registry when backing up and restoring its state.
 
 The registry operator manages `evaluator_publisher_signers` and namespace
 grants in `evaluator_publisher_keys`. Keep both signer material and

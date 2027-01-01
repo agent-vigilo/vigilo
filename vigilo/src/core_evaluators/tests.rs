@@ -157,6 +157,18 @@ async fn metadata_and_archive_limits_and_checksums_fail_closed() {
 async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     pool: sqlx::PgPool,
 ) {
+    exercise_collection_recovery(pool, InstallationCheck::Resume).await;
+}
+
+#[cfg(feature = "evaluator-abi-fixtures")]
+enum InstallationCheck {
+    Resume,
+    Progress,
+    Exact,
+}
+
+#[cfg(feature = "evaluator-abi-fixtures")]
+async fn exercise_collection_recovery(pool: sqlx::PgPool, check: InstallationCheck) {
     use std::time::Duration;
 
     use sqlx::ConnectOptions;
@@ -434,6 +446,18 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
     let [first, second] = pinned.evaluators.as_slice() else {
         unreachable!()
     };
+    if matches!(check, InstallationCheck::Exact) {
+        Box::pin(signing::distribution::exact_install(
+            &context,
+            &pool,
+            &pinned,
+            first_archive,
+            other_archive,
+        ))
+        .await
+        .unwrap();
+        return;
+    }
     let (catalog_trust, catalog_sign) = signing::fixture();
     let install = async |catalog: &Catalog, archives: Vec<(&str, Option<Vec<u8>>)>| {
         install_fixture(
@@ -461,6 +485,31 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
         rows, 2,
         "the newer version and first collection entry survive the failure"
     );
+    if matches!(check, InstallationCheck::Progress) {
+        // The service returned a failure, but the first publication is durable.
+        // The caller must be able to identify both outcomes without querying SQL.
+        let committed: Vec<String> = sqlx::query_scalar(
+            "SELECT 'vigilo/' || name || ':' || version FROM evaluator_package_releases
+             WHERE namespace='vigilo' AND version=$1",
+        )
+        .bind(&first.version)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let confirmed = format!("vigilo/{}:{}", first.name, first.version);
+        let interrupted = format!("vigilo/{}:{}", second.name, second.version);
+        assert_eq!(committed, std::slice::from_ref(&confirmed));
+        let report = format!("{failure:#}");
+        assert!(
+            report.contains(&interrupted),
+            "missing failed release {interrupted}: {report}"
+        );
+        assert!(
+            report.contains(&confirmed),
+            "missing committed release {confirmed}: {report}"
+        );
+        return;
+    }
     sqlx::query("UPDATE evaluators SET state = 'disabled' WHERE version = $1")
         .bind(&first.version)
         .execute(&pool)
@@ -756,7 +805,7 @@ async fn pinned_collection_resumes_partial_install_and_preserves_registry_state(
 }
 
 #[cfg(feature = "evaluator-abi-fixtures")]
-async fn install_fixture(
+pub(super) async fn install_fixture(
     context: &Context,
     catalog: &Catalog,
     archives: Vec<(&str, Option<Vec<u8>>)>,

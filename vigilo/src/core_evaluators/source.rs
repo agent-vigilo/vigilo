@@ -35,11 +35,10 @@ use super::{
     SignedOfficialManifest,
     Trust,
     directory::{
-        Change,
+        Current,
         MAX_SUCCESSORS,
         PAGE_BYTES,
         Snapshot,
-        evaluate,
     },
     offline::Root,
     online::{
@@ -442,9 +441,10 @@ impl Source {
     pub(super) fn compare_head(
         &mut self,
         head: Snapshot,
+        pin: SnapshotPin,
         accepted: Option<Checkpoint>,
         trust: &Trust,
-    ) -> Result<(Snapshot, Change)> {
+    ) -> Result<(Snapshot, Current)> {
         let distance = accepted.map_or(1, |prior| {
             head.generation().saturating_sub(prior.generation)
         });
@@ -474,8 +474,8 @@ impl Source {
             chain.reverse();
         }
         // Each authenticated body is capped at 1 MiB by discover.
-        let (change, _) = evaluate(accepted, &chain, None)?;
-        Ok((chain.pop().unwrap(), change))
+        let current = Current::verify(accepted, &chain, pin)?;
+        Ok((chain.pop().unwrap(), current))
     }
 
     /// Follow one authenticated link. The caller verifies the complete bounded

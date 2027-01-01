@@ -333,6 +333,42 @@ use official::Checkpoint as Head;
 
 pub(super) const MAX_SUCCESSORS: usize = 16;
 
+/// A verified floating observation. Unlike public metadata projections this
+/// carries the baseline used for chain validation. Historical reads never
+/// produce one. The source supplies the pin of the authenticated OCI envelope.
+#[derive(Clone, Copy)]
+pub(super) struct Current {
+    baseline: Option<Head>,
+    head: Head,
+    pin: SnapshotPin,
+    pub change: Change,
+}
+
+impl Current {
+    pub(super) fn verify(
+        baseline: Option<Head>,
+        chain: &[Snapshot],
+        pin: SnapshotPin,
+    ) -> Result<Self> {
+        let (change, head) = evaluate(baseline, chain, None)?;
+        let head = head.context("missing official directory head")?;
+        ensure!(
+            head.digest.as_bytes() == &pin.root,
+            "directory root differs from pin"
+        );
+        Ok(Self {
+            baseline,
+            head,
+            pin,
+            change,
+        })
+    }
+
+    pub(super) fn parts(self) -> (Option<Head>, Head, SnapshotPin) {
+        (self.baseline, self.head, self.pin)
+    }
+}
+
 /// Return a candidate for compare-and-swap only after the complete chain
 /// passes. The first observation is a baseline without a freshness assertion.
 pub(super) fn evaluate(

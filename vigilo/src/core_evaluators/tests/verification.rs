@@ -12,7 +12,7 @@ use crate::{
     },
 };
 
-fn envelope(p: &SignedOfficialManifest) -> Vec<u8> {
+pub(super) fn envelope(p: &SignedOfficialManifest) -> Vec<u8> {
     manifest(&[
         (&p.manifest, "application/json"),
         (&p.signature, "application/jose+json"),

@@ -367,3 +367,84 @@ async fn shared_catalog_checks_every_member_and_aggregate_limits() -> Result<()>
     .await;
     Ok(())
 }
+
+/// The original authority covers two real packages. Provide a signed
+/// directory entry for just one. A successful exact resolve must not be
+/// widened to the authority's complete collection when applied.
+#[cfg(feature = "evaluator-abi-fixtures")]
+pub(in crate::core_evaluators) async fn exact_install(
+    context: &crate::context::Context,
+    pool: &sqlx::PgPool,
+    catalog: &crate::core_evaluators::Catalog,
+    archive: Vec<u8>,
+    sibling: Vec<u8>,
+) -> Result<()> {
+    let first = &catalog.evaluators[0];
+    let second = &catalog.evaluators[1];
+    let package = crate::evaluator_package::decode(archive.as_slice(), Default::default())?;
+    let body = serde_json::to_vec(catalog)?;
+    let (keys, sign) = fixture_for(Purpose::Catalog);
+    let signature = sign(&body);
+    let signer = keys.verify(&body, &signature)?;
+    let mut files = Files::new();
+    let m = retain(&mut files, &first.name, &body, &signature);
+    let payload = manifest(&[(&archive, "application/gzip")]);
+    for (kind, data) in [
+        ("manifests", payload.as_slice()),
+        ("blobs", archive.as_slice()),
+    ] {
+        files.insert(
+            format!("{}/{kind}/{}", repository(&first.name), &sha(data)[7..]),
+            data.to_vec(),
+        );
+    }
+    let item = json!({
+        "authority":"catalog-v3","state":"active","version":first.version,
+        "publication_id":package.summary.publication_id,"wit":first.wit,"archive":pin(&archive),
+        "payload":{"digest":sha(&payload),"bytes":payload.len()},
+        "proof":{"manifest":{"digest":sha(&m),"bytes":m.len()},"body":pin(&body),
+            "signature":pin(&signature),"signer_id":signer.to_string()}
+    });
+    let f = Fixture::new(files, keys, vec![(&first.name, vec![item])])?;
+    let id = format!("vigilo/{}:{}", first.name, first.version);
+    let selected = f.resolve(Selection::Exact(Exact::parse(&id)?)).await?;
+    assert_eq!(selected.releases().len(), 1);
+    let release = &selected.releases()[0].release.version;
+    assert_eq!(release.reference.as_str(), id);
+    assert_eq!(
+        release.advertised_publication_id,
+        package.summary.publication_id
+    );
+
+    // Baseline adapter. The current installer accepts only the original
+    // signed catalog. Keep it intact and observe actual committed identities.
+    // Replace this call with operator apply when it accepts a selection.
+    crate::core_evaluators::tests::install_fixture(
+        context,
+        catalog,
+        vec![
+            (&first.asset, Some(archive)),
+            (&second.asset, Some(sibling)),
+        ],
+        &f.publishers,
+        &|data| {
+            assert_eq!(data, body);
+            signature.clone()
+        },
+        None,
+    )
+    .await?;
+    let installed: Vec<String> = sqlx::query_scalar(
+        "SELECT publication_id FROM evaluator_package_releases
+      WHERE namespace='vigilo' AND version=$1 ORDER BY name",
+    )
+    .bind(&first.version)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(
+        installed,
+        [release.advertised_publication_id.to_string()],
+        "exact install widened to other catalog members"
+    );
+    Ok(())
+}

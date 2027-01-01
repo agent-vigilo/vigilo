@@ -14,6 +14,7 @@ keywords:
 import Mermaid from '@theme/Mermaid';
 import officialDiscovery from './official-discovery.mmd';
 import officialDecisions from './official-decisions.mmd';
+import officialCheckpoint from './official-checkpoint.mmd';
 import localDiscovery from './local-discovery.mmd';
 import localDecisions from './local-decisions.mmd';
 
@@ -70,6 +71,28 @@ historical and never advance the baseline. After authentication, callers
 can recover the verified pin by downcasting an error to `ResolvedSnapshot`.
 
 <Mermaid value={officialDecisions} />
+
+### Control registry checkpoint
+
+The control registry keeps a separate checkpoint for the official directory.
+The row exists before first use so a transaction can protect an empty baseline.
+A missing or inaccessible row stops the operation. Read-only discovery and
+historical selections leave the row unchanged.
+
+The trusted installer can accept an authenticated current observation after
+checking the signed chain outside the database transaction. The conditional
+write compares the previous generation and both digests. A concurrent
+winner is acceptable only when the generation, OCI manifest digest and
+signed root digest all match the candidate. Otherwise the caller must
+reload the accepted checkpoint and verify the chain again.
+
+<Mermaid value={officialCheckpoint} />
+
+The publication guard checks the expected checkpoint under a shared row
+lock. Other publications can hold the same lock. A policy update waits for
+those transactions to end. The guard covers only the commit transaction,
+so package transfers hold no checkpoint lock. A failed transfer leaves any
+previously accepted observation intact.
 
 ## Local case discovery and evaluation
 

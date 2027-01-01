@@ -112,7 +112,9 @@ impl Reader {
                     let (root, change) = if historical {
                         (root, Change::Historical)
                     } else {
-                        source.compare_head(root, accepted, &trust)?
+                        let (root, current) =
+                            source.compare_head(root, snapshot, accepted, &trust)?;
+                        (root, current.change)
                     };
                     let generation = root.generation();
                     let result = work(source, root, &mut limits, snapshot)?;
