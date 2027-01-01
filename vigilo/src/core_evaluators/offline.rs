@@ -44,6 +44,13 @@ impl Root {
         key: &str,
     ) -> Result<(cap_std::fs::File, u64)> {
         let dir = self.0.open_dir_nofollow(repo)?.open_dir_nofollow(kind)?;
+        Self::regular(&dir, key)
+    }
+    pub(super) fn flat(path: &Path, key: &str) -> Result<cap_std::fs::File> {
+        let root = Self::open(path)?;
+        Ok(Self::regular(&root.0, key)?.0)
+    }
+    fn regular(dir: &Dir, key: &str) -> Result<(cap_std::fs::File, u64)> {
         ensure!(
             dir.symlink_metadata(key)?.is_file(),
             "expected regular mirror file"

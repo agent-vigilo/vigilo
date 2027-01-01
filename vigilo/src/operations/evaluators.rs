@@ -115,12 +115,16 @@ pub struct Options {
     /// Trusted local directory of signed official assets. Missing files
     /// fail closed without attempting network retrieval.
     pub official_case_directory: Option<std::path::PathBuf>,
+    /// Explicit official source and trust for case reads after installation.
+    /// Mutually exclusive with official_case_directory. No discovery occurs.
+    pub official_case_source: Option<official::Client>,
 }
 struct Runtime {
     options: Options,
     wasm: tokio::sync::OnceCell<Wasm>,
     cli: Option<Context>,
     prepare: Arc<tokio::sync::Semaphore>,
+    case_slots: Arc<tokio::sync::Semaphore>,
     http_permits: Arc<tokio::sync::Semaphore>,
     registry_id: tokio::sync::OnceCell<Uuid>,
     release_protected: tokio::sync::OnceCell<()>,
@@ -287,7 +291,15 @@ fn runtime(options: Options, cli: Option<Context>) -> Result<Arc<Runtime>, Error
         options.http,
     )
     .map_err(Error::InvalidConfiguration)?;
+    if options.official_case_source.is_some() && options.official_case_directory.is_some() {
+        return Err(Error::InvalidConfiguration(
+            "configure one official case source",
+        ));
+    }
     Ok(Arc::new(Runtime {
+        case_slots: Arc::new(tokio::sync::Semaphore::new(
+            options.companions.transfer.concurrency,
+        )),
         options,
         wasm: Default::default(),
         cli,

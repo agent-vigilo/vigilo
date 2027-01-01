@@ -582,11 +582,14 @@ Imported official cases use registry storage for discovery, datasets and
 export. Missing permissions, damaged receipts or unavailable revisions fail
 the operation without switching to the release server or a directory.
 
-For offline use without registry case storage, download the `cases-*` assets from the exact evaluator
-release into a single directory. Set
+For offline catalog releases without registry case storage, download the
+`cases-*` assets from the exact evaluator release into a single directory. Set
 [`official_case_directory`](/docs/configuration/system-toml#official-case-files)
 to that directory. Vigilo verifies each required file on use. Restore a
 missing or corrupt file from the same release and retry the import.
+Individually signed versions use the OCI mirror layout documented under
+[official case files](/docs/configuration/system-toml#official-case-files).
+Keep the original publisher key trusted for both formats.
 
 Setup uses the earliest authenticated catalog entry for each version to
 identify its original signing key. Later collections can use a replacement

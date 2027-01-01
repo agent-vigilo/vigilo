@@ -87,6 +87,25 @@ struct Page {
 }
 
 impl Cases {
+    pub(super) fn position(&self, index: bool, ordinal: usize) -> Result<(usize, usize)> {
+        let (start, kind) = if index {
+            (
+                self.groups.partition_point(|g| g.kind == Kind::Objects),
+                Kind::Index,
+            )
+        } else {
+            (0, Kind::Objects)
+        };
+        let group = start + ordinal / GROUP;
+        let offset = ordinal % GROUP;
+        ensure!(
+            self.groups
+                .get(group)
+                .is_some_and(|g| g.kind == kind && offset < g.count),
+            "unknown official case member"
+        );
+        Ok((group, offset))
+    }
     fn rows(&self) -> usize {
         self.summary
             .collections

@@ -257,6 +257,11 @@ def services(port, target, promotions, allowed):
             if auth != "Bearer " + tokens.get(scope, "missing"):
                 state["leak"] = True
                 return self.reply(403)
+            if mode == "cases":
+                if match[1] == "agent-vigilo/directory" or self.path.endswith(target):
+                    unexpected.append(self.path)
+                    return self.reply(403)
+                state["hits"] += 1
             if match[2] == "manifests":
                 return proxy(port, self)
             if self.path.endswith(target):

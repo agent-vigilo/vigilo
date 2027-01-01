@@ -59,7 +59,7 @@ use crate::{
 #[derive(Clone)]
 pub struct Authorities {
     directory: Arc<Trust>,
-    publishers: Arc<Trust>,
+    pub(super) publishers: Arc<Trust>,
 }
 
 impl Authorities {
@@ -84,8 +84,8 @@ impl Authorities {
 /// until cleanup finishes. Errors after authentication carry [ResolvedSnapshot].
 #[derive(Clone)]
 pub struct Client {
-    reader: Reader,
-    authorities: Authorities,
+    pub(super) reader: Reader,
+    pub(super) authorities: Authorities,
 }
 
 impl Client {

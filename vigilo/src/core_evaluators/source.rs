@@ -4,6 +4,7 @@
 //! signed bytes. Large blobs remain private until length and digest checks
 //! pass. A partial read requires its own independently authenticated pin.
 
+pub(super) mod cases;
 use std::{
     io::{
         Read,

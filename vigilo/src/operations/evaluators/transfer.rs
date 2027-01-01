@@ -67,7 +67,7 @@ pub(super) type TestProof = std::sync::Arc<
 >;
 
 impl EvaluatorClient {
-    fn original_proof(
+    pub(super) fn original_proof(
         &self,
         proof: super::SignedOfficialManifest,
         digest: &str,

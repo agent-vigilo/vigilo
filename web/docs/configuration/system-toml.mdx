@@ -111,21 +111,36 @@ against your storage service before raising the limits.
 
 ## Official case files
 
-Imported official collections always use the registry’s retained case revisions.
-This directory applies only to releases without an attached local collection.
-For those releases, dataset ingestion and browsing retrieve selected assets by default from the GitHub
-release pinned at setup. To use a local copy exclusively, set a directory
-relative to `System.toml` or supply an absolute path.
+Imported official collections use their retained registry revisions. For an
+installed release without an attached collection, set a case directory
+relative to `System.toml` or supply an absolute path. A configured directory
+is the only source for that request. Missing, linked or corrupt files fail
+the read without a network fallback.
 
 ```toml
 [runtime.evaluator]
 official_case_directory = "official-cases"
 ```
 
-The directory contains the original `cases-*` release files.
-`evaluator export` requires this directory for unattached official case suites and always reads those files locally. Missing files
-fail the request without a network fallback. Hosts can set
-`evaluators::Options.official_case_directory` for the same behavior.
+The retained release proof determines the layout.
+
+- **Catalog releases** use the original flat `cases-<blake3>` files. Without
+  a directory, case reads use the pinned GitHub release.
+- **Individually signed versions** use the evaluator's OCI mirror repository.
+  Include the signed payload's manifest, the required descriptor blobs and
+  each selected group's locator, manifest and member blobs. Case reads
+  require an explicit source. They never look up the current directory.
+
+Embedding hosts can set `evaluators::Options.official_case_directory` with
+the bundled publisher keys, or supply `official_case_source` with an
+`official::Client` and the original trusted publisher keys. Setting both is
+an error. An offline client reads its mirror only. An online client uses
+the fixed registry for individually signed versions. The original installed
+proof determines the version even if the discovery snapshot changes.
+
+[Offline export](../guides/publishing.mdx) requires retained registry case
+storage for individually signed versions. For unattached catalog releases
+it requires the flat files in `official_case_directory`.
 
 ## Evaluator companion limits
 

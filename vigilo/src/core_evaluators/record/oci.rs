@@ -158,11 +158,15 @@ pub(in crate::core_evaluators) fn member(
     index: usize,
 ) -> Result<Layer> {
     ensure!(index < pins.len(), "unknown group member");
-    let mut m = Manifest::<256>::parse(bytes, pins.len())?;
+    Ok(members(bytes, pins)?.swap_remove(index))
+}
+
+pub(in crate::core_evaluators) fn members(bytes: &[u8], pins: &[super::Pin]) -> Result<Vec<Layer>> {
+    let m = Manifest::<256>::parse(bytes, pins.len())?;
     for (layer, pin) in m.layers.iter().zip(pins) {
         layer.validate("application/octet-stream", pin.bytes)?;
     }
-    Ok(m.layers.swap_remove(index))
+    Ok(m.layers)
 }
 
 /// Bound to the signed payload manifest. Metadata verification does not

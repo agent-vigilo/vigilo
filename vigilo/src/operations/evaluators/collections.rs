@@ -25,7 +25,7 @@ use crate::evaluator_package::companions::{
 
 pub(super) const CASE_PAGE: usize = 256;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct CollectionRelease {
     pub evaluator: String,
     pub state: State,
@@ -65,7 +65,7 @@ struct Resolution {
     release: CollectionRelease,
     summary: Option<Summary>,
     binding: String,
-    external_manifest: Option<String>,
+    external_manifest: Option<(String, String, u64)>,
     stage: Uuid,
     secret: Uuid,
     caller: Option<UserContext>,
@@ -180,7 +180,7 @@ impl EvaluatorClient {
         c: &mut db::Connection,
         id: &EvaluatorId,
     ) -> anyhow::Result<Resolution> {
-        let (key, Json(state), publication_id, archive_blake3, suite, secret,official,binding,attachment) =
+        let (key, Json(state), publication_id, archive_blake3, suite, secret,official,signer,archive_bytes,binding,attachment) =
             sqlx::query_as::<
                 _,
                 (
@@ -189,11 +189,11 @@ impl EvaluatorClient {
                     String,
                     String,
                     Option<Json<Summary>>,
-                    Uuid,Option<String>,String,Option<Uuid>,
+                    Uuid,Option<String>,Option<String>,i64,String,Option<Uuid>,
                 ),
-            >("SELECT e.id,to_jsonb(e.state),r.publication_id,r.descriptor#>>'{archive,blake3}',r.suite,r.cursor_secret,r.official_manifest_digest,r.descriptor->>'storage_binding',CASE WHEN r.suite IS NOT NULL THEN vigilo_suite_stage(r.attempt_id,r.official_manifest_digest IS NOT NULL) END
+            >("SELECT e.id,to_jsonb(e.state),r.publication_id,r.descriptor#>>'{archive,blake3}',r.suite,r.cursor_secret,r.official_manifest_digest,r.official_signer_id,(r.descriptor#>>'{archive,bytes}')::bigint,r.descriptor->>'storage_binding',CASE WHEN r.suite IS NOT NULL THEN vigilo_suite_stage(r.attempt_id,r.official_manifest_digest IS NOT NULL) END
              FROM evaluators e JOIN evaluator_package_releases r ON r.attempt_id=e.id AND e.registry_ref=r.registry_ref
-             WHERE e.registry_ref=vigilo_evaluator_reference($1,$2,$3) AND e.state IN ('active','deprecated','yanked')
+             WHERE e.registry_ref=vigilo_evaluator_reference($1,$2,$3) AND e.state IN ('active','deprecated','yanked') AND e.publisher_compromised_at IS NULL
              AND (r.publisher_key_id IS NOT NULL OR r.official_manifest_digest IS NOT NULL)")
             .bind(id.namespace())
             .bind(id.name())
@@ -219,7 +219,14 @@ impl EvaluatorClient {
                 warning,
             },
             secret,
-            external_manifest: official.filter(|_| attachment.is_none()),
+            external_manifest: match (official, attachment) {
+                (Some(pin), None) => Some((
+                    pin,
+                    signer.ok_or(Error::Conflict("missing official signer"))?,
+                    archive_bytes.try_into()?,
+                )),
+                _ => None,
+            },
             stage: attachment.unwrap_or(key),
             binding,
             summary: suite.map(|v| v.0),
@@ -288,9 +295,11 @@ impl EvaluatorClient {
             let start = r.position(Some(name), cursor, count)?;
             let end = count.min(start + limits.rows as usize);
             let first = base + start;
-            if let Some(pin)=&r.external_manifest{
+            if r.external_manifest.is_some(){
                 c.finish().await?;
-                let source=self.official_cases(id,pin,&r.release.archive_blake3).await?;
+                let token=tokio_util::sync::CancellationToken::new();
+                let _guard=token.clone().drop_guard();
+                let source=self.official_cases(&r,true,&token).await?;
                 let summary=r.summary.as_ref().ok_or_else(||Error::EvaluatorNotFound(id.to_string()))?;
                 let rows=source.page(summary,base,start,end,self.runtime.options.companions.transfer).await?;
                 return r.page(Some(name),start,count,limits,rows)
@@ -298,7 +307,7 @@ impl EvaluatorClient {
             let pages = sqlx::query_as::<_, (i32, Json<Vec<(Uuid, String)>>)>("SELECT p.page,p.items FROM evaluator_suite_pages p JOIN evaluators e ON e.id=$4
                  JOIN evaluator_package_releases r ON r.attempt_id=e.id AND e.registry_ref=r.registry_ref
                  WHERE p.attempt_id=$1 AND p.kind='cases' AND p.page BETWEEN $2 AND $3
-                 AND e.state IN ('active','deprecated','yanked') ORDER BY p.page")
+                 AND e.state IN ('active','deprecated','yanked') AND e.publisher_compromised_at IS NULL ORDER BY p.page")
                 .bind(r.stage)
                 .bind((first / CASE_PAGE) as i32)
                 .bind(((base + end - 1) / CASE_PAGE) as i32)

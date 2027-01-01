@@ -1,0 +1,14 @@
+flowchart TD
+    A[Resolve visible installed release] --> B{Attached suite?}
+    B -->|Yes| C[Read retained registry revisions]
+    B -->|No| D[Verify the retained original and installed binding]
+    D -->|Invalid| X[Stop without fallback]
+    D -->|Valid| E{Signed format?}
+    E -->|Catalog| F[Use flat file pins from the original release]
+    E -->|Version record| G[Open the pinned payload and selected groups]
+    F --> H{Request?}
+    G --> H
+    H -->|List case IDs| I[Verify only the required index pages]
+    H -->|Prepare dataset| J[Verify inventory and selected volumes]
+    I --> K[Return ordered case IDs and task types]
+    J --> L[Stage selected files for dataset preparation]

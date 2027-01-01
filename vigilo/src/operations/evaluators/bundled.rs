@@ -98,7 +98,7 @@ fn requests(value: serde_json::Value) -> Result<Request> {
 
 enum Content {
     Local(String, Vec<PackageObject>),
-    Official(crate::core_evaluators::Companions),
+    Official(Box<crate::core_evaluators::Companions>),
 }
 struct Plan {
     summary: Summary,
@@ -120,7 +120,7 @@ impl EvaluatorClient {
         self.caller
     }
 
-    async fn content(&self, id: &EvaluatorId) -> Result<Plan> {
+    async fn content(&self, id: &EvaluatorId, cancel: &CancellationToken) -> Result<Plan> {
         self.suite_permissions().await?;
         const RECEIPTS: &str = "SELECT page,items FROM evaluator_suite_pages
             WHERE attempt_id=$1 AND kind='objects' ORDER BY page LIMIT 514";
@@ -149,17 +149,15 @@ impl EvaluatorClient {
             Ok((r, objects))
         })
         .await?;
+        let content = if r.external_manifest.is_some() {
+            Content::Official(Box::new(self.official_cases(&r, false, cancel).await?))
+        } else {
+            Content::Local(r.binding, objects)
+        };
         let summary = r.summary.context("evaluator has no bundled cases")?;
         if let Some(w) = r.release.warning {
             tracing::warn!("{w}");
         }
-        let content = match r.external_manifest {
-            Some(pin) => Content::Official(
-                self.official_cases(id, &pin, &r.release.archive_blake3)
-                    .await?,
-            ),
-            None => Content::Local(r.binding, objects),
-        };
         Ok(Plan {
             summary,
             content,
@@ -206,28 +204,70 @@ impl EvaluatorClient {
                 store.copy_pinned(pin, &mut file, transfer).await?;
             }
             Content::Official(source) => {
-                source.fetch(i, bytes, digest, &mut file, transfer).await?
+                source
+                    .historical_member(i, bytes, digest, &mut file, transfer)
+                    .await?
             }
         }
         Ok(file.into_std().await)
     }
+    /// Release visibility and the immutable binding come from the registry.
+    /// Authenticate that exact original after returning the SQL connection.
     pub(super) async fn official_cases(
         &self,
-        id: &EvaluatorId,
-        pin: &str,
-        archive: &str,
+        r: &super::Resolution,
+        index: bool,
+        cancel: &CancellationToken,
     ) -> Result<crate::core_evaluators::Companions> {
-        let signed = self
-            .official_publication_manifest(id)
-            .await?
-            .context("missing official manifest")?;
-        crate::core_evaluators::Companions::new(
-            &signed.manifest,
-            pin,
-            id,
-            archive,
-            self.runtime.options.official_case_directory.clone(),
+        use crate::core_evaluators::{
+            CaseAccess,
+            Companions,
+            OriginalProof,
+        };
+        let (hash, signer, bytes) = r
+            .external_manifest
+            .clone()
+            .context("missing official evidence")?;
+        let summary = r.summary.clone().context("missing official suite")?;
+        let release = r.release.clone();
+        let options = &self.runtime.options;
+        let limits = options.companions;
+        let deadline =
+            std::time::Instant::now() + Duration::from_secs(limits.transfer.staging_seconds);
+        let slot = tokio::time::timeout_at(
+            deadline.into(),
+            self.runtime.case_slots.clone().acquire_owned(),
         )
+        .await??;
+        let signed = super::super::transfer::registry::proofs(self, &[r.id])
+            .await?
+            .pop()
+            .context("missing official manifest")?;
+        let access = CaseAccess {
+            directory: options.official_case_directory.clone(),
+            reader: options
+                .official_case_source
+                .as_ref()
+                .map(|c| c.reader.clone()),
+            limits,
+            cancel: cancel.clone(),
+            deadline,
+            slot,
+        };
+        let client = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let proof = match &client.runtime.options.official_case_source {
+                Some(source) => OriginalProof::from_trust(
+                    &source.authorities.publishers,
+                    signed,
+                    &hash,
+                    &signer,
+                )?,
+                None => client.original_proof(signed, &hash, &signer)?,
+            };
+            Companions::new(proof, &release, bytes, &summary, access, index)
+        })
+        .await?
     }
     pub(crate) fn bundled_files(
         &self,
@@ -264,11 +304,11 @@ impl EvaluatorClient {
         let mut count = 0;
         for (id, groups) in by_release {
             let key = EvaluatorId::parse(&id)?;
-            let plan = handle.block_on(async {
+            let mut plan = handle.block_on(async {
                 tokio::select! {
                     biased;
                     _ = cancel.cancelled() => anyhow::bail!("dataset preparation cancelled"),
-                    result = self.content(&key) => result,
+                    result = self.content(&key,cancel) => result,
                 }
             })?;
             let mut names = Vec::new();
@@ -295,6 +335,10 @@ impl EvaluatorClient {
             let mut selected=selection::read(
                 &plan.summary,&names,limits,assets,&mut budget,
                 |i,bytes,digest|{
+                    if let Content::Official(source)=&mut plan.content
+                        && let Some(file)=source.native_member(i,bytes,digest){
+                            return file;
+                        }
                     handle.block_on(async{
                         tokio::select! {
                             biased;

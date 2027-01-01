@@ -16,6 +16,7 @@ import officialDiscovery from './official-discovery.mmd';
 import officialDecisions from './official-decisions.mmd';
 import officialCheckpoint from './official-checkpoint.mmd';
 import officialInstall from './official-install.mmd';
+import officialCases from './official-cases.mmd';
 import localDiscovery from './local-discovery.mmd';
 import localDecisions from './local-decisions.mmd';
 
@@ -127,6 +128,25 @@ lock. Other publications can hold the same lock. A policy update waits for
 those transactions to end. The guard covers only the commit transaction,
 so package transfers hold no checkpoint lock. A failed transfer leaves any
 previously accepted observation intact.
+
+### Reading installed cases
+
+The registry resolves caller visibility and case storage before any file or
+network read. Attached collections use registry receipts. For external cases,
+the host verifies the original signed body, signer and archive binding against
+the installed release. A version record also binds the publication ID and
+case summary. [Official case files](/docs/configuration/system-toml#official-case-files)
+describes the source configuration.
+
+<Mermaid value={officialCases} />
+
+A case ID request reads at most two binary index pages. Dataset preparation
+reads the inventory and only the volumes needed by the selected collections.
+The native reader authenticates the payload manifest once and visits members
+in order, keeping one descriptor group at a time. Each touched group needs
+one descriptor page and one group manifest. The OCI transport owns retries.
+The reader checks both transport and signed content digests before returning
+a private file. A missing or invalid member stops the request.
 
 ## Local case discovery and evaluation
 

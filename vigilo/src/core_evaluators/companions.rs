@@ -1,6 +1,7 @@
-//! Official companion assets are content-addressed within the exact signed
-//! collection. Setup admits only metadata. Retrieval uses an explicit offline
-//! directory or the fixed release origin and never forwards API credentials.
+//! Resolve only the explicitly selected companions from the original
+//! installed authority. Historical catalogs bind flat files and version
+//! records bind OCI groups. Both use the same case index format. Attached
+//! registry suites bypass this reader entirely.
 use std::{
     path::PathBuf,
     time::Duration,
@@ -18,17 +19,22 @@ use serde::{
 use tokio::io::AsyncWriteExt;
 
 use super::{
-    Catalog,
+    OriginalProof,
     Release,
     asset_size,
     asset_url,
     http,
+    source::cases::{
+        Access,
+        Cases,
+    },
     valid_hash,
 };
 use crate::{
     evaluator_package::companions::Summary,
     operations::evaluators::{
         CollectionCase,
+        CollectionRelease,
         EvaluatorId,
         TransferLimits,
     },
@@ -104,50 +110,162 @@ impl Assets {
     }
 }
 
-pub(crate) struct Companions {
+pub(crate) struct Companions(Origin);
+
+enum Origin {
+    Historical(Flat),
+    Native(Box<Cases>),
+}
+
+struct Flat {
     collection: String,
     assets: Assets,
     directory: Option<PathBuf>,
-    client: reqwest::Client,
+    client: Option<reqwest::Client>,
+    _slot: tokio::sync::OwnedSemaphorePermit,
 }
+
 impl Companions {
-    /// The manifest digest was recorded by verified setup, never accepted
-    /// from the dataset. Reopen only the matching evaluator archive.
+    /// Only an authenticated, retained proof can choose the format. No
+    /// mirror file or dataset field can redirect a request to another origin.
     pub(crate) fn new(
-        body: &[u8],
-        pin: &str,
-        id: &EvaluatorId,
-        archive: &str,
-        directory: Option<PathBuf>,
+        proof: OriginalProof,
+        release: &CollectionRelease,
+        bytes: u64,
+        summary: &Summary,
+        access: Access,
+        index: bool,
     ) -> Result<Self> {
-        ensure!(
-            body.len() as u64 <= super::MAX_CATALOG
-                && blake3::hash(body).to_hex().as_str() == pin
-                && id.namespace() == "vigilo",
-            "official catalog pin mismatch"
-        );
-        let catalog: Catalog = serde_json::from_slice(body)?;
-        super::collection_key(&catalog.collection)?;
-        catalog.validate(
-            &catalog.collection,
-            super::PackageLimits::DEFAULT.archive_bytes,
-        )?;
-        let entry = catalog
-            .evaluators
-            .into_iter()
-            .find(|e| {
-                e.name == id.name() && e.version == id.version() && e.archive_blake3 == archive
-            })
-            .context("unavailable official evaluator pin")?;
-        let assets = entry.cases.context("missing official companion pins")?;
-        Ok(Self {
-            collection: catalog.collection,
-            assets,
-            directory,
-            client: http::client_builder().build()?,
-        })
+        let id = EvaluatorId::parse(&release.evaluator)?;
+        ensure!(id.namespace() == "vigilo", "invalid official namespace");
+        summary.validate(access.limits.inventory_bytes.min(access.limits.total_bytes))?;
+        match proof {
+            OriginalProof::Record(record) => {
+                record.case_identity(
+                    &release.evaluator,
+                    release.publication_id,
+                    &release.archive_blake3,
+                    bytes,
+                    summary,
+                )?;
+                Ok(Self(Origin::Native(Box::new(Cases::new(
+                    access,
+                    record,
+                    id.name(),
+                    index,
+                )?))))
+            }
+            OriginalProof::Catalog(mut catalog) => {
+                let entry = catalog
+                    .entries
+                    .remove(&release.evaluator)
+                    .context("unavailable official evaluator pin")?;
+                ensure!(
+                    entry.archive_blake3 == release.archive_blake3 && entry.size_bytes == bytes,
+                    "installed catalog archive differs"
+                );
+                let assets = entry.cases.context("missing official companion pins")?;
+                assets.check_summary(summary)?;
+                let directory = access.local().map(PathBuf::from);
+                let client = if directory.is_none() {
+                    Some(http::client_builder().build()?)
+                } else {
+                    None
+                };
+                Ok(Self(Origin::Historical(Flat {
+                    collection: catalog.collection,
+                    assets,
+                    directory,
+                    client,
+                    _slot: access.slot,
+                })))
+            }
+        }
     }
 
+    /// Called by the blocking dataset scan. Native reads own their entire
+    /// retry loop, including any token exchange or redirect.
+    pub(crate) fn native_member(
+        &mut self,
+        i: usize,
+        bytes: u64,
+        digest: &str,
+    ) -> Option<Result<std::fs::File>> {
+        match &mut self.0 {
+            Origin::Native(source) => Some(source.fetch(i, Some((bytes, digest)))),
+            Origin::Historical(_) => None,
+        }
+    }
+
+    pub(crate) async fn page(
+        self,
+        summary: &Summary,
+        base: usize,
+        start: usize,
+        end: usize,
+        limits: TransferLimits,
+    ) -> Result<Vec<CollectionCase>> {
+        if start == end {
+            return Ok(vec![]);
+        }
+        let first = (base + start) / ROWS;
+        let last = (base + end - 1) / ROWS;
+        ensure!(
+            last >= first && last - first <= 1,
+            "invalid case page range"
+        );
+        let pages = match self.0 {
+            Origin::Native(mut source) => {
+                tokio::task::spawn_blocking(move || {
+                    use std::io::Read;
+                    (first..=last)
+                        .map(|i| {
+                            let mut bytes = Vec::new();
+                            source.fetch(i, None)?.read_to_end(&mut bytes)?;
+                            Ok(bytes)
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .await??
+            }
+            Origin::Historical(source) => {
+                let mut pages = Vec::new();
+                for i in first..=last {
+                    let mut page = Vec::new();
+                    source
+                        .copy(
+                            source.assets.index.get(i).context("missing index page")?,
+                            &mut page,
+                            limits,
+                        )
+                        .await?;
+                    pages.push(page);
+                }
+                pages
+            }
+        };
+        let mut rows = Vec::new();
+        for ordinal in start..end {
+            let i = base + ordinal;
+            let page = &pages[i / ROWS - first];
+            let at = (i % ROWS) * WIDTH;
+            let row = page.get(at..at + WIDTH).context("short case index")?;
+            let task_type = summary
+                .task_types
+                .get(row[16] as usize)
+                .context("invalid task ordinal")?
+                .clone();
+            rows.push(CollectionCase {
+                ordinal,
+                id: uuid::Uuid::from_slice(&row[..16])?,
+                task_type,
+            });
+        }
+        Ok(rows)
+    }
+}
+
+impl Flat {
     async fn copy(
         &self,
         p: &Pin,
@@ -162,8 +280,12 @@ impl Companions {
             if let Some(dir) = &self.directory {
                 return p.copy_local(dir, out, limits).await;
             } else {
-                let mut response =
-                    http::response(&self.client, asset_url(&self.collection, &name)?, None).await?;
+                let mut response = http::response(
+                    self.client.as_ref().context("missing historical client")?,
+                    asset_url(&self.collection, &name)?,
+                    None,
+                )
+                .await?;
                 ensure!(
                     response.status() == reqwest::StatusCode::OK
                         && response.content_length().is_none_or(|v| v == p.bytes),
@@ -185,7 +307,9 @@ impl Companions {
         };
         tokio::time::timeout(Duration::from_secs(limits.request_seconds), work).await?
     }
-    pub(crate) async fn fetch(
+}
+impl Companions {
+    pub(crate) async fn historical_member(
         &self,
         i: usize,
         bytes: u64,
@@ -193,7 +317,10 @@ impl Companions {
         out: &mut tokio::fs::File,
         limits: TransferLimits,
     ) -> Result<()> {
-        let pin = self
+        let Origin::Historical(source) = &self.0 else {
+            anyhow::bail!("unexpected historical case request")
+        };
+        let pin = source
             .assets
             .objects
             .get(i)
@@ -202,47 +329,7 @@ impl Companions {
             pin.bytes == bytes && pin.blake3 == digest,
             "inventory and signed catalog disagree"
         );
-        self.copy(pin, out, limits).await
-    }
-    pub(crate) async fn page(
-        &self,
-        summary: &Summary,
-        base: usize,
-        start: usize,
-        end: usize,
-        limits: TransferLimits,
-    ) -> Result<Vec<CollectionCase>> {
-        self.assets.check_summary(summary)?;
-        let mut rows = vec![];
-        let mut page = Vec::new();
-        for ordinal in start..end {
-            let i = base + ordinal;
-            if ordinal == start || i.is_multiple_of(ROWS) {
-                page.clear();
-                self.copy(
-                    self.assets
-                        .index
-                        .get(i / ROWS)
-                        .context("missing index page")?,
-                    &mut page,
-                    limits,
-                )
-                .await?;
-            }
-            let at = (i % ROWS) * WIDTH;
-            let row = page.get(at..at + WIDTH).context("short case index")?;
-            let task_type = summary
-                .task_types
-                .get(row[16] as usize)
-                .context("invalid task ordinal")?
-                .clone();
-            rows.push(CollectionCase {
-                ordinal,
-                id: uuid::Uuid::from_slice(&row[..16])?,
-                task_type,
-            });
-        }
-        Ok(rows)
+        source.copy(pin, out, limits).await
     }
 }
 
@@ -254,13 +341,15 @@ impl Pin {
         limits: TransferLimits,
     ) -> Result<()> {
         use tokio::io::AsyncReadExt;
-        let path = dir.join(self.name());
-        let meta = tokio::fs::symlink_metadata(&path).await?;
+        let dir = dir.to_owned();
+        let name = self.name();
+        let file =
+            tokio::task::spawn_blocking(move || super::offline::Root::flat(&dir, &name)).await??;
         ensure!(
-            meta.is_file() && meta.len() == self.bytes,
-            "expected regular offline companion of signed size"
+            file.metadata()?.len() == self.bytes,
+            "unexpected official companion size"
         );
-        let mut input = tokio::fs::File::open(path).await?;
+        let mut input = tokio::fs::File::from_std(file.into_std());
         let mut buf = vec![0; limits.buffer_bytes];
         let mut hash = blake3::Hasher::new();
         let mut n = 0;

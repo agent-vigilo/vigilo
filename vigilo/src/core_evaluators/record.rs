@@ -86,13 +86,40 @@ struct Record {
     cases: Option<cases::Cases>,
 }
 
-pub(super) struct VerifiedRecord {
-    record: Record,
+pub(crate) struct VerifiedRecord {
+    record: std::sync::Arc<Record>,
     signed: std::sync::Arc<super::VerifiedOfficialManifest>,
 }
 
 impl VerifiedRecord {
-    pub fn artifact_blake3(&self) -> &str {
+    pub(super) fn case_identity(
+        &self,
+        reference: &str,
+        publication_id: PublicationId,
+        archive: &str,
+        bytes: u64,
+        summary: &crate::evaluator_package::companions::Summary,
+    ) -> Result<()> {
+        let r = &self.record;
+        ensure!(
+            r.evaluator_ref == reference
+                && r.publication_id == publication_id
+                && r.archive.blake3 == archive
+                && r.archive.bytes == bytes
+                && r.cases.as_ref().is_some_and(|c| &c.summary == summary),
+            "installed official record differs"
+        );
+        Ok(())
+    }
+    pub(super) fn position(&self, index: bool, ordinal: usize) -> Result<(usize, usize)> {
+        self.record
+            .cases
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing signed cases"))?
+            .position(index, ordinal)
+    }
+
+    pub(super) fn artifact_blake3(&self) -> &str {
         &self.record.artifact.blake3
     }
 
@@ -110,14 +137,14 @@ impl VerifiedRecord {
         Ok(())
     }
 
-    pub fn proof(&self) -> &SignedOfficialManifest {
+    pub(super) fn proof(&self) -> &SignedOfficialManifest {
         &self.signed.signed
     }
-    pub fn signer(&self) -> blake3::Hash {
+    pub(super) fn signer(&self) -> blake3::Hash {
         self.signed.signer
     }
 
-    pub fn authenticate(trust: &Trust, proof: SignedOfficialManifest) -> Result<Self> {
+    pub(super) fn authenticate(trust: &Trust, proof: SignedOfficialManifest) -> Result<Self> {
         let (verified, compatible) = Self::inspect(trust, proof)?;
         ensure!(compatible, "unsupported release WIT");
         Ok(verified)
@@ -167,7 +194,7 @@ impl VerifiedRecord {
                         crate::contracts::evaluator_publication::digest(&record.archive.blake3)?,
                     )]),
                 }),
-                record,
+                record: std::sync::Arc::new(record),
             },
             compatible,
         ))
@@ -184,10 +211,10 @@ impl VerifiedRecord {
     ) -> Result<(blake3::Hash, String)> {
         let (record, _) = Self::inspect(trust, proof)?;
         record.matches(reference, id, archive, wit)?;
-        Ok((record.signer(), record.record.artifact.blake3))
+        Ok((record.signer(), record.record.artifact.blake3.clone()))
     }
 
-    pub fn matches(
+    pub(super) fn matches(
         &self,
         reference: &str,
         id: PublicationId,
@@ -211,7 +238,7 @@ impl VerifiedRecord {
     pub(super) fn address(&self) -> &oci::Address {
         &self.record.payload
     }
-    pub fn payload(&self, manifest: &[u8]) -> Result<oci::Payload> {
+    pub(super) fn payload(&self, manifest: &[u8]) -> Result<oci::Payload> {
         let r = &self.record;
         r.payload.check(manifest)?;
         let groups = r.cases.as_ref().map_or(&[][..], |c| c.groups.as_slice());
@@ -222,7 +249,7 @@ impl VerifiedRecord {
         )
     }
 
-    pub fn verify_group(
+    pub(super) fn verify_group(
         &self,
         payload: &oci::Payload,
         index: usize,

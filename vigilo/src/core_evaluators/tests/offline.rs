@@ -631,3 +631,101 @@ async fn install_sources_retry_only_the_missing_scorer_under_the_original_pin() 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn installed_native_cases_bind_identity_and_reuse_only_the_open_group() -> Result<()> {
+    use crate::{
+        core_evaluators::{
+            CaseAccess,
+            Companions,
+        },
+        operations::evaluators::{
+            CollectionRelease,
+            State,
+        },
+    };
+    let temp = tempfile::tempdir()?;
+    let mut mirror = Mirror::load()?;
+    let repo = repository(NATIVE);
+    mirror.files.retain(|name, _| name.starts_with(&repo));
+    write_mirror(temp.path(), mirror)?;
+    let body = read(&file("record.json"));
+    let summary: crate::evaluator_package::companions::Summary =
+        serde_json::from_value(body["cases"]["summary"].clone())?;
+    let release = CollectionRelease {
+        evaluator: body["evaluator_ref"].as_str().unwrap().into(),
+        state: State::Active,
+        publication_id: serde_json::from_value(body["publication_id"].clone())?,
+        archive_blake3: body["archive"]["blake3"].as_str().unwrap().into(),
+        warning: None,
+    };
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let token = CancellationToken::new();
+    let open = |release: &CollectionRelease,
+                summary: &crate::evaluator_package::companions::Summary|
+     -> Result<Companions> {
+        let p = proof("record");
+        let signer = trust().verify_for(Purpose::Record, &p.manifest, &p.signature)?;
+        let hash = blake3::hash(&p.manifest).to_string();
+        let original = OriginalProof::from_trust(&trust(), p, &hash, &signer.to_string())?;
+        let access = CaseAccess {
+            directory: Some(temp.path().to_owned()),
+            reader: None,
+            slot: slots.clone().try_acquire_owned()?,
+            cancel: token.clone(),
+            limits: Default::default(),
+            deadline: Instant::now() + Duration::from_secs(30),
+        };
+        Companions::new(
+            original,
+            release,
+            body["archive"]["bytes"].as_u64().unwrap(),
+            summary,
+            access,
+            false,
+        )
+    };
+    let mut altered = release.clone();
+    altered.archive_blake3 = "0".repeat(64);
+    assert!(open(&altered, &summary).is_err());
+    altered = release.clone();
+    altered.publication_id = serde_json::from_value(
+        read(&file("sample.json"))["versions"][0]["publication_id"].clone(),
+    )?;
+    assert!(open(&altered, &summary).is_err());
+    let mut changed = summary.clone();
+    changed.collections[0].name = "changed".into();
+    assert!(open(&release, &changed).is_err());
+    let mut cases = open(&release, &summary)?;
+    let inventory = cases
+        .native_member(0, summary.inventory_bytes, &summary.inventory_blake3)
+        .unwrap()?;
+    assert_eq!(inventory.metadata()?.len(), summary.inventory_bytes);
+    drop(inventory);
+    // Remove metadata after the first member. A second read of any shared
+    // descriptor, locator or payload would now fail.
+    for kind in ["manifests", "locators"] {
+        let dir = temp.path().join(&repo).join(kind);
+        fs::rename(&dir, dir.with_extension("hidden"))?;
+    }
+    let hash = "a0e4ee2ad24eeb005920b1315230e5979e98111d1dfe0d0fab90a53e358d7f18";
+    assert!(
+        cases
+            .native_member(1, 177, &"0".repeat(64))
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(
+        cases
+            .native_member(1, 177, hash)
+            .unwrap()?
+            .metadata()?
+            .len(),
+        177
+    );
+    token.cancel();
+    assert!(cases.native_member(1, 177, hash).unwrap().is_err());
+    drop(cases);
+    assert_eq!(slots.available_permits(), 1);
+    Ok(())
+}

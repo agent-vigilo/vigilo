@@ -35,10 +35,7 @@ use crate::{
 
 pub(crate) enum OriginalProof {
     Catalog(OriginalCatalog),
-    Record {
-        signed: Arc<VerifiedOfficialManifest>,
-        claims: Native,
-    },
+    Record(VerifiedRecord),
 }
 
 #[derive(Clone)]
@@ -80,15 +77,13 @@ impl OriginalProof {
                 trust, proof, hash, signer,
             )?)),
             super::FORMAT => {
-                let VerifiedRecord { record, signed } = VerifiedRecord::authenticate(trust, proof)?;
+                let verified = VerifiedRecord::authenticate(trust, proof)?;
+                let signed = verified.signed();
                 ensure!(
                     signed.digest == hash && signed.signer_id() == signer,
                     "official proof attribution differs"
                 );
-                Ok(Self::Record {
-                    signed,
-                    claims: Native(Arc::new(record)),
-                })
+                Ok(Self::Record(verified))
             }
             _ => anyhow::bail!("unsupported official release evidence"),
         }
@@ -96,7 +91,7 @@ impl OriginalProof {
     pub(crate) fn signed(&self) -> &Arc<VerifiedOfficialManifest> {
         match self {
             Self::Catalog(c) => &c.signed,
-            Self::Record { signed, .. } => signed,
+            Self::Record(r) => r.signed(),
         }
     }
     pub(crate) fn member(
@@ -112,14 +107,14 @@ impl OriginalProof {
                 .verify_member(reference, bytes, archive, wasm, abi)?
                 .1
                 .map(OfficialMember::Historical)),
-            Self::Record { claims, .. } => {
+            Self::Record(r) => {
                 ensure!(
-                    claims.0.evaluator_ref == reference
-                        && claims.0.archive.bytes == bytes
-                        && claims.0.archive.blake3 == archive,
+                    r.record.evaluator_ref == reference
+                        && r.record.archive.bytes == bytes
+                        && r.record.archive.blake3 == archive,
                     "official record archive differs"
                 );
-                Ok(Some(OfficialMember::Native(claims.clone())))
+                Ok(Some(OfficialMember::Native(Native(r.record.clone()))))
             }
         }
     }

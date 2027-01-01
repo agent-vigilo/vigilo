@@ -60,7 +60,10 @@ mod http;
 mod offline;
 mod online;
 pub(crate) use signing::Trust;
-pub(crate) use source::Reader;
+pub(crate) use source::{
+    Reader,
+    cases::Access as CaseAccess,
+};
 #[cfg(feature = "release-verifier")]
 pub mod publisher;
 #[cfg_attr(
@@ -214,6 +217,7 @@ impl VerifiedOfficialManifest {
 /// A retained original authenticated independently of discovery and later
 /// collections. Index once even when several exports share this proof.
 pub(crate) struct OriginalCatalog {
+    collection: String,
     pub(crate) signed: Arc<VerifiedOfficialManifest>,
     entries: HashMap<String, Entry>,
 }
@@ -234,6 +238,7 @@ impl OriginalCatalog {
         );
         Ok(Self {
             signed,
+            collection: catalog.collection,
             entries: catalog
                 .evaluators
                 .into_iter()

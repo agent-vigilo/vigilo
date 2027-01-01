@@ -557,6 +557,11 @@ async fn exercise_collection_recovery(pool: sqlx::PgPool, check: InstallationChe
             .signature,
         proof.signature
     );
+    let mut publisher = publisher;
+    let trusted = rotated.with_rotation(&catalog_trust);
+    publisher.test_proof = Some(std::sync::Arc::new(move |proof, hash, key| {
+        OriginalProof::from_trust(&trusted, proof, hash, key)
+    }));
     let volume = case_dir.join(format!("cases-{}", pins[1]["blake3"].as_str().unwrap()));
     let saved = std::fs::read(&volume).unwrap();
     std::fs::remove_file(&volume).unwrap();

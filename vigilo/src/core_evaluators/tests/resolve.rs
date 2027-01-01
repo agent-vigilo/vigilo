@@ -659,7 +659,7 @@ async fn pinned_install_requires_accepted_policy_without_substitution() -> Resul
 #[cfg(feature = "evaluator-abi-fixtures")]
 pub(in crate::core_evaluators) async fn native_install(
     pool: &sqlx::PgPool,
-    operator: crate::operations::evaluators::EvaluatorClient,
+    context: crate::context::Context,
     wasm: Vec<u8>,
 ) -> Result<()> {
     use crate::operations::evaluators::official::{
@@ -671,6 +671,8 @@ pub(in crate::core_evaluators) async fn native_install(
             Uncertain,
         },
     };
+    let operator =
+        crate::operations::evaluators::EvaluatorClient::operator(context.clone(), "vigilo").await?;
     let root = tempfile::tempdir()?;
     let bundle = root.path().join("bundle");
     let (catalog, package) =
@@ -678,6 +680,7 @@ pub(in crate::core_evaluators) async fn native_install(
     let path = bundle.join("000/package.tar.gz");
     let entry = &catalog.evaluators[0];
     let (record, payload) = suite_payload(&path, entry, &package)?;
+    let envelope = payload.clone();
     let body = canonical(record);
     let (keys, sign) = fixture_for(Purpose::Record);
     let sig = sign(&body);
@@ -725,7 +728,7 @@ pub(in crate::core_evaluators) async fn native_install(
     sqlx::query("DROP TRIGGER deny_commit ON evaluators")
         .execute(pool)
         .await?;
-    let client = Client::offline(fixture._dir.path().to_owned(), snapshot, roots)?;
+    let client = Client::offline(fixture._dir.path().to_owned(), snapshot, roots.clone())?;
     let apply = || operator.install_official(&client, Some(snapshot), selector(), &token);
     let (a, b) = tokio::join!(apply(), apply());
     let statuses = [a?.releases[0].status, b?.releases[0].status];
@@ -738,5 +741,136 @@ pub(in crate::core_evaluators) async fn native_install(
         .fetch_one(pool)
         .await?;
     assert_eq!(count, 0);
+    // A fresh runtime receives only the retained authority and explicit case
+    // files. Neither the scorer nor any directory, proof or tag is available.
+    let cases = tempfile::tempdir()?;
+    use sqlx::ConnectOptions;
+
+    use crate::operations::{
+        self,
+        evaluators::Options,
+    };
+    let host = operations::Client::new(operations::Config::new(
+        pool.connect_options().to_url_lossy().to_string(),
+    ))?;
+    let source = Client::offline(cases.path().to_owned(), snapshot, roots)?;
+    assert!(
+        host.evaluators(
+            "vigilo",
+            Options {
+                official_case_source: Some(source.clone()),
+                official_case_directory: Some(cases.path().to_owned()),
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    let reader = host.evaluators(
+        "vigilo",
+        Options {
+            official_case_source: Some(source),
+            ..Default::default()
+        },
+    )?;
+    let id = crate::operations::evaluators::EvaluatorId::parse("vigilo/sentiment-basic-en:0.2.0")?;
+    let repo = repository(name);
+    let mut index = Files::new();
+    index.insert(
+        format!("{repo}/manifests/{}", &sha(&envelope)[7..]),
+        envelope,
+    );
+    let index_blob = case_group(
+        &mut index,
+        &repo,
+        "index",
+        vec![fs::read(root.path().join("index"))?],
+    );
+    write_mirror(
+        cases.path(),
+        Mirror {
+            files: index,
+            reads: vec![],
+        },
+    )?;
+    let page = || {
+        reader.list_collection_cases(
+            &id,
+            "sample",
+            crate::operations::evaluators::PageLimits::new(1, 4096).unwrap(),
+            None,
+        )
+    };
+    let listing = page().await;
+    let doc = json!({"cases":{"bundled":[{"evaluator":id.to_string(),"collections":["sample"]}]}})
+        .to_string();
+    let prepare = || {
+        crate::operations::datasets::PreparedDataset::prepare_with_sources(
+            doc.as_bytes(),
+            crate::operations::datasets::InputFormat::Json,
+            Default::default(),
+            None,
+            Some(&reader),
+            &token,
+        )
+    };
+    assert!(prepare().await.is_err());
+    fs::remove_file(cases.path().join(index_blob))?;
+    let archive = bundle.join("000/package.tar.gz");
+    let sidecar = crate::evaluator_companions::sidecar(&archive)?;
+    let mut members = vec![fs::read(sidecar.join("inventory.jsonl"))?];
+    for volume in crate::evaluator_companions::volume_members(
+        &sidecar,
+        package.cases.as_ref().unwrap(),
+        Default::default(),
+        Default::default(),
+    )? {
+        members.push(fs::read(sidecar.join(volume.name))?);
+    }
+    let mut objects = Files::new();
+    let volume = case_group(&mut objects, &repo, "objects", members);
+    write_mirror(
+        cases.path(),
+        Mirror {
+            files: objects,
+            reads: vec![],
+        },
+    )?;
+    let prepared = prepare().await;
+    let listing = listing?;
+    assert_eq!(listing.items.len(), 1);
+    assert_eq!(listing.items[0].task_type, "sentiment");
+    assert_eq!(prepared?.identity().case_count, 1);
+    assert!(page().await.is_err());
+    let volume = cases.path().join(volume);
+    let saved = fs::read(&volume)?;
+    fs::write(&volume, vec![0; saved.len()])?;
+    assert!(prepare().await.is_err());
+    fs::write(&volume, saved)?;
+    assert_eq!(prepare().await?.identity().case_count, 1);
     Ok(())
+}
+
+#[cfg(feature = "evaluator-abi-fixtures")]
+fn case_group(files: &mut Files, repo: &str, kind: &str, members: Vec<Vec<u8>>) -> String {
+    let pins = members.iter().map(|m| pin(m)).collect::<Vec<_>>();
+    let page = canonical(
+        json!({"format":"vigilo/evaluator-descriptors/v1","kind":kind,"first":0,"members":pins}),
+    );
+    let layers = members
+        .iter()
+        .map(|m| (m.as_slice(), BINARY))
+        .collect::<Vec<_>>();
+    let group = manifest(&layers);
+    files.insert(
+        format!("{repo}/locators/group-{}", blake3::hash(&page)),
+        sha(&group).into_bytes(),
+    );
+    files.insert(format!("{repo}/manifests/{}", &sha(&group)[7..]), group);
+    files.insert(format!("{repo}/blobs/{}", &sha(&page)[7..]), page);
+    let mut key = String::new();
+    for bytes in members {
+        key = format!("{repo}/blobs/{}", &sha(&bytes)[7..]);
+        files.insert(key.clone(), bytes);
+    }
+    key
 }

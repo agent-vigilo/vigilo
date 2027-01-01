@@ -143,6 +143,68 @@ async fn replay(
         .await
 }
 
+const NAME: &str = "sentiment-basic-en";
+
+fn native_proof() -> SignedOfficialManifest {
+    SignedOfficialManifest {
+        manifest: include_bytes!("../../fixtures/examples/evaluator-distribution/record.json")
+            .to_vec(),
+        signature: include_bytes!("../../fixtures/examples/evaluator-distribution/record.jws")
+            .to_vec(),
+    }
+}
+
+/// Supply the retained proof directly. The gateway counts all authenticated
+/// reads and refuses the scorer and every directory path during this phase.
+async fn selected_cases(
+    reader: Reader,
+    trust: Arc<Trust>,
+    index: bool,
+    expected: blake3::Hash,
+) -> Result<()> {
+    let slot = Arc::new(tokio::sync::Semaphore::new(1))
+        .acquire_owned()
+        .await?;
+    let access = super::CaseAccess {
+        directory: None,
+        reader: Some(reader),
+        limits: CompanionLimits::default(),
+        cancel: CancellationToken::new(),
+        deadline: Instant::now() + Duration::from_secs(20),
+        slot,
+    };
+    tokio::task::spawn_blocking(move || {
+        let proof = native_proof();
+        let body: Value = serde_json::from_slice(&proof.manifest)?;
+        let record = VerifiedRecord::authenticate(&trust, proof)?;
+        let mut cases = super::source::cases::Cases::new(access, record, NAME, index)?;
+        let mut file = if index {
+            cases.fetch(0, None)?
+        } else {
+            let summary = &body["cases"]["summary"];
+            let inventory = cases.fetch(
+                0,
+                Some((
+                    summary["inventory_bytes"]
+                        .as_u64()
+                        .context("inventory size")?,
+                    summary["inventory_blake3"]
+                        .as_str()
+                        .context("inventory digest")?,
+                )),
+            )?;
+            drop(inventory);
+            // The frozen suite's first volume is 177 bytes. Omit the media volume.
+            cases.fetch(1, Some((177, &expected.to_string())))?
+        };
+        let mut hasher = blake3::Hasher::new();
+        std::io::copy(&mut file, &mut hasher)?;
+        ensure!(hasher.finalize() == expected, "selected case bytes differ");
+        Ok(())
+    })
+    .await?
+}
+
 /// Run only with a locally owned fixture. The controller returns the previous
 /// scenario's count of authenticated archive requests.
 pub async fn qualify(
@@ -198,7 +260,6 @@ pub async fn qualify(
         )
         .await?;
 
-    const NAME: &str = "sentiment-basic-en";
     ensure!(
         resolved == pin,
         "floating resolution returned the wrong pin"
@@ -216,12 +277,7 @@ pub async fn qualify(
     }
     let release_keys = authorities.1.clone();
     let members = move |source: &mut Source, _: Snapshot| {
-        let proof = SignedOfficialManifest {
-            manifest: include_bytes!("../../fixtures/examples/evaluator-distribution/record.json")
-                .to_vec(),
-            signature: include_bytes!("../../fixtures/examples/evaluator-distribution/record.jws")
-                .to_vec(),
-        };
+        let proof = native_proof();
         let record: Value = serde_json::from_slice(&proof.manifest)?;
         let verified = VerifiedRecord::authenticate(&release_keys, proof)?;
         let repo = Repository::evaluator(NAME)?;
@@ -251,6 +307,15 @@ pub async fn qualify(
             == expected,
         "selected companions differ"
     );
+
+    for (index, hash, reads) in [(false, expected[0], 5), (true, expected[1], 4)] {
+        scenario("cases")?;
+        selected_cases(pinned.clone(), authorities.1.clone(), index, hash).await?;
+        ensure!(
+            scenario("normal")? == reads,
+            "unexpected lazy companion reads"
+        );
+    }
 
     let range = fs::read(path.join("range"))?;
     replay(&pinned, &authorities, NAME, Some(range.clone())).await?;
