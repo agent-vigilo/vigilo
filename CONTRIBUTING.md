@@ -165,8 +165,10 @@ cargo test --offline -p vigilo --locked --features evaluator-oci-services --test
 ```
 
 It publishes fixtures to a disposable loopback registry, runs garbage
-collection and checks pinned reads against the offline mirror. Separate
-loopback origins exercise token scope, redirects, range validation and
+collection and checks pinned reads against the offline mirror. It advances
+the signed directory between list requests and checks that a continuation
+stays on its original snapshot while a fresh request sees the new head.
+Separate loopback origins exercise token scope, redirects, range validation and
 retry budgets. The tier [measures pinned directory reads](performance/benchmarks/asset-storage/oci-callers.md)
 after checking exact selection and accounting on both backends. The
 fixture checks that Docker removes its container.

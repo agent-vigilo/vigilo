@@ -29,13 +29,22 @@ use super::{
         Operation,
     },
 };
-use crate::core_evaluators::{
-    online::Registry,
-    source::{
-        Budget,
-        Reader,
-        Repository,
-        Source,
+use crate::{
+    contracts::official::{
+        Position,
+        Query,
+        Search,
+        SnapshotPin,
+        paging::PageRequest,
+    },
+    core_evaluators::{
+        online::Registry,
+        source::{
+            Budget,
+            Reader,
+            Repository,
+            Source,
+        },
     },
 };
 
@@ -106,24 +115,48 @@ impl Case {
         }
     }
 
-    fn work(self, source: &mut Source, root: Snapshot, trust: &Trust) -> Result<Outcome> {
+    fn work(
+        self,
+        source: &mut Source,
+        root: Snapshot,
+        trust: &Trust,
+        pin: &str,
+    ) -> Result<Outcome> {
         let mut limits = self.op.limits();
         let mut result = Outcome::default();
         match self.op {
             Operation::Search => {
-                for (i, range) in root.root.pages.iter().enumerate().skip(self.start) {
-                    if limits.pages == 0 {
-                        result.next = Some(i);
-                        break;
-                    }
-                    limits.page(range.count, range.page.bytes)?;
-                    for name in root.page(i, &source.page(&range.page)?)? {
-                        result.scanned += 1;
-                        if name.name.contains("sentiment") {
-                            result.selections.push(name.name);
-                        }
-                    }
+                let query = Query::Search(Search::parse("sentiment")?);
+                let pin = SnapshotPin::parse(pin)?;
+                let mut req = PageRequest::new(query, None, Some(pin), None)?;
+                if self.start != 0 {
+                    let cursor = req.continuation(
+                        pin,
+                        Position::Page {
+                            index: self.start,
+                            offset: 0,
+                        },
+                    )?;
+                    req = PageRequest::new(
+                        Query::Search(Search::parse("sentiment")?),
+                        None,
+                        None,
+                        Some(cursor.as_str()),
+                    )?;
                 }
+                let before = limits.rows;
+                let page = super::browse::names(source, &root, &mut limits, &req)?;
+                result.scanned = before - limits.rows;
+                result.next = match page.next {
+                    Some(Position::Page { index, offset: 0 }) => Some(index),
+                    None => None,
+                    _ => bail!("unexpected sparse continuation"),
+                };
+                result.selections = page
+                    .items
+                    .into_iter()
+                    .map(|item| item.name.as_str().to_owned())
+                    .collect();
             }
             Operation::Bulk => {
                 ensure!(
@@ -240,7 +273,7 @@ impl Run {
         let exchanges = self.exchanges;
         let keys = self.keys.clone();
         self.reader
-            .read(
+            .read_with_pin(
                 keys.clone(),
                 Budget {
                     reads: cap.reads,
@@ -248,8 +281,8 @@ impl Run {
                     deadline: Instant::now() + Duration::from_secs(cap.seconds),
                 },
                 &CancellationToken::new(),
-                move |s, root| {
-                    let outcome = case.work(s, root, &keys)?;
+                move |s, root, pin| {
+                    let outcome = case.work(s, root, &keys, pin)?;
                     let (reads, bytes, left) = s.remaining();
                     Ok(Sample {
                         outcome,
@@ -260,6 +293,7 @@ impl Run {
                 },
             )
             .await
+            .map(|(_, sample)| sample)
     }
 }
 

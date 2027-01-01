@@ -107,6 +107,7 @@ enum Backend {
     Remote(Session),
 }
 
+#[derive(Clone)]
 pub(super) struct Reader {
     location: Location,
     slots: Arc<Semaphore>,
@@ -146,6 +147,29 @@ impl Reader {
         })
     }
 
+    /// Bind a continuation before any I/O. Clones share the admission pool
+    /// and client. Neither a configured pin nor a tighter cap can be overridden.
+    pub(super) fn scoped(&self, requested: Option<SnapshotPin>, exchanges: u64) -> Result<Self> {
+        let mut scoped = self.clone();
+        let bound = match &mut scoped.location {
+            Location::Local(_, pin) => Some(pin),
+            Location::Remote(registry, pin) => {
+                registry.cap_exchanges(exchanges);
+                if pin.is_none() {
+                    *pin = requested.map(|p| p.encode());
+                }
+                pin.as_mut()
+            }
+        };
+        if let (Some(pin), Some(requested)) = (bound, requested) {
+            ensure!(
+                SnapshotPin::parse(pin)? == requested,
+                "official snapshot conflicts with source"
+            );
+        }
+        Ok(scoped)
+    }
+
     /// The callback sees an authenticated snapshot and may request only
     /// bounded objects. Neither the source nor a staged reader can escape.
     pub async fn read<T: Send + 'static>(
@@ -155,19 +179,19 @@ impl Reader {
         cancel: &CancellationToken,
         work: impl FnOnce(&mut Source, Snapshot) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.read_with_pin(trust, budget, cancel, work)
+        self.read_with_pin(trust, budget, cancel, move |s, root, _| work(s, root))
             .await
             .map(|(_, value)| value)
     }
 
-    /// Return the pin of the exact manifest observed during resolution, even
-    /// if the current tag changes before the caller continues its selection.
-    pub async fn read_with_pin<T: Send + 'static>(
+    /// Make the resolved pin available inside the admitted operation so
+    /// cursors and failure context refer to exactly the authenticated root.
+    pub(super) async fn read_with_pin<T: Send + 'static>(
         &self,
         trust: Arc<Trust>,
         budget: Budget,
         cancel: &CancellationToken,
-        work: impl FnOnce(&mut Source, Snapshot) -> Result<T> + Send + 'static,
+        work: impl FnOnce(&mut Source, Snapshot, &str) -> Result<T> + Send + 'static,
     ) -> Result<(String, T)> {
         let token = cancel.child_token();
         let _guard = token.clone().drop_guard();
@@ -195,7 +219,7 @@ impl Reader {
                     Some(pin) => (source.snapshot(&pin, &trust)?, pin),
                     None => source.discover("current", &trust)?,
                 };
-                let result = work(&mut source, snapshot)?;
+                let result = work(&mut source, snapshot, &selected)?;
                 source.check()?;
                 Ok((selected, result))
             })

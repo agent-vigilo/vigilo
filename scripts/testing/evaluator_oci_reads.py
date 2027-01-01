@@ -97,7 +97,13 @@ def mirror(root):
             target.write_bytes(data)
     archive = base64.b64decode(vectors["files"]["package.tar.gz"])
     (root / "range").write_bytes(archive[5:37])
-    return files, candidate.address(archive)["digest"]
+    # Insert a name before the original first row. Live offset pagination
+    # would now repeat that row instead of returning the original second.
+    names = json.loads(body)["names"]
+    successor = candidate.wire(dict(json.loads(body), generation=5, previous=candidate.pin(body)["blake3"],
+                                    names=[dict(names[0], name="added")] + names))
+    signature = candidate.sign(successor, "directory", secret)
+    return files, candidate.address(archive)["digest"], (successor, signature)
 
 
 def upload(port, base, data):
@@ -136,7 +142,17 @@ def seed(container, port, files):
             require(status == 200 and actual == data, "retained content missing after GC")
 
 
-def services(port, target):
+def advance(port, successor):
+    base = "/v2/agent-vigilo/directory/"
+    for layer in successor:
+        upload(port, base + "blobs/", layer)
+    data = candidate.envelope(*successor)
+    code, headers, _ = request(port, "PUT", base + "manifests/current", data, {"Content-Type": MANIFEST})
+    require(code == 201 and headers["Docker-Content-Digest"] == candidate.address(data)["digest"],
+            "directory promotion failed")
+
+
+def services(port, target, successor):
     tokens = {}
     state = {"mode": "normal", "hits": 0, "leak": False}
 
@@ -229,13 +245,17 @@ def services(port, target):
         for line in sys.stdin:
             require(not state["leak"], "credential scope violation")
             hits = state["hits"]
-            state.update(mode=line.strip(), hits=0)
+            mode = line.strip()
+            if mode == "advance":
+                advance(port, successor)
+                mode = "normal"
+            state.update(mode=mode, hits=0)
             print(hits, flush=True)
         require(not state["leak"], "credential scope violation")
 
 
 if __name__ == "__main__":
-    objects, archive = mirror(Path(sys.argv[1]))
+    objects, archive, successor = mirror(Path(sys.argv[1]))
     with registry() as (container, port):
         seed(container, port, objects)
-        services(port, archive)
+        services(port, archive, successor)

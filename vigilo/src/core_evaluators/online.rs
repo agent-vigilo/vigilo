@@ -57,6 +57,10 @@ struct Policy {
     service: String,
     redirects: Vec<url::Origin>,
 }
+#[cfg(test)]
+pub(super) static CLIENT_BUILDS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 #[derive(Clone)]
 pub(super) struct Registry {
     policy: Arc<Policy>,
@@ -95,6 +99,8 @@ impl Registry {
 
     fn build(policy: Policy, builder: reqwest::ClientBuilder, exchanges: u64) -> Result<Self> {
         ensure!(exchanges > 0, "empty OCI exchange budget");
+        #[cfg(test)]
+        CLIENT_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let client = builder
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -112,6 +118,10 @@ impl Registry {
             client,
             exchanges,
         })
+    }
+
+    pub fn cap_exchanges(&mut self, max: u64) {
+        self.exchanges = self.exchanges.min(max);
     }
 
     pub fn session(self) -> Session {

@@ -185,6 +185,14 @@ pub(crate) struct Page<T> {
     pub next: Option<Cursor>,
 }
 
+/// Each query produces a homogeneous page under the same snapshot.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum BrowsePage {
+    Names(Page<Summary>),
+    Versions(Page<Version>),
+}
+
 #[derive(Serialize)]
 pub(crate) struct Summary {
     pub name: Name,

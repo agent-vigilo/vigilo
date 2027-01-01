@@ -1,5 +1,7 @@
 //! Exercise the filesystem source with the same logical objects as the
 //! in-memory mirror. Only pinned, explicitly selected bytes are available.
+#[path = "browse.rs"]
+mod browse;
 use std::{
     path::{
         Path,

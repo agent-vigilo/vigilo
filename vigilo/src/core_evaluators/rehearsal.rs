@@ -38,7 +38,14 @@ use super::{
         Source,
     },
 };
-use crate::evaluator_companions::CompanionLimits;
+use crate::{
+    contracts::official::{
+        BrowsePage,
+        Query,
+        paging::PageRequest,
+    },
+    evaluator_companions::CompanionLimits,
+};
 
 fn budget(reads: u64) -> Budget {
     Budget {
@@ -156,7 +163,7 @@ pub async fn qualify(
             keys.clone(),
             budget(12),
             &CancellationToken::new(),
-            move |source, head| {
+            move |source, head, _| {
                 let mut chain = vec![head];
                 for _ in 0..3 {
                     chain.push(source.predecessor(chain.last().unwrap(), &trusted)?);
@@ -298,6 +305,58 @@ pub async fn qualify(
         );
     }
     scenario("normal")?;
+    let first = current
+        .browse(
+            keys.clone(),
+            PageRequest::new(Query::List, Some(1), None, None)?,
+            &cancel,
+        )
+        .await?;
+    let BrowsePage::Names(start) = first.result else {
+        anyhow::bail!("expected names")
+    };
+    ensure!(
+        first.generation == 4
+            && first.snapshot.encode() == pin
+            && start.items.len() == 1
+            && start.items[0].name.as_str() == "sample"
+    );
+    let cursor = start.next.context("missing first continuation")?;
+    scenario("advance")?;
+    let changed = current
+        .browse(
+            keys.clone(),
+            PageRequest::new(Query::List, None, None, None)?,
+            &cancel,
+        )
+        .await?;
+    let BrowsePage::Names(new) = changed.result else {
+        anyhow::bail!("expected names")
+    };
+    ensure!(
+        changed.generation == 5
+            && changed.snapshot != first.snapshot
+            && new.items.len() == 3
+            && new.items[0].name.as_str() == "added"
+    );
+    let resumed = current
+        .browse(
+            keys.clone(),
+            PageRequest::new(Query::List, None, None, Some(cursor.as_str()))?,
+            &cancel,
+        )
+        .await?;
+    let BrowsePage::Names(end) = resumed.result else {
+        anyhow::bail!("expected names")
+    };
+    ensure!(
+        resumed.generation == first.generation
+            && resumed.snapshot == first.snapshot
+            && end.items.len() == 1
+            && end.items[0].name.as_str() == NAME
+            && end.next.is_none(),
+        "continuation followed a moved head"
+    );
     super::directory::callers::measure(path, ports, keys).await?;
     Ok(())
 }
