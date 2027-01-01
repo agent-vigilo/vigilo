@@ -1,4 +1,7 @@
 flowchart TD
+    CLI[CLI install without dry run] --> DB[Load deployment and operator context]
+    DB --> A
+    Host[Embedding operator] --> A
     A[Operator selects a snapshot] --> B{Online source?}
     B -->|Yes| C[Verify and accept current independently]
     B -->|No| D[Read accepted policy from the mirror if different]

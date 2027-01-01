@@ -522,6 +522,50 @@ Use the run cancellation operation explicitly for affected runs that were
 already accepted. Embedding hosts expose the same workflow through
 `PublisherTrust::contain_compromise`.
 
+## Discover and install official releases
+
+Use a build provisioned with separate directory and publisher public key
+sets. Obtain both from the build owner independently of the mirror.
+Discovery, release inspection and dry runs work without deployment
+configuration. Only installation needs the registry operator's configuration.
+
+```bash
+vigilo evaluator official list --limit 20
+vigilo evaluator official search sentiment
+vigilo evaluator official version list --name sentiment-basic-en
+vigilo evaluator official vigilo/sentiment-basic-en:0.2.0 show
+vigilo evaluator official vigilo/sentiment-basic-en:0.2.0 install --dry-run
+vigilo evaluator official install --latest-compatible sentiment-basic-en --dry-run
+vigilo evaluator official install --all --dry-run
+```
+
+Read `data.snapshot` from the JSON response. Continue a page with
+`--cursor` and the returned `data.result.next` value. Keep the query
+unchanged. Pages default to 50 names or versions and accept 1 through 200.
+Use `-f toon` for TOON output.
+
+To work offline, pass both `--from-dir` and `--snapshot` to any official
+command. Supply a named mirror directory and the corresponding opaque pin.
+A missing or altered object stops the operation. No network fallback occurs.
+
+```bash
+vigilo evaluator official install --all --dry-run --from-dir "$MIRROR" --snapshot "$PIN"
+vigilo --config System.toml evaluator official install --all --from-dir "$MIRROR" --snapshot "$PIN"
+```
+
+A dry run checks signed metadata, compatibility and available sizes against
+the package limits. Historical catalogs omit the Wasm length. Full package
+validation takes place during installation. Remove `--dry-run` to install.
+Installation leaves case downloads to explicit case selection.
+
+Save the snapshot before starting a write. On failure, inspect
+`data.releases` and retry the same selection with `--snapshot` and the
+original pin. Confirmed releases remain installed. A retry reconciles
+uncertain commits. Exit codes are 0 for success, 1 for an operational
+failure and 2 for invalid arguments. See the
+[installation flow](/docs/architecture/flows/evaluators#official-installation)
+for eligibility, size limits and checkpoint policy.
+
 ## Core Evaluators
 
 `vigilo setup` installs the latest compatible official core collection from

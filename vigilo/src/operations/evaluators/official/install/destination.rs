@@ -45,10 +45,7 @@ impl EvaluatorClient {
         let mut requests = Vec::new();
         for (ord, (item, _)) in batch.iter().enumerate() {
             let v = &item.release.version;
-            ensure!(
-                v.archive_bytes <= limits.archive_bytes,
-                "official archive exceeds configured limit"
-            );
+            super::super::check_sizes(&item.release, limits)?;
             requests.push(serde_json::json!({
                 "ord": ord, "ns": "vigilo", "n": v.reference.name(), "v": v.reference.version(),
                 "pin": v.advertised_publication_id, "signer": item.release.signer_id,

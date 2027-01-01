@@ -53,7 +53,12 @@ pub enum InstallStatus {
 #[derive(Debug, Serialize)]
 pub struct InstallOutcome {
     pub reference: Exact,
+    /// Advertised until verified by installation or confirmed reuse.
     pub publication_id: PublicationId,
+    pub archive_bytes: u64,
+    pub archive_blake3: String,
+    pub artifact_bytes: Option<u64>,
+    pub artifact_blake3: String,
     pub warning: Option<Warning>,
     pub status: InstallStatus,
 }
@@ -168,6 +173,10 @@ impl EvaluatorClient {
             progress.releases.push(InstallOutcome {
                 reference: v.reference.clone(),
                 publication_id: v.advertised_publication_id,
+                archive_bytes: v.archive_bytes,
+                archive_blake3: v.archive_blake3.clone(),
+                artifact_bytes: item.release.artifact_bytes,
+                artifact_blake3: item.release.artifact_blake3.clone(),
                 warning: item.warning.take(),
                 status: InstallStatus::Pending,
             });

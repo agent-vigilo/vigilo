@@ -509,6 +509,15 @@ pub(in crate::core_evaluators) async fn catalog_install(
     };
     assert_eq!(progress.snapshot, snapshot);
     assert_eq!(progress.generation, Some(1));
+    for (outcome, planned) in progress.releases.iter().zip(selected.result.releases()) {
+        assert_eq!(outcome.archive_bytes, planned.release.version.archive_bytes);
+        assert_eq!(
+            outcome.archive_blake3,
+            planned.release.version.archive_blake3
+        );
+        assert_eq!(outcome.artifact_blake3, planned.release.artifact_blake3);
+        assert_eq!(outcome.artifact_bytes, None);
+    }
     assert_eq!(progress.releases[0].reference.as_str(), reference);
     assert_eq!(progress.releases[0].publication_id, ids[0]);
     assert_eq!(progress.releases[0].status, Installed);
@@ -675,6 +684,7 @@ pub(in crate::core_evaluators) async fn native_install(
         crate::operations::evaluators::EvaluatorClient::operator(context.clone(), "vigilo").await?;
     let root = tempfile::tempdir()?;
     let bundle = root.path().join("bundle");
+    let wasm_bytes = wasm.len() as u64;
     let (catalog, package) =
         crate::core_evaluators::tests::official_suite(root.path(), &bundle, wasm)?;
     let path = bundle.join("000/package.tar.gz");
@@ -723,6 +733,10 @@ pub(in crate::core_evaluators) async fn native_install(
     assert_eq!(
         failure.progress.releases[0].publication_id,
         package.publication_id
+    );
+    assert_eq!(
+        failure.progress.releases[0].artifact_bytes,
+        Some(wasm_bytes)
     );
     let snapshot = failure.progress.snapshot.unwrap();
     sqlx::query("DROP TRIGGER deny_commit ON evaluators")

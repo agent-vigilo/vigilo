@@ -119,8 +119,8 @@ impl VerifiedRecord {
             .position(index, ordinal)
     }
 
-    pub(super) fn artifact_blake3(&self) -> &str {
-        &self.record.artifact.blake3
+    pub(super) fn artifact(&self) -> &Pin {
+        &self.record.artifact
     }
 
     #[cfg(feature = "release-verifier")]
@@ -208,10 +208,10 @@ impl VerifiedRecord {
         id: PublicationId,
         archive: &Pin,
         wit: &Wit,
-    ) -> Result<(blake3::Hash, String)> {
+    ) -> Result<(blake3::Hash, Pin)> {
         let (record, _) = Self::inspect(trust, proof)?;
         record.matches(reference, id, archive, wit)?;
-        Ok((record.signer(), record.record.artifact.blake3.clone()))
+        Ok((record.signer(), record.artifact().clone()))
     }
 
     pub(super) fn matches(

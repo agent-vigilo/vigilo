@@ -36,7 +36,7 @@ use super::{
     Presentation,
     commands::{
         Command,
-        evaluators::Local,
+        evaluators::Routed,
     },
     system_config::SystemConfig,
 };
@@ -121,61 +121,83 @@ fn read_system_config(args: &[OsString]) -> anyhow::Result<Option<SystemConfig>>
 
 /// Let clap consume global option values before identifying the operation.
 /// A word like "dev" in an option value or resource operand never selects a route.
-fn parse_local(args: &[OsString]) -> Option<clap::error::Result<(Presentation, Local)>> {
-    let is_local = |word: &OsString| word.to_str().is_some_and(Local::has_subcommand);
+fn parse_standalone(args: &[OsString]) -> Option<clap::error::Result<(Presentation, Routed)>> {
+    let is_local = |word: &OsString| word.to_str().is_some_and(Routed::has_subcommand);
     if !args.iter().skip(2).any(is_local) {
         return None;
     }
 
     let root = || Presentation::augment_args(clap::Command::new("vigilo"));
     let evaluator = || {
-        Local::augment_subcommands(clap::Command::new("evaluator"))
+        Routed::augment_subcommands(clap::Command::new("evaluator"))
             .mut_subcommands(|cmd| cmd.mut_args(|arg| arg.env(None::<&str>)))
     };
+    // Treat generated help as a path only on this probe. Stop at the
+    // operation so invalid leaf arguments still get isolated diagnostics.
+    // The real parser below owns every flag and all rendered help.
     let selects_local = |command: clap::Command| {
-        // Stop at the operation so invalid leaf arguments still get local diagnostics.
+        let path = |name| clap::Command::new(name).allow_external_subcommands(true);
         let prefix = command
-            .clone()
-            .subcommand(clap::Command::new("evaluator").allow_external_subcommands(true))
-            .try_get_matches_from(args);
-        if let Ok(parsed) = prefix
-            && parsed
-                .subcommand_matches("evaluator")
-                .and_then(clap::ArgMatches::subcommand_name)
-                .is_some_and(Local::has_subcommand)
-        {
-            return true;
-        }
-        // Let Clap resolve generated help ending at a local operation. Disable
-        // help flags only on this probe so ancestor flags stay with the full CLI.
-        args.last().is_some_and(is_local)
-            && matches!(
-                command.disable_help_flag(true).subcommand(evaluator()).try_get_matches_from(args),
-                Err(e) if e.kind() == ErrorKind::DisplayHelp
+            .disable_help_subcommand(true)
+            .subcommand(
+                path("evaluator")
+                    .disable_help_subcommand(true)
+                    .subcommand(path("help")),
             )
+            .subcommand(clap::Command::new("help").subcommand(path("evaluator")))
+            .try_get_matches_from(args);
+        let Ok(parsed) = prefix else {
+            return false;
+        };
+        let operation = match parsed.subcommand() {
+            Some(("help", help)) => help.subcommand_matches("evaluator"),
+            Some(("evaluator", group)) => Some(group.subcommand_matches("help").unwrap_or(group)),
+            _ => None,
+        };
+        operation
+            .and_then(clap::ArgMatches::subcommand_name)
+            .is_some_and(Routed::has_subcommand)
     };
-    if !selects_local(root()) {
-        // Recognize forbidden deployment prefixes only to reject them locally.
-        let app = App::command();
-        let globals = app.get_arguments().cloned().map(|a| a.env(None::<&str>));
-        if !selects_local(clap::Command::new("vigilo").args(globals)) {
-            return None;
-        }
-    }
-
     let parser = root().subcommand(evaluator());
-    Some(parser.try_get_matches_from(args).and_then(|parsed| {
+    let parsed = parser.try_get_matches_from(args).and_then(|parsed| {
         let group = parsed
             .subcommand_matches("evaluator")
             .ok_or_else(|| clap::Error::new(ErrorKind::MissingSubcommand))?;
-        let command = Local::from_arg_matches(group)?;
+        let command = Routed::from_arg_matches(group)?;
         Ok((Presentation::from_arg_matches(&parsed)?, command))
-    }))
+    });
+    if matches!(&parsed, Ok((_, cmd)) if cmd.writes()) {
+        return None;
+    }
+    if parsed.is_err() {
+        // Deployment options can precede or follow a real install. Probe with
+        // environment defaults disabled and never load a file for a read.
+        let app = App::command();
+        let globals = || app.get_arguments().cloned().map(|a| a.env(None::<&str>));
+        let probe = || clap::Command::new("vigilo").args(globals());
+        if !selects_local(root()) && !selects_local(probe()) {
+            return None;
+        }
+        // A trailing help flag stops Clap before it returns a typed install.
+        // Drop it only for classification and let the full parser render it.
+        let route = match args.split_last() {
+            Some((flag, prefix)) if flag == "-h" || flag == "--help" => prefix,
+            _ => args,
+        };
+        if let Ok(matches) = probe().subcommand(evaluator()).try_get_matches_from(route)
+            && let Some(group) = matches.subcommand_matches("evaluator")
+            && let Ok(cmd) = Routed::from_arg_matches(group)
+            && cmd.writes()
+        {
+            return None;
+        }
+    }
+    Some(parsed)
 }
 
 pub(super) async fn run() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
-    if let Some(local) = parse_local(&args) {
+    if let Some(local) = parse_standalone(&args) {
         let (presentation, command) = match local {
             Ok(parsed) => parsed,
             Err(e) => return report_parse_error(e),
@@ -184,6 +206,10 @@ pub(super) async fn run() -> ExitCode {
         // magnitude. Local verbosity applies only to Vigilo diagnostics.
         let level = log_level(presentation.quiet, presentation.verbose);
         install_logger(EnvFilter::new(format!("error,vigilo={level}")));
+        if let Err(error) = command.validate() {
+            error!("invalid command: {error}");
+            return ExitCode::from(2);
+        }
         return report_execution(command.run(presentation.output_format).await);
     }
     let config = match read_system_config(&args) {

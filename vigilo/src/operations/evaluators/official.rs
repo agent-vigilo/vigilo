@@ -55,6 +55,23 @@ use crate::{
     tls::ClientPolicy,
 };
 
+/// Check authenticated sizes before any payload transfer. Older catalogs
+/// omit the component length, so receipt validation remains mandatory.
+pub(crate) fn check_sizes(
+    release: &Detail,
+    limits: crate::evaluator_package::PackageLimits,
+) -> Result<()> {
+    anyhow::ensure!(
+        release.version.archive_bytes <= limits.archive_bytes
+            && release
+                .artifact_bytes
+                .is_none_or(|n| n <= limits.wasm_bytes),
+        "{} exceeds package limits",
+        release.version.reference.as_str()
+    );
+    Ok(())
+}
+
 /// Host-provisioned ML-DSA-87 public keys. Never take these from the source.
 #[derive(Clone)]
 pub struct Authorities {
@@ -63,6 +80,18 @@ pub struct Authorities {
 }
 
 impl Authorities {
+    /// Both roles must be explicitly provisioned by the build owner.
+    pub(crate) fn bundled() -> Result<Self> {
+        use anyhow::Context;
+        let directory = include_bytes!(concat!(env!("OUT_DIR"), "/vigilo-directory-signer.pem"));
+        Ok(Self {
+            directory: Arc::new(
+                Trust::from_pem(directory).context("official directory trust unavailable")?,
+            ),
+            publishers: Arc::new(Trust::bundled().context("official publisher trust unavailable")?),
+        })
+    }
+
     #[cfg(all(test, feature = "evaluator-abi-fixtures"))]
     pub(crate) fn fixture(directory: Arc<Trust>, publishers: Arc<Trust>) -> Self {
         Self {

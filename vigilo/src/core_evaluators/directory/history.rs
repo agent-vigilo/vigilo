@@ -193,16 +193,19 @@ impl Release {
     /// retain the directory's advertised ID until archive verification.
     pub fn detail(&self) -> Result<official::Detail> {
         let version = self.row.project(self.name.name.as_str())?;
-        let artifact_blake3 = match &self.original {
-            Original::Record(r) => r.artifact_blake3(),
-            Original::Catalog(c) => {
+        let (artifact_blake3, artifact_bytes) = match &self.original {
+            Original::Record(r) => (&r.artifact().blake3, Some(r.artifact().bytes)),
+            Original::Catalog(c) => (
                 &c.entries
                     .get(version.reference.as_str())
                     .context("missing original release")?
-                    .artifact_blake3
-            }
+                    .artifact_blake3,
+                None,
+            ),
         };
-        Ok(self.row.detail(version, artifact_blake3.to_owned()))
+        Ok(self
+            .row
+            .detail(version, artifact_blake3.to_owned(), artifact_bytes))
     }
 
     /// A seeded historical archive retains its original case pins in the
@@ -319,13 +322,19 @@ impl Row {
         Ok(&entry.artifact_blake3)
     }
 
-    fn detail(&self, version: official::Version, artifact_blake3: String) -> official::Detail {
+    fn detail(
+        &self,
+        version: official::Version,
+        artifact_blake3: String,
+        artifact_bytes: Option<u64>,
+    ) -> official::Detail {
         official::Detail {
             version,
             authority: self.authority,
             signer_id: self.proof.signer_id.clone(),
             proof_manifest_digest: self.proof.manifest.digest.clone(),
             artifact_blake3,
+            artifact_bytes,
         }
     }
 
@@ -424,7 +433,7 @@ impl<'a> Evidence<'a> {
                 signer.to_string() == row.proof.signer_id,
                 "original signer differs"
             );
-            return Ok(row.detail(version, artifact));
+            return Ok(row.detail(version, artifact.blake3, Some(artifact.bytes)));
         }
         let release = self.authenticate(name, row, manifest, proof)?;
         let detail = release.detail()?;

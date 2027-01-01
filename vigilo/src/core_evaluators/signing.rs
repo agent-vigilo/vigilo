@@ -69,7 +69,7 @@ impl Trust {
         Self(self.0.iter().chain(&other.0).cloned().collect())
     }
 
-    pub(super) fn bundled() -> anyhow::Result<Self> {
+    pub(crate) fn bundled() -> anyhow::Result<Self> {
         Self::from_pem(PUBLIC_KEYS)
     }
 
@@ -83,7 +83,7 @@ impl Trust {
             .map_err(|error| anyhow::anyhow!("invalid official evaluator signer PEM: {error}"))?;
         ensure!(
             (1..=8).contains(&keys.len()),
-            "expected 1..=8 official evaluator signer public keys; use --skip-evaluators for database-only setup"
+            "expected 1..=8 official evaluator signer public keys"
         );
         for key in &keys {
             let parsed = aws_lc_rs::signature::ParsedPublicKey::new(&ML_DSA_87, key.as_ref())

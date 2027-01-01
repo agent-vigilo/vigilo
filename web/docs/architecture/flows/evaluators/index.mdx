@@ -37,6 +37,12 @@ The diagrams follow each command from the CLI to the services it calls and show 
 
 ## Read-only official discovery
 
+The [official CLI commands](/docs/guides/publishing#discover-and-install-official-releases)
+route list, search, version history, show and dry runs before deployment
+configuration. The CLI loads separate embedded trust sets for directory
+and publisher signatures. Missing trust stops discovery. Only an explicit
+installation without `--dry-run` enters the operator path.
+
 Embedding hosts use `vigilo::operations::evaluators::official::Client` without
 a deployment or installed registry. Supply trusted directory and publisher
 keys independently through `Authorities::from_pem`. The offline constructor
@@ -98,7 +104,10 @@ checks the entire selection before fetching any scorer. Each missing release
 requires its payload manifest and archive. Installation keeps original signed
 evidence and fetches no companion objects. It never reactivates a release.
 
-The operation reports the authenticated snapshot and per-release outcomes.
+The operation reports the authenticated snapshot, archive and component
+digests, signed sizes when available, warnings and per-release outcomes.
+Publication IDs in pending or failed outcomes describe the selected metadata.
+Only confirmed installation or reuse establishes the registry binding.
 Installed releases remain committed on interruption. Failed and pending
 releases can be retried. An uncertain result means the caller could not
 confirm the commit. Retry the same selector and pin to check existing

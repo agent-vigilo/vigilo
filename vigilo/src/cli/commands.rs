@@ -439,12 +439,22 @@ mod tests {
                 "collection",
                 "search",
                 "test",
+                "official",
                 "dev",
                 "verify-transfer",
                 "restore",
                 "visibility-history",
                 "set-state"
             ]
+        );
+        let official = evaluator.find_subcommand("official").unwrap();
+        assert_eq!(
+            visible_subcommands(official),
+            ["list", "search", "version", "show", "install"]
+        );
+        assert_eq!(
+            visible_subcommands(official.find_subcommand("version").unwrap()),
+            ["list"]
         );
         assert_eq!(visible_subcommands(cleanup), ["once", "start"]);
         assert_eq!(

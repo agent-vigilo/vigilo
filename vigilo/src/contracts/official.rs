@@ -275,6 +275,8 @@ pub struct Detail {
     pub signer_id: String,
     pub proof_manifest_digest: String,
     pub artifact_blake3: String,
+    /// Only native records attest to the component length.
+    pub artifact_bytes: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]

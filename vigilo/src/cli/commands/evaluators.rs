@@ -44,6 +44,7 @@ mod cleanup;
 mod collection;
 mod dev;
 mod export;
+mod official;
 mod publish;
 mod publisher_keys;
 mod search;
@@ -52,22 +53,35 @@ mod show;
 mod test;
 mod transfer;
 
-/// Shared by the evaluator menu and the isolated parser. These operations
-/// take only presentation settings and never construct a deployment context.
+/// Shared by the full and isolated parsers. Only actual installation
+/// continues to the deployment parser.
 #[derive(Debug, Subcommand)]
-pub(crate) enum Local {
+pub(crate) enum Routed {
+    /// Discover and install signed official evaluator releases
+    Official(official::Command),
     /// Inspect and test an evaluator from local source without a deployment
     Dev(dev::Command),
     /// Verify a complete evaluator transfer offline without installing it
     VerifyTransfer(transfer::Verify),
 }
 
-impl Local {
+impl Routed {
+    pub(in crate::cli) fn writes(&self) -> bool {
+        matches!(self, Self::Official(cmd) if cmd.writes())
+    }
+    pub(in crate::cli) fn validate(&self) -> anyhow::Result<()> {
+        if let Self::Official(cmd) = self {
+            cmd.validate()?;
+        }
+        Ok(())
+    }
+
     pub(in crate::cli) async fn run(
         self,
         format: crate::context::output::OutputFormat,
     ) -> anyhow::Result<()> {
         match self {
+            Self::Official(command) => command.read(format).await,
             Self::Dev(command) => command.run(format).await,
             Self::VerifyTransfer(command) => command.run(format).await,
         }
@@ -248,7 +262,7 @@ pub(crate) enum SubCommand {
         input_file: Option<PathBuf>,
     },
     #[command(flatten)]
-    Local(Local),
+    Routed(Routed),
     /// Restore a hidden evaluator version without changing its publication
     #[command(
         override_usage = "vigilo evaluator <NAMESPACE/NAME:VERSION> restore [OPTIONS] --reason <REASON>"
@@ -293,7 +307,8 @@ impl Executable for Command {
         };
         let selected = || release.ok_or_else(|| anyhow::anyhow!("missing evaluator ID"));
         match self.command {
-            SubCommand::Local(_) => {
+            SubCommand::Routed(Routed::Official(cmd)) => cmd.install(context).await,
+            SubCommand::Routed(_) => {
                 anyhow::bail!("local evaluator cannot use a deployment context")
             }
             SubCommand::Export(args) => args.exec(context).await,
@@ -524,8 +539,9 @@ impl Command {
                 );
                 Ok(())
             }
+            SubCommand::Routed(cmd) if cmd.writes() => cmd.validate(),
             // The standalone route has already handled every legal local invocation.
-            SubCommand::Local(_) => {
+            SubCommand::Routed(_) => {
                 anyhow::bail!("deployment options are invalid for standalone evaluator commands")
             }
             SubCommand::Collection(cmd) => cmd.validate(),

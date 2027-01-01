@@ -46,10 +46,15 @@ impl Fixture {
     // Each whitespace-delimited token represents one argv entry. Expand only
     // complete placeholders so command words inside option values stay intact.
     async fn run(&self, line: &str) -> Output {
+        self.run_with_env(line, &[]).await
+    }
+
+    async fn run_with_env(&self, line: &str, env: &[(&str, &str)]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_vigilo"));
         command
             .current_dir(self.0.path())
             .env_clear()
+            .envs(env.iter().copied())
             .env("NO_COLOR", "1")
             .env("TOKIO_WORKER_THREADS", "1")
             .kill_on_drop(true)
@@ -924,5 +929,118 @@ async fn transfer_verification_and_import_use_canonical_help() {
         ),
     ] {
         assert_eq!(fixture.run(&line).await.status.code(), Some(2), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn official_install_routes_only_writes_to_the_operator() {
+    check(
+        Expected::Database,
+        &[
+            "evaluator official E install",
+            "evaluator official install --latest-compatible image-exact",
+            "--config System.toml evaluator official install --all",
+        ],
+    )
+    .await;
+    check(
+        Expected::UsageError,
+        &[
+            "evaluator official show",
+            "evaluator official E list",
+            "evaluator official list --cursor invalid",
+            "evaluator official list --snapshot invalid",
+            "evaluator official search BLANK",
+            "evaluator official other/image-exact:0.1.0 show",
+            "evaluator official install --all --evaluator-package-max-files 0",
+            "--config missing evaluator official list",
+            "evaluator official install --all --dry-run --config missing",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn official_offline_reads_ignore_deployment_environment() {
+    let fixture = Fixture::new();
+    let pin = format!("v1.{}", "A".repeat(86));
+    for path in [
+        "list",
+        "search image",
+        "version list --name image-exact",
+        "E show",
+        "E install --dry-run",
+        "install --all --dry-run",
+        "install --latest-compatible image-exact --dry-run",
+    ] {
+        let line = format!("evaluator official {path} --from-dir . --snapshot {pin}");
+        let result = fixture
+            .run_with_env(
+                &line,
+                &[
+                    ("VIGILO_SYSTEM_CONFIG", "missing"),
+                    ("DATABASE_MAX_CONNECTIONS", "invalid"),
+                ],
+            )
+            .await;
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{line}: {error}");
+        assert!(
+            error.contains("directory trust") || error.contains("mirror"),
+            "{line}: {error}"
+        );
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn official_read_help_has_one_standalone_definition() {
+    let fixture = Fixture::new();
+    for path in ["list", "search", "version list", "show"] {
+        let canonical = fixture
+            .run(&format!("evaluator official {path} --help"))
+            .await;
+        assert!(canonical.status.success());
+        for form in [
+            format!("help evaluator official {path}"),
+            format!("evaluator help official {path}"),
+            format!("evaluator official help {path}"),
+        ] {
+            let help = fixture.run(&form).await;
+            assert!(help.status.success(), "{form}");
+            assert_eq!(
+                String::from_utf8_lossy(&help.stdout),
+                String::from_utf8_lossy(&canonical.stdout),
+                "{form}"
+            );
+        }
+        let short = fixture.run(&format!("evaluator official {path} -h")).await;
+        assert!(short.status.success());
+        let help = String::from_utf8(short.stdout).unwrap();
+        assert!(help.contains("--snapshot") && !help.contains("--config"));
+    }
+}
+
+#[tokio::test]
+async fn official_route_distinguishes_deployment_values_and_install_help() {
+    let fixture = Fixture::new();
+    for line in [
+        "--config official help evaluator",
+        "--database-url official evaluator help",
+    ] {
+        let output = fixture.run(line).await;
+        assert!(output.status.success(), "{line}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Manage system evaluators"));
+    }
+    for line in [
+        "--config missing evaluator official install --help",
+        "--config missing evaluator official E install -h",
+    ] {
+        let output = fixture.run(line).await;
+        assert!(output.status.success(), "{line}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("vigilo evaluator official <ID> install")
+        );
     }
 }

@@ -146,6 +146,38 @@ fn snapshot_selectors_and_original_proofs_bind_both_digests() -> Result<()> {
                 official::Authority::Record
             }
         );
+        assert_eq!(
+            detail.artifact_bytes,
+            if i == 0 {
+                None
+            } else {
+                read(&file("record.json"))["artifact"]["bytes"].as_u64()
+            }
+        );
+        let limits = crate::evaluator_package::PackageLimits::default();
+        use crate::operations::evaluators::official::check_sizes;
+        check_sizes(&detail, limits)?;
+        assert!(
+            check_sizes(
+                &detail,
+                crate::evaluator_package::PackageLimits {
+                    archive_bytes: row.archive_bytes - 1,
+                    ..limits
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(
+            check_sizes(
+                &detail,
+                crate::evaluator_package::PackageLimits {
+                    wasm_bytes: 1,
+                    ..limits
+                }
+            )
+            .is_err(),
+            i != 0
+        );
         assert_eq!(detail.proof_manifest_digest, sha(&m));
         assert_eq!(
             detail.signer_id,
