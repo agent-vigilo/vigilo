@@ -3,6 +3,7 @@ from argparse import Namespace
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import gzip
 import json
 from pathlib import Path
 import shutil
@@ -239,6 +240,83 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing history page"):
             self.store.publish(self.inputs, self.originals, self.secret, self.secret)
         self.assertEqual(self.store.head(), before)
+
+    def test_rejected_component_and_signers_do_not_expose_a_partial_release(self):
+        self.initial_head()
+        before = self.store.head()
+        archive = self.inputs[NATIVE].archive
+        original = archive.read_bytes()
+        contract = release.trusted_wit()["contract_hash"].encode()
+        raw = gzip.decompress(original)
+        self.assertIn(contract, raw)
+        archive.write_bytes(gzip.compress(raw.replace(contract, b"0" * len(contract))))
+        with self.assertRaisesRegex(ValueError, "WIT"):
+            self.store.publish(self.inputs, self.originals, self.secret, self.secret)
+        self.assertEqual(self.store.head(), before)
+        archive.write_bytes(original)
+        for publisher, directory in [(self.rotated, self.secret), (self.secret, self.rotated)]:
+            with self.assertRaisesRegex(ValueError, "trusted key"):
+                self.store.publish(self.inputs, self.originals, publisher, directory)
+            self.assertEqual(self.store.head(), before)
+            self.assertEqual(set(self.store.history(before)[1]), {SAMPLE})
+
+        # The original record survived the directory failure. Only discovery
+        # should require a signature on retry.
+        with patch.object(candidates, "sign", wraps=candidates.sign) as signing:
+            pin = self.store.publish(self.inputs, self.originals, None, self.secret)
+            self.assertEqual([call.args[1] for call in signing.call_args_list], ["directory"])
+        self.assertEqual(self.store.publish(self.inputs, self.originals, None, None), pin)
+        self.assertEqual(set(self.store.history(self.store.head())[1]), set(self.inputs))
+
+    def test_withdrawal_and_rollback_preserve_every_original_proof(self):
+        first = self.store.publish(self.inputs, self.originals, self.secret, self.secret)
+        previous = self.store.head()
+        original = self.store.history(previous)[1]
+        pins = {first}
+        for generation, state in enumerate(("yanked", "removed", "active"), 2):
+            updated = {**self.inputs, NATIVE: replace(self.inputs[NATIVE], state=state)}
+            token = self.store.publish(updated, self.originals, None, self.secret)
+            self.assertNotIn(token, pins)
+            pins.add(token)
+            head = self.store.head()
+            root, rows = self.store.history(head)
+            self.assertEqual(root["generation"], generation)
+            self.assertEqual(root["previous"], candidates.pin(previous[1])["blake3"])
+            self.assertEqual(rows, {**original, NATIVE: dict(original[NATIVE], state=state)})
+            self.assertEqual(self.store.publish(updated, self.originals, None, None), token)
+            if state == "removed":
+                self.assertRaisesRegex(ValueError, "missing release history", self.initial_head)
+                changed = replace(self.inputs[NATIVE], source_commit="d" * 40)
+                with self.assertRaisesRegex(ValueError, "immutable release differs"):
+                    self.store.publish({**self.inputs, NATIVE: changed}, self.originals, None, None)
+                self.assertEqual(self.store.head(), head)
+            previous = head
+
+    def test_interrupted_case_export_leaves_no_listing_and_retries_without_keys(self):
+        token = self.store.publish(self.inputs, self.originals, self.secret, self.secret)
+        head = self.store.head()
+        out = self.root / "bundle"
+        original = evaluator_export.Repository.file
+
+        def fail_case(repo, pin, media, flat=None):
+            if media == "application/octet-stream":
+                raise OSError("case storage unavailable")
+            return original(repo, pin, media, flat)
+
+        def export():
+            evaluator_export.export(self.store, token, self.inputs, self.originals, out, include_cases=True)
+
+        before = set(self.root.iterdir())
+        with patch.object(evaluator_export.Repository, "file", fail_case):
+            with self.assertRaisesRegex(OSError, "case storage unavailable"):
+                export()
+        self.assertEqual(set(self.root.iterdir()), before)
+        self.assertEqual(self.store.head(), head)
+        with patch.object(candidates, "sign", side_effect=AssertionError("unexpected signing")):
+            export()
+        self.assertEqual((out / "snapshot").read_text().strip(), token)
+        self.assertTrue((out / "site/index.html").is_file())
+        self.assertEqual(len(list((out / "cases").rglob("group-*"))), 2)
 
     def test_competing_promotions(self):
         self.initial_head()
