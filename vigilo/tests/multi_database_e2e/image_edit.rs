@@ -16,7 +16,7 @@ use vigilo::operations::{
 use super::*;
 
 const POLICY: &str = "single-default";
-const ID: &str = "vigilo/image-exact:0.1.0";
+pub(super) const ID: &str = "vigilo/image-exact:0.1.0";
 
 pub(super) async fn install(f: &E2eFixture, root: &Path, dir: &Path) -> anyhow::Result<()> {
     let src = root.join("evaluators/image-exact");
@@ -157,18 +157,9 @@ impl Editor<'_> {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn signed_image_edits_preserve_references_and_distinguish_errors() -> anyhow::Result<()> {
-    let Some(mut f) = E2eFixture::setup().await? else {
-        return Ok(());
-    };
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let example = root.join("example/image-edit");
-    let tmp = tempfile::tempdir()?;
-    let dir = tmp.path();
-    Box::pin(install(&f, root, dir)).await?;
+pub(super) async fn start_editor(example: &Path) -> anyhow::Result<(tokio::process::Child, u16)> {
     let mut server = tokio::process::Command::new("python3")
-        .current_dir(&example)
+        .current_dir(example)
         .args(["-B", "edit.py", "--port", "0"])
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true)
@@ -179,6 +170,20 @@ async fn signed_image_edits_preserve_references_and_distinguish_errors() -> anyh
         BufReader::new(server.stdout.take().unwrap()).read_line(&mut port),
     )
     .await??;
+    Ok((server, port.trim().parse()?))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signed_image_edits_preserve_references_and_distinguish_errors() -> anyhow::Result<()> {
+    let Some(mut f) = E2eFixture::setup().await? else {
+        return Ok(());
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let example = root.join("example/image-edit");
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    Box::pin(install(&f, root, dir)).await?;
+    let (mut server, port) = start_editor(&example).await?;
     let profile: Value = serde_yaml::from_slice(&fs::read(example.join("profile.yaml"))?)?;
     assert_eq!(profile["harness"]["http"]["url"], "http://agent:8080/edit");
     let system = f.config.write_runtime_config(None)?;
@@ -196,7 +201,7 @@ async fn signed_image_edits_preserve_references_and_distinguish_errors() -> anyh
         fixture: &f,
         profile,
         path: dir.join("profile.yaml"),
-        port: port.trim().parse()?,
+        port,
     };
     let local = upload_dataset(&f, &example.join("dataset.yaml"))?;
     for (mode, expected) in [

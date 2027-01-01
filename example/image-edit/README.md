@@ -43,8 +43,22 @@ Watch the new run. Both `/wrong` and `/unchanged` produce valid images with a
 binary `false` score. `/malformed` returns invalid image bytes and `/missing`
 returns an empty body. These fail the gate as errors.
 
-To try all three rotations, repeat the upload with [bundled.yaml](bundled.yaml)
-and use its ID with the original profile. The editor accepts only the sample
+To try all three rotations, preview the case IDs and upload [bundled.yaml](bundled.yaml).
+
+```sh
+cargo run --locked -p vigilo -- evaluator vigilo/image-exact:0.1.0 collection rotation case list
+cargo run --locked -p vigilo -- dataset upload --input-file example/image-edit/bundled.yaml --input-format yaml --storage-config infra/dev/storage.toml
+```
+
+Use the new upload ID to check the signed source and run the original profile.
+
+```sh
+cargo run --locked -p vigilo -- dataset UPLOAD_ID source list --storage-config infra/dev/storage.toml
+cargo run --locked -p vigilo -- run create --profile-file example/image-edit/profile.yaml --dataset-upload-id UPLOAD_ID
+```
+
+Expect three passing executions. The first upload still contains only the
+local case. The editor accepts only the sample
 64 × 48 unfiltered RGB PNG layout and the supplied instructions. Replace the
 URL in [profile.yaml](profile.yaml) to test your own service.
 

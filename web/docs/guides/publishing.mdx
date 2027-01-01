@@ -173,7 +173,8 @@ Verify publisher authority and the exact archive signature separately.
 
 ### Publish and browse case collections
 
-Run the same signing and publication commands above. Keep the archive and
+Declare each [collection and its files](../configuration/vigilo-toml.mdx#optional-case-collections)
+in the source manifest. Run the same signing and publication commands above. Keep the archive and
 its `.cases/` directory together until publication succeeds. If a transfer
 stops, repeat the command with the same files, signing key, caller and registry. Vigilo
 rechecks the package and reuses verified batches for up to 24 hours by
@@ -199,6 +200,15 @@ Inputs, answers, source paths and media stay out of discovery.
 
 To use a collection, [select it in the dataset](/docs/configuration/dataset-format#use-cases-shipped-with-an-evaluator).
 A profile can use the evaluator without importing its examples.
+
+In a Rust application, use `EvaluatorClient::list_collections` and
+`list_collection_cases` to preview the selection. Pass the registry client to
+`PreparedDataset::prepare_with_sources` and provide a `CaseFiles` implementation
+for any local files. Publish with `DatasetClient::upload`, then use the returned
+upload ID with `RunClient::create_run`. Compare `DatasetClient::list_sources`
+with the preview to check the collection, publication ID and archive digest.
+The publication ID on each result identifies the scorer chosen by the profile,
+which can differ from the package that supplied the cases.
 
 Deprecated and yanked versions include a warning. Disabled and removed
 versions are unavailable for collection discovery.

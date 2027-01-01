@@ -18,6 +18,8 @@ mod support;
 
 #[path = "multi_database_e2e/bundled.rs"]
 mod bundled;
+#[path = "multi_database_e2e/collections.rs"]
+mod collections;
 #[path = "multi_database_e2e/deferred.rs"]
 mod deferred;
 #[path = "multi_database_e2e/http_example.rs"]
