@@ -97,7 +97,10 @@ impl Exact {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-    fn name(&self) -> &str {
+    pub fn version(&self) -> &str {
+        self.0.split_once(':').expect("validated exact ID").1
+    }
+    pub fn name(&self) -> &str {
         self.0["vigilo/".len()..]
             .split_once(':')
             .expect("validated exact ID")
@@ -256,6 +259,15 @@ pub(crate) struct PlannedRelease {
 pub(crate) struct Plan {
     releases: Vec<PlannedRelease>,
     archive_bytes: u64,
+}
+
+impl Plan {
+    pub fn releases(&self) -> &[PlannedRelease] {
+        &self.releases
+    }
+    pub fn archive_bytes(&self) -> u64 {
+        self.archive_bytes
+    }
 }
 
 pub(crate) const MAX_SELECTIONS: usize = 16;

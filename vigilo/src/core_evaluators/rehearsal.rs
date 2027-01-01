@@ -41,7 +41,9 @@ use super::{
 use crate::{
     contracts::official::{
         BrowsePage,
+        Exact,
         Query,
+        Selection,
         paging::PageRequest,
     },
     evaluator_companions::CompanionLimits,
@@ -357,6 +359,42 @@ pub async fn qualify(
             && end.next.is_none(),
         "continuation followed a moved head"
     );
+    scenario("metadata")?;
+    let mut expected = None;
+    for reader in [&mirror, &pinned] {
+        let detail = reader
+            .show(
+                keys.clone(),
+                authorities.1.clone(),
+                None,
+                Exact::parse("vigilo/sample:1.0.0")?,
+                &cancel,
+            )
+            .await?;
+        let plan = reader
+            .resolve(
+                keys.clone(),
+                authorities.1.clone(),
+                None,
+                Selection::All,
+                &cancel,
+            )
+            .await?;
+        ensure!(
+            detail.snapshot == first.snapshot
+                && plan.snapshot == first.snapshot
+                && plan.result.releases().len() == 2
+        );
+        let actual = serde_json::to_vec(&(detail, plan))?;
+        if let Some(prior) = expected.as_ref() {
+            ensure!(prior == &actual, "metadata preflight differs");
+        }
+        expected = Some(actual);
+    }
     super::directory::callers::measure(path, ports, keys).await?;
+    ensure!(
+        scenario("normal")? == 0,
+        "archive requested during preflight"
+    );
     Ok(())
 }

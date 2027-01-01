@@ -2,6 +2,8 @@
 //! in-memory mirror. Only pinned, explicitly selected bytes are available.
 #[path = "browse.rs"]
 mod browse;
+#[path = "resolve.rs"]
+mod resolve;
 use std::{
     path::{
         Path,
@@ -450,4 +452,27 @@ async fn locator_manifest_cap_is_checked_before_page_read() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn put(files: &mut HashMap<String, Vec<u8>>, kind: &str, data: Vec<u8>) -> String {
+    let digest = sha(&data);
+    files.insert(format!("directory/{kind}/{}", &digest[7..]), data);
+    digest
+}
+
+fn page(files: &mut HashMap<String, Vec<u8>>, data: Value, field: &str, key: &str) -> Value {
+    let rows = data[field].as_array().unwrap();
+    let bytes = canonical(data.clone());
+    let manifest = manifest(&[(&bytes, JSON)]);
+    let address = put(files, "manifests", manifest);
+    let page = pin(&bytes);
+    files.insert(
+        format!(
+            "directory/locators/page-{}",
+            page["blake3"].as_str().unwrap()
+        ),
+        address.into_bytes(),
+    );
+    put(files, "blobs", bytes);
+    json!({"first":rows[0][key],"last":rows.last().unwrap()[key],"count":rows.len(),"page":page})
 }

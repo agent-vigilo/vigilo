@@ -6,6 +6,7 @@ mod budget;
 #[cfg(feature = "evaluator-oci-services")]
 pub(super) mod callers;
 mod history;
+mod resolve;
 
 use std::collections::HashSet;
 

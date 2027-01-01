@@ -21,29 +21,6 @@ struct Fixture {
     pages: Vec<Value>,
 }
 
-fn put(files: &mut HashMap<String, Vec<u8>>, kind: &str, data: Vec<u8>) -> String {
-    let digest = sha(&data);
-    files.insert(format!("directory/{kind}/{}", &digest[7..]), data);
-    digest
-}
-
-fn page(files: &mut HashMap<String, Vec<u8>>, data: Value, field: &str, key: &str) -> Value {
-    let rows = data[field].as_array().unwrap();
-    let bytes = canonical(data.clone());
-    let manifest = manifest(&[(&bytes, JSON)]);
-    let address = put(files, "manifests", manifest);
-    let page = pin(&bytes);
-    files.insert(
-        format!(
-            "directory/locators/page-{}",
-            page["blake3"].as_str().unwrap()
-        ),
-        address.into_bytes(),
-    );
-    put(files, "blobs", bytes);
-    json!({"first":rows[0][key],"last":rows.last().unwrap()[key],"count":rows.len(),"page":page})
-}
-
 impl Fixture {
     fn new() -> Result<Self> {
         let mut files = HashMap::new();

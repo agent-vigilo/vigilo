@@ -20,20 +20,19 @@ use anyhow::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Name,
     Snapshot,
-    State,
     Trust,
-    budget::{
-        Limits,
-        Operation,
-    },
+    budget::Operation,
+    resolve::Resolver,
 };
 use crate::{
     contracts::official::{
+        Exact,
+        Name,
         Position,
         Query,
         Search,
+        Selection,
         SnapshotPin,
         paging::PageRequest,
     },
@@ -42,7 +41,6 @@ use crate::{
         source::{
             Budget,
             Reader,
-            Repository,
             Source,
         },
     },
@@ -58,44 +56,6 @@ struct Outcome {
     scanned: usize,
     next: Option<usize>,
     archives: u64,
-}
-
-fn select(
-    source: &mut Source,
-    name: &Name,
-    trust: &Trust,
-    limits: &mut Limits,
-    case: Case,
-    result: &mut Outcome,
-) -> Result<()> {
-    ensure!(name.state == State::Active, "unexpected inactive fixture");
-    for (index, range) in name.history.iter().enumerate() {
-        ensure!(index < 4, "history scan budget exhausted");
-        limits.page(range.count, range.page.bytes)?;
-        let fetched;
-        let bytes = if case.warm {
-            HISTORY
-        } else {
-            fetched = source.page(&range.page)?;
-            &fetched
-        };
-        let history = name.history(index, bytes)?;
-        result.scanned += range.count;
-        if let Some((version, address, id, size)) =
-            history.compatible((case.op == Operation::Exact).then_some("0.2.0"))?
-        {
-            limits.reserve(size)?;
-            let (manifest, proof) =
-                source.original(&Repository::evaluator(&name.name)?, address)?;
-            history.authenticate(trust, version, &manifest, proof)?;
-            result.archives += size;
-            result
-                .selections
-                .push(format!("{}:{version}@{id}", name.name));
-            return Ok(());
-        }
-    }
-    bail!("no compatible active version")
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -158,22 +118,34 @@ impl Case {
                     .map(|item| item.name.as_str().to_owned())
                     .collect();
             }
-            Operation::Bulk => {
-                ensure!(
-                    root.root.pages.is_empty() && root.inline().len() <= limits.proofs,
-                    "bulk plan exceeds fixture limits"
-                );
-                for name in root.inline() {
-                    select(source, name, trust, &mut limits, self, &mut result)?;
+            op => {
+                let selection = match op {
+                    Operation::Exact => {
+                        Selection::Exact(Exact::parse("vigilo/sentiment-basic-en:0.2.0")?)
+                    }
+                    Operation::Latest => Selection::LatestCompatible(Name::parse(NATIVE)?),
+                    Operation::Bulk => Selection::All,
+                    Operation::Search => unreachable!(),
+                };
+                let before = limits.rows;
+                let plan = Resolver::new(source, &mut limits, trust).plan(
+                    root,
+                    &selection,
+                    self.warm.then_some(HISTORY),
+                )?;
+                result.scanned = before - limits.rows;
+                result.archives = plan.archive_bytes();
+                for item in plan.releases() {
+                    let row = &item.release.version;
+                    let reference = row
+                        .reference
+                        .as_str()
+                        .strip_prefix("vigilo/")
+                        .context("expected official name")?;
+                    result
+                        .selections
+                        .push(format!("{reference}@{}", row.advertised_publication_id));
                 }
-            }
-            Operation::Exact | Operation::Latest => {
-                let name = root
-                    .inline()
-                    .iter()
-                    .find(|n| n.name == NATIVE)
-                    .context("missing target")?;
-                select(source, name, trust, &mut limits, self, &mut result)?;
             }
         }
         Ok(result)
@@ -346,7 +318,7 @@ pub(in crate::core_evaluators) async fn measure(
         ("unsupported", Operation::Latest, "no compatible"),
         ("mismatch", Operation::Latest, "release differs"),
         ("incomplete", Operation::Bulk, "no compatible"),
-        ("too-many", Operation::Bulk, "bulk plan exceeds"),
+        ("too-many", Operation::Bulk, "too many selected releases"),
     ] {
         for backend in [None, Some(ports)] {
             let run = Run::new(Case::new(file, op), path, backend, keys.clone())?;

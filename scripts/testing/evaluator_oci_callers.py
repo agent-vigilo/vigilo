@@ -66,4 +66,5 @@ def workloads(root, files, secret, public):
         history = ranges([dict(row, proof=proof, publication_id=publication)], target)
         bulk.append(dict(native, name=target, history=history))
     snapshot("bulk", bulk + [sample, native])
-    snapshot("too-many", bulk + [sample, native, dict(native, name="surplus")])
+    overflow = dict(native, name="surplus", history=ranges([row], "surplus"))
+    snapshot("too-many", bulk + [sample, native, overflow])

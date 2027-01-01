@@ -56,28 +56,46 @@ impl Reader {
         request: PageRequest,
         cancel: &CancellationToken,
     ) -> Result<AsOf<BrowsePage>> {
-        let mut limits = Operation::Search.limits();
+        self.directory_read(
+            trust,
+            request.pin(),
+            Operation::Search,
+            cancel,
+            move |source, root, limits, snapshot| match request.query() {
+                Query::Versions(name) => versions(source, root, limits, &request, name.as_str())
+                    .and_then(|batch| batch.finish(&request, snapshot))
+                    .map(BrowsePage::Versions),
+                Query::List | Query::Search(_) => names(source, &root, limits, &request)
+                    .and_then(|batch| batch.finish(&request, snapshot))
+                    .map(BrowsePage::Names),
+            },
+        )
+        .await
+    }
+
+    /// Admit one bounded directory operation. All reads share a source,
+    /// snapshot, transfer allowance and deadline, including bulk preflight.
+    pub(super) async fn directory_read<T: Send + 'static>(
+        &self,
+        trust: Arc<Trust>,
+        pin: Option<SnapshotPin>,
+        operation: Operation,
+        cancel: &CancellationToken,
+        work: impl FnOnce(&mut Source, Snapshot, &mut Limits, SnapshotPin) -> Result<T> + Send + 'static,
+    ) -> Result<AsOf<T>> {
+        let mut limits = operation.limits();
         let budget = Budget {
             reads: limits.reads,
             bytes: limits.bytes,
             deadline: Instant::now() + Duration::from_secs(limits.seconds),
         };
-        let reader = self.scoped(request.pin(), limits.exchanges())?;
+        let reader = self.scoped(pin, limits.exchanges())?;
         let (_, page) = reader
             .read_with_pin(trust, budget, cancel, move |source, root, selected| {
                 let snapshot = SnapshotPin::parse(selected)?;
                 let generation = root.generation();
-                let result = match request.query() {
-                    Query::Versions(name) => {
-                        versions(source, root, &mut limits, &request, name.as_str())
-                            .and_then(|batch| batch.finish(&request, snapshot))
-                            .map(BrowsePage::Versions)
-                    }
-                    Query::List | Query::Search(_) => names(source, &root, &mut limits, &request)
-                        .and_then(|batch| batch.finish(&request, snapshot))
-                        .map(BrowsePage::Names),
-                }
-                .with_context(|| format!("browse official snapshot {selected}"))?;
+                let result = work(source, root, &mut limits, snapshot)
+                    .with_context(|| format!("read official snapshot {selected}"))?;
                 Ok(AsOf {
                     snapshot,
                     generation,
@@ -153,7 +171,7 @@ impl<T: Serialize> Batch<T> {
     }
 }
 
-fn load(source: &mut Source, limits: &mut Limits, range: &Range) -> Result<Vec<u8>> {
+pub(super) fn load(source: &mut Source, limits: &mut Limits, range: &Range) -> Result<Vec<u8>> {
     limits.page(range.count, range.page.bytes)?;
     source.page(&range.page)
 }
@@ -226,7 +244,7 @@ pub(super) fn names(
 
 /// Resolve by exact byte order and inclusive signed bounds. A gap cannot
 /// trigger a scan or fallback to another name page.
-fn lookup(
+pub(super) fn lookup(
     source: &mut Source,
     mut root: Snapshot,
     limits: &mut Limits,

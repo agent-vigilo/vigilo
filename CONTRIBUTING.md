@@ -170,8 +170,10 @@ the signed directory between list requests and checks that a continuation
 stays on its original snapshot while a fresh request sees the new head.
 Separate loopback origins exercise token scope, redirects, range validation and
 retry budgets. The tier [measures pinned directory reads](performance/benchmarks/asset-storage/oci-callers.md)
-after checking exact selection and accounting on both backends. The
-fixture checks that Docker removes its container.
+after checking exact selection and accounting on both backends. During
+preflight the gateway permits only directory metadata and original proof
+reads, including on failure paths. The fixture checks that Docker removes
+its container.
 
 ### Native service TLS qualification
 

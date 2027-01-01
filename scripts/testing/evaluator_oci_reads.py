@@ -152,8 +152,28 @@ def advance(port, successor):
             "directory promotion failed")
 
 
-def services(port, target, successor):
+def discovery_paths(objects):
+    """Directory metadata and original proofs are the only permitted reads."""
+    allowed = set()
+    for path, data in objects.items():
+        repo, kind, key = path.split("/")
+        base = f"/v2/agent-vigilo/{repo}/"
+        if repo == "directory" and kind == "locators":
+            allowed.add(base + "manifests/" + key)
+        if kind != "manifests":
+            continue
+        layers = json.loads(data)["layers"]
+        if repo != "directory" and [layer["mediaType"] for layer in layers] != [
+                "application/json", "application/jose+json"]:
+            continue
+        allowed.add(base + "manifests/sha256:" + key)
+        allowed.update(base + "blobs/" + layer["digest"] for layer in layers)
+    return allowed
+
+
+def services(port, target, successor, allowed):
     tokens = {}
+    unexpected = []
     state = {"mode": "normal", "hits": 0, "leak": False}
 
     class Token(Handler):
@@ -211,6 +231,9 @@ def services(port, target, successor):
                 return self.reply(403)
             scope = f"repository:{match[1]}:pull"
             mode = state["mode"]
+            if mode == "metadata" and self.path not in allowed:
+                unexpected.append(self.path)
+                return self.reply(403)
             auth = self.headers.get("Authorization")
             if not auth:
                 if mode == "total":
@@ -244,6 +267,7 @@ def services(port, target, successor):
         print(json.dumps([front, issuer, cdn]), flush=True)
         for line in sys.stdin:
             require(not state["leak"], "credential scope violation")
+            require(not unexpected, "unexpected preflight reads: " + str(unexpected))
             hits = state["hits"]
             mode = line.strip()
             if mode == "advance":
@@ -258,4 +282,4 @@ if __name__ == "__main__":
     objects, archive, successor = mirror(Path(sys.argv[1]))
     with registry() as (container, port):
         seed(container, port, objects)
-        services(port, archive, successor)
+        services(port, archive, successor, discovery_paths(objects))

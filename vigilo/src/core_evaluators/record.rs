@@ -119,6 +119,14 @@ impl VerifiedRecord {
     }
 
     pub fn authenticate(trust: &Trust, proof: SignedOfficialManifest) -> Result<Self> {
+        let (verified, compatible) = Self::inspect(trust, proof)?;
+        ensure!(compatible, "unsupported release WIT");
+        Ok(verified)
+    }
+
+    /// Metadata inspection can report an unknown declaration, but only
+    /// authenticate may hand a record to package and case consumers.
+    fn inspect(trust: &Trust, proof: SignedOfficialManifest) -> Result<(Self, bool)> {
         let signer = trust.verify_for(Purpose::Record, &proof.manifest, &proof.signature)?;
         let record: Record = serde_json::from_slice(&proof.manifest)?;
         validate_reference(&record.evaluator_ref)?;
@@ -134,7 +142,11 @@ impl VerifiedRecord {
                 && record.license == "evaluators/LICENSE",
             "invalid official release metadata"
         );
-        ensure!(supported_wit(&record.wit)?, "unsupported release WIT");
+        ensure!(
+            valid_hash(&record.wit.contract_hash),
+            "invalid release WIT hash"
+        );
+        let compatible = supported_wit(&record.wit)?;
         record
             .artifact
             .validate(PackageLimits::DEFAULT.wasm_bytes)?;
@@ -145,11 +157,28 @@ impl VerifiedRecord {
         if let Some(c) = &record.cases {
             c.validate()?;
         }
-        Ok(Self {
-            record,
-            proof,
-            signer,
-        })
+        Ok((
+            Self {
+                record,
+                proof,
+                signer,
+            },
+            compatible,
+        ))
+    }
+
+    /// Verify the signed claims for display without granting package access.
+    pub(super) fn describe(
+        trust: &Trust,
+        proof: SignedOfficialManifest,
+        reference: &str,
+        id: PublicationId,
+        archive: &Pin,
+        wit: &Wit,
+    ) -> Result<(blake3::Hash, String)> {
+        let (record, _) = Self::inspect(trust, proof)?;
+        record.matches(reference, id, archive, wit)?;
+        Ok((record.signer, record.record.artifact.blake3))
     }
 
     pub fn matches(

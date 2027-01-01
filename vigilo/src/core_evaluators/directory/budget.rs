@@ -11,6 +11,8 @@ use crate::contracts::official::{
     MAX_SELECTIONS,
 };
 
+pub(super) const HISTORY_PAGES: usize = 4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Operation {
     Search,
@@ -24,6 +26,7 @@ pub(super) struct Limits {
     pub rows: usize,
     pub page_bytes: u64,
     pub proofs: usize,
+    selections: usize,
     pub archives: u64,
     pub reads: u64,
     pub bytes: u64,
@@ -35,7 +38,7 @@ impl Operation {
         let (pages, proofs, mib, seconds) = match self {
             Self::Search => (4, 0, 24, 30),
             Self::Exact => (2, 1, 20, 30),
-            Self::Latest => (5, 1, 36, 30),
+            Self::Latest => (1 + HISTORY_PAGES, 1, 36, 30),
             Self::Bulk => (32, MAX_SELECTIONS, 128, 120),
         };
         Limits {
@@ -43,6 +46,7 @@ impl Operation {
             rows: pages * super::WIDTH,
             page_bytes: pages as u64 * super::PAGE_BYTES,
             proofs,
+            selections: MAX_SELECTIONS,
             archives: if self == Self::Bulk {
                 MAX_PLANNED_BYTES
             } else {
@@ -74,8 +78,10 @@ impl Limits {
     }
 
     pub fn reserve(&mut self, bytes: u64) -> Result<()> {
+        ensure!(self.selections > 0, "too many selected releases");
         ensure!(self.proofs > 0, "proof budget exhausted");
         ensure!(bytes <= self.archives, "planned archive budget exhausted");
+        self.selections -= 1;
         self.proofs -= 1;
         self.archives -= bytes;
         Ok(())
