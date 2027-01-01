@@ -16,7 +16,7 @@ vigilo evaluator 'vigilo/image-exact:0.1.0' test --input-file evaluators/image-e
 vigilo evaluator 'vigilo/image-exact:0.1.0' test --input-file evaluators/image-exact/example-mismatch.json
 ```
 
-The first returns binary `true`. The second turns the image the wrong way
+The first test returns binary `true`. The second turns the image the wrong way
 and returns `false`. The [Compose example](https://github.com/agent-vigilo/vigilo/blob/main/example/image-edit/README.md)
 runs an actual editor and checks a release gate.
 

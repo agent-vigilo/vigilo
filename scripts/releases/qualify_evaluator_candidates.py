@@ -1,9 +1,11 @@
 """Local-only qualification with b3sum, Rust and disposable OpenSSL ML-DSA-87 keys."""
+from argparse import Namespace
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -12,7 +14,9 @@ from unittest.mock import patch
 
 import core_evaluators as release
 import evaluator_candidates as candidates
+import evaluator_export
 import mirror_fixture
+import stage_evaluators
 from verifier_fixture import FIXTURES, build_verifier, package_fixture
 
 SAMPLE = "vigilo/sample:1.0.0"
@@ -79,6 +83,110 @@ class CandidateTests(unittest.TestCase):
 
         mirror = mirror_fixture.mirror(self.store, self.inputs[NATIVE].archive)
         self.assertEqual(mirror, json.loads(fixture("mirror.json")))
+        out = self.root / "export"
+        evaluator_export.export(self.store, token, self.inputs, self.originals, out, include_cases=True)
+        vectors = json.loads(fixture("vectors.json"))
+        for tree in ("mirror", "cases"):
+            for path in (out / tree).rglob("*"):
+                if not path.is_file():
+                    continue
+                key = path.relative_to(out / tree).as_posix()
+                label = mirror[key]
+                if "/locators/" in key:
+                    data = label.encode()
+                elif isinstance(label, dict):
+                    data = base64.b64decode(label["base64"]) if "base64" in label else candidates.wire(label)
+                elif label == "historical_archive":
+                    data = base64.b64decode(vectors[label])
+                elif label in vectors["files"]:
+                    data = base64.b64decode(vectors["files"][label])
+                else:
+                    data = fixture(label)
+                self.assertEqual(path.read_bytes(), data, key)
+
+
+    def test_snapshot_export_is_pinned_and_cases_are_explicit(self):
+        token = self.store.publish(self.inputs, self.originals, self.secret, self.secret)
+        out = self.root / "published"
+        with patch.object(candidates, "sign", side_effect=AssertionError("unexpected signing")):
+            evaluator_export.export(self.store, token, self.inputs, self.originals, out)
+        self.assertEqual((out / "snapshot").read_text().strip(), token)
+        index = (out / "site/index.html").read_text()
+        self.assertIn("sentiment-basic-en", index)
+        repo = mirror_fixture.repository("sentiment-basic-en")
+        page = (out / "site" / (repo + ".html")).read_text()
+        self.assertIn("vigilo evaluator official " + NATIVE + " install --snapshot " + token, page)
+        self.assertIn(json.loads(fixture("record.json"))["publication_id"], page)
+        self.assertFalse(list(out.rglob("group-*")))
+        self.assertFalse(list(out.rglob("*.sqlite")))
+        with self.assertRaises(FileExistsError):
+            evaluator_export.export(self.store, token, self.inputs, self.originals, out)
+        complete = self.root / "complete"
+        evaluator_export.export(self.store, token, self.inputs, self.originals, complete, include_cases=True)
+        self.assertEqual(len(list((complete / "cases").rglob("group-*"))), 2)
+        self.assertFalse(list((complete / "mirror").rglob("group-*")))
+
+    def test_snapshot_export_rejects_drift_without_partial_output(self):
+        token = self.store.publish(self.inputs, self.originals, self.secret, self.secret)
+        out = self.root / "site"
+        for bad, inputs in [(token + "x", self.inputs), (token, self.initial)]:
+            with self.assertRaises(ValueError):
+                evaluator_export.export(self.store, bad, inputs, self.originals, out)
+            self.assertFalse(out.exists())
+        changed = {**self.inputs, NATIVE: replace(self.inputs[NATIVE], state="disabled")}
+        with self.assertRaisesRegex(ValueError, "state"):
+            evaluator_export.export(self.store, token, changed, self.originals, out)
+        self.assertFalse(out.exists())
+        self.inputs[NATIVE].archive.write_bytes(self.inputs[SAMPLE].archive.read_bytes())
+        with self.assertRaises(ValueError):
+            evaluator_export.export(self.store, token, self.inputs, self.originals, out)
+        self.assertFalse(out.exists())
+        self.assertEqual(token, self.store.head()[0])
+
+    def test_independent_release_review_and_keyless_replay(self):
+        args = Namespace(prepared=self.root, evidence=self.root, workspace=self.root / "staged",
+                         review=self.root / "review.json", publisher_key=self.root / "publisher.key",
+                         directory_key=self.root / "directory.key", publisher_trust=self.root / "publisher.pem",
+                         directory_trust=self.root / "directory.pem", output=self.root / "release",
+                         include_cases=True, snapshot=None)
+        args.publisher_trust.write_bytes(self.keys + self.public)
+        args.directory_trust.write_bytes(self.next_key)
+        args.publisher_key.write_text(self.secret)
+        args.directory_key.write_text(self.rotated)
+        for data in self.originals[SAMPLE]:
+            (self.root / candidates.pin(data)["blake3"]).write_bytes(data)
+        plan = {}
+        for ref, item in self.inputs.items():
+            meta = release.verify_release("inspect", item.archive)
+            digest = meta["archive_blake3"]
+            dest = self.root / (digest + ".tar.gz")
+            shutil.copyfile(item.archive, dest)
+            if ref == NATIVE:
+                shutil.copytree(str(item.archive) + ".cases", str(dest) + ".cases")
+            plan[ref] = dict(source_commit=item.source_commit, state=item.state,
+                             publication_id=meta["publication_id"], archive_blake3=digest)
+        plan[SAMPLE].update(original=self.seed[SAMPLE], state="removed")
+        args.review.write_bytes(candidates.wire(plan))
+        with patch.object(args, "directory_key", args.publisher_key):
+            with self.assertRaisesRegex(ValueError, "separate signing keys"):
+                stage_evaluators.stage(args)
+        self.assertFalse(args.output.exists())
+        args.snapshot = stage_evaluators.stage(args)
+        retired = (args.output / "site" / (candidates.repository("sample") + ".html")).read_text()
+        self.assertIn("removed", retired)
+        self.assertNotIn(" install ", retired)
+        args.publisher_key = args.directory_key = None
+        args.output = self.root / "replay"
+        self.assertEqual(stage_evaluators.stage(args), args.snapshot)
+        for path in args.output.rglob("*"):
+            if path.is_file():
+                self.assertEqual(path.read_bytes(), (self.root / "release" / path.relative_to(args.output)).read_bytes())
+        args.output = self.root / "wrong"
+        plan[NATIVE]["publication_id"] = "v1:" + "0" * 64
+        args.review.write_bytes(candidates.wire(plan))
+        with self.assertRaisesRegex(ValueError, "approved identity"):
+            stage_evaluators.stage(args)
+        self.assertFalse(args.output.exists())
 
     def test_repository_names_preserve_exact_identity(self):
         names = ["Sample", "sample", "SAMPLE", "a_b", "a-b", "A" * 4083]

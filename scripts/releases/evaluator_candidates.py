@@ -64,6 +64,7 @@ class Input:
     archive: Path
     source_commit: str
     state: str = "active"
+    approved: tuple[str, str] | None = None
 
 
 def groups(kind, members):
@@ -108,6 +109,12 @@ def layout(names, generation, previous):
         if len(wire(root)) <= 1 << 20:
             return root, [data for _, data in chunks]
     raise ValueError("directory root exceeds limit")
+
+
+def repository(name):
+    if not re.fullmatch("[A-Za-z0-9_-]+", name):
+        raise ValueError("invalid evaluator name")
+    return "evaluator-" + pin(name.encode("ascii"))["blake3"]
 
 
 class Workspace:
@@ -245,6 +252,11 @@ class Workspace:
         return members, descriptors, files
 
     def version(self, ref, item, historical, key, prior):
+        row, summary, _ = self.verified_version(ref, item, historical, key, prior)
+        return row, summary
+
+    def verified_version(self, ref, item, historical, key, prior):
+        """Return the exact admitted row, case summary and ordered companion pins."""
         archive = item.archive
         if item.state not in ("active", "deprecated", "yanked", "disabled", "removed"):
             raise ValueError("invalid lifecycle state")
@@ -252,6 +264,8 @@ class Workspace:
                 or not re.fullmatch("[0-9a-f]{40}", item.source_commit)):
             raise ValueError("invalid release input")
         package, cases = release.archive_summary(archive, release.trusted_wit())
+        if item.approved is not None and item.approved != (package["archive_blake3"], package["publication_id"]):
+            raise ValueError("package differs from approved identity")
         name, version = package["name"], package["version"]
         if ref != f"vigilo/{name}:{version}":
             raise ValueError("package reference differs")
@@ -294,7 +308,7 @@ class Workspace:
             row.update(authority="record-v1", proof=proof)
         if prior and row != dict(prior, state=item.state):
             raise ValueError("original release differs")
-        return row, cases or {}
+        return row, cases or {}, members
 
     def head(self):
         db = sqlite3.connect(self.root / "local.sqlite")

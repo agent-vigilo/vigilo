@@ -558,6 +558,14 @@ the package limits. Historical catalogs omit the Wasm length. Full package
 validation takes place during installation. Remove `--dry-run` to install.
 Installation leaves case downloads to explicit case selection.
 
+For a local distribution bundle, set `MIRROR` to its `mirror` directory and
+read `PIN` from its `snapshot` file. Open `site/index.html` to search by name,
+task type or collection. Each detail page lists the available versions,
+status, WIT version, archive size, optional case bytes and publication ID.
+Use the README and sample from the linked source revision. If the bundle
+includes `cases`, configure [official case files](../configuration/system-toml.mdx#official-case-files)
+separately before selecting those collections.
+
 Save the snapshot before starting a write. On failure, inspect
 `data.releases` and retry the same selection with `--snapshot` and the
 original pin. Confirmed releases remain installed. A retry reconciles
@@ -567,6 +575,10 @@ failure and 2 for invalid arguments. See the
 for eligibility, size limits and checkpoint policy.
 
 ## Core Evaluators
+
+See [Sentiment Basic EN](https://github.com/agent-vigilo/vigilo/blob/main/evaluators/sentiment-basic-en/README.md)
+for ordinal measurements and [Image Exact](https://github.com/agent-vigilo/vigilo/blob/main/evaluators/image-exact/README.md)
+for binary pixel comparisons and optional image collections.
 
 `vigilo setup` applies database migrations and checks placement. Use
 [official installation](#discover-and-install-official-releases) to add

@@ -7,7 +7,6 @@ format or a reader for arbitrary workspaces.
 """
 import base64
 import json
-import re
 import tempfile
 from pathlib import Path
 
@@ -18,10 +17,7 @@ from verifier_fixture import FIXTURES
 DIRECTORY = "directory"
 
 
-def repository(name):
-    if not re.fullmatch("[A-Za-z0-9_-]+", name):
-        raise ValueError("invalid evaluator name")
-    return "evaluator-" + candidate.pin(name.encode("ascii"))["blake3"]
+repository = candidate.repository
 
 
 def mirror(store, archive):

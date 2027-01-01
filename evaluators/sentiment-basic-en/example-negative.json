@@ -1,0 +1,60 @@
+{
+  "run_id": "run_example_001",
+  "execution_id": "exec_example_001",
+  "attempt_id": "attempt_001",
+  "case": {
+    "id": "sentiment_001",
+    "task_type": "classification",
+    "case_group": "sentiment",
+    "input": {
+      "user_message": "I love this product. Great support and fast response."
+    },
+    "expected": {
+      "label": "positive"
+    },
+    "context": null,
+    "tags": [
+      "smoke",
+      "easy"
+    ],
+    "metadata": {
+      "difficulty": "easy",
+      "source": "synthetic"
+    }
+  },
+  "actual": {},
+  "evaluator_config": {
+    "mode": "default"
+  },
+  "response": {
+    "body": "{\"text\":\"Terrible and slow.\"}",
+    "content_type": "application/json",
+    "configuration": {
+      "schema_version": "1.0.0",
+      "interpretation": {
+        "format": "json",
+        "mapping": {
+          "items": [
+            {
+              "mode": "single",
+              "item": {
+                "type": "message",
+                "content": [
+                  {
+                    "media_type": "text/plain",
+                    "source": {
+                      "representation": "inline_text",
+                      "selection": {
+                        "source": "text"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

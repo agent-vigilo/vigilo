@@ -5,8 +5,6 @@ Basic English-only lexicon sentiment evaluator for Agent Vigilo.
 Use this crate as a single-evaluator template. See
 [Creating Evaluators](https://agentvigilo.com/docs/guides/creating-evaluators).
 
-Shared evaluator guidance: `evaluators/AGENTS.md`
-
 This evaluator is a **Deterministic (Code Scorer)**: identical declared evidence
 and configuration produce the same lexicon measurement. The harness obtains target
 evidence; this evaluator measures it. Host policy owns normalization and gates.
@@ -55,6 +53,16 @@ The output includes:
 - `evidence_json`: JSON string with `label`, `score`, matches, and evaluated text
 - `tags`: includes `basic` and `english-only` to make scope explicit
 
+The scorer splits on non-alphanumeric characters and lowercases ASCII
+letters. Each positive lexicon match adds one and each negative match
+subtracts one, counting repeats. The sign of the sum selects the label.
+Ties and text with no matches are neutral. Negation has no special handling.
+A negative label is a valid measurement. Unusable evidence is an error.
+
+The 4 MiB text ceiling is fixed. The worker settings
+`runtime.worker.wasm.max_memory_bytes`, `fuel_per_evaluation` and `timeout_ms`
+can stop evaluation earlier. Tokenization and diagnostics also consume memory.
+
 The run profile maps those labels to scores and owns the pass threshold,
 dimension, weight, requiredness, and blocking behavior.
 
@@ -78,9 +86,17 @@ To publish the archive, set `DATABASE_URL` and sign it for
 
 ## Test
 
+From the repository root, install the signed version and try both examples.
+
 ```bash
+vigilo evaluator official vigilo/sentiment-basic-en:0.2.0 install
 vigilo evaluator 'vigilo/sentiment-basic-en:0.2.0' test --input-file evaluators/sentiment-basic-en/example-input.json
+vigilo evaluator 'vigilo/sentiment-basic-en:0.2.0' test --input-file evaluators/sentiment-basic-en/example-negative.json
 ```
+
+The first test returns `positive` with a lexicon score of 2 for “Great”
+and “fast”. The second returns `negative` with a score of −2 for “Terrible”
+and “slow”. A profile requiring positive sentiment passes only the first.
 
 This evaluator has no optional case collections and requests no case assets. The example file includes a `response` fixture with a UTF-8 `body`, optional
 `content_type`, and explicit `configuration`. The test command applies that mapping
