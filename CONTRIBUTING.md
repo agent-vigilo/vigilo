@@ -90,8 +90,12 @@ bucket, and credentials using the [development storage instructions](infra/dev/R
 cargo test -p vigilo --locked --features blob-storage-services --test blob_storage_services -- --nocapture
 ```
 
-This tier checks Ceph persistence and transport faults. Dataset ingestion also
-uses a disposable PostgreSQL database initialized through `setup`:
+This tier checks Ceph persistence and transport faults. Dataset ingestion and
+evaluator registry tests also need a dedicated disposable PostgreSQL server.
+Run `setup` against the control database and its server's `template1` as in the
+[storage job](.github/workflows/build.yaml). Parallel migrations can exhaust the
+server's shared lock table. Only migrate `template1` on a disposable server
+because every new database inherits its schema.
 
 ```bash
 cargo build -p sentiment-basic-en --target wasm32-wasip2 --release --locked
@@ -295,7 +299,7 @@ The unit and contract, performance service integration, database integration,
 blob storage integration, and end-to-end jobs collect coverage in parallel. The
 Linux unit pass includes the service-free performance contract check; Docker-backed
 service ownership tests run in their own integration job. A final job merges
-the five reports, requires at least 80% aggregate line
+all eleven reports, requires at least 80% aggregate line
 coverage, and uploads that report under the `rust-all` Codecov flag. Project
 coverage and the repository badge therefore reflect code reached through unit,
 integration, and distributed runtime tests.
@@ -303,8 +307,8 @@ Only PostgreSQL test fixture sources are excluded; production query and table
 modules remain in the coverage denominator.
 
 SQLx creates each isolated PostgreSQL test database with `CREATE DATABASE`,
-which clones PostgreSQL's built-in `template1` database. The PostgreSQL coverage
-job migrates `template1` once, so each test validates the recorded migrations
+which clones PostgreSQL's built-in `template1` database. The PostgreSQL and storage
+coverage jobs each migrate `template1` once, so tests validate the recorded migrations
 instead of rebuilding every partition and index. The separate migration job
 applies the complete migration set to an empty database. The
 [migration layout](vigilo/migrations/README.md) documents dependency order and file ownership.

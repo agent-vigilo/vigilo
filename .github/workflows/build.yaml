@@ -529,6 +529,10 @@ jobs:
           EOF
       - name: Apply schema through setup to a fresh control database
         run: cargo llvm-cov run --no-report -p vigilo --locked -- --config System.toml setup
+      - name: Migrate PostgreSQL template1 for ingestion and registry test clones
+        run: cargo llvm-cov run --no-report -p vigilo --locked -- --config System.toml setup
+        env:
+          DATABASE_URL: postgresql://postgres:password@localhost:15432/template1?options=-c%20vigilo.tenant_id%3D00000000-0000-0000-0000-000000000000
       - name: Build the evaluator registry Wasm fixture
         run: |
           rustup target add wasm32-wasip2
