@@ -251,6 +251,11 @@ python3 scripts/releases/verify_package.py --allow-dirty
 ```
 
 The verification step runs offline after dependency preparation and does not publish.
+Development builds can omit official trust. Requesting a binary or checksum
+output requires both [public key sets](vigilo/trust/README.md) in the checkout
+and identical files in the crate. The packaged library checks the embedded
+authorities with the official CLI's verifier. Keep signing keys out of the
+checkout and the package.
 
 The end-to-end tier runs `multi_database_routing` and `multi_database_e2e`
 separately because they require the complete distributed dependency set. The

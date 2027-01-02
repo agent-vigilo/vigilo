@@ -170,6 +170,27 @@ class PublicationHistoryTests(unittest.TestCase):
 
 
 class PreparedMetadataTests(unittest.TestCase):
+    def test_clean_signer_requires_its_own_verifier_before_admitting_build_output(self):
+        entry, data = package_fixture()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            prepared = root / "prepared"
+            prepared.mkdir()
+            (prepared / entry["asset"]).write_bytes(data)
+            publisher.write_catalog(prepared, publisher.PREPARED_CATALOG, "1970.01.01.1", [entry])
+            # The prepared files alone cannot supply the signing job's verifier.
+            checkout = root / "clean/scripts/releases/core_evaluators.py"
+            with patch.object(publisher, "trusted_wit", return_value=entry["wit"]):
+                failed = root / "failed"
+                failed.mkdir()
+                with patch.object(publisher, "__file__", str(checkout)), self.assertRaisesRegex(
+                    ValueError, "missing trusted release verifier"
+                ):
+                    publisher.copy_prepared(prepared, failed)
+                retry = root / "retry"
+                retry.mkdir()
+                self.assertEqual(publisher.copy_prepared(prepared, retry), [entry])
+
     def test_catalog_cannot_override_the_archived_artifact_digest(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -108,6 +108,31 @@ impl Authorities {
     }
 }
 
+/// Source builds can omit trust. Release packaging separately requires both
+/// files. Exercise the same embedded authorities used by the official CLI.
+#[test]
+fn packaged_official_trust() -> Result<()> {
+    let trust = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("trust");
+    let mut complete = true;
+    for name in [
+        "vigilo-directory-signer.pem",
+        "vigilo-evaluators-signer.pem",
+    ] {
+        let path = trust.join(name);
+        if path.try_exists()? {
+            Trust::from_pem(&std::fs::read(path)?)?;
+        } else {
+            complete = false;
+        }
+    }
+    if complete {
+        Authorities::bundled()?;
+    } else {
+        assert!(Authorities::bundled().is_err());
+    }
+    Ok(())
+}
+
 /// Clone this handle to share the same four operation slots across tasks.
 /// Cancellation stops waiting immediately. A running worker retains its slot
 /// until cleanup finishes. Errors after authentication carry [ResolvedSnapshot].

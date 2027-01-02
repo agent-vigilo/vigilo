@@ -76,8 +76,13 @@ class CrateReleaseTests(unittest.TestCase):
             package_dir = root / "target" / "package"
             package_dir.mkdir(parents=True)
             archive = package_dir / "vigilo-1.0.0.crate"
+            trust = manifest.parent / "trust"
+            trust.mkdir()
+            for name in ("vigilo-directory-signer.pem", "vigilo-evaluators-signer.pem"):
+                (trust / name).write_bytes(name.encode())
             with tarfile.open(archive, "w:gz") as package:
                 package.add(manifest, arcname="vigilo-1.0.0/Cargo.toml")
+                package.add(trust, arcname="vigilo-1.0.0/trust")
             output = root / "copied-vigilo"
 
             commands = []
@@ -105,6 +110,8 @@ class CrateReleaseTests(unittest.TestCase):
             self.assertEqual(check.call_args.args[3].name, "vigilo")
             self.assertEqual(output.read_bytes(), b"packaged executable")
             self.assertTrue(any("evaluator_publication_id" in cmd for cmd in commands))
+            self.assertTrue(any(cmd[-4:] == ["--lib", "--", "publication_id_", "packaged_official_trust"]
+                                for cmd in commands))
             self.assertTrue(any("--bins" in cmd for cmd in commands))
             self.assertTrue(any("--doc" in cmd for cmd in commands))
 

@@ -39,7 +39,13 @@ jobs:
           version="$(python3 scripts/releases/crate.py --tag "$RELEASE_TAG")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Require the official evaluator verification keys
-        run: test -s vigilo/trust/vigilo-evaluators-signer.pem
+        run: |
+          for key in vigilo/trust/vigilo-{evaluators,directory}-signer.pem; do
+            if [[ ! -f "$key" || -L "$key" || ! -s "$key" ]]; then
+              echo "Missing or invalid release trust file: $key" >&2
+              exit 1
+            fi
+          done
       - name: Find a successful Build of the release commit
         id: build
         env:

@@ -20,7 +20,21 @@ from checksums import write_blake3sums
 from package_identity import qualify
 
 
-def verify(root, allow_dirty=False, binary_output=None, *, identity_only=False):
+def check_trust(crate, source, required):
+    """Bind the archive to the reviewed public keys before testing its embedded trust."""
+    for name in ("vigilo-evaluators-signer.pem", "vigilo-directory-signer.pem"):
+        original = crate / "trust" / name
+        packaged = source / "trust" / name
+        if not required and not original.exists() and not packaged.exists():
+            continue
+        for path in (original, packaged):
+            if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 32768:
+                raise ValueError(f"missing or invalid official verification keys: {path}")
+        if original.read_bytes() != packaged.read_bytes():
+            raise ValueError(f"packaged verification keys differ from checkout: {name}")
+
+
+def verify(root, allow_dirty=False, binary_output=None, *, identity_only=False, require_trust=False):
     """Use the package itself as the boundary; always remove extracted sources."""
     target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
     if not target.is_absolute():
@@ -38,9 +52,11 @@ def verify(root, allow_dirty=False, binary_output=None, *, identity_only=False):
         with tarfile.open(artifact, "r:gz") as archive:
             archive.extractall(temporary, filter="data")
         source = Path(temporary) / identity
+        check_trust(root / "vigilo", source, require_trust or binary_output is not None)
         arguments = ["cargo", "test", "--locked", "--offline", "--target-dir", str(target)]
         subprocess.run([*arguments, "--test", "evaluator_publication_id"], cwd=source, check=True)
-        subprocess.run([*arguments, "--lib", "publication_id_"], cwd=source, check=True)
+        subprocess.run([*arguments, "--lib", "--", "publication_id_", "packaged_official_trust"],
+                       cwd=source, check=True)
         result = subprocess.run(
             ["cargo", "build", "--locked", "--offline", "--target-dir", str(target),
              "--bin", "vigilo", "--message-format=json-render-diagnostics"],
@@ -76,11 +92,11 @@ def main():
     parser.add_argument("--identity-only", action="store_true",
                         help="run only packaged publication identity checks without release outputs")
     arguments = parser.parse_args()
-    if arguments.identity_only and (arguments.binary_output or arguments.checksum_output
-                                    or arguments.blake3_sums_output):
+    outputs = any((arguments.binary_output, arguments.checksum_output, arguments.blake3_sums_output))
+    if arguments.identity_only and outputs:
         parser.error("--identity-only cannot produce release outputs")
     artifact = verify(Path(__file__).resolve().parents[2], arguments.allow_dirty,
-                      arguments.binary_output, identity_only=arguments.identity_only)
+                      arguments.binary_output, identity_only=arguments.identity_only, require_trust=outputs)
     if arguments.checksum_output:
         with artifact.open("rb") as package:
             checksum = hashlib.file_digest(package, "sha256").hexdigest()

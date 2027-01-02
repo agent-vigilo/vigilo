@@ -66,6 +66,12 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      # Compile only from the signing checkout, before admitting build output.
+      - name: Build trusted evaluator verifier
+        run: >-
+          cargo build --locked -p vigilo --features release-verifier
+          --example release_verifier --target-dir target
       - uses: actions/download-artifact@v8
         with:
           name: prepared-core-evaluators
